@@ -818,6 +818,7 @@ int milton_save_thread(void* state_);  // forward
 void
 reset_working_stroke(Milton* milton)
 {
+    milton->working_stroke.group_id = 0;
     milton->working_stroke.num_points = 0;
     gpu_reset_stroke(milton->renderer, milton->working_stroke.render_handle);
     milton->working_stroke.bounding_rect = rect_without_size();

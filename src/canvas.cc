@@ -175,6 +175,36 @@ canvas_rect_to_raster_rect(CanvasView* view, Rect canvas_rect)
 
 namespace layer
 {
+    LayerGroup*
+    find_group(LayerGroup* groups, i32 id)
+    {
+        for ( LayerGroup* group = groups; group; group = group->next ) {
+            if ( group->id == id ) { return group; }
+            if ( LayerGroup* found = find_group(group->children, id) ) { return found; }
+        }
+        return NULL;
+    }
+
+    i32
+    group_count(LayerGroup* groups)
+    {
+        i32 count = 0;
+        for ( LayerGroup* group = groups; group; group = group->next ) {
+            count += 1 + group_count(group->children);
+        }
+        return count;
+    }
+
+    i32
+    group_depth(LayerGroup* groups)
+    {
+        i32 depth = 0;
+        for ( LayerGroup* group = groups; group; group = group->next ) {
+            depth = max(depth, 1 + group_depth(group->children));
+        }
+        return depth;
+    }
+
     i64
     count_strokes(Layer* root)
     {

@@ -535,6 +535,7 @@ sel_toast(Milton* milton, i32 n)
 static bool
 layer_has_replay_dependencies(Layer* layer)
 {
+    if ( layer->groups ) { return true; }
     for ( i64 i = 0; i < layer->strokes.count; ++i ) {
         if ( get(&layer->strokes, i)->flags & StrokeFlag_BLUR ) { return true; }
     }
@@ -547,7 +548,7 @@ sel_cleanup_layer(Milton* milton, Layer* l)
 {
     if ( !l || l->strokes.count < 2 ) { sel_toast(milton, 0); return; }
     if ( layer_has_replay_dependencies(l) ) {
-        platform_dialog("Cleanup could change the appearance of Blur strokes on this layer.", "Cannot clean up layer");
+        platform_dialog("Cleanup could change the appearance of Blur strokes or isolated merged groups on this layer.", "Cannot clean up layer");
         return;
     }
     i64 count = l->strokes.count;
@@ -593,7 +594,7 @@ selection_auto_cleanup(Milton* milton, Layer* l)
     i64 ei = l->strokes.count - 1;
     Stroke* e = get(&l->strokes, ei);
     if ( !sel_eraser_is_opaque(e) ) { return; }
-    // Later blur and preserving strokes depend on paint that may no longer be visible.
+    // Blur strokes and merged groups depend on paint that may no longer be visible.
     if ( layer_has_replay_dependencies(l) ) { return; }
 
     double margin = (double)milton->view->scale * 2.0;
@@ -657,82 +658,73 @@ selection_auto_redo(Milton* milton, i64 hist_pos)
 
 // ---- Merge down
 
-static void sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo, b32 cut_erasers = false);
-
-static i64
-sel_find_stroke_by_id(Layer* l, i32 id)
+static i32
+merge_max_group_id(LayerGroup* groups)
 {
-    for ( i64 i = 0; i < l->strokes.count; ++i ) {
-        if ( get(&l->strokes, i)->id == id ) { return i; }
+    i32 maximum = 0;
+    for ( LayerGroup* group = groups; group; group = group->next ) {
+        maximum = max(maximum, group->id);
+        maximum = max(maximum, merge_max_group_id(group->children));
     }
-    return -1;
+    return maximum;
 }
 
-// Erasers only affect their own layer, but after a merge they would also hit the lower layer.
-// Opaque round erasers are baked into the strokes beneath them by cutting those apart, then removed.
-// Erasers that touch nothing are dropped. Soft erasers cannot be baked and are kept.
 static void
-sel_bake_erasers(Milton* milton, Layer* l, b32 harden)
+merge_shift_groups(LayerGroup* groups, i32 offset)
 {
-    i64 n = l->strokes.count;
-    i32* ids = (i32*)malloc(sizeof(i32) * (size_t)(n > 0 ? n : 1));
-    i64 m = 0;
-    for ( i64 i = 0; i < n; ++i ) {
-        Stroke* e = get(&l->strokes, i);
-        if ( (e->flags & StrokeFlag_ERASER) ) { ids[m++] = e->id; }
+    for ( LayerGroup* group = groups; group; group = group->next ) {
+        group->id += offset;
+        merge_shift_groups(group->children, offset);
     }
-    for ( i64 k = 0; k < m; ++k ) {
-        i64 idx = sel_find_stroke_by_id(l, ids[k]);
-        if ( idx < 0 ) { continue; }
-        Stroke e = *get(&l->strokes, idx);
-        if ( harden && (e.flags & StrokeFlag_ERASER) ) {
-            e.flags &= ~(StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY);
-            e.brush.alpha = 1.0f;
-        }
-        b32 drop = false;
-        if ( (e.flags & StrokeFlag_ERASER) && e.num_points > 0 && e.brush.alpha >= 0.999f
-             && !(e.flags & (StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY)) ) {
-            sel_cut_impl(milton, l, &e, idx, false);
-            drop = true;
-        } else {
-            Rect er = e.bounding_rect;
-            b32 touches = false;
-            for ( i64 i = 0; i < idx && !touches; ++i ) {
-                Stroke* s = get(&l->strokes, i);
-                if ( (s->flags & StrokeFlag_ERASER) ) { continue; }
-                Rect r = s->bounding_rect;
-                touches = !(r.right < er.left || r.left > er.right || r.bottom < er.top || r.top > er.bottom);
-            }
-            drop = !touches;
-        }
-        if ( drop ) {
-            idx = sel_find_stroke_by_id(l, ids[k]);
-            if ( idx >= 0 ) {
-                SelOpItem item = {};
-                item.index = (i32)idx;
-                list_remove(milton, l, &item, 1);
-            }
-        }
-    }
-    free(ids);
 }
 
-// Moves every stroke of the working layer onto the layer below it and removes the working layer.
-// Stroke history refers to strokes by position and layer, so it is cleared.
-void
-layer_merge_down(Milton* milton, b32 harden_erasers)
+b32
+layer_merge_down(Milton* milton)
 {
     Layer* up = milton->canvas->working_layer;
     Layer* dn = up ? up->prev : NULL;
-    if ( !dn ) { return; }
+    if ( !dn || !(up->flags & LayerFlags_VISIBLE) || !(dn->flags & LayerFlags_VISIBLE) ) {
+        platform_dialog("Merge Down requires two visible layers.", "Cannot merge layers");
+        return false;
+    }
+    if ( max(layer::group_depth(up->groups), layer::group_depth(dn->groups)) >= MAX_LAYER_GROUP_DEPTH
+         || layer::group_count(up->groups) + layer::group_count(dn->groups) + 2 > MAX_LAYER_GROUP_COUNT ) {
+        platform_dialog("This merge would exceed the isolated group nesting or count limit.", "Cannot merge layers");
+        return false;
+    }
     selection_finish(milton);
-    sel_bake_erasers(milton, up, harden_erasers);
+    i32 dn_max = merge_max_group_id(dn->groups);
+    i32 up_max = merge_max_group_id(up->groups);
+    i32 offset = dn_max + 1;
+    LayerGroup* lower = arena_alloc_elem(&milton->canvas->arena, LayerGroup);
+    LayerGroup* upper = arena_alloc_elem(&milton->canvas->arena, LayerGroup);
+    *lower = {};
+    *upper = {};
+    lower->id = dn_max + 1;
+    lower->alpha = dn->alpha;
+    lower->effects = dn->effects;
+    lower->children = dn->groups;
+    lower->next = upper;
+    upper->id = offset + up_max + 1;
+    upper->alpha = up->alpha;
+    upper->effects = up->effects;
+    upper->children = up->groups;
+    merge_shift_groups(up->groups, offset);
+    for ( i64 i = 0; i < dn->strokes.count; ++i ) {
+        Stroke* s = get(&dn->strokes, i);
+        if ( !s->group_id ) { s->group_id = lower->id; }
+    }
     i64 n = up->strokes.count;
     for ( i64 i = 0; i < n; ++i ) {
         Stroke s = *get(&up->strokes, i);
         s.layer_id = dn->id;
+        s.group_id = s.group_id ? s.group_id + offset : upper->id;
         push(&dn->strokes, s);
     }
+    dn->groups = lower;
+    dn->alpha = 1;
+    dn->effects = NULL;
+    up->groups = NULL;
     reset(&up->strokes);
     dn->next = up->next;
     if ( up->next ) { up->next->prev = dn; }
@@ -746,6 +738,9 @@ layer_merge_down(Milton* milton, b32 harden_erasers)
     milton->selection->dirty = true;
     milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
     milton->render_settings.do_full_redraw = true;
+    milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
+    gpu_clear_tile_cache(milton->renderer);
+    return true;
 }
 
 // ---- Optimize layer
@@ -810,7 +805,7 @@ optimize_request(Milton* milton)
     if ( g_opt.phase != 0 || !milton->canvas->working_layer ) { return; }
     selection_finish(milton);
     if ( layer_has_replay_dependencies(milton->canvas->working_layer) ) {
-        platform_dialog("Optimization could change the appearance of Blur strokes on this layer.", "Cannot optimize layer");
+        platform_dialog("Optimization could change the appearance of Blur strokes or isolated merged groups on this layer.", "Cannot optimize layer");
         return;
     }
     g_opt.phase = 1;
@@ -1901,19 +1896,6 @@ selection_cut(Milton* milton, Stroke* cutter)
     sel_cut_impl(milton, l, cutter, INT64_MAX, true, true);
 }
 
-// Eraser strokes of the layer that cannot be turned into cuts (soft, pressure-based or rectangular).
-i32
-layer_count_unbakeable_erasers(Layer* l, b32 harden)
-{
-    i32 n = 0;
-    for ( i64 i = 0; i < l->strokes.count; ++i ) {
-        Stroke* e = get(&l->strokes, i);
-        if ( !(e->flags & StrokeFlag_ERASER) ) { continue; }
-        if ( !harden && (e->brush.alpha < 0.999f
-             || (e->flags & (StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))) ) { ++n; }
-    }
-    return n;
-}
 // ---- Undo / redo
 
 static void

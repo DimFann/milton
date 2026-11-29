@@ -1,6 +1,6 @@
 // Read-only, hidden-window drawing benchmark for a supplied canvas.
 static bool
-test_profile_canvas(const char* path)
+test_profile_canvas(const char* path, bool merge = false)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     PATH_CHAR filename[MAX_PATH] = {};
@@ -17,7 +17,7 @@ test_profile_canvas(const char* path)
     u32 header[2] = {};
     CanvasView saved = {};
     bool valid = file && fread(header, sizeof(header), 1, file) == 1
-                 && header[0] == MILTON_MAGIC_NUMBER && header[1] == MILTON_MINOR_VERSION
+                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MILTON_MINOR_VERSION
                  && fread(&saved.size, sizeof(saved.size), 1, file) == 1
                  && saved.size >= offsetof(CanvasView, scale) && saved.size <= sizeof(saved)
                  && fread((u8*)&saved + offsetof(CanvasView, screen_size), saved.size - sizeof(u32), 1, file) == 1;
@@ -49,7 +49,7 @@ test_profile_canvas(const char* path)
     Milton milton = {};
     milton.root_arena = arena_init(8 * 1024 * 1024);
     milton_init(&milton, width, height, 1, filename, MiltonInit_FOR_TEST);
-    milton_load(&milton);
+    milton_load(&milton, false);
     milton.flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
     RenderBackend* r = milton.renderer;
     CanvasView* view = milton.view;
@@ -117,6 +117,46 @@ test_profile_canvas(const char* path)
     double cold_replay_ms = canvas_profile_elapsed(cold_started);
     fprintf(stdout, "GPU-complete cold replay: %.2f ms; blur_filter_runs %d\n",
             cold_replay_ms, r->blur_filter_runs);
+    if ( merge ) {
+        CanvasView original_view = *view;
+        CanvasView views[3] = {original_view, original_view, original_view};
+        views[1].scale = max((i64)1, original_view.scale / 2);
+        views[1].angle += 0.27f;
+        views[2].scale = original_view.scale * 2;
+        views[2].flipped = !original_view.flipped;
+        u8* before[3] = {};
+        for ( int i = 0; i < 3; ++i ) {
+            before[i] = (u8*)calloc(pixel_bytes, 1);
+            if ( !before[i] ) { milton_die_gracefully("Cannot allocate merge comparison."); }
+            *view = views[i];
+            gpu_update_canvas(r, milton.canvas, view);
+            clip(ClipFlags_JUST_CLIP);
+            gpu_render_canvas(r, 0, 0, width, height, 1, false);
+            read(before[i]);
+        }
+        milton_set_working_layer(&milton, layer::get_topmost(milton.canvas->root_layer));
+        i32 layers_before = layer::number_of_layers(milton.canvas->root_layer);
+        passed &= layer_merge_down(&milton) != 0;
+        passed &= layer::number_of_layers(milton.canvas->root_layer) == layers_before - 1;
+        for ( int i = 0; i < 3; ++i ) {
+            *view = views[i];
+            view->working_layer_id = milton.canvas->working_layer->id;
+            gpu_update_canvas(r, milton.canvas, view);
+            clip(ClipFlags_JUST_CLIP);
+            gpu_render_canvas(r, 0, 0, width, height, 1, false);
+            read(actual);
+            int worst = 0;
+            for ( size_t j = 0; j < pixel_bytes; ++j ) {
+                worst = max(worst, abs((int)actual[j] - (int)before[i][j]));
+            }
+            fprintf(stdout, "Merge before/after view %d: %d LSB/channel\n", i, worst);
+            passed &= worst <= 2;
+            free(before[i]);
+        }
+        *view = original_view;
+        view->working_layer_id = milton.canvas->working_layer->id;
+        gpu_update_canvas(r, milton.canvas, view);
+    }
     for ( int mode = 0; passed && mode < 3; ++mode ) {
         gpu_clear_tile_cache(r);
         reset_working_stroke(&milton);

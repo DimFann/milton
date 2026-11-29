@@ -14,6 +14,14 @@ struct CanvasSnapshotLayer
     float alpha;
     DArray<CanvasSnapshotStroke*> strokes;
     DArray<ReplayCacheEffect> effects;
+    struct Group
+    {
+        i32 id, parent;
+        float alpha;
+        i64 first_effect, effect_count;
+    };
+    DArray<Group> groups;
+    DArray<ReplayCacheEffect> group_effects;
 };
 
 struct CanvasSnapshot
@@ -31,6 +39,8 @@ struct CanvasWorkerLayer
     i64 slots;
     DArray<CanvasSnapshotStroke*> previous;
     DArray<LayerEffect> effects;
+    DArray<LayerGroup> groups;
+    DArray<LayerEffect> group_effects;
 };
 
 struct CanvasRasterPreview
@@ -296,6 +306,8 @@ canvas_snapshot_release(CanvasSnapshot* scene)
         for ( CanvasSnapshotStroke* stroke : layer.strokes ) { canvas_snapshot_stroke_release(stroke); }
         release(&layer.strokes);
         release(&layer.effects);
+        release(&layer.groups);
+        release(&layer.group_effects);
     }
     release(&scene->layers);
     canvas_snapshot_stroke_release(scene->working);
@@ -340,6 +352,44 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
 }
 
 static bool
+canvas_snapshot_groups_match(const CanvasSnapshotLayer& old, LayerGroup* groups,
+                             i32 parent, i64* index, i64* effect_index)
+{
+    for ( LayerGroup* group = groups; group; group = group->next ) {
+        if ( *index >= old.groups.count ) { return false; }
+        const CanvasSnapshotLayer::Group& key = old.groups.data[(*index)++];
+        if ( key.id != group->id || key.parent != parent || key.alpha != group->alpha
+             || key.first_effect != *effect_index ) { return false; }
+        i64 start = *effect_index;
+        for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) {
+            if ( *effect_index >= old.group_effects.count ) { return false; }
+            ReplayCacheEffect value = {effect->type, effect->enabled, effect->blur.original_scale, effect->blur.kernel_size};
+            if ( memcmp(&value, &old.group_effects.data[(*effect_index)++], sizeof(value)) != 0 ) { return false; }
+        }
+        if ( key.effect_count != *effect_index - start
+             || !canvas_snapshot_groups_match(old, group->children, group->id, index, effect_index) ) { return false; }
+    }
+    return true;
+}
+
+static void
+canvas_snapshot_copy_groups(CanvasSnapshotLayer* snapshot, LayerGroup* groups, i32 parent)
+{
+    for ( LayerGroup* group = groups; group; group = group->next ) {
+        CanvasSnapshotLayer::Group key = {};
+        key.id = group->id; key.parent = parent; key.alpha = group->alpha;
+        key.first_effect = snapshot->group_effects.count;
+        for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) {
+            push(&snapshot->group_effects, ReplayCacheEffect{effect->type, effect->enabled,
+                                                           effect->blur.original_scale, effect->blur.kernel_size});
+        }
+        key.effect_count = snapshot->group_effects.count - key.first_effect;
+        push(&snapshot->groups, key);
+        canvas_snapshot_copy_groups(snapshot, group->children, group->id);
+    }
+}
+
+static bool
 canvas_snapshot_matches(CanvasSnapshot* scene, RenderBackend* r)
 {
     if ( !scene ) { return false; }
@@ -362,6 +412,9 @@ canvas_snapshot_matches(CanvasSnapshot* scene, RenderBackend* r)
             if ( memcmp(&key, &old.effects[effect_index], sizeof(key)) != 0 ) { return false; }
         }
         if ( effect_index != old.effects.count ) { return false; }
+        i64 group_index = 0, group_effect = 0;
+        if ( !canvas_snapshot_groups_match(old, layer->groups, 0, &group_index, &group_effect)
+             || group_index != old.groups.count || group_effect != old.group_effects.count ) { return false; }
     }
     if ( index != scene->layers.count ) { return false; }
     return r->tile_working->num_points
@@ -395,6 +448,7 @@ canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
             push(&layer.effects, ReplayCacheEffect{effect->type, effect->enabled,
                                                   effect->blur.original_scale, effect->blur.kernel_size});
         }
+        canvas_snapshot_copy_groups(&layer, source->groups, 0);
         push(&scene->layers, layer);
     }
     if ( r->tile_working->num_points ) {
@@ -413,9 +467,19 @@ canvas_snapshot_continues_drawing(CanvasSnapshot* previous, CanvasSnapshot* scen
         CanvasSnapshotLayer& next = scene->layers[i];
         if ( old.source != next.source || old.id != next.id || old.flags != next.flags
              || old.alpha != next.alpha || old.effects.count != next.effects.count
+             || old.groups.count != next.groups.count || old.group_effects.count != next.group_effects.count
              || next.strokes.count < old.strokes.count ) { return false; }
         for ( i64 j = 0; j < old.effects.count; ++j ) {
             if ( memcmp(&old.effects[j], &next.effects[j], sizeof(ReplayCacheEffect)) != 0 ) { return false; }
+        }
+        for ( i64 j = 0; j < old.groups.count; ++j ) {
+            const CanvasSnapshotLayer::Group& a = old.groups[j];
+            const CanvasSnapshotLayer::Group& b = next.groups[j];
+            if ( a.id != b.id || a.parent != b.parent || a.alpha != b.alpha
+                 || a.first_effect != b.first_effect || a.effect_count != b.effect_count ) { return false; }
+        }
+        for ( i64 j = 0; j < old.group_effects.count; ++j ) {
+            if ( memcmp(&old.group_effects[j], &next.group_effects[j], sizeof(ReplayCacheEffect)) != 0 ) { return false; }
         }
         for ( i64 j = 0; j < old.strokes.count; ++j ) {
             if ( old.strokes[j] != next.strokes[j] ) { return false; }
@@ -534,6 +598,38 @@ canvas_worker_install(RenderBackend* r, Arena* arena, DArray<CanvasWorkerLayer*>
             target->effects[i].next = i + 1 < target->effects.count ? &target->effects[i + 1] : NULL;
         }
         layer->effects = target->effects.count ? &target->effects[0] : NULL;
+        reset(&target->groups);
+        reset(&target->group_effects);
+        for ( const ReplayCacheEffect& effect : snapshot.group_effects ) {
+            LayerEffect copy = {};
+            copy.type = effect.type; copy.enabled = effect.enabled;
+            copy.blur.original_scale = effect.scale; copy.blur.kernel_size = effect.kernel;
+            push(&target->group_effects, copy);
+        }
+        for ( const CanvasSnapshotLayer::Group& source : snapshot.groups ) {
+            LayerGroup copy = {};
+            copy.id = source.id; copy.alpha = source.alpha;
+            if ( source.effect_count ) {
+                copy.effects = &target->group_effects[source.first_effect];
+                for ( i64 i = 0; i < source.effect_count; ++i ) {
+                    LayerEffect& effect = target->group_effects[source.first_effect + i];
+                    effect.next = i + 1 < source.effect_count ? &target->group_effects[source.first_effect + i + 1] : NULL;
+                }
+            }
+            push(&target->groups, copy);
+        }
+        layer->groups = NULL;
+        for ( i64 i = 0; i < snapshot.groups.count; ++i ) {
+            LayerGroup** tail = &layer->groups;
+            i32 parent = snapshot.groups[i].parent;
+            if ( parent ) {
+                LayerGroup* found = layer::find_group(layer->groups, parent);
+                mlt_assert(found != NULL);
+                tail = &found->children;
+            }
+            while ( *tail ) { tail = &(*tail)->next; }
+            *tail = &target->groups[i];
+        }
         layer->flags = snapshot.flags; layer->alpha = snapshot.alpha;
         layer->prev = last; layer->next = NULL;
         if ( last ) { last->next = layer; } else { root = layer; }
@@ -596,6 +692,7 @@ canvas_worker_release_layers(RenderBackend* r, DArray<CanvasWorkerLayer*>* layer
             gpu_free_strokes(get(&layer->layer.strokes, i), 1, r);
         }
         release(&layer->previous); release(&layer->effects);
+        release(&layer->groups); release(&layer->group_effects);
         free(layer);
     }
     release(layers);

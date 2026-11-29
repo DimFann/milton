@@ -1324,6 +1324,12 @@ test_brush_cursor()
 extern "C" int
 main(int argc, char** argv)
 {
+    if ( argc == 2 && strcmp(argv[1], "--merge-down") == 0 ) {
+        return test_merge_down() ? 0 : 1;
+    }
+    if ( argc == 3 && strcmp(argv[1], "--merge-canvas") == 0 ) {
+        return test_profile_canvas(argv[2], true) ? 0 : 1;
+    }
     if ( argc == 3 && strcmp(argv[1], "--profile-canvas") == 0 ) {
         return test_profile_canvas(argv[2]) ? 0 : 1;
     }

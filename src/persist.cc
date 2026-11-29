@@ -72,12 +72,61 @@ read_brushes(Brush* brushes, i32 num_brushes, FILE* fd)
         brushes[i] = default_brush();
         if (ok) { ok = fread_checked(brushes + i, size, 1, fd); }
     }
-
     return ok;
 }
 
+static bool
+read_layer_groups(Layer* layer, Arena* arena, FILE* fd)
+{
+    i32 count = 0;
+    if ( !fread_checked(&count, sizeof(count), 1, fd)
+         || count < 0 || count > MAX_LAYER_GROUP_COUNT ) { return false; }
+    for ( i32 i = 0; i < count; ++i ) {
+        LayerGroup* group = arena_alloc_elem(arena, LayerGroup);
+        *group = {};
+        i32 parent_id = 0;
+        i64 effects = 0;
+        if ( !fread_checked(&group->id, sizeof(group->id), 1, fd)
+             || !fread_checked(&parent_id, sizeof(parent_id), 1, fd)
+             || !fread_checked(&group->alpha, sizeof(group->alpha), 1, fd)
+             || !fread_checked(&effects, sizeof(effects), 1, fd)
+             || group->id <= 0 || group->id > MAX_LAYER_GROUP_COUNT
+             || layer::find_group(layer->groups, group->id)
+             || !(group->alpha >= 0 && group->alpha <= 1)
+             || effects < 0 || effects > MAX_LAYER_GROUP_COUNT ) { return false; }
+        LayerGroup** tail = &layer->groups;
+        if ( parent_id ) {
+            LayerGroup* parent = layer::find_group(layer->groups, parent_id);
+            if ( !parent ) { return false; }
+            tail = &parent->children;
+        }
+        while ( *tail ) { tail = &(*tail)->next; }
+        *tail = group;
+        if ( layer::group_depth(layer->groups) > MAX_LAYER_GROUP_DEPTH ) { return false; }
+        LayerEffect** effect_tail = &group->effects;
+        for ( i64 j = 0; j < effects; ++j ) {
+            LayerEffect* effect = arena_alloc_elem(arena, LayerEffect);
+            *effect = {};
+            if ( !fread_checked(&effect->type, sizeof(effect->type), 1, fd)
+                 || !fread_checked(&effect->enabled, sizeof(effect->enabled), 1, fd)
+                 || effect->type != LayerEffectType_BLUR
+                 || !fread_checked(&effect->blur.original_scale, sizeof(i32), 1, fd)
+                 || !fread_checked(&effect->blur.kernel_size, sizeof(i32), 1, fd)
+                 || effect->blur.original_scale <= 0 || effect->blur.kernel_size < 0 ) { return false; }
+            *effect_tail = effect;
+            effect_tail = &effect->next;
+        }
+    }
+    for ( i64 i = 0; i < layer->strokes.count; ++i ) {
+        Stroke* stroke = get(&layer->strokes, i);
+        if ( !fread_checked(&stroke->group_id, sizeof(stroke->group_id), 1, fd)
+             || (stroke->group_id && !layer::find_group(layer->groups, stroke->group_id)) ) { return false; }
+    }
+    return true;
+}
+
 void
-milton_load(Milton* milton)
+milton_load(Milton* milton, b32 confirm_upgrade)
 {
     // Declare variables here to silence compiler warnings about using GOTO.
     i32 history_count = 0;
@@ -112,7 +161,7 @@ milton_load(Milton* milton)
 
         if (ok) {
             if ( milton_binary_version < MILTON_MINOR_VERSION ) {
-                if ( platform_dialog_yesno ("This file will be updated to the new version of Milton. Older versions won't be able to open it. Is this OK?", "File format change") ) {
+                if ( !confirm_upgrade || platform_dialog_yesno ("This file will be updated to the new version of Milton. Older versions won't be able to open it. Is this OK?", "File format change") ) {
                     milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
                     milton_log("Updating this file to latest mlt version.\n");
                 } else {
@@ -319,6 +368,11 @@ milton_load(Milton* milton)
                     }
                 }
             }
+            if ( milton_binary_version >= 11 && !read_layer_groups(layer, &canvas->arena, fd) ) {
+                milton_log("Corrupt isolated layer groups in canvas.\n");
+                ok = false;
+                goto END;
+            }
         }
         milton->view->working_layer_id = saved_working_layer_id;
 
@@ -483,6 +537,28 @@ write_data(void* address, size_t size, size_t count, FILE* fd)
     return ok;
 }
 
+static bool
+write_layer_groups(LayerGroup* groups, i32 parent_id, FILE* fd)
+{
+    for ( LayerGroup* group = groups; group; group = group->next ) {
+        i64 count = 0;
+        for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) { ++count; }
+        if ( !write_data(&group->id, sizeof(group->id), 1, fd)
+             || !write_data(&parent_id, sizeof(parent_id), 1, fd)
+             || !write_data(&group->alpha, sizeof(group->alpha), 1, fd)
+             || !write_data(&count, sizeof(count), 1, fd) ) { return false; }
+        for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) {
+            if ( !write_data(&effect->type, sizeof(effect->type), 1, fd)
+                 || !write_data(&effect->enabled, sizeof(effect->enabled), 1, fd)
+                 || effect->type != LayerEffectType_BLUR
+                 || !write_data(&effect->blur.original_scale, sizeof(i32), 1, fd)
+                 || !write_data(&effect->blur.kernel_size, sizeof(i32), 1, fd) ) { return false; }
+        }
+        if ( !write_layer_groups(group->children, group->id, fd) ) { return false; }
+    }
+    return true;
+}
+
 void
 begin_data_tracking()
 {
@@ -600,6 +676,15 @@ milton_save(Milton* milton)
                                     could_write_effects = false;
                                 }
                             }
+                        }
+                    }
+                    if ( could_write_strokes && could_write_effects && milton_binary_version >= 11 ) {
+                        i32 count = layer::group_count(layer->groups);
+                        could_write_effects = write_data(&count, sizeof(count), 1, fd)
+                                              && write_layer_groups(layer->groups, 0, fd);
+                        for ( i64 i = 0; could_write_effects && i < layer->strokes.count; ++i ) {
+                            Stroke* stroke = get(&layer->strokes, i);
+                            could_write_effects = write_data(&stroke->group_id, sizeof(stroke->group_id), 1, fd);
                         }
                     }
                     if (!could_write_strokes || !could_write_effects) {

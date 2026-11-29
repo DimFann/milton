@@ -277,7 +277,6 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
     static b32 deleting = false;
     static int merge_stage = 0;  // 1 below hidden (error), 2 selected hidden (unhide?), 3 confirm
     static b32 merge_open = false;
-    static b32 merge_harden = false;
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
     if ( ImGui::Begin(loc(TXT_layers), NULL, flags) ) {
@@ -454,7 +453,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
         else {
             const f32 bw = ImGui::GetFrameHeight() * 1.5f;
             const ImGuiStyle& st = ImGui::GetStyle();
-            constexpr bool show_merge_down = false;
+            constexpr bool show_merge_down = true;
             if ( show_merge_down ) {
                 const bool can_merge = milton->canvas->working_layer->prev != NULL;
                 if ( !can_merge ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
@@ -513,25 +512,12 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
                     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.3f, 1.0f));
                     ImGui::TextWrapped("This CANNOT be undone, and all undo/redo history will be permanently erased. Autosave will also be PAUSED: nothing is written to disk until you save yourself (Ctrl+S), so closing without saving loses the merge but keeps the old file.");
                     ImGui::PopStyleColor();
-                                            static bool harden = false;
-                    ImGui::Checkbox("Treat soft erasers as hard (fully erase)", &harden);
-                    if ( ImGui::IsItemHovered() ) {
-                        ImGui::SetTooltip("Soft, low-opacity and pressure-sensitive erasers are applied at full strength\nso they can be baked into this layer. Strokes they only partly erased will be cut away entirely.\nApplies to round and square erasers.");
-                    }
-                    merge_harden = harden;
-                    i32 soft = layer_count_unbakeable_erasers(wl, harden);
-                                            if ( soft > 0 ) {
-                                                ImGui::Spacing();
-                                                ImGui::TextWrapped("Note: this layer has %d eraser stroke(s) that cannot be baked in. After merging they will also erase the lower layer's strokes they overlap. Hard round erasers are applied to this layer's strokes first, so they are not affected.", soft);
-                                            }
-                                            if ( wl->alpha < 0.999f || wl->effects ) {
-                                                ImGui::Spacing();
-                                                ImGui::TextWrapped("Note: this layer's opacity and effects (blur) are not carried over; the lower layer's settings apply.");
-                                            }
+                    ImGui::TextWrapped("The original strokes, eraser scope, opacity and effects are preserved in isolated vector groups. New strokes act on the combined layer. Saving requires this version of Milton or newer.");
                                             ImGui::Spacing();
                                             if ( ImGui::Button("Merge") ) {
-                                                layer_merge_down(milton, merge_harden);
-                                                input->flags |= (i32)MiltonInputFlags_FULL_REFRESH;
+                                                if ( layer_merge_down(milton) ) {
+                                                    input->flags |= (i32)MiltonInputFlags_FULL_REFRESH;
+                                                }
                                                 ImGui::CloseCurrentPopup();
                                                 merge_stage = 0;
                                             }

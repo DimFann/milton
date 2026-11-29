@@ -58,6 +58,7 @@ struct Stroke
     f32*            pressures;
     i32             num_points;
     i32             layer_id;
+    i32             group_id;  // Zero: new strokes acting on the complete layer.
     Rect            bounding_rect;
     RenderHandle    render_handle;
     u64             content_revision;  // Runtime only; independent of GPU geometry eviction.

@@ -36,6 +36,9 @@ enum RenderElementFlags
     RenderElementFlags_BLUR                 = 1<<5,
     RenderElementFlags_WORKING              = 1<<6,
     RenderElementFlags_ACTIVE_LAYER         = 1<<7,
+    RenderElementFlags_GROUP_BEGIN          = 1<<8,
+    RenderElementFlags_GROUP_RESUME         = 1<<9,
+    RenderElementFlags_GROUP_COMPOSITE      = 1<<10,
 };
 
 struct RenderElement
@@ -52,6 +55,7 @@ struct RenderElement
     u64     revision;
     u64     content_revision;
     Rect    raster_bounds;
+    i32     group_id;
 
     union {
         struct {  // For when element is a stroke.
@@ -90,6 +94,13 @@ struct ReplayCacheEffect
     int enabled;
     int scale;
     int kernel;
+};
+
+struct GroupRenderTextures
+{
+    GLuint canvas, paint, eraser;
+    GLuint saved_canvas, saved_eraser;
+    i32 width, height;
 };
 
 struct CanvasTileCache;
@@ -174,6 +185,7 @@ struct RenderBackend
     GLuint replay_canvas_texture;
     DArray<ReplayCacheElement> replay_elements;
     DArray<ReplayCacheEffect> replay_effects;
+    DArray<GroupRenderTextures> group_textures;
     bool replay_valid;
     float replay_background_alpha;
     u64 stroke_revision;
@@ -1447,6 +1459,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                 // Skip invisible layers.
                 continue;
             }
+            i64 layer_start = clip_array->count;
 
             StrokeBucket* bucket = &l->strokes.root;
             i64 bucket_i = 0;
@@ -1490,6 +1503,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                                 if ( flags & ClipFlags_TILE_SCENE ) {
                                     RenderElement element = {};
                                     if ( s->flags & StrokeFlag_BLUR ) { element.flags |= RenderElementFlags_BLUR; }
+                                    element.group_id = s->group_id;
                                     push(clip_array, element);
                                     continue;
                                 }
@@ -1497,6 +1511,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                                     // Retain visibility metadata without preparing invisible blur geometry.
                                     RenderElement element = {};
                                     element.flags = RenderElementFlags_BLUR;
+                                    element.group_id = s->group_id;
                                     push(clip_array, element);
                                     continue;
                                 }
@@ -1509,6 +1524,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                                 if ( needs_cook ) { cooked_this_pass++; r->cook_burst_done++; }
                                 gpu_cook_stroke(arena, r, s);
                                 RenderElement element = *get_render_element(s->render_handle);
+                                element.group_id = s->group_id;
                                 element.raster_bounds = canvas_to_raster_bounding_rect(&render_view, s->bounding_rect);
                                 push(clip_array, element);
                             }
@@ -1562,7 +1578,40 @@ gpu_clip_strokes_and_update(Arena* arena,
                 }
             }
 
-            auto* p = push(clip_array, layer_element);
+            if ( l->groups ) {
+                DArray<RenderElement> strokes = {};
+                for ( i64 i = layer_start; i < clip_array->count; ++i ) { push(&strokes, (*clip_array)[i]); }
+                clip_array->count = layer_start;
+                auto emit = [&](auto&& self, LayerGroup* children, i32 group_id, float alpha, LayerEffect* effects) -> void {
+                    if ( children ) {
+                        RenderElement begin = {};
+                        begin.flags = RenderElementFlags_GROUP_BEGIN;
+                        push(clip_array, begin);
+                        for ( LayerGroup* child = children; child; child = child->next ) {
+                            self(self, child->children, child->id, child->alpha, child->effects);
+                        }
+                        RenderElement resume = {};
+                        resume.flags = RenderElementFlags_GROUP_RESUME;
+                        push(clip_array, resume);
+                    }
+                    i64 own_strokes = 0;
+                    for ( const RenderElement& stroke : strokes ) {
+                        if ( stroke.group_id == group_id ) { push(clip_array, stroke); ++own_strokes; }
+                    }
+                    RenderElement marker = layer_element;
+                    marker.layer_alpha = alpha;
+                    marker.effects = effects;
+                    if ( children && !own_strokes && alpha == 1 && !effects ) {
+                        marker.flags |= RenderElementFlags_GROUP_COMPOSITE;
+                    }
+                    push(clip_array, marker);
+                };
+                emit(emit, l->groups, 0, l->alpha, l->effects);
+                release(&strokes);
+            } else {
+                push(clip_array, layer_element);
+            }
+            auto* p = &(*clip_array)[clip_array->count - 1];
             p->layer_alpha = l->alpha;
             p->effects = l->effects;
             if ( l->id == view->working_layer_id ) { p->flags |= RenderElementFlags_ACTIVE_LAYER; }
@@ -1820,7 +1869,10 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         }
         cache_has_blur |= (element.flags & RenderElementFlags_BLUR) != 0;
     }
-    bool cacheable = !r->tile_internal && cache_has_blur && !navigation_preview && !r->cook_pending && view_x == 0 && view_y == 0
+    // The prefix cache stores paint and backdrop, not the exact child composite.
+    bool exact_group_end = cache_end < clip_array->count
+                           && (clip_array->data[cache_end].flags & RenderElementFlags_GROUP_COMPOSITE);
+    bool cacheable = !exact_group_end && !r->tile_internal && cache_has_blur && !navigation_preview && !r->cook_pending && view_x == 0 && view_y == 0
                      && view_width == r->width && view_height == r->height;
     auto cache_element = [](const RenderElement& element) {
         u64 effects = 0;
@@ -1907,10 +1959,47 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     }
 
     PUSH_GRAPHICS_GROUP("render elements");
+    i64 group_depth = 0;
+    GLuint completed_group_canvas = 0;
     for ( i64 i = render_start; i < (i64)clip_array->count; i++ ) {
         if ( cacheable && !cache_complete && i == cache_end ) { save_cache(); }
         RenderElement* re = &clip_array->data[i];
 
+        if ( re->flags & RenderElementFlags_GROUP_BEGIN ) {
+            if ( group_depth == r->group_textures.count ) { push(&r->group_textures, GroupRenderTextures{}); }
+            GroupRenderTextures& group = r->group_textures[group_depth++];
+            if ( !group.canvas ) {
+                group.canvas = gl::new_color_texture(r->width, r->height);
+                group.paint = gl::new_color_texture(r->width, r->height);
+                group.eraser = gl::new_color_texture(r->width, r->height);
+            } else if ( group.width != r->width || group.height != r->height ) {
+                gl::resize_color_texture(group.canvas, r->width, r->height);
+                gl::resize_color_texture(group.paint, r->width, r->height);
+                gl::resize_color_texture(group.eraser, r->width, r->height);
+            }
+            group.width = r->width; group.height = r->height;
+            group.saved_canvas = r->canvas_texture;
+            group.saved_eraser = r->eraser_texture;
+            copy_texture(r->canvas_texture, group.canvas);
+            copy_texture(r->canvas_texture, group.eraser);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, group.paint, 0);
+            glClearColor(0,0,0,0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            r->canvas_texture = group.canvas;
+            r->eraser_texture = group.eraser;
+            resume_layer();
+            continue;
+        }
+        if ( re->flags & RenderElementFlags_GROUP_RESUME ) {
+            mlt_assert(group_depth > 0);
+            GroupRenderTextures& group = r->group_textures[--group_depth];
+            completed_group_canvas = group.canvas;
+            copy_texture(group.paint, layer_texture);
+            r->canvas_texture = group.saved_canvas;
+            r->eraser_texture = group.saved_eraser;
+            resume_layer();
+            continue;
+        }
         if ( re->flags & RenderElementFlags_LAYER ) {
             // Layer render element.
             // The current framebuffer's color attachment is layer_texture.
@@ -1978,13 +2067,28 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             }
             // Blit layer contents to canvas_texture
             {
+                if ( group_depth ) {
+                    glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              texture_target, r->group_textures[group_depth - 1].paint, 0);
+                    glBindTexture(texture_target, layer_post_effects);
+                    glDisable(GL_DEPTH_TEST);
+                    gpu_fill_with_texture(r, re->layer_alpha);
+                }
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                           texture_target, r->canvas_texture, 0);
                 glBindTexture(texture_target, layer_post_effects);
 
                 glDisable(GL_DEPTH_TEST);
 
-                gpu_fill_with_texture(r, re->layer_alpha);
+                if ( re->flags & RenderElementFlags_GROUP_COMPOSITE ) {
+                    // Preserve low-alpha texels exactly; regrouping their rounding can alter FXAA.
+                    glDisable(GL_BLEND);
+                    glBindTexture(texture_target, completed_group_canvas);
+                    gpu_fill_with_texture(r);
+                    glEnable(GL_BLEND);
+                } else {
+                    gpu_fill_with_texture(r, re->layer_alpha);
+                }
 
                 glEnable(GL_DEPTH_TEST);
             }
@@ -2106,6 +2210,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             }
         }
     }
+    mlt_assert(group_depth == 0);
     if ( cacheable && !cache_complete && cache_end == clip_array->count ) { save_cache(); }
     POP_GRAPHICS_GROUP();  // render elements
     glViewport(0, 0, r->width, r->height);
@@ -2442,6 +2547,11 @@ gpu_release_data(RenderBackend* r)
     release(&r->clip_array);
     release(&r->replay_elements);
     release(&r->replay_effects);
+    for ( const GroupRenderTextures& group : r->group_textures ) {
+        GLuint textures[] = {group.canvas, group.paint, group.eraser};
+        glDeleteTextures(array_count(textures), textures);
+    }
+    release(&r->group_textures);
     GLuint textures[] = {r->replay_layer_texture, r->replay_canvas_texture};
     glDeleteTextures(array_count(textures), textures);
     r->replay_layer_texture = r->replay_canvas_texture = 0;

@@ -14,6 +14,7 @@ struct TileStrokeKey
     Rect bounds;
     i32 points;
     u32 flags;
+    i32 group_id;
     u64 revision;
     i64 position;
 };
@@ -102,6 +103,7 @@ tile_stroke_key(Stroke* stroke, i64 position)
     key.bounds = stroke->bounding_rect;
     key.points = stroke->num_points;
     key.flags = stroke->flags;
+    key.group_id = stroke->group_id;
     key.revision = stroke->content_revision;
     key.position = position;
     return key;
@@ -111,6 +113,7 @@ static bool
 tile_key_equal(const TileStrokeKey& a, const TileStrokeKey& b)
 {
     return a.stroke == b.stroke && a.id == b.id && a.points == b.points && a.flags == b.flags
+        && a.group_id == b.group_id
         && a.revision == b.revision && a.position == b.position
         && memcmp(&a.brush, &b.brush, sizeof(a.brush)) == 0
         && memcmp(&a.bounds, &b.bounds, sizeof(a.bounds)) == 0;
@@ -718,6 +721,13 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
         if ( r->tiles ) { r->tiles->pending = false; }
         return false;
     }
+    // Layer tiles do not encode nested compositing scopes; use the reference replay.
+    for ( Layer* layer = r->tile_root; layer; layer = layer->next ) {
+        if ( (layer->flags & LayerFlags_VISIBLE) && layer->groups ) {
+            if ( r->tiles ) { r->tiles->pending = false; }
+            return false;
+        }
+    }
     if ( !r->tiles ) {
         r->tiles = (CanvasTileCache*)mlt_calloc(1, sizeof(CanvasTileCache), "Canvas tiles");
         CanvasTileCache* cache = r->tiles;
@@ -733,6 +743,7 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
         w->replay_valid = false;
         w->clip_array = {};
         w->replay_elements = {}; w->replay_effects = {};
+        w->group_textures = {};
         for ( GLuint& texture : w->blur_brush_textures ) { texture = 0; }
         w->width = w->height = 0;
         w->allocated_width = w->allocated_height = 0;

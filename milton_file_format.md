@@ -17,3 +17,28 @@ Stroke flag bit 5 formerly enabled Preserve opacity. It is now reserved and
 ignored: old flagged strokes render as ordinary paint. Bit 6 still denotes blur.
 No stroke layout or file-format version change is required.
 
+### Isolated layer merges (MLT minor version 11)
+
+Merge Down exposes one layer while retaining the original vector strokes in
+ordered compositing groups. Each group retains its original opacity and effects;
+its historical erasers only affect that group's paint. Groups can contain earlier
+merges. New strokes belong to group zero and act on the combined result.
+
+After each layer's existing effect records, version 11 writes an `int32` group
+count followed by preorder group records: `int32` ID, `int32` parent ID (zero for
+root groups), `float32` opacity, `int64` effect count, and effects in the existing
+effect-record format. One `int32` group ID per saved stroke follows the records.
+IDs must be unique and positive, parents must precede children, and all nonzero
+stroke group IDs must exist. Limits are 4,096 groups per layer and 64 levels.
+Older canvases load with no groups; version 10 and older readers reject version 11.
+
+The merged layer's opacity starts at 100%; its original opacities and effects
+remain inside the groups. Merge still clears undo/redo and pauses autosave until
+an explicit save. Cleanup and optimization are disabled for grouped layers because
+their flat-stroke coverage assumptions would change the result. Grouped layers
+use full replay on the rendering worker, including the blur-prefix cache, rather
+than the per-layer tile cache. Unmodified full-opacity groups reuse their exact
+child composite to avoid low-alpha rounding changes, including in transparent
+exports. The paint-prefix cache is used when drawing on the combined result.
+Merging preserves vectors, not a raster snapshot, and should not be treated as a
+redraw-cost optimization.
