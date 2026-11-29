@@ -32,13 +32,14 @@ This fork adds some quality of life features I've been wanting for years, as wel
     * Hold Alt+RMB + scrub to resize brush, alternatively Ctrl+Alt+Drag (PaintToolSai).
     * Hold Alt for eyedropper, shows color preview.
     * Press V to flip canvas horizontally.
+    * Hold Shift to lock cursor movement on X or Y axis.
 * Tiled loading/rendering, and snapshot-based navigation to smooth out navigation for stroke heavy files.
 * Layer merging/collapsing.
 
 ### Current Issues
 * Untested with Wacom/Huion/XP-Pen manufacturer-provided drivers, only tested with OpenTabletDriver using Windows Ink.
 * Untested on Linux.
-* No MaxOS support.
+* No MacOS support, I have no way to validate this.
 
 ### Building - Windows
 
