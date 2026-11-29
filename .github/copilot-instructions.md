@@ -10,3 +10,4 @@
   instead. Do not create documentation files merely to record completed work.
 - Add substantial README content only when explicitly requested or essential
   for users to install, run, or use the application.
+- You may always terminate the running milton.exe to build a new executable.

@@ -770,6 +770,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
     // Note: Event handling, File I/O and Threading are initialized by default
     milton_log("Initializing SDL... ");
     SDL_Init(SDL_INIT_VIDEO);
+    SDL_EnableScreenSaver();
     milton_log("Done.\n");
 
     PlatformState platform = {};
