@@ -500,7 +500,7 @@ canvas_snapshot_continues_drawing(CanvasSnapshot* previous, CanvasSnapshot* scen
                 Stroke& stroke = next.strokes[old.strokes.count]->data;
                 Stroke& working = previous->working->data;
                 if ( stroke.flags != working.flags
-                     || memcmp(&stroke.brush, &working.brush, sizeof(Brush)) != 0 ) { return false; }
+                     || !brush_equal(stroke.brush, working.brush) ) { return false; }
             }
             committed = true;
         }
@@ -509,7 +509,7 @@ canvas_snapshot_continues_drawing(CanvasSnapshot* previous, CanvasSnapshot* scen
         Stroke& old = previous->working->data;
         Stroke& next = scene->working->data;
         if ( old.layer_id != next.layer_id || old.flags != next.flags || next.num_points < old.num_points
-             || memcmp(&old.brush, &next.brush, sizeof(Brush)) != 0 ) { return false; }
+             || !brush_equal(old.brush, next.brush) ) { return false; }
     }
     // Removing an uncommitted stroke must discard frames that still contain it.
     return committed || scene->working != NULL;
@@ -718,17 +718,24 @@ canvas_worker_wake(CanvasWorker* worker)
     }
 }
 
-static CanvasView
-canvas_peripheral_view(CanvasView view, CanvasSnapshot* scene, bool whole_canvas)
+static bool
+canvas_peripheral_view(CanvasView view, CanvasSnapshot* scene, bool whole_canvas, CanvasView* output)
 {
+    if ( view.scale <= 0 || view.scale > INT32_MAX
+         || view.screen_size.w <= 0 || view.screen_size.h <= 0 ) { return false; }
     CanvasView result = view;
     result.screen_size = {512, 512};
     result.zoom_center = {256, 256};
-    result.pan_center = raster_to_canvas(&view, {view.screen_size.w / 2, view.screen_size.h / 2});
+    if ( !try_raster_to_canvas_with_scale(&view, {view.screen_size.w / 2, view.screen_size.h / 2},
+                                          view.scale, &result.pan_center) ) { return false; }
     double span = 4.0 * max(view.screen_size.w, view.screen_size.h) * view.scale;
-    result.scale = (i64)min((double)INT_MAX, max(1.0, ceil(span / 508)));
+    if ( span > (double)INT_MAX * 508.0 ) { return false; }
+    result.scale = (i64)max(1.0, ceil(span / 508));
     if ( whole_canvas ) {
-        Rect bounds = raster_to_canvas_bounding_rect(&result, 0, 0, 512, 512, result.scale);
+        Rect bounds;
+        if ( !try_raster_to_canvas_bounding_rect(&result, 0, 0, 512, 512, result.scale, &bounds) ) {
+            return false;
+        }
         for ( CanvasSnapshotLayer& layer : scene->layers ) {
             if ( !(layer.flags & LayerFlags_VISIBLE) || layer.alpha <= 0 ) { continue; }
             for ( CanvasSnapshotStroke* stroke : layer.strokes ) {
@@ -742,9 +749,15 @@ canvas_peripheral_view(CanvasView view, CanvasSnapshot* scene, bool whole_canvas
         result.angle = 0; result.flipped = false;
         result.pan_center = {bounds.left / 2 + bounds.right / 2, bounds.top / 2 + bounds.bottom / 2};
         span = max((double)bounds.right - bounds.left, (double)bounds.bottom - bounds.top);
-        result.scale = (i64)min((double)INT_MAX, max(1.0, ceil(span / 508)));
+        if ( span > (double)INT_MAX * 508.0 ) { return false; }
+        result.scale = (i64)max(1.0, ceil(span / 508));
     }
-    return result;
+    Rect bounds;
+    if ( !try_raster_to_canvas_bounding_rect(&result, 0, 0, 512, 512, result.scale, &bounds) ) {
+        return false;
+    }
+    *output = result;
+    return true;
 }
 
 static bool
@@ -1014,7 +1027,11 @@ canvas_worker_thread(void* data)
             SDL_UnlockMutex(worker->mutex);
             for ( int slot = 0; slot < 2 && canvas_worker_idle(worker, generation); ++slot ) {
                 SDL_AtomicSet(&worker->rendering, 1);
-                CanvasView peripheral_view = canvas_peripheral_view(view, scene, slot == 1);
+                CanvasView peripheral_view;
+                if ( !canvas_peripheral_view(view, scene, slot == 1, &peripheral_view) ) {
+                    milton_log("Skipping peripheral canvas preview: camera exceeds coordinate or precision limits.\n");
+                    continue;
+                }
                 if ( !peripheral_renderer ) {
                     // A separate renderer preserves the primary replay prefix while changing overview views.
                     peripheral_renderer = gpu_allocate_render_backend(&arena);

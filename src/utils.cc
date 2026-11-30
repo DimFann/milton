@@ -338,13 +338,23 @@ rect_clip_to_screen(Rect limits, v2i screen_size)
 }
 
 const Rect
-rect_enlarge(Rect src, i32 offset)
+rect_enlarge(Rect src, i64 offset)
 {
+    auto add_saturated = [](i64 value, i64 amount) -> i64 {
+        if ( amount > 0 && value > INT64_MAX - amount ) { return INT64_MAX; }
+        if ( amount < 0 && value < INT64_MIN - amount ) { return INT64_MIN; }
+        return value + amount;
+    };
+    auto subtract_saturated = [](i64 value, i64 amount) -> i64 {
+        if ( amount > 0 && value < INT64_MIN + amount ) { return INT64_MIN; }
+        if ( amount < 0 && value > INT64_MAX + amount ) { return INT64_MAX; }
+        return value - amount;
+    };
     Rect result;
-    result.left = src.left - offset;
-    result.top = src.top - offset;
-    result.right = src.right + offset;
-    result.bottom = src.bottom + offset;
+    result.left = subtract_saturated(src.left, offset);
+    result.top = subtract_saturated(src.top, offset);
+    result.right = add_saturated(src.right, offset);
+    result.bottom = add_saturated(src.bottom, offset);
     return result;
 }
 

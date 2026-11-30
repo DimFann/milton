@@ -12,6 +12,7 @@
 
 #define STROKE_MAX_POINTS           2048
 // Geometric middle of [MINIMUM_SCALE, VIEW_SCALE_LIMIT] = [4, 65536], so zoom in/out headroom is equal.
+// Legacy-resolution value; see milton_default_scale().
 #define MILTON_DEFAULT_SCALE        (1 << 9)
 #define NO_PRESSURE_INFO            -1.0f
 #define MAX_INPUT_BUFFER_ELEMS      256
@@ -189,6 +190,7 @@ struct PeekOut
 struct RenderSettings
 {
     b32 do_full_redraw;
+    b32 dirty_bounds_precision_limited;
     CanvasView previous_view;
     bool have_previous_view;
     bool navigation_preview;
@@ -324,6 +326,7 @@ enum MiltonStateFlags
     MiltonStateFlags_LAST_SAVE_FAILED       = 1 << 9,
     MiltonStateFlags_MOVE_FILE_FAILED       = 1 << 10,
     MiltonStateFlags_BRUSH_SMOOTHING        = 1 << 11,
+    MiltonStateFlags_STROKE_INPUT_ERROR     = 1 << 12,
 };
 
 enum MiltonInputFlags
@@ -397,6 +400,12 @@ b32 mode_is_for_primitives(MiltonMode milton);
 void milton_toggle_gui_visibility(Milton* milton);
 void milton_set_gui_visibility(Milton* milton, b32 visible);
 
+// Zoom limits depend on the document's coordinate resolution.
+i64     milton_coordinate_resolution(Milton const* milton);
+i64     milton_min_scale(Milton const* milton);
+i64     milton_default_scale(Milton const* milton);
+i64     milton_max_scale(Milton const* milton);
+
 int     milton_get_brush_enum(Milton const* milton);
 i32     milton_get_brush_radius(Milton const* milton);   // Between 0 and k_max_brush_size
 void    milton_set_brush_size(Milton* milton, i32 size);
@@ -405,7 +414,6 @@ void    milton_decrease_brush_size(Milton* milton);
 float   milton_get_brush_alpha(Milton const* milton);
 void    milton_set_brush_alpha(Milton* milton, float alpha);
 
-// Returns false if the pan_delta moves the pan vector outside of the canvas.
 void milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size);
 
 MiltonMode milton_leave_mode(Milton* milton);
@@ -424,8 +432,8 @@ void milton_set_background_color(Milton* milton, v3f background_color);
 void milton_commit_background_color(Milton* milton, v3f background_color);
 
 // Set the center of the zoom
-void milton_set_zoom_at_point(Milton* milton, v2i zoom_center);
-void milton_set_zoom_at_screen_center(Milton* milton);
+b32 milton_set_zoom_at_point(Milton* milton, v2i zoom_center);
+b32 milton_set_zoom_at_screen_center(Milton* milton);
 
 b32  milton_brush_smoothing_enabled(Milton* milton);
 void milton_toggle_brush_smoothing(Milton* milton);

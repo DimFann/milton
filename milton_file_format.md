@@ -1,9 +1,9 @@
 Milton File (.MLT) format v1
 ============================
 
-The major number in Milton's version corresponds to the maximum MLT file format
-it can read. For instance, Milton x.N.x can read MLT files vN, vN-1, ..., v1.
-At the time of this writing there is only Milton v1.x.x and MLT v1.
+The MLT header stores a magic number and a format version. The version is
+normally the Milton minor version; experimental readers can support a newer
+format without making it the default for new files.
 
 The files src/persist.(c|h), functions `milton_save` and `milton_load` serve as
 documentation for the file format. If this is not enough, please contact me at
@@ -58,3 +58,27 @@ After each stroke's layer ID, version 13 stores an `int32` angle count, followed
 by that many canvas-space `float32` angles in radians. The count is zero for a
 fixed tip or equals the stroke's point count. Older strokes retain their fixed
 brush axis. Older Milton versions cannot open version 13 files.
+
+### Wide brushes and coordinate resolution (MLT version 14)
+
+Version 14 adds a `uint32` coordinate-resolution factor immediately after the
+magic number and version. Factor 1 stores legacy canvas units; factor 256 stores
+deep-zoom units, where the same artwork uses 256 times larger coordinates, radii,
+view scale and blur `original_scale`. The view scale must be between 4 and
+`INT32_MAX`. Other factors are rejected. New drawings are saved as version 14
+with factor 256.
+
+When Milton opens a legacy drawing (version 13 or older, or factor 1), it offers
+to upgrade it. Before converting, it writes a byte-identical backup next to the
+file as `<name>.pre-deep-zoom.mlt` (or `-2` to `-99` if that name holds a
+different file). Geometry is converted in memory and written as version 14,
+factor 256 on the next save. If the user declines, the backup fails, or any
+value would overflow, the drawing opens unchanged in legacy mode with the old
+zoom limits and keeps its original format when saved.
+
+Each brush record has an `int32` size of 68 followed by a packed record: an
+`int64` radius and the remaining version-13 brush fields in the same order and
+types. The tool-brush array includes all five tools, including blur, followed
+by their five `int32` screen-space sizes. Stroke point, tilt, group, effect,
+and history records retain their version-13 layouts. Versions through 13 keep
+their original 32-bit brush records and three saved tool brushes.

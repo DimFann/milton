@@ -1,6 +1,200 @@
+// Vector content and view that must survive a save/reload unchanged.
+static u64
+deep_zoom_canvas_hash(Milton* milton)
+{
+    u64 h = 1469598103934665603ull;
+    auto mix = [&](const void* data, size_t size) {
+        for ( size_t i = 0; i < size; ++i ) { h = (h ^ ((const u8*)data)[i]) * 1099511628211ull; }
+    };
+    CanvasView* view = milton->view;
+    mix(&view->scale, sizeof(view->scale));
+    mix(&view->pan_center, sizeof(view->pan_center));
+    mix(&view->angle, sizeof(view->angle));
+    mix(&view->flipped, sizeof(view->flipped));
+    for ( Layer* layer = milton->canvas->root_layer; layer; layer = layer->next ) {
+        mix(&layer->id, sizeof(layer->id));
+        mix(&layer->strokes.count, sizeof(layer->strokes.count));
+        StrokeIterator iterator = {};
+        for ( Stroke* s = stroke_iter_init(&layer->strokes, &iterator); s; s = stroke_iter_next(&iterator) ) {
+            mix(&s->brush.radius, sizeof(s->brush.radius));
+            mix(&s->brush.color, sizeof(s->brush.color));
+            mix(&s->brush.hardness, sizeof(s->brush.hardness));
+            mix(&s->brush.shape, sizeof(s->brush.shape));
+            mix(&s->flags, sizeof(s->flags));
+            mix(&s->num_points, sizeof(s->num_points));
+            mix(s->points, sizeof(v2l) * (size_t)s->num_points);
+            mix(s->pressures, sizeof(f32) * (size_t)s->num_points);
+            if ( s->angles ) { mix(s->angles, sizeof(f32) * (size_t)s->num_points); }
+            mix(&s->layer_id, sizeof(s->layer_id));
+            mix(&s->group_id, sizeof(s->group_id));
+        }
+    }
+    return h;
+}
+
+// Zooms an upgraded canvas to the deep limit with real input, draws there, then saves and reloads it.
+template <typename Clip, typename Read>
+static bool
+deep_zoom_drawing_round_trip(Milton* milton, SDL_Window* window, PATH_CHAR* filename, CanvasView legacy_view,
+                             Clip clip, Read read, u8* actual, size_t pixel_bytes)
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Deep zoom FAILED: %s\n", message); passed = false; }
+    };
+    RenderBackend* r = milton->renderer;
+    CanvasView* view = milton->view;
+    i32 width = view->screen_size.w, height = view->screen_size.h;
+    PlatformState platform = {};
+    platform.window = window;
+    platform.width = width;
+    platform.height = height;
+    PlatformState* saved_platform = milton->platform;
+    milton->platform = &platform;
+    milton->mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = false;
+    if ( milton_brush_smoothing_enabled(milton) ) { milton_toggle_brush_smoothing(milton); }
+    auto frame = [&](v2l point, int flags, bool sample, int scale = 0) {
+        MiltonInput input = {};
+        input.mode_to_set = MiltonMode::MODE_COUNT;
+        input.flags = flags | MiltonInputFlags_IMGUI_GRABBED_INPUT;
+        input.input_count = sample ? 1 : 0;
+        input.scale = scale;
+        input.points[0] = point;
+        input.pressures[0] = NO_PRESSURE_INFO;
+        if ( sample ) { platform.pointer = {(i32)point.x, (i32)point.y}; }
+        milton_update_and_render(milton, &input);
+    };
+    auto render = [&](u8* pixels) {
+        gpu_update_canvas(r, milton->canvas, view);
+        clip(ClipFlags_JUST_CLIP);
+        gpu_render_canvas(r, 0, 0, width, height, 1, false);
+        read(pixels);
+    };
+    auto worst_difference = [&](u8* a, u8* b) {
+        int worst = 0;
+        for ( size_t i = 0; i < pixel_bytes; ++i ) { worst = max(worst, abs((int)a[i] - (int)b[i])); }
+        return worst;
+    };
+
+    *view = legacy_view;
+    view->scale *= LEGACY_RESOLUTION_FACTOR;
+    view->pan_center.x *= LEGACY_RESOLUTION_FACTOR;
+    view->pan_center.y *= LEGACY_RESOLUTION_FACTOR;
+    gpu_update_canvas(r, milton->canvas, view);
+    frame({}, 0, false);
+    frame({}, 0, false);
+
+    // The closest legacy zoom, expressed in deep canvas units.
+    const i64 legacy_closest = (i64)MINIMUM_SCALE * LEGACY_RESOLUTION_FACTOR;
+    v2l center = {width / 2, height / 2};
+    platform.pointer = {(i32)center.x, (i32)center.y};
+    int steps = 0;
+    bool passed_legacy_limit = false;
+    while ( view->scale > milton_min_scale(milton) && steps < 400 ) {
+        frame(center, 0, false, 1);
+        passed_legacy_limit |= view->scale < legacy_closest;
+        ++steps;
+    }
+    frame(center, 0, false, 1);
+    check(view->scale == MINIMUM_SCALE && passed_legacy_limit && milton_max_scale(milton) == (i64)VIEW_SCALE_LIMIT * 256,
+          "wheel zoom must reach the deep limit, past the legacy closest zoom, and stop there");
+    fprintf(stdout, "Deep zoom: %d wheel steps to scale %lld (%lldx closer than the legacy limit)\n",
+            steps, (long long)view->scale, (long long)(legacy_closest / view->scale));
+    frame({}, 0, false);
+
+    u8* empty = (u8*)calloc(pixel_bytes, 1);
+    u8* drawn = (u8*)calloc(pixel_bytes, 1);
+    u8* tiled = (u8*)calloc(pixel_bytes, 1);
+    if ( !empty || !drawn || !tiled ) { milton_die_gracefully("Cannot allocate deep zoom comparison."); }
+    render(empty);
+
+    const MiltonMode tools[] = {MiltonMode::PEN, MiltonMode::ERASER, MiltonMode::BLUR};
+    Layer* layer = milton->canvas->working_layer;
+    i64 initial = layer->strokes.count;
+    for ( int t = 0; t < 3; ++t ) {
+        milton->current_mode = tools[t];
+        i64 before = layer->strokes.count;
+        platform.is_pointer_down = true;
+        for ( int i = 0; i < 6; ++i ) {
+            frame({width / 3 + i * 9, height / 3 + t * 40 + i * 2}, 0, true);
+        }
+        platform.is_pointer_down = false;
+        frame({width / 3 + 5 * 9, height / 3 + t * 40 + 10}, MiltonInputFlags_END_STROKE, false);
+        frame({}, 0, false);
+        check(layer->strokes.count == before + 1, "each tool must commit one stroke at the deep limit");
+        if ( layer->strokes.count != before + 1 ) { continue; }
+        Stroke* s = peek(&layer->strokes);
+        check(s->brush.radius == (i64)milton->brush_sizes[milton_get_brush_enum(milton)] * MINIMUM_SCALE,
+              "brush radius must follow the screen size at the deep scale");
+        for ( i32 p = 0; p < s->num_points; ++p ) {
+            v2l raster = canvas_to_raster(view, s->points[p]);
+            v2l expected = {width / 3 + p * 9, height / 3 + t * 40 + p * 2};
+            check(abs(raster.x - expected.x) <= 1 && abs(raster.y - expected.y) <= 1,
+                  "deep stroke samples must land on their pixels");
+        }
+    }
+    milton->current_mode = MiltonMode::PEN;
+    check(layer->strokes.count == initial + 3, "pen, eraser and blur strokes drawn");
+
+    Stroke* last = layer->strokes.count ? peek(&layer->strokes) : NULL;
+    frame({}, MiltonInputFlags_UNDO, false);
+    check(layer->strokes.count == initial + 2, "undo removes the deep blur stroke");
+    frame({}, MiltonInputFlags_REDO, false);
+    check(layer->strokes.count == initial + 3 && last && peek(&layer->strokes)->points[0] == last->points[0],
+          "redo restores the deep blur stroke");
+
+    render(drawn);
+    size_t ink = 0;
+    for ( size_t i = 0; i < pixel_bytes; ++i ) { ink += abs((int)drawn[i] - (int)empty[i]) > 8; }
+    check(ink > 1000, "deep strokes must be visible");
+    clip(ClipFlags_TILE_SCENE);
+    if ( gpu_render_tile_cache(r, 0, 0, width, height) ) {
+        read(tiled);
+        int tile_worst = worst_difference(tiled, drawn);
+        fprintf(stdout, "Deep zoom tiles vs direct: %d LSB/channel\n", tile_worst);
+        check(tile_worst <= 2, "tiled deep rendering must match direct rendering");
+    }
+    gpu_clear_tile_cache(r);
+
+    u64 hash = deep_zoom_canvas_hash(milton);
+    i64 total_strokes = layer::count_strokes(milton->canvas->root_layer);
+    PATH_CHAR roundtrip[MAX_PATH] = {};
+    PATH_SNPRINTF(roundtrip, MAX_PATH, TO_PATH_STR("%s.deep-roundtrip.mlt"), filename);
+    PATH_CHAR* original_path = milton->persist->mlt_file_path;
+    milton->persist->mlt_file_path = roundtrip;
+    milton->flags &= ~MiltonStateFlags_LAST_SAVE_FAILED;
+    check(milton_save(milton) > 0 && !(milton->flags & MiltonStateFlags_LAST_SAVE_FAILED), "save deep canvas");
+    u32 header[3] = {};
+    FILE* saved = platform_fopen(roundtrip, TO_PATH_STR("rb"));
+    check(saved && fread(header, sizeof(header), 1, saved) == 1 && header[0] == MILTON_MAGIC_NUMBER
+          && header[1] == MLT_VERSION_WIDE_BRUSH && header[2] == MLT_RESOLUTION_DEEP,
+          "saved file must be version 14 with deep resolution");
+    if ( saved ) { fclose(saved); }
+
+    milton->flags &= ~MiltonStateFlags_JUST_SAVED;
+    milton_load(milton, false);
+    check((milton->flags & MiltonStateFlags_JUST_SAVED) && milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+          && view->scale == MINIMUM_SCALE && layer::count_strokes(milton->canvas->root_layer) == total_strokes,
+          "reloaded deep canvas keeps its resolution, view and strokes");
+    check(deep_zoom_canvas_hash(milton) == hash, "reloaded vector data must be identical");
+    render(actual);
+    int reload_worst = worst_difference(actual, drawn);
+    fprintf(stdout, "Deep zoom save/reload: vector data %s, %d LSB/channel\n",
+            deep_zoom_canvas_hash(milton) == hash ? "identical" : "DIFFERENT", reload_worst);
+    check(reload_worst == 0, "reloaded deep pixels must match");
+
+    persist_remove_file(roundtrip);
+    milton->persist->mlt_file_path = original_path;
+    milton->platform = saved_platform;
+    free(empty);
+    free(drawn);
+    free(tiled);
+    return passed;
+}
+
 // Read-only, hidden-window drawing benchmark for a supplied canvas.
 static bool
-test_profile_canvas(const char* path, bool merge = false)
+test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     PATH_CHAR filename[MAX_PATH] = {};
@@ -15,9 +209,12 @@ test_profile_canvas(const char* path, bool merge = false)
 #endif
     FILE* file = platform_fopen(filename, TO_PATH_STR("rb"));
     u32 header[2] = {};
+    u32 resolution = MLT_RESOLUTION_LEGACY;
     CanvasView saved = {};
     bool valid = file && fread(header, sizeof(header), 1, file) == 1
-                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MILTON_MINOR_VERSION
+                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_WIDE_BRUSH
+                 && (header[1] < MLT_VERSION_WIDE_BRUSH
+                     || (fread(&resolution, sizeof(resolution), 1, file) == 1 && resolution == MLT_RESOLUTION_LEGACY))
                  && fread(&saved.size, sizeof(saved.size), 1, file) == 1
                  && saved.size >= offsetof(CanvasView, scale) && saved.size <= sizeof(saved)
                  && fread((u8*)&saved + offsetof(CanvasView, screen_size), saved.size - sizeof(u32), 1, file) == 1;
@@ -49,7 +246,7 @@ test_profile_canvas(const char* path, bool merge = false)
     Milton milton = {};
     milton.root_arena = arena_init(8 * 1024 * 1024);
     milton_init(&milton, width, height, 1, filename, MiltonInit_FOR_TEST);
-    milton_load(&milton, false);
+    milton_load(&milton, false, false);
     milton.flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
     RenderBackend* r = milton.renderer;
     CanvasView* view = milton.view;
@@ -117,6 +314,83 @@ test_profile_canvas(const char* path, bool merge = false)
     double cold_replay_ms = canvas_profile_elapsed(cold_started);
     fprintf(stdout, "GPU-complete cold replay: %.2f ms; blur_filter_runs %d\n",
             cold_replay_ms, r->blur_filter_runs);
+    if ( migrate && passed ) {
+        CanvasView original_view = *view;
+        CanvasView views[3] = {original_view, original_view, original_view};
+        if ( original_view.scale <= 0
+             || original_view.scale > INT32_MAX / (LEGACY_RESOLUTION_FACTOR * 16)
+             || !legacy_resolution_fits(original_view.pan_center.x)
+             || !legacy_resolution_fits(original_view.pan_center.y) ) {
+            fprintf(stderr, "Canvas view is outside the migration comparison range\n");
+            passed = false;
+        } else {
+            views[1].scale *= 2;
+            views[1].angle += 0.27f;
+            views[2].scale *= 16;
+            views[2].flipped = !views[2].flipped;
+        }
+        u8* before[3] = {};
+        for ( int i = 0; i < 3; ++i ) {
+            before[i] = (u8*)calloc(pixel_bytes, 1);
+            if ( !before[i] ) { milton_die_gracefully("Cannot allocate migration comparison."); }
+            if ( passed ) {
+                *view = views[i];
+                gpu_update_canvas(r, milton.canvas, view);
+                clip(ClipFlags_JUST_CLIP);
+                gpu_render_canvas(r, 0, 0, width, height, 1, false);
+                read(before[i]);
+            }
+        }
+        if ( passed ) {
+            milton.flags &= ~MiltonStateFlags_JUST_SAVED;
+            milton_load(&milton, false);
+            passed = (milton.flags & MiltonStateFlags_JUST_SAVED) != 0;
+            if ( !passed ) { fprintf(stderr, "Cannot reload canvas for migration comparison\n"); }
+        }
+        if ( passed ) {
+            passed = milton.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+                     && milton.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH
+                     && view->scale == original_view.scale * LEGACY_RESOLUTION_FACTOR;
+            if ( !passed ) { fprintf(stderr, "Loading did not upgrade the canvas to deep resolution\n"); }
+        }
+        for ( int i = 0; i < 3; ++i ) {
+            if ( passed ) {
+                *view = views[i];
+                view->scale *= LEGACY_RESOLUTION_FACTOR;
+                view->pan_center.x *= LEGACY_RESOLUTION_FACTOR;
+                view->pan_center.y *= LEGACY_RESOLUTION_FACTOR;
+                gpu_update_canvas(r, milton.canvas, view);
+                clip(ClipFlags_JUST_CLIP);
+                gpu_render_canvas(r, 0, 0, width, height, 1, false);
+                read(actual);
+                int worst = 0;
+                size_t differences = 0;
+                for ( size_t j = 0; j < pixel_bytes; ++j ) {
+                    int delta = abs((int)actual[j] - (int)before[i][j]);
+                    worst = max(worst, delta);
+                    differences += delta > 2;
+                }
+                fprintf(stdout, "Migration view %d: %d LSB/channel, %zu channels over 2 LSB\n",
+                        i, worst, differences);
+                passed = worst <= 2;
+            }
+            free(before[i]);
+        }
+        if ( passed ) {
+            PATH_CHAR backup[MAX_PATH] = {};
+            size_t len = PATH_STRLEN(filename);
+            PATH_STRNCPY(backup, filename, MAX_PATH - 1);
+            if ( len > 4 && backup[len - 4] == '.' ) { backup[len - 4] = 0; }
+            PATH_CHAR base[MAX_PATH] = {};
+            PATH_STRNCPY(base, backup, MAX_PATH - 1);
+            PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-deep-zoom.mlt"), base);
+            passed = persist_files_equal(filename, backup);
+            fprintf(stdout, "Deep zoom upgrade backup: %s\n", passed ? "identical to original" : "MISSING");
+        }
+        if ( passed ) {
+            passed = deep_zoom_drawing_round_trip(&milton, window, filename, views[0], clip, read, actual, pixel_bytes);
+        }
+    }
     if ( merge ) {
         CanvasView original_view = *view;
         CanvasView views[3] = {original_view, original_view, original_view};
@@ -157,7 +431,7 @@ test_profile_canvas(const char* path, bool merge = false)
         view->working_layer_id = milton.canvas->working_layer->id;
         gpu_update_canvas(r, milton.canvas, view);
     }
-    for ( int mode = 0; passed && mode < 3; ++mode ) {
+    for ( int mode = 0; !migrate && passed && mode < 3; ++mode ) {
         gpu_clear_tile_cache(r);
         reset_working_stroke(&milton);
         if ( mode == 2 ) {

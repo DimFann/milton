@@ -26,6 +26,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
     * D to delete selected strokes
     * Ctrl+T to transform selected strokes
     * Ctrl+D to de-select the selected strokes.
+    * Extremely large spans may be rejected with a precision warning.
 * Common art program shortcuts:
     * Hold W and drag to rotate, can be rebound.
     * Hold Ctrl+Space and drag to zoom.

@@ -17,7 +17,7 @@ struct SelItem
     i32     num_points;
     v2l*    orig_pts;       // Points as of the last committed state (malloc'd)
     f32*    orig_angles;
-    i32     orig_radius;
+    i64     orig_radius;
     f32     orig_ax, orig_ay;
 };
 
@@ -29,7 +29,7 @@ struct SelOpItem
     v2l*    new_pts;
     f32*    old_angles;
     f32*    new_angles;
-    i32     old_radius, new_radius;
+    i64     old_radius, new_radius;
     f32     old_ax, old_ay, new_ax, new_ay;
     Stroke  stroke;         // DELETE only
 };
@@ -73,6 +73,7 @@ struct Selection
     SelState    state;
     b32         prev_down;
     b32         dirty;
+    b32         input_rejected;
 
     DArray<v2l> lasso;          // Canvas space
     v2l         last_lasso_raster;
@@ -82,7 +83,8 @@ struct Selection
     i32         n;
     SelItem*    items;
 
-    // Box: original centre/half extents and the current transform, all in canvas space.
+    // Box and drag coordinates are relative to this canvas-space origin.
+    v2l         origin;
     double      c0x, c0y, h0x, h0y;
     double      cx, cy, theta, sx, sy;
     b32         xform_mode;
@@ -103,6 +105,7 @@ struct Selection
 
     i32         toast_n;
     u32         toast_until;
+    b32         overlay_precision_limited;
 };
 
 Selection*
@@ -139,16 +142,42 @@ selection_lasso_armed(Milton* milton)
     return milton->selection->armed;
 }
 
+void
+selection_warn_stroke_input(Milton* milton, b32 invalid_grid)
+{
+    milton->selection->toast_n = invalid_grid ? -4 : -3;
+    milton->selection->toast_until = SDL_GetTicks() + 3000;
+}
+
+void
+selection_warn_navigation_coordinate_limit(Milton* milton)
+{
+    milton->selection->toast_n = -5;
+    milton->selection->toast_until = SDL_GetTicks() + 3000;
+}
+
 static b32
-sel_point_in_box(Milton* milton, v2l raster)
+sel_canvas_point_in_box(Milton* milton, v2l m)
 {
     Selection* s = milton->selection;
-    v2l m = raster_to_canvas(milton->view, raster);
+    double local_x = canvas_coordinate_difference(m.x, s->origin.x);
+    double local_y = canvas_coordinate_difference(m.y, s->origin.y);
+    if ( !(fabs(local_x) <= CANVAS_LOCAL_TRANSFORM_LIMIT
+           && fabs(local_y) <= CANVAS_LOCAL_TRANSFORM_LIMIT) ) { return false; }
     double cs = cos(s->theta), sn = sin(s->theta);
-    double rx = (double)m.x - s->cx, ry = (double)m.y - s->cy;
+    double rx = local_x - s->cx;
+    double ry = local_y - s->cy;
     double lx = rx * cs + ry * sn;
     double ly = -rx * sn + ry * cs;
     return fabs(lx) <= s->h0x * s->sx && fabs(ly) <= s->h0y * s->sy;
+}
+
+static b32
+sel_point_in_box(Milton* milton, v2l raster)
+{
+    v2l point;
+    return try_raster_to_canvas_with_scale(milton->view, raster, milton->view->scale, &point)
+           && sel_canvas_point_in_box(milton, point);
 }
 
 void
@@ -310,6 +339,11 @@ sel_snapshot(Milton* milton)
     Layer* l = sel_layer(milton);
     if ( !l ) { return; }
 
+    s->origin = {};
+    for ( i32 i = 0; i < s->n; ++i ) {
+        Stroke* st = get(&l->strokes, s->items[i].index);
+        if ( st->num_points > 0 ) { s->origin = st->points[0]; break; }
+    }
     double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
     for ( i32 i = 0; i < s->n; ++i ) {
         SelItem* it = &s->items[i];
@@ -329,10 +363,10 @@ sel_snapshot(Milton* milton)
         it->orig_ax = st->brush.shape_axis_x;
         it->orig_ay = st->brush.shape_axis_y;
 
-        minx = min(minx, (double)st->bounding_rect.left);
-        miny = min(miny, (double)st->bounding_rect.top);
-        maxx = max(maxx, (double)st->bounding_rect.right);
-        maxy = max(maxy, (double)st->bounding_rect.bottom);
+        minx = min(minx, canvas_coordinate_difference(st->bounding_rect.left, s->origin.x));
+        miny = min(miny, canvas_coordinate_difference(st->bounding_rect.top, s->origin.y));
+        maxx = max(maxx, canvas_coordinate_difference(st->bounding_rect.right, s->origin.x));
+        maxy = max(maxy, canvas_coordinate_difference(st->bounding_rect.bottom, s->origin.y));
     }
     s->c0x = (minx + maxx) * 0.5;
     s->c0y = (miny + maxy) * 0.5;
@@ -348,48 +382,119 @@ sel_is_dirty(Selection* s)
     return s->cx != s->c0x || s->cy != s->c0y || s->theta != 0 || s->sx != 1 || s->sy != 1;
 }
 
-static void
+static b32
+sel_round_coordinate(double value, i64* result)
+{
+    double rounded = floor(value + 0.5);
+    if ( !(rounded >= -9223372036854775808.0 && rounded < 9223372036854775808.0) ) {
+        return false;
+    }
+    *result = (i64)rounded;
+    return true;
+}
+
+static b32
+sel_add_local_coordinate(i64 origin, double value, i64* result)
+{
+    return canvas_add_integral_offset(origin, floor(value + 0.5), result);
+}
+
+static b32
+sel_transformed_point(Selection* s, v2l original, double cs, double sn, v2l* point)
+{
+    double dx = (canvas_coordinate_difference(original.x, s->origin.x) - s->c0x) * s->sx;
+    double dy = (canvas_coordinate_difference(original.y, s->origin.y) - s->c0y) * s->sy;
+    double px = s->cx + dx * cs - dy * sn;
+    double py = s->cy + dx * sn + dy * cs;
+    return sel_add_local_coordinate(s->origin.x, px, &point->x)
+           && sel_add_local_coordinate(s->origin.y, py, &point->y);
+}
+
+static b32
+sel_transformed_radius(i64 original, double rs, i64* radius)
+{
+    if ( original < 0 ) { return false; }
+    if ( rs == 1.0 ) {
+        *radius = max(original, (i64)1);
+        return true;
+    }
+    if ( !sel_round_coordinate((double)original * rs, radius) ) { return false; }
+    *radius = max(*radius, (i64)1);
+    return true;
+}
+
+static b32
 sel_apply(Milton* milton)
 {
     Selection* s = milton->selection;
     Layer* l = sel_layer(milton);
-    if ( !l ) { return; }
+    if ( !l ) { return false; }
 
     double cs = cos(s->theta), sn = sin(s->theta);
     double rs = sqrt(fabs(s->sx * s->sy));
+    b32 identity = !sel_is_dirty(s);
+
+    for ( i32 i = 0; i < s->n; ++i ) {
+        SelItem* it = &s->items[i];
+        i64 radius;
+        if ( !sel_transformed_radius(it->orig_radius, rs, &radius) ) {
+            s->toast_n = -1;
+            s->toast_until = SDL_GetTicks() + 3000;
+            return false;
+        }
+        if ( !identity ) {
+            for ( i32 p = 0; p < it->num_points; ++p ) {
+                v2l point;
+                if ( !sel_transformed_point(s, it->orig_pts[p], cs, sn, &point) ) {
+                    s->toast_n = -1;
+                    s->toast_until = SDL_GetTicks() + 3000;
+                    return false;
+                }
+            }
+        }
+    }
 
     for ( i32 i = 0; i < s->n; ++i ) {
         SelItem* it = &s->items[i];
         Stroke* st = get(&l->strokes, it->index);
         for ( i32 p = 0; p < it->num_points; ++p ) {
-            double dx = ((double)it->orig_pts[p].x - s->c0x) * s->sx;
-            double dy = ((double)it->orig_pts[p].y - s->c0y) * s->sy;
-            double px = s->cx + dx * cs - dy * sn;
-            double py = s->cy + dx * sn + dy * cs;
-            st->points[p] = v2l{ (i64)floor(px + 0.5), (i64)floor(py + 0.5) };
+            if ( identity ) {
+                st->points[p] = it->orig_pts[p];
+            } else {
+                sel_transformed_point(s, it->orig_pts[p], cs, sn, &st->points[p]);
+            }
             if ( st->angles ) {
-                double ax = cos(it->orig_angles[p]) * s->sx;
-                double ay = sin(it->orig_angles[p]) * s->sy;
-                st->angles[p] = (f32)atan2(ax * sn + ay * cs, ax * cs - ay * sn);
+                if ( identity ) {
+                    st->angles[p] = it->orig_angles[p];
+                } else {
+                    double ax = cos(it->orig_angles[p]) * s->sx;
+                    double ay = sin(it->orig_angles[p]) * s->sy;
+                    st->angles[p] = (f32)atan2(ax * sn + ay * cs, ax * cs - ay * sn);
+                }
             }
         }
-        i32 r = (i32)floor((double)it->orig_radius * rs + 0.5);
-        st->brush.radius = r < 1 ? 1 : r;
+        sel_transformed_radius(it->orig_radius, rs, &st->brush.radius);
 
-        double ax = it->orig_ax * s->sx;
-        double ay = it->orig_ay * s->sy;
-        double rx = ax * cs - ay * sn;
-        double ry = ax * sn + ay * cs;
-        double len = sqrt(rx*rx + ry*ry);
-        if ( len > 1e-9 ) {
-            st->brush.shape_axis_x = (f32)(rx / len);
-            st->brush.shape_axis_y = (f32)(ry / len);
+        if ( identity ) {
+            st->brush.shape_axis_x = it->orig_ax;
+            st->brush.shape_axis_y = it->orig_ay;
+        } else {
+            double ax = it->orig_ax * s->sx;
+            double ay = it->orig_ay * s->sy;
+            double rx = ax * cs - ay * sn;
+            double ry = ax * sn + ay * cs;
+            double len = sqrt(rx*rx + ry*ry);
+            if ( len > 1e-9 ) {
+                st->brush.shape_axis_x = (f32)(rx / len);
+                st->brush.shape_axis_y = (f32)(ry / len);
+            }
         }
         st->bounding_rect = bounding_box_for_stroke(st);
         gpu_free_strokes(st, 1, milton->renderer);
     }
     list_refresh_bounds(l);
     milton->render_settings.do_full_redraw = true;
+    return true;
 }
 
 static void
@@ -764,7 +869,7 @@ layer_merge_down(Milton* milton)
     milton->selection->dirty = true;
     milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
     milton->render_settings.do_full_redraw = true;
-    milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
+    milton->persist->mlt_binary_version = max(milton->persist->mlt_binary_version, (u32)MILTON_MINOR_VERSION);
     gpu_clear_tile_cache(milton->renderer);
     return true;
 }
@@ -1315,6 +1420,8 @@ selection_reset(Milton* milton)
     sel_clear_auto(&s->auto_redo);
     s->state = SelState_IDLE;
     s->armed = false;
+    s->input_rejected = false;
+    s->overlay_precision_limited = false;
     s->pending = SelCmd_NONE;
     reset(&s->lasso);
 }
@@ -1332,19 +1439,104 @@ selection_finish(Milton* milton)
 
 // ---- Lasso picking
 
+struct LassoGeometry
+{
+    v2l origin;
+    Rect bounds;
+    double minx, miny, maxx, maxy;
+};
+
+static LassoGeometry
+sel_lasso_geometry(DArray<v2l>* poly)
+{
+    LassoGeometry g = {};
+    g.origin = poly->data[0];
+    g.bounds.left = g.bounds.right = g.origin.x;
+    g.bounds.top = g.bounds.bottom = g.origin.y;
+    for ( i64 i = 1; i < poly->count; ++i ) {
+        v2l p = poly->data[i];
+        g.bounds.left = min(g.bounds.left, p.x);
+        g.bounds.right = max(g.bounds.right, p.x);
+        g.bounds.top = min(g.bounds.top, p.y);
+        g.bounds.bottom = max(g.bounds.bottom, p.y);
+    }
+    g.minx = canvas_coordinate_difference(g.bounds.left, g.origin.x);
+    g.miny = canvas_coordinate_difference(g.bounds.top, g.origin.y);
+    g.maxx = canvas_coordinate_difference(g.bounds.right, g.origin.x);
+    g.maxy = canvas_coordinate_difference(g.bounds.bottom, g.origin.y);
+    return g;
+}
+
 static b32
-point_in_poly(DArray<v2l>* poly, double x, double y)
+sel_lasso_near_bounds(Rect bounds, Rect lasso)
+{
+    return !(bounds.right < lasso.left || bounds.left > lasso.right
+             || bounds.bottom < lasso.top || bounds.top > lasso.bottom);
+}
+
+static b32
+sel_lasso_local_point_safe(v2l point, v2l origin)
+{
+    // Keep interpolation well below double's unit-resolution limit.
+    const double limit = (double)((i64)1 << 40);
+    return fabs(canvas_coordinate_difference(point.x, origin.x)) <= limit
+           && fabs(canvas_coordinate_difference(point.y, origin.y)) <= limit;
+}
+
+static b32
+sel_lasso_precision_safe(Layer* layer, DArray<v2l>* poly, const LassoGeometry& g)
+{
+    for ( i64 i = 0; i < poly->count; ++i ) {
+        if ( !sel_lasso_local_point_safe(poly->data[i], g.origin) ) { return false; }
+    }
+    for ( i64 i = 0; i < layer->strokes.count; ++i ) {
+        Stroke* st = get(&layer->strokes, i);
+        if ( st->num_points <= 0 || !sel_lasso_near_bounds(st->bounding_rect, g.bounds) ) { continue; }
+        if ( st->num_points == 1 ) {
+            v2l p = st->points[0];
+            if ( p.x >= g.bounds.left && p.x <= g.bounds.right
+                 && p.y >= g.bounds.top && p.y <= g.bounds.bottom
+                 && !sel_lasso_local_point_safe(p, g.origin) ) { return false; }
+            continue;
+        }
+        for ( i32 p = 0; p + 1 < st->num_points; ++p ) {
+            v2l a = st->points[p], b = st->points[p + 1];
+            if ( max(a.x, b.x) < g.bounds.left || min(a.x, b.x) > g.bounds.right
+                 || max(a.y, b.y) < g.bounds.top || min(a.y, b.y) > g.bounds.bottom ) { continue; }
+            if ( !sel_lasso_local_point_safe(a, g.origin) || !sel_lasso_local_point_safe(b, g.origin) ) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static b32
+point_in_poly(DArray<v2l>* poly, v2l origin, double x, double y)
 {
     b32 inside = false;
     i64 n = poly->count;
     for ( i64 i = 0, j = n - 1; i < n; j = i++ ) {
-        double xi = (double)poly->data[i].x, yi = (double)poly->data[i].y;
-        double xj = (double)poly->data[j].x, yj = (double)poly->data[j].y;
+        double xi = canvas_coordinate_difference(poly->data[i].x, origin.x);
+        double yi = canvas_coordinate_difference(poly->data[i].y, origin.y);
+        double xj = canvas_coordinate_difference(poly->data[j].x, origin.x);
+        double yj = canvas_coordinate_difference(poly->data[j].y, origin.y);
         if ( ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) ) {
             inside = !inside;
         }
     }
     return inside;
+}
+
+static b32
+sel_lasso_round_coordinate(i64 origin, double offset, i64* result)
+{
+    if ( !sel_add_local_coordinate(origin, offset, result) ) { return false; }
+    if ( offset - floor(offset) == 0.5 && *result <= 0 ) {
+        if ( *result == INT64_MIN ) { return false; }
+        --*result;
+    }
+    return true;
 }
 
 static b32
@@ -1361,7 +1553,7 @@ segments_cross(double ax, double ay, double bx, double by,
 // Splits every stroke of the layer at the lasso boundary and returns the new indices of the pieces inside.
 // The split is recorded as one undoable CUT op. Caller frees the result.
 static i32*
-sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy, double lmaxx, double lmaxy)
+sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
 {
     Selection* s = milton->selection;
     DArray<v2l>* poly = &s->lasso;
@@ -1375,14 +1567,14 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
     CutPiece* pieces = NULL; b32* piece_in = NULL; i32 n_pieces = 0, cap_pieces = 0;
     double* ts = NULL; i32 ts_cap = 0;
     i64 new_index = 0;
+    i32 original_stroke_id_count = milton->canvas->stroke_id_count;
+    b32 invalid = false;
 
     for ( i64 si = 0; si < count; ++si ) {
         Stroke* st = get(&l->strokes, si);
         n_pieces = 0;
         cur.n = 0;
-        b32 in_bounds = st->num_points > 0 &&
-            !((double)st->bounding_rect.right < lminx || (double)st->bounding_rect.left > lmaxx ||
-              (double)st->bounding_rect.bottom < lminy || (double)st->bounding_rect.top > lmaxy);
+        b32 in_bounds = st->num_points > 0 && sel_lasso_near_bounds(st->bounding_rect, g.bounds);
         if ( !in_bounds ) { ++new_index; continue; }
 
         b32 cur_in = false;
@@ -1415,7 +1607,9 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
         };
 
         if ( st->num_points == 1 ) {
-            b32 in = point_in_poly(poly, (double)st->points[0].x, (double)st->points[0].y);
+            b32 in = point_in_poly(poly, g.origin,
+                                   canvas_coordinate_difference(st->points[0].x, g.origin.x),
+                                   canvas_coordinate_difference(st->points[0].y, g.origin.y));
             if ( in ) {
                 if ( npicked == cap_picked ) { cap_picked *= 2; picked = (i32*)realloc(picked, sizeof(i32) * (size_t)cap_picked); }
                 picked[npicked++] = (i32)new_index;
@@ -1425,26 +1619,33 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
         }
 
         for ( i32 i = 0; i + 1 < st->num_points; ++i ) {
-            double Ax = (double)st->points[i].x, Ay = (double)st->points[i].y;
-            double Bx = (double)st->points[i + 1].x, By = (double)st->points[i + 1].y;
+            double Ax = canvas_coordinate_difference(st->points[i].x, g.origin.x);
+            double Ay = canvas_coordinate_difference(st->points[i].y, g.origin.y);
+            double Bx = canvas_coordinate_difference(st->points[i + 1].x, g.origin.x);
+            double By = canvas_coordinate_difference(st->points[i + 1].y, g.origin.y);
             double Dx = Bx - Ax, Dy = By - Ay;
+            double segment_extent = max(fabs(Dx), fabs(Dy));
+            // A fixed parameter tolerance would discard small pieces of long segments.
+            double t_epsilon = segment_extent > 0 ? min(1e-9, 0.25 / segment_extent) : 1e-9;
             f32 qa = st->pressures[i], qb = st->pressures[i + 1];
 
             i32 nts = 0;
-            b32 seg_near = !(max(Ax, Bx) < lminx || min(Ax, Bx) > lmaxx || max(Ay, By) < lminy || min(Ay, By) > lmaxy);
+            b32 seg_near = !(max(Ax, Bx) < g.minx || min(Ax, Bx) > g.maxx || max(Ay, By) < g.miny || min(Ay, By) > g.maxy);
             if ( (nts + 2) > ts_cap ) { ts_cap = ts_cap ? ts_cap * 2 : 64; ts = (double*)realloc(ts, sizeof(double) * (size_t)ts_cap); }
             ts[nts++] = 0.0;
             if ( seg_near ) {
                 for ( i64 e = 0; e < poly->count; ++e ) {
                     v2l c = poly->data[e];
                     v2l dd = poly->data[(e + 1) % poly->count];
-                    double Cx = (double)c.x, Cy = (double)c.y;
-                    double Sx = (double)dd.x - Cx, Sy = (double)dd.y - Cy;
+                    double Cx = canvas_coordinate_difference(c.x, g.origin.x);
+                    double Cy = canvas_coordinate_difference(c.y, g.origin.y);
+                    double Sx = canvas_coordinate_difference(dd.x, c.x);
+                    double Sy = canvas_coordinate_difference(dd.y, c.y);
                     double denom = Dx * Sy - Dy * Sx;
                     if ( fabs(denom) < 1e-12 ) { continue; }
                     double t = ((Cx - Ax) * Sy - (Cy - Ay) * Sx) / denom;
                     double u = ((Cx - Ax) * Dy - (Cy - Ay) * Dx) / denom;
-                    if ( t > 1e-9 && t < 1.0 - 1e-9 && u >= 0.0 && u <= 1.0 ) {
+                    if ( t > t_epsilon && t < 1.0 - t_epsilon && u >= 0.0 && u <= 1.0 ) {
                         if ( (nts + 2) > ts_cap ) { ts_cap *= 2; ts = (double*)realloc(ts, sizeof(double) * (size_t)ts_cap); }
                         ts[nts++] = t;
                     }
@@ -1459,20 +1660,31 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
 
             for ( i32 a = 0; a + 1 < nts; ++a ) {
                 double t0 = ts[a], t1 = ts[a + 1];
-                if ( t1 - t0 < 1e-9 ) { continue; }
+                if ( t1 - t0 < t_epsilon ) { continue; }
                 b32 in = false;
                 if ( seg_near ) {
                     double tm = (t0 + t1) * 0.5;
-                    in = point_in_poly(poly, Ax + Dx * tm, Ay + Dy * tm);
+                    in = point_in_poly(poly, g.origin, Ax + Dx * tm, Ay + Dy * tm);
                 }
-                v2l p0 = (t0 <= 0.0) ? st->points[i] : v2l{ (i64)llround(Ax + Dx * t0), (i64)llround(Ay + Dy * t0) };
-                v2l p1 = (t1 >= 1.0) ? st->points[i + 1] : v2l{ (i64)llround(Ax + Dx * t1), (i64)llround(Ay + Dy * t1) };
+                v2l p0 = st->points[i], p1 = st->points[i + 1];
+                if ( (t0 > 0.0 && (!sel_lasso_round_coordinate(g.origin.x, Ax + Dx * t0, &p0.x)
+                                   || !sel_lasso_round_coordinate(g.origin.y, Ay + Dy * t0, &p0.y)))
+                     || (t1 < 1.0 && (!sel_lasso_round_coordinate(g.origin.x, Ax + Dx * t1, &p1.x)
+                                      || !sel_lasso_round_coordinate(g.origin.y, Ay + Dy * t1, &p1.y))) ) {
+                    invalid = true;
+                    break;
+                }
                 f32 q0 = qa + (qb - qa) * (f32)t0, q1 = qa + (qb - qa) * (f32)t1;
                 if ( cur.n > 0 && in != cur_in ) { break_piece(); touched = true; }
                 if ( cur.n == 0 ) { cur_in = in; cut_points_push(&cur, p0, q0, sel_angle_at(st, i, (f32)t0)); }
                 cut_points_push(&cur, p1, q1, sel_angle_at(st, i, (f32)t1));
                 if ( in ) { any_in = true; }
             }
+            if ( invalid ) { break; }
+        }
+        if ( invalid ) {
+            for ( i32 pi = 0; pi < n_pieces; ++pi ) { free(pieces[pi].p); free(pieces[pi].q); free(pieces[pi].angle); }
+            break;
         }
         break_piece();
 
@@ -1535,7 +1747,14 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
     free(piece_in);
     free(ts);
 
-    if ( n_old == 0 ) {
+    if ( invalid ) {
+        milton->canvas->stroke_id_count = original_stroke_id_count;
+        free(old_items);
+        free(new_items);
+        free(picked);
+        *out_n = -1;
+        return NULL;
+    } else if ( n_old == 0 ) {
         free(old_items);
         free(new_items);
     } else {
@@ -1564,19 +1783,23 @@ sel_pick_from_lasso(Milton* milton)
     Layer* l = milton->canvas->working_layer;
     if ( !l || !(l->flags & LayerFlags_VISIBLE) || s->lasso.count < 3 ) { return; }
 
-    double lminx = 1e300, lminy = 1e300, lmaxx = -1e300, lmaxy = -1e300;
-    for ( i64 i = 0; i < s->lasso.count; ++i ) {
-        lminx = min(lminx, (double)s->lasso.data[i].x);
-        lminy = min(lminy, (double)s->lasso.data[i].y);
-        lmaxx = max(lmaxx, (double)s->lasso.data[i].x);
-        lmaxy = max(lmaxy, (double)s->lasso.data[i].y);
+    LassoGeometry g = sel_lasso_geometry(&s->lasso);
+    if ( !sel_lasso_precision_safe(l, &s->lasso, g) ) {
+        s->toast_n = -2;
+        s->toast_until = SDL_GetTicks() + 3000;
+        return;
     }
 
     i64 cnt = l->strokes.count;
     i32* picked = NULL;
     i32 npicked = 0;
     if ( !milton->settings->lasso_whole ) {
-        picked = sel_lasso_split(milton, l, &npicked, lminx, lminy, lmaxx, lmaxy);
+        picked = sel_lasso_split(milton, l, &npicked, g);
+        if ( npicked < 0 ) {
+            s->toast_n = -2;
+            s->toast_until = SDL_GetTicks() + 3000;
+            return;
+        }
         cnt = 0;
     } else {
         picked = (i32*)calloc((size_t)(cnt > 0 ? cnt : 1), sizeof(i32));
@@ -1584,26 +1807,36 @@ sel_pick_from_lasso(Milton* milton)
     for ( i64 si = 0; si < cnt; ++si ) {
         Stroke* st = get(&l->strokes, si);
         if ( st->num_points <= 0 ) { continue; }
-        if ( (double)st->bounding_rect.right < lminx || (double)st->bounding_rect.left > lmaxx ||
-             (double)st->bounding_rect.bottom < lminy || (double)st->bounding_rect.top > lmaxy ) {
+        if ( !sel_lasso_near_bounds(st->bounding_rect, g.bounds) ) {
             continue;
         }
         b32 hit = false;
         for ( i32 p = 0; p < st->num_points && !hit; ++p ) {
-            double x = (double)st->points[p].x, y = (double)st->points[p].y;
-            if ( x < lminx || x > lmaxx || y < lminy || y > lmaxy ) { continue; }
-            hit = point_in_poly(&s->lasso, x, y);
+            v2l point = st->points[p];
+            if ( point.x < g.bounds.left || point.x > g.bounds.right
+                 || point.y < g.bounds.top || point.y > g.bounds.bottom ) { continue; }
+            double x = canvas_coordinate_difference(point.x, g.origin.x);
+            double y = canvas_coordinate_difference(point.y, g.origin.y);
+            hit = point_in_poly(&s->lasso, g.origin, x, y);
         }
         for ( i32 p = 0; p + 1 < st->num_points && !hit; ++p ) {
-            double ax = (double)st->points[p].x, ay = (double)st->points[p].y;
-            double bx = (double)st->points[p+1].x, by = (double)st->points[p+1].y;
-            if ( max(ax, bx) < lminx || min(ax, bx) > lmaxx || max(ay, by) < lminy || min(ay, by) > lmaxy ) {
+            v2l a = st->points[p], b = st->points[p + 1];
+            if ( max(a.x, b.x) < g.bounds.left || min(a.x, b.x) > g.bounds.right
+                 || max(a.y, b.y) < g.bounds.top || min(a.y, b.y) > g.bounds.bottom ) {
                 continue;
             }
+            double ax = canvas_coordinate_difference(a.x, g.origin.x);
+            double ay = canvas_coordinate_difference(a.y, g.origin.y);
+            double bx = canvas_coordinate_difference(b.x, g.origin.x);
+            double by = canvas_coordinate_difference(b.y, g.origin.y);
             for ( i64 e = 0; e < s->lasso.count && !hit; ++e ) {
                 v2l c = s->lasso.data[e];
                 v2l d = s->lasso.data[(e + 1) % s->lasso.count];
-                hit = segments_cross(ax, ay, bx, by, (double)c.x, (double)c.y, (double)d.x, (double)d.y);
+                hit = segments_cross(ax, ay, bx, by,
+                                     canvas_coordinate_difference(c.x, g.origin.x),
+                                     canvas_coordinate_difference(c.y, g.origin.y),
+                                     canvas_coordinate_difference(d.x, g.origin.x),
+                                     canvas_coordinate_difference(d.y, g.origin.y));
             }
         }
         if ( hit ) { picked[npicked++] = (i32)si; }
@@ -1634,23 +1867,25 @@ box_to_canvas(Selection* s, double ux, double uy, double* ox, double* oy)
     *oy = s->cy + lx * sn + ly * cs;
 }
 
-static v2l
-canvas_d_to_raster(CanvasView* view, double x, double y)
+struct SelOverlayPoint
 {
-    return canvas_to_raster(view, v2l{ (i64)floor(x + 0.5), (i64)floor(y + 0.5) });
-}
+    double x, y;
+};
+
+static b32 sel_overlay_project_local(CanvasView* view, Selection* selection, double x, double y,
+                                     SelOverlayPoint* point);
 
 static const i32 k_handle_u[8][2] = {
     {-1,-1}, {0,-1}, {1,-1}, {1,0}, {1,1}, {0,1}, {-1,1}, {-1,0},
 };
 
-static void
-sel_begin_drag(Milton* milton, v2l cur_raster)
+static b32
+sel_begin_drag(Milton* milton, v2l cur_raster, v2l m)
 {
     Selection* s = milton->selection;
     CanvasView* view = milton->view;
-    v2l m = raster_to_canvas(view, cur_raster);
-    s->drag_mx = (double)m.x; s->drag_my = (double)m.y;
+    s->drag_mx = canvas_coordinate_difference(m.x, s->origin.x);
+    s->drag_my = canvas_coordinate_difference(m.y, s->origin.y);
     s->s_cx = s->cx; s->s_cy = s->cy; s->s_theta = s->theta; s->s_sx = s->sx; s->s_sy = s->sy;
 
     double thresh = 12.0 * milton->gui->scale;
@@ -1659,8 +1894,9 @@ sel_begin_drag(Milton* milton, v2l cur_raster)
     for ( i32 h = 0; h < 8; ++h ) {
         double wx, wy;
         box_to_canvas(s, k_handle_u[h][0], k_handle_u[h][1], &wx, &wy);
-        v2l r = canvas_d_to_raster(view, wx, wy);
-        double dx = (double)(r.x - cur_raster.x), dy = (double)(r.y - cur_raster.y);
+        SelOverlayPoint r;
+        if ( !sel_overlay_project_local(view, s, wx, wy, &r) ) { return false; }
+        double dx = (double)(f32)r.x - cur_raster.x, dy = (double)(f32)r.y - cur_raster.y;
         double d2 = dx*dx + dy*dy;
         if ( d2 < best ) { best = d2; found = h; }
     }
@@ -1670,7 +1906,7 @@ sel_begin_drag(Milton* milton, v2l cur_raster)
         s->hx = k_handle_u[found][0];
         s->hy = k_handle_u[found][1];
         box_to_canvas(s, -s->hx, -s->hy, &s->anchor_x, &s->anchor_y);
-        return;
+        return true;
     }
 
     // Inside the box: translate. Outside: rotate.
@@ -1684,14 +1920,24 @@ sel_begin_drag(Milton* milton, v2l cur_raster)
         s->drag_kind = SelDrag_ROTATE;
         s->rot_start = atan2(ry, rx);
     }
+    return true;
 }
 
-static void
+static b32
 sel_update_drag(Milton* milton, v2l cur_raster)
 {
     Selection* s = milton->selection;
-    v2l m = raster_to_canvas(milton->view, cur_raster);
-    double mx = (double)m.x, my = (double)m.y;
+    v2l m;
+    if ( !try_raster_to_canvas_with_scale(milton->view, cur_raster, milton->view->scale, &m) ) {
+        return false;
+    }
+    double mx = canvas_coordinate_difference(m.x, s->origin.x);
+    double my = canvas_coordinate_difference(m.y, s->origin.y);
+    if ( !(fabs(mx) <= CANVAS_LOCAL_TRANSFORM_LIMIT && fabs(my) <= CANVAS_LOCAL_TRANSFORM_LIMIT) ) {
+        return false;
+    }
+    double previous_cx = s->cx, previous_cy = s->cy, previous_theta = s->theta;
+    double previous_sx = s->sx, previous_sy = s->sy;
 
     if ( s->drag_kind == SelDrag_TRANSLATE ) {
         s->cx = s->s_cx + (mx - s->drag_mx);
@@ -1722,7 +1968,75 @@ sel_update_drag(Milton* milton, v2l cur_raster)
         s->cx = s->anchor_x - (alx * cs - aly * sn);
         s->cy = s->anchor_y - (alx * sn + aly * cs);
     }
-    sel_apply(milton);
+    if ( !sel_apply(milton) ) {
+        s->cx = previous_cx; s->cy = previous_cy; s->theta = previous_theta;
+        s->sx = previous_sx; s->sy = previous_sy;
+    }
+    return true;
+}
+
+static b32
+sel_input_point_valid(Milton* milton, v2l raster, b32 selection_local, v2l* point)
+{
+    v2l checked;
+    if ( !try_raster_to_canvas_with_scale(milton->view, raster, milton->view->scale, &checked) ) {
+        return false;
+    }
+    if ( selection_local ) {
+        const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
+        if ( !(fabs(canvas_coordinate_difference(checked.x, milton->selection->origin.x)) <= limit
+               && fabs(canvas_coordinate_difference(checked.y, milton->selection->origin.y)) <= limit) ) {
+            return false;
+        }
+    }
+    *point = checked;
+    return true;
+}
+
+static b32
+sel_input_coordinates_valid(Milton* milton, MiltonInput const* input, v2l cur,
+                            b32 selection_local, v2l* point)
+{
+    for ( i32 i = 0; i < input->input_count; ++i ) {
+        v2l checked;
+        if ( !sel_input_point_valid(milton, input->points[i], selection_local, &checked) ) {
+            return false;
+        }
+    }
+    return sel_input_point_valid(milton, cur, selection_local, point);
+}
+
+static b32
+sel_distant_point_definitely_outside(Selection* s, v2l point)
+{
+    const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
+    double x = fabs(canvas_coordinate_difference(point.x, s->origin.x));
+    double y = fabs(canvas_coordinate_difference(point.y, s->origin.y));
+    double extent = fabs(s->h0x * s->sx) + fabs(s->h0y * s->sy);
+    double cs = cos(s->theta), sn = sin(s->theta);
+    return (x > limit || y > limit)
+           && fabs(s->cx) + extent <= limit * 0.5
+           && fabs(s->cy) + extent <= limit * 0.5
+           && fabs(cs) <= 1.0 && fabs(sn) <= 1.0;
+}
+
+static void
+sel_reject_input(Milton* milton, b32 released)
+{
+    Selection* s = milton->selection;
+    if ( s->state == SelState_MOVE || s->state == SelState_XFORM_DRAG ) {
+        s->cx = s->s_cx; s->cy = s->s_cy; s->theta = s->s_theta;
+        s->sx = s->s_sx; s->sy = s->s_sy;
+        if ( !sel_apply(milton) ) {
+            milton_log("Failed to restore selection after rejecting input.\n");
+        }
+    }
+    reset(&s->lasso);
+    s->state = SelState_IDLE;
+    s->input_rejected = !released;
+    s->toast_n = -6;
+    s->toast_until = SDL_GetTicks() + 3000;
+    milton_log("Selection input cancelled: canvas coordinate or precision limit exceeded.\n");
 }
 
 // ---- Per-frame tick
@@ -1782,6 +2096,10 @@ selection_tick(Milton* milton, MiltonInput const* input)
     b32 pressed = down && !s->prev_down;
     b32 released = !down || (input->flags & MiltonInputFlags_END_STROKE);
     s->prev_down = down;
+    if ( s->input_rejected ) {
+        if ( released ) { s->input_rejected = false; }
+        return true;
+    }
 
     v2l cur = VEC2L(platform->pointer);
     if ( input->input_count > 0 ) {
@@ -1800,37 +2118,68 @@ selection_tick(Milton* milton, MiltonInput const* input)
                   || milton->current_mode == MiltonMode::EXPORTING
                   || milton->current_mode == MiltonMode::PEEK_OUT;
 
+    b32 rejected = false;
     switch ( s->state ) {
         case SelState_IDLE: {
-            if ( pressed && !blocked ) {
+            if ( pressed && !blocked && (s->armed || s->active) ) {
+                v2l c;
+                if ( !sel_input_coordinates_valid(milton, input, cur, false, &c)
+                     || (!s->armed
+                         && (s->xform_mode || !sel_distant_point_definitely_outside(s, c))
+                         && !sel_input_coordinates_valid(milton, input, cur, true, &c)) ) {
+                    sel_reject_input(milton, released);
+                    rejected = true;
+                    break;
+                }
                 if ( s->armed ) {
-                    sel_deselect(milton);
                     reset(&s->lasso);
-                    v2l c = raster_to_canvas(milton->view, cur);
                     push(&s->lasso, c);
                     s->last_lasso_raster = cur;
                     s->state = SelState_LASSO;
                 }
                 else if ( s->active && s->xform_mode ) {
-                    sel_begin_drag(milton, cur);
+                    if ( !sel_begin_drag(milton, cur, c) ) {
+                        sel_reject_input(milton, released);
+                        rejected = true;
+                        break;
+                    }
                     s->state = SelState_XFORM_DRAG;
                 }
-                else if ( s->active && sel_point_in_box(milton, cur) ) {
-                    sel_begin_drag(milton, cur);
+                else if ( s->active && sel_canvas_point_in_box(milton, c) ) {
+                    if ( !sel_begin_drag(milton, cur, c) ) {
+                        sel_reject_input(milton, released);
+                        rejected = true;
+                        break;
+                    }
                     s->drag_kind = SelDrag_TRANSLATE;
                     s->state = SelState_MOVE;
                 }
             }
         } break;
         case SelState_LASSO: {
+            v2l checked;
+            if ( input->input_count > 0
+                 && !sel_input_coordinates_valid(milton, input, cur, false, &checked) ) {
+                sel_reject_input(milton, released);
+                rejected = true;
+                break;
+            }
             for ( i32 i = 0; i < input->input_count; ++i ) {
                 v2l p = input->points[i];
-                i64 dx = p.x - s->last_lasso_raster.x, dy = p.y - s->last_lasso_raster.y;
+                double dx = canvas_coordinate_difference(p.x, s->last_lasso_raster.x);
+                double dy = canvas_coordinate_difference(p.y, s->last_lasso_raster.y);
                 if ( dx*dx + dy*dy >= 9 ) {
-                    push(&s->lasso, raster_to_canvas(milton->view, p));
+                    v2l point;
+                    if ( !try_raster_to_canvas_with_scale(milton->view, p, milton->view->scale, &point) ) {
+                        sel_reject_input(milton, released);
+                        rejected = true;
+                        break;
+                    }
+                    push(&s->lasso, point);
                     s->last_lasso_raster = p;
                 }
             }
+            if ( rejected ) { break; }
             if ( released ) {
                 sel_pick_from_lasso(milton);
                 reset(&s->lasso);
@@ -1841,7 +2190,13 @@ selection_tick(Milton* milton, MiltonInput const* input)
         case SelState_MOVE:
         case SelState_XFORM_DRAG: {
             if ( input->input_count > 0 || released ) {
-                sel_update_drag(milton, cur);
+                v2l checked;
+                if ( !sel_input_coordinates_valid(milton, input, cur, true, &checked)
+                     || !sel_update_drag(milton, cur) ) {
+                    sel_reject_input(milton, released);
+                    rejected = true;
+                    break;
+                }
             }
             if ( released ) {
                 if ( s->state == SelState_MOVE ) { sel_commit_xform(milton); }
@@ -1850,10 +2205,157 @@ selection_tick(Milton* milton, MiltonInput const* input)
         } break;
     }
 
-    return state_before != SelState_IDLE || s->state != SelState_IDLE;
+    return rejected || state_before != SelState_IDLE || s->state != SelState_IDLE;
 }
 
 // ---- Overlay
+
+enum SelOverlayClip
+{
+    SelOverlay_VISIBLE,
+    SelOverlay_OUTSIDE,
+    SelOverlay_UNREPRESENTABLE,
+};
+
+static b32
+sel_overlay_project(CanvasView* view, double dx, double dy, b32 truncate, SelOverlayPoint* point)
+{
+    if ( view->scale <= 0 || view->scale > INT32_MAX ) { return false; }
+    double limit = min((double)CANVAS_LOCAL_TRANSFORM_LIMIT, (double)view->scale * (double)((i64)1 << 37));
+    if ( !(fabs(dx) <= limit && fabs(dy) <= limit) ) { return false; }
+    double cs = cos(-(double)view->angle), sn = sin(-(double)view->angle);
+    double x = (dx * cs - dy * sn) / view->scale;
+    double y = (dy * cs + dx * sn) / view->scale;
+    if ( truncate ) { x = trunc(x); y = trunc(y); }
+    if ( view->flipped ) { x = -x; }
+    x += view->zoom_center.x;
+    y += view->zoom_center.y;
+    if ( !(fabs(x) <= (double)((i64)1 << 38) && fabs(y) <= (double)((i64)1 << 38)) ) {
+        return false;
+    }
+    *point = {x, y};
+    return true;
+}
+
+static b32
+sel_overlay_project_canvas(CanvasView* view, v2l canvas, SelOverlayPoint* point)
+{
+    return sel_overlay_project(view, canvas_coordinate_difference(canvas.x, view->pan_center.x),
+                               canvas_coordinate_difference(canvas.y, view->pan_center.y), true, point);
+}
+
+static b32
+sel_overlay_project_local(CanvasView* view, Selection* selection, double x, double y, SelOverlayPoint* point)
+{
+    double ox = canvas_coordinate_difference(selection->origin.x, view->pan_center.x);
+    double oy = canvas_coordinate_difference(selection->origin.y, view->pan_center.y);
+    const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
+    if ( !(fabs(ox) <= limit && fabs(oy) <= limit && fabs(x) <= limit && fabs(y) <= limit) ) {
+        return false;
+    }
+    return sel_overlay_project(view, ox + floor(x + 0.5), oy + floor(y + 0.5), false, point);
+}
+
+static SelOverlayClip
+sel_overlay_clip(CanvasView* view, SelOverlayPoint a, SelOverlayPoint b, double margin,
+                 ImVec2* out_a, ImVec2* out_b)
+{
+    if ( view->screen_size.x <= 0 || view->screen_size.y <= 0
+         || !(margin >= 0.0 && margin <= 100000.0) ) { return SelOverlay_UNREPRESENTABLE; }
+    double t0 = 0, t1 = 1;
+    double dx = b.x - a.x, dy = b.y - a.y;
+    auto clip_axis = [&](double start, double delta, double lo, double hi) {
+        if ( delta == 0 ) { return start >= lo && start <= hi; }
+        double tmin = (lo - start) / delta, tmax = (hi - start) / delta;
+        if ( tmin > tmax ) { double tmp = tmin; tmin = tmax; tmax = tmp; }
+        t0 = max(t0, tmin);
+        t1 = min(t1, tmax);
+        return t0 <= t1;
+    };
+    if ( !clip_axis(a.x, dx, -margin, view->screen_size.x + margin)
+         || !clip_axis(a.y, dy, -margin, view->screen_size.y + margin) ) {
+        return SelOverlay_OUTSIDE;
+    }
+    *out_a = {(f32)(a.x + t0 * dx), (f32)(a.y + t0 * dy)};
+    *out_b = {(f32)(a.x + t1 * dx), (f32)(a.y + t1 * dy)};
+    return SelOverlay_VISIBLE;
+}
+
+static SelOverlayClip
+sel_overlay_clip_canvas(CanvasView* view, v2l a, v2l b, double margin, ImVec2* out_a, ImVec2* out_b)
+{
+    SelOverlayPoint p, q;
+    if ( !sel_overlay_project_canvas(view, a, &p) || !sel_overlay_project_canvas(view, b, &q) ) {
+        return SelOverlay_UNREPRESENTABLE;
+    }
+    return sel_overlay_clip(view, p, q, margin, out_a, out_b);
+}
+
+static void
+sel_overlay_set_limited(Milton* milton, b32 limited)
+{
+    Selection* s = milton->selection;
+    if ( s->overlay_precision_limited != limited ) {
+        if ( limited ) { milton_log("Selection overlay partially omitted: precision limit exceeded.\n"); }
+        if ( milton->platform ) { milton->platform->force_next_frame = true; }
+        s->overlay_precision_limited = limited;
+    }
+}
+
+static void
+sel_overlay_path(ImDrawList* dl, CanvasView* view, const v2l* points, i64 count, i64 stride,
+                 b32 closed, ImU32 color, f32 width, ImU32 under_color, f32 under_width,
+                 f32 single_radius, b32* limited)
+{
+    if ( count <= 0 ) { return; }
+    static ImVec2* pts = NULL;
+    static i64 capacity = 0;
+    i64 sampled = 1 + (count - 1) / stride;
+    if ( capacity < sampled ) {
+        free(pts);
+        pts = (ImVec2*)malloc(sizeof(ImVec2) * (size_t)sampled);
+        if ( !pts ) { milton_die_gracefully("Cannot allocate selection overlay points."); }
+        capacity = sampled;
+    }
+    b32 normal = true;
+    const double safe_raster = 32768.0 + max(view->screen_size.x, view->screen_size.y);
+    i64 n = 0;
+    for ( i64 i = 0; i < count; i += stride ) {
+        SelOverlayPoint p;
+        if ( !sel_overlay_project_canvas(view, points[i], &p)
+             || !(fabs(p.x) <= safe_raster && fabs(p.y) <= safe_raster) ) {
+            normal = false;
+            break;
+        }
+        pts[n++] = {(f32)p.x, (f32)p.y};
+    }
+    if ( normal ) {
+        if ( n == 1 && single_radius > 0 ) {
+            dl->AddCircle(pts[0], single_radius, color, 12, width);
+        } else if ( n > 1 ) {
+            if ( under_width > 0 ) { dl->AddPolyline(pts, (int)n, under_color, closed, under_width); }
+            dl->AddPolyline(pts, (int)n, color, closed, width);
+        }
+        return;
+    }
+    if ( sampled == 1 ) {
+        SelOverlayPoint p;
+        if ( !sel_overlay_project_canvas(view, points[0], &p) ) { *limited = true; }
+        return;
+    }
+    i64 segments = sampled - 1 + (closed ? 1 : 0);
+    for ( i64 i = 0; i < segments; ++i ) {
+        i64 a = i * stride, b = i + 1 == sampled ? 0 : (i + 1) * stride;
+        ImVec2 p, q;
+        SelOverlayClip result = sel_overlay_clip_canvas(view, points[a], points[b],
+                                                       max(width, under_width) * 2.0 + 8.0, &p, &q);
+        if ( result == SelOverlay_UNREPRESENTABLE ) { *limited = true; }
+        else if ( result == SelOverlay_VISIBLE ) {
+            if ( under_width > 0 ) { dl->AddLine(p, q, under_color, under_width); }
+            dl->AddLine(p, q, color, width);
+        }
+    }
+}
 
 void
 selection_draw_overlay(Milton* milton)
@@ -1866,33 +2368,72 @@ selection_draw_overlay(Milton* milton)
     const ImU32 dark = IM_COL32(0, 0, 0, 220);
     const ImU32 light = IM_COL32(255, 255, 255, 230);
     const ImU32 accent = IM_COL32(0, 190, 255, 255);
-
-    auto to_im = [view](double x, double y) {
-        v2l r = canvas_d_to_raster(view, x, y);
-        return ImVec2((f32)r.x, (f32)r.y);
-    };
+    b32 overlay_limited = false;
 
     {
         Stroke* ws = &milton->working_stroke;
         if ( (ws->flags & StrokeFlag_CUT) && ws->num_points > 0 ) {
-            f32 w = (f32)(2.0 * ws->brush.radius / view->scale);
+            double width = view->scale > 0 ? 2.0 * ws->brush.radius / view->scale : -1;
             i32 step = ws->num_points > 1500 ? ws->num_points / 1500 : 1;
             const ImU32 cc = IM_COL32(255, 80, 80, 110);
-            ImVec2 prev = to_im((double)ws->points[0].x, (double)ws->points[0].y);
-            if ( ws->num_points == 1 ) { dl->AddCircleFilled(prev, w * 0.5f, cc, 32); }
-            for ( i32 i = 1; i < ws->num_points; i += step ) {
-                ImVec2 cur = to_im((double)ws->points[i].x, (double)ws->points[i].y);
-                dl->AddLine(prev, cur, cc, w);
-                dl->AddCircleFilled(cur, w * 0.5f, cc, 16);
-                prev = cur;
+            if ( !(width >= 0 && width <= 100000.0) ) {
+                overlay_limited = true;
+            } else {
+                SelOverlayPoint first = {};
+                bool first_valid = sel_overlay_project_canvas(view, ws->points[0], &first);
+                if ( !first_valid ) { overlay_limited = true; }
+                if ( ws->num_points == 1 && first_valid
+                     && first.x >= -width && first.x <= view->screen_size.x + width
+                     && first.y >= -width && first.y <= view->screen_size.y + width ) {
+                    dl->AddCircleFilled({(f32)first.x, (f32)first.y}, (f32)(width * 0.5), cc, 32);
+                }
+                SelOverlayPoint previous = first;
+                b32 previous_valid = first_valid;
+                for ( i32 i = 1; i < ws->num_points; i += step ) {
+                    SelOverlayPoint current;
+                    b32 current_valid = sel_overlay_project_canvas(view, ws->points[i], &current);
+                    ImVec2 p, q;
+                    SelOverlayClip result = previous_valid && current_valid
+                                            ? sel_overlay_clip(view, previous, current, width * 0.5 + 8.0, &p, &q)
+                                            : SelOverlay_UNREPRESENTABLE;
+                    if ( result == SelOverlay_UNREPRESENTABLE ) { overlay_limited = true; }
+                    else if ( result == SelOverlay_VISIBLE ) { dl->AddLine(p, q, cc, (f32)width); }
+                    if ( !current_valid ) {
+                        overlay_limited = true;
+                    } else if ( current.x >= -width && current.x <= view->screen_size.x + width
+                                && current.y >= -width && current.y <= view->screen_size.y + width ) {
+                        dl->AddCircleFilled({(f32)current.x, (f32)current.y}, (f32)(width * 0.5), cc, 16);
+                    }
+                    if ( current_valid ) { previous = current; }
+                    previous_valid = current_valid;
+                }
             }
         }
         if ( s->toast_until && (i32)(s->toast_until - SDL_GetTicks()) > 0 ) {
             char msg[64];
-            snprintf(msg, sizeof(msg), s->toast_n ? "Removed %d fully erased strokes" : "No fully erased strokes found", s->toast_n);
+            if ( s->toast_n == -6 ) {
+                snprintf(msg, sizeof(msg), "Selection cancelled: coordinate or precision limit");
+            } else if ( s->toast_n == -5 ) {
+                snprintf(msg, sizeof(msg), "Navigation stopped: canvas coordinate limit");
+            } else if ( s->toast_n == -4 ) {
+                snprintf(msg, sizeof(msg), "Stroke cancelled: invalid grid dimensions");
+            } else if ( s->toast_n == -3 ) {
+                snprintf(msg, sizeof(msg), "Stroke cancelled: canvas coordinate limit");
+            } else if ( s->toast_n == -2 ) {
+                snprintf(msg, sizeof(msg), "Lasso exceeds precision limits");
+            } else if ( s->toast_n < 0 ) {
+                snprintf(msg, sizeof(msg), "Selection transform exceeds canvas limits");
+            } else {
+                snprintf(msg, sizeof(msg), s->toast_n ? "Removed %d fully erased strokes" : "No fully erased strokes found", s->toast_n);
+            }
             ImVec2 ts = ImGui::CalcTextSize(msg);
             dl->AddText(ImVec2((ImGui::GetIO().DisplaySize.x - ts.x) * 0.5f, ui * 8 + ((milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED) ? ui * 48 : 0.0f)), light, msg);
             if ( milton->platform ) { milton->platform->force_next_frame = true; }
+        }
+        if ( s->overlay_precision_limited ) {
+            const char* msg = "Selection overlay limited: precision";
+            ImVec2 ts = ImGui::CalcTextSize(msg);
+            dl->AddText(ImVec2((ImGui::GetIO().DisplaySize.x - ts.x) * 0.5f, ui * 68), light, msg);
         }
     }
 
@@ -1912,31 +2453,24 @@ selection_draw_overlay(Milton* milton)
     }
 
     if ( s->state == SelState_LASSO && s->lasso.count > 1 ) {
-        static ImVec2* pts = NULL;
-        static i64 cap = 0;
-        if ( cap < s->lasso.count ) {
-            free(pts);
-            cap = s->lasso.count * 2;
-            pts = (ImVec2*)malloc(sizeof(ImVec2) * (size_t)cap);
-        }
         // Long lassos are thinned for display only; the selection test still uses every point.
         i64 stride = max((i64)1, s->lasso.count / 2000);
-        i32 n = 0;
-        for ( i64 i = 0; i < s->lasso.count; i += stride ) {
-            pts[n++] = to_im((double)s->lasso.data[i].x, (double)s->lasso.data[i].y);
-        }
-        dl->AddPolyline(pts, n, dark, true, ui * 3);
-        dl->AddPolyline(pts, n, accent, true, ui * 1.5f);
+        sel_overlay_path(dl, view, s->lasso.data, s->lasso.count, stride, true,
+                         accent, ui * 1.5f, dark, ui * 3, 0, &overlay_limited);
     }
 
-    if ( !s->active ) { return; }
+    if ( !s->active || s->state == SelState_LASSO ) {
+        sel_overlay_set_limited(milton, overlay_limited);
+        return;
+    }
     Layer* l = sel_layer(milton);
-    if ( !l ) { return; }
+    if ( !l ) {
+        sel_overlay_set_limited(milton, overlay_limited);
+        return;
+    }
 
     // Highlight the selected strokes.
     {
-        static ImVec2* pts = NULL;
-        static i32 cap = 0;
         // Keep the total drawn vertex count bounded however large the selection is.
         i64 total_points = 0;
         for ( i32 i = 0; i < s->n; ++i ) {
@@ -1947,44 +2481,63 @@ selection_draw_overlay(Milton* milton)
         for ( i32 i = 0; i < s->n; ++i ) {
             Stroke* st = get(&l->strokes, s->items[i].index);
             i32 stride = max(min_stride, max(1, st->num_points / 1500));
-            i32 cnt = 0;
-            if ( cap < st->num_points + 1 ) {
-                free(pts);
-                cap = st->num_points + 1;
-                pts = (ImVec2*)malloc(sizeof(ImVec2) * (size_t)cap);
-            }
-            for ( i32 p = 0; p < st->num_points; p += stride ) {
-                pts[cnt++] = to_im((double)st->points[p].x, (double)st->points[p].y);
-            }
-            if ( cnt == 1 ) {
-                dl->AddCircle(pts[0], ui * 4, accent, 12, ui * 1.5f);
-            } else if ( cnt > 1 ) {
-                dl->AddPolyline(pts, cnt, accent, false, ui * 1.5f);
-            }
+            sel_overlay_path(dl, view, st->points, st->num_points, stride, false,
+                             accent, ui * 1.5f, 0, 0, ui * 4, &overlay_limited);
         }
     }
 
     // Bounding box
-    ImVec2 corners[4];
+    SelOverlayPoint corners[4];
+    b32 corner_valid[4];
+    b32 normal_box = true;
+    const double safe_raster = 32768.0 + max(view->screen_size.x, view->screen_size.y);
     const double cu[4][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1} };
     for ( i32 i = 0; i < 4; ++i ) {
         double wx, wy;
         box_to_canvas(s, cu[i][0], cu[i][1], &wx, &wy);
-        corners[i] = to_im(wx, wy);
+        corner_valid[i] = sel_overlay_project_local(view, s, wx, wy, &corners[i]);
+        if ( !corner_valid[i] ) { overlay_limited = true; normal_box = false; }
+        else if ( fabs(corners[i].x) > safe_raster || fabs(corners[i].y) > safe_raster ) {
+            normal_box = false;
+        }
     }
-    dl->AddPolyline(corners, 4, dark, true, ui * 3);
-    dl->AddPolyline(corners, 4, light, true, ui * 1.5f);
+    if ( normal_box ) {
+        ImVec2 box[4];
+        for ( i32 i = 0; i < 4; ++i ) { box[i] = {(f32)corners[i].x, (f32)corners[i].y}; }
+        dl->AddPolyline(box, 4, dark, true, ui * 3);
+        dl->AddPolyline(box, 4, light, true, ui * 1.5f);
+    } else {
+        for ( i32 i = 0; i < 4; ++i ) {
+            i32 j = (i + 1) % 4;
+            if ( !corner_valid[i] || !corner_valid[j] ) { continue; }
+            ImVec2 p, q;
+            SelOverlayClip result = sel_overlay_clip(view, corners[i], corners[j], ui * 6 + 8, &p, &q);
+            if ( result == SelOverlay_UNREPRESENTABLE ) { overlay_limited = true; }
+            else if ( result == SelOverlay_VISIBLE ) {
+                dl->AddLine(p, q, dark, ui * 3);
+                dl->AddLine(p, q, light, ui * 1.5f);
+            }
+        }
+    }
 
     if ( s->xform_mode ) {
         f32 hs = ui * 5;
         for ( i32 h = 0; h < 8; ++h ) {
             double wx, wy;
             box_to_canvas(s, k_handle_u[h][0], k_handle_u[h][1], &wx, &wy);
-            ImVec2 c = to_im(wx, wy);
+            SelOverlayPoint point;
+            if ( !sel_overlay_project_local(view, s, wx, wy, &point) ) {
+                overlay_limited = true;
+                continue;
+            }
+            if ( point.x < -hs || point.x > view->screen_size.x + hs
+                 || point.y < -hs || point.y > view->screen_size.y + hs ) { continue; }
+            ImVec2 c = {(f32)point.x, (f32)point.y};
             dl->AddRectFilled(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), light);
             dl->AddRect(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), dark, 0.0f, ImDrawCornerFlags_All, ui * 1.5f);
         }
         dl->AddText(ImVec2(ui * 12, ui * 8), light,
                     "Free transform: drag handles to scale (Shift = uniform), drag outside to rotate, Enter = apply, Esc = cancel");
     }
+    sel_overlay_set_limited(milton, overlay_limited);
 }

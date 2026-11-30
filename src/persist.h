@@ -8,11 +8,17 @@
 struct Milton;
 struct MiltonSettings;
 
+static constexpr u32 MLT_VERSION_WIDE_BRUSH = 14;
+static constexpr u32 MLT_RESOLUTION_LEGACY = 1;
+// Deep documents use this many canvas units for each legacy unit.
+static constexpr u32 MLT_RESOLUTION_DEEP = 256;
+
 struct MiltonPersist
 {
     // Persistence
     PATH_CHAR*  mlt_file_path;
     u32         mlt_binary_version;
+    u32         coordinate_resolution;
     WallTime    last_save_time;
     i64         last_save_stroke_count; // This is a workaround to MoveFileEx failing occasionally, particularly
                                         // when the mlt file gets large.
@@ -25,7 +31,8 @@ struct MiltonPersist
 
 PATH_CHAR* milton_get_last_canvas_fname();
 
-void milton_load(Milton* milton, b32 confirm_upgrade = true);
+// upgrade_resolution: offer (or, without confirmation, apply) the deep-zoom upgrade to legacy files.
+void milton_load(Milton* milton, b32 confirm_upgrade = true, b32 upgrade_resolution = true);
 u64 milton_save(Milton* milton);
 
 void milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h);

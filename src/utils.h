@@ -137,7 +137,7 @@ Rect rect_stretch(Rect rect, i32 width);
 
 Rect rect_clip_to_screen(Rect limits, v2i screen_size);
 
-const Rect rect_enlarge(Rect src, i32 offset);
+const Rect rect_enlarge(Rect src, i64 offset);
 
 b32 rect_is_valid(Rect rect);
 

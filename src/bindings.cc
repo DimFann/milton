@@ -121,12 +121,10 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
             milton_increase_brush_size(milton);
         } break;
         case Action_ZOOM_IN: {
-            input->scale++;
-            milton_set_zoom_at_screen_center(milton);
+            if ( milton_set_zoom_at_screen_center(milton) ) { input->scale++; }
         } break;
         case Action_ZOOM_OUT: {
-            input->scale--;
-            milton_set_zoom_at_screen_center(milton);
+            if ( milton_set_zoom_at_screen_center(milton) ) { input->scale--; }
         } break;
         case Action_REDO: {
             input->flags |= MiltonInputFlags_REDO;

@@ -661,10 +661,10 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     break;
                 }
                 if ( !ImGui::GetIO().WantCaptureMouse ) {
-                    milton_input.scale += event.wheel.y;
                     v2i zoom_center = platform->pointer;
-
-                    milton_set_zoom_at_point(milton, zoom_center);
+                    if ( milton_set_zoom_at_point(milton, zoom_center) ) {
+                        milton_input.scale += event.wheel.y;
+                    }
                     // ImGui has a delay of 1 frame when displaying zoom info.
                     // Force next frame to have the value up to date.
                     platform->force_next_frame = true;

@@ -20,6 +20,46 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
     auto check = [&](bool condition, const char* message) {
         if ( !condition ) { fprintf(stderr, "Canvas worker FAILED: %s\n", message); passed = false; }
     };
+    {
+        CanvasSnapshot scene = {};
+        CanvasView source = *view;
+        source.screen_size = {256, 256};
+        source.zoom_center = {128, 128};
+        source.pan_center = {};
+        source.scale = 4;
+        source.angle = 0.31f;
+        source.flipped = true;
+        CanvasView result = {};
+        check(canvas_peripheral_view(source, &scene, false, &result)
+              && result.pan_center == source.pan_center && result.scale == 9
+              && result.screen_size == v2i{512, 512} && result.angle == source.angle && result.flipped,
+              "normal peripheral view preserves its camera");
+        for ( int side = 0; side < 2; ++side ) {
+            source.pan_center = {side == 0 ? INT64_MAX - 100 : INT64_MIN + 100, 0};
+            CanvasView unchanged = result;
+            check(!canvas_peripheral_view(source, &scene, false, &result)
+                  && memcmp(&result, &unchanged, sizeof(result)) == 0,
+                  "peripheral views reject overflow without changing their output");
+            check(!canvas_peripheral_view(source, &scene, true, &result)
+                  && memcmp(&result, &unchanged, sizeof(result)) == 0,
+                  "whole-canvas previews reject overflow without changing their output");
+        }
+        source.pan_center = {};
+        CanvasSnapshotStroke distant = {};
+        distant.key.bounds.top_left = {-(i64(1) << 50), -(i64(1) << 50)};
+        distant.key.bounds.bot_right = {(i64(1) << 50), (i64(1) << 50)};
+        CanvasSnapshotLayer layer = {};
+        layer.flags = LayerFlags_VISIBLE;
+        layer.alpha = 1;
+        push(&layer.strokes, &distant);
+        push(&scene.layers, layer);
+        CanvasView unchanged = result;
+        check(!canvas_peripheral_view(source, &scene, true, &result)
+              && memcmp(&result, &unchanged, sizeof(result)) == 0,
+              "whole-canvas previews reject an unrepresentable overview scale");
+        release(&scene.layers[0].strokes);
+        release(&scene.layers);
+    }
     auto check_indicator = [&](bool visible) {
         check(gpu_canvas_rendering(r) == visible, "render activity must reflect queued or active work");
         ImGuiContext* previous = ImGui::GetCurrentContext();
@@ -168,7 +208,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
     };
     const size_t export_bytes = 192 * 192 * 4;
     u8 export_before[export_bytes], export_after[export_bytes];
-    gpu_render_to_buffer(milton, export_before, 2, 224, 280, 96, 96, 1);
+    check(gpu_render_to_buffer(milton, export_before, 2, 224, 280, 96, 96, 1), "export before worker starts");
     bool started = gpu_start_canvas_worker(r, window);
     check(started, "shared-context renderer must start");
     if ( started ) {
@@ -843,7 +883,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         *view = saved_view;
         gpu_resize(r, view);
         gpu_update_canvas(r, milton->canvas, view);
-        gpu_render_to_buffer(milton, export_after, 2, 224, 280, 96, 96, 1);
+        check(gpu_render_to_buffer(milton, export_after, 2, 224, 280, 96, 96, 1), "export after worker activity");
         check(memcmp(export_before, export_after, export_bytes) == 0,
               "export must remain pixel-identical and independent of pending worker requests");
         gpu_stop_canvas_worker(r);

@@ -13,12 +13,11 @@ static const f32 k_max_hardness = 10.0f;
 
 struct Brush
 {
-    i32 radius;  // In pixels. See milton->brush_sizes for canvas-space sizes.
+    i64 radius;  // Canvas units. See milton->brush_sizes for screen-space sizes.
     v4f color;
     f32 alpha;
     f32 pressure_opacity_min;  // Opacity from pressure.
     f32 hardness;
-    // Appended fields: older files shorter than this struct keep the defaults.
     i32 shape;          // BrushShape
     i32 pressure_size;  // Non-zero: pen pressure scales the brush size.
     f32 pressure_size_min;  // Size fraction (0-1) at zero pressure.
@@ -28,6 +27,19 @@ struct Brush
     f32 shape_axis_y;
     i32 tilt_angle;     // Non-zero: pen tilt direction rotates the rectangle tip.
 };
+
+static inline bool
+brush_equal(const Brush& a, const Brush& b)
+{
+    return a.radius == b.radius
+        && a.color.r == b.color.r && a.color.g == b.color.g
+        && a.color.b == b.color.b && a.color.a == b.color.a
+        && a.alpha == b.alpha && a.pressure_opacity_min == b.pressure_opacity_min
+        && a.hardness == b.hardness && a.shape == b.shape && a.pressure_size == b.pressure_size
+        && a.pressure_size_min == b.pressure_size_min && a.shape_aspect == b.shape_aspect
+        && a.shape_angle == b.shape_angle && a.shape_axis_x == b.shape_axis_x
+        && a.shape_axis_y == b.shape_axis_y && a.tilt_angle == b.tilt_angle;
+}
 
 enum BrushShape
 {

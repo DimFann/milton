@@ -301,7 +301,12 @@ test_save_load()
 
     EXPECT_TRUE( milton.canvas->layer_guid == loaded_milton.canvas->layer_guid );
 
-    EXPECT_TRUE( COMPARE_BYTES_COUNT(milton.brushes, loaded_milton.brushes, BrushEnum_COUNT) );
+    for ( int i = BrushEnum_PEN; i <= BrushEnum_PRIMITIVE; ++i ) {
+        if ( !brush_equal(milton.brushes[i], loaded_milton.brushes[i]) ) {
+            fprintf(stderr, "Brush %d did not survive save/load\n", i);
+            return false;
+        }
+    }
     EXPECT_TRUE( COMPARE_BYTES_COUNT(milton.brush_sizes, loaded_milton.brush_sizes, BrushEnum_COUNT) );
 
     auto* loaded = loaded_milton.gui->picker.color_buttons;
@@ -1381,8 +1386,8 @@ test_tilt_stroke()
     push(&selection->lasso, v2l{b.x, b.y});
     push(&selection->lasso, v2l{a.x, b.y});
     i32 picked_count = 0;
-    i32* picked = sel_lasso_split(&milton, layer, &picked_count,
-                                   (double)a.x, (double)a.y, (double)b.x, (double)b.y);
+    LassoGeometry lasso_geometry = sel_lasso_geometry(&selection->lasso);
+    i32* picked = sel_lasso_split(&milton, layer, &picked_count, lasso_geometry);
     passed = passed && layer->strokes.count == 3 && picked_count == 1;
     if ( layer->strokes.count == 3 ) {
         Stroke* first = get(&layer->strokes, 0);
@@ -1414,6 +1419,37 @@ test_tool_pressure_persistence()
     milton_init(&source, 320, 320, 1, NULL, MiltonInit_FOR_TEST);
     milton_init(&restored, 320, 320, 1, NULL, MiltonInit_FOR_TEST);
     bool passed = true;
+    {
+        Brush wide = default_brush();
+        PersistBrushV13 encoded = {};
+        wide.radius = INT32_MAX;
+        passed = passed && persist_brush_v13(wide, &encoded) && encoded.radius == INT32_MAX;
+        wide.radius = (i64)INT32_MAX + 1;
+        passed = passed && !persist_brush_v13(wide, &encoded);
+        FILE* file = tmpfile();
+        if ( !file ) {
+            fprintf(stderr, "Cannot create temporary legacy brush fixture\n");
+            passed = false;
+        } else {
+            PersistBrushV13 saved = {};
+            saved.radius = 123456;
+            saved.color = {0.1f, 0.2f, 0.3f, 0.5f};
+            saved.alpha = 0.5f;
+            saved.pressure_opacity_min = 0.25f;
+            saved.hardness = 3.0f;
+            i32 size = offsetof(PersistBrushV13, shape);
+            bool written = fwrite(&size, sizeof(size), 1, file) == 1
+                           && fwrite(&saved, size, 1, file) == 1;
+            rewind(file);
+            Brush loaded = {};
+            bool read = read_brushes(&loaded, 1, file);
+            passed = passed && written && read && loaded.radius == 123456
+                     && loaded.color.r == 0.1f && loaded.alpha == 0.5f
+                     && loaded.pressure_opacity_min == 0.25f && loaded.hardness == 3.0f
+                     && loaded.pressure_size == 1 && loaded.shape_aspect == 0.4f;
+            fclose(file);
+        }
+    }
     for ( int pen = 0; pen <= 1; ++pen ) {
         for ( int eraser = 0; eraser <= 1; ++eraser ) {
             source.flags_in_eraser_mode = true;
@@ -1481,6 +1517,11 @@ test_tool_pressure_persistence()
     Stroke stroke = {};
     stroke.brush = default_brush();
     stroke.brush.radius = source.view->scale * 10;
+    stroke.brush.shape = BrushShape_RECTANGLE;
+    stroke.brush.shape_aspect = 0.27f;
+    stroke.brush.hardness = 3.5f;
+    stroke.brush.pressure_size_min = 0.35f;
+    stroke.brush.tilt_angle = 1;
     stroke.num_points = 2;
     stroke.points = arena_alloc_array(&source.canvas->arena, 2, v2l);
     stroke.pressures = arena_alloc_array(&source.canvas->arena, 2, f32);
@@ -1502,13 +1543,92 @@ test_tool_pressure_persistence()
         milton_load(&restored);
         passed = passed && ((restored.working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY) != 0) == (enabled != 0);
         Stroke* loaded = get(&restored.canvas->working_layer->strokes, 0);
-        passed = passed && loaded->angles && loaded->angles[0] == -0.5f && loaded->angles[1] == 1.2f;
+        passed = passed && loaded->angles && loaded->angles[0] == -0.5f && loaded->angles[1] == 1.2f
+                 && loaded->brush.radius == stroke.brush.radius && loaded->brush.shape == BrushShape_RECTANGLE
+                 && loaded->brush.shape_aspect == 0.27f && loaded->brush.hardness == 3.5f
+                 && loaded->brush.pressure_size_min == 0.35f && loaded->brush.tilt_angle == 1;
+    }
+    source.persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH;
+    saved_stroke->brush.radius = (i64)INT32_MAX + 12345;
+    source.brushes[BrushEnum_PEN].radius = (i64)INT32_MAX + 300;
+    source.brushes[BrushEnum_BLUR].radius = (i64)INT32_MAX + 500;
+    source.brushes[BrushEnum_BLUR].hardness = 3.25f;
+    source.brush_sizes[BrushEnum_BLUR] = 73;
+    push(&source.canvas->history, HistoryElement{HistoryElement_STROKE_ADD, saved_stroke->layer_id});
+    milton_save(&source);
+    FILE* wide_file = platform_fopen(source.persist->mlt_file_path, TO_PATH_STR("rb"));
+    u32 wide_header[3] = {};
+    bool wide_header_ok = wide_file && fread(wide_header, sizeof(wide_header), 1, wide_file) == 1;
+    if ( wide_file ) { fclose(wide_file); }
+    passed = passed && !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED) && wide_header_ok
+             && wide_header[0] == MILTON_MAGIC_NUMBER && wide_header[1] == MLT_VERSION_WIDE_BRUSH
+             && wide_header[2] == MLT_RESOLUTION_DEEP;
+    milton_load(&restored, false);
+    Stroke* wide_stroke = get(&restored.canvas->working_layer->strokes, 0);
+    passed = passed && restored.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH
+             && restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+             && wide_stroke->brush.radius == saved_stroke->brush.radius
+             && wide_stroke->angles && wide_stroke->angles[0] == -0.5f && wide_stroke->angles[1] == 1.2f
+             && restored.canvas->history.count == 1
+             && restored.canvas->history[0].type == HistoryElement_STROKE_ADD;
+    for ( int i = 0; i < BrushEnum_COUNT; ++i ) {
+        passed = passed && brush_equal(source.brushes[i], restored.brushes[i])
+                 && source.brush_sizes[i] == restored.brush_sizes[i];
+    }
+    milton_save(&restored);
+    milton_load(&restored, false);
+    passed = passed && restored.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH
+             && get(&restored.canvas->working_layer->strokes, 0)->brush.radius == saved_stroke->brush.radius
+             && brush_equal(source.brushes[BrushEnum_BLUR], restored.brushes[BrushEnum_BLUR]);
+
+    {
+        FILE* file = tmpfile();
+        if ( !file ) {
+            passed = false;
+        } else {
+            i32 size = sizeof(PersistBrushV14);
+            PersistBrushV14 invalid = persist_brush_v14(default_brush());
+            invalid.radius = -1;
+            bool written = fwrite(&size, sizeof(size), 1, file) == 1
+                           && fwrite(&invalid, sizeof(invalid), 1, file) == 1;
+            rewind(file);
+            Brush loaded = {};
+            passed = passed && written && !read_brushes(&loaded, 1, file, MLT_VERSION_WIDE_BRUSH);
+            fclose(file);
+        }
+        file = tmpfile();
+        if ( !file ) {
+            passed = false;
+        } else {
+            i32 size = sizeof(PersistBrushV14);
+            bool written = fwrite(&size, sizeof(size), 1, file) == 1;
+            rewind(file);
+            Brush loaded = {};
+            passed = passed && written && !read_brushes(&loaded, 1, file, MLT_VERSION_WIDE_BRUSH);
+            fclose(file);
+        }
+        file = tmpfile();
+        if ( !file ) {
+            passed = false;
+        } else {
+            i32 size = sizeof(PersistBrushV14) - 1;
+            bool written = fwrite(&size, sizeof(size), 1, file) == 1;
+            rewind(file);
+            Brush loaded = {};
+            passed = passed && written && !read_brushes(&loaded, 1, file, MLT_VERSION_WIDE_BRUSH);
+            fclose(file);
+        }
     }
     saved_stroke->angles = NULL;
+    saved_stroke->brush.radius = stroke.brush.radius;
+    source.brushes[BrushEnum_PEN].radius = 100;
+    source.brushes[BrushEnum_BLUR].radius = 100;
     source.persist->mlt_binary_version = 12;
+    source.persist->coordinate_resolution = MLT_RESOLUTION_LEGACY;
     milton_save(&source);
-    milton_load(&restored, false);
-    passed = passed && restored.canvas->working_layer->strokes.count == 1
+    milton_load(&restored, false, false);
+    passed = passed && !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED)
+             && restored.canvas->working_layer->strokes.count == 1
              && get(&restored.canvas->working_layer->strokes, 0)->angles == NULL;
     arena_free(&source.root_arena);
     arena_free(&restored.root_arena);
@@ -1711,6 +1831,2415 @@ test_brush_cursor()
 #endif
 
 static bool
+test_long_segment_precision()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+#if USE_GL_3_2
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+    const int size = 128;
+    SDL_Window* window = SDL_CreateWindow("Long segment precision", 0, 0, size, size,
+                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+    if ( !context || !gl::load() ) {
+        fprintf(stderr, "Cannot initialize long segment OpenGL: %s\n", SDL_GetError());
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+    Milton milton = {};
+    milton_init(&milton, size, size, 1, NULL, MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    CanvasView* view = milton.view;
+    view->scale = 4;
+    view->pan_center = {};
+    RenderBackend* r = milton.renderer;
+    bool passed = gpu_init(r, view, &milton.gui->picker);
+    if ( !passed ) {
+        fprintf(stderr, "Cannot initialize long segment renderer\n");
+        arena_free(&milton.root_arena);
+        SDL_GL_DeleteContext(context);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return false;
+    }
+    gpu_resize(r, view);
+    gpu_update_canvas(r, milton.canvas, view);
+    glViewport(0, 0, size, size);
+    Layer* layer = milton.canvas->working_layer;
+    v2l points[] = {{-4096, -4093}, {4096, 4099}};
+    f32 pressure[] = {1, 1};
+    Stroke stroke = {};
+    stroke.points = points;
+    stroke.pressures = pressure;
+    stroke.num_points = 2;
+    stroke.layer_id = layer->id;
+    stroke.brush = default_brush();
+    stroke.brush.radius = 20;
+    stroke.brush.pressure_size = 0;
+    stroke.brush.color = to_premultiplied(v3f{0.8f, 0.3f, 0.2f}, 1);
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    Stroke* saved = layer::layer_push_stroke(layer, stroke);
+    u8 reference[size * size * 4] = {};
+    u8 actual[size * size * 4] = {};
+    auto render = [&](u8* pixels) {
+        gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                    &milton.working_stroke, 0, 0, size, size);
+        gpu_render_canvas(r, 0, 0, size, size, 0);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    };
+    int worst = 0;
+    size_t differences = 0;
+    for ( int test = 0; test < 6; ++test ) {
+        view->angle = test == 0 || test >= 4 ? 0.0f : test * 0.17f;
+        view->flipped = test == 2;
+        view->scale = test == 3 ? 8 : 4;
+        view->pan_center = test == 0 || test >= 4 ? v2l{0, 0} : v2l{64, -32};
+        gpu_update_canvas(r, milton.canvas, view);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-4096, -4093};
+        points[1] = {4096, 4099};
+        if ( test == 4 ) { points[0] = {-28, -25}; }
+        if ( test == 5 ) { points[1] = {28, 31}; }
+        saved->bounding_rect = bounding_box_for_stroke(saved);
+        list_refresh_bounds(layer);
+        render(reference);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-5000000000LL, -4999999997LL};
+        points[1] = {5000000000LL, 5000000003LL};
+        if ( test == 4 ) { points[0] = {-28, -25}; }
+        if ( test == 5 ) { points[1] = {28, 31}; }
+        saved->bounding_rect = bounding_box_for_stroke(saved);
+        list_refresh_bounds(layer);
+        render(actual);
+        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+            int delta = abs((int)actual[i] - (int)reference[i]);
+            worst = max(worst, delta);
+            differences += delta > 2;
+        }
+    }
+    RenderElement* element = get_render_element(saved->render_handle);
+    i64 old_extent = element->precision_clip_extent;
+    u64 old_revision = element->revision;
+    view->zoom_center.x += 6000;
+    gpu_update_canvas(r, milton.canvas, view);
+    render(actual);
+    element = get_render_element(saved->render_handle);
+    bool recooked = old_extent > 0 && element->precision_clip_extent > old_extent
+                    && element->revision != old_revision;
+    view->angle = 0;
+    view->flipped = 0;
+    view->pan_center = {};
+    view->zoom_center = {size / 2, size / 2};
+    view->scale = 4194304;
+    gpu_update_canvas(r, milton.canvas, view);
+    render(actual);
+    element = get_render_element(saved->render_handle);
+    bool initially_uncut = element->precision_clip_extent == 0;
+    old_revision = element->revision;
+    view->scale = 4;
+    gpu_update_canvas(r, milton.canvas, view);
+    render(actual);
+    element = get_render_element(saved->render_handle);
+    bool zoom_recooked = initially_uncut && element->precision_clip_extent > 0
+                         && element->revision != old_revision;
+    ClippedSegment clipped;
+    saved->flags = StrokeFlag_ERASER;
+    bool supported = gpu_clip_segment(r, saved, 0, &clipped);
+    saved->flags = StrokeFlag_BLUR;
+    supported &= gpu_clip_segment(r, saved, 0, &clipped);
+    saved->flags = StrokeFlag_DISTANCE_TO_OPACITY;
+    supported &= gpu_clip_segment(r, saved, 0, &clipped);
+    saved->flags = StrokeFlag_PRESSURE_TO_OPACITY;
+    supported &= gpu_clip_segment(r, saved, 0, &clipped);
+    saved->flags = 0;
+    saved->brush.shape = BrushShape_RECTANGLE;
+    saved->brush.shape_aspect = 0.25f;
+    saved->brush.shape_axis_x = 1.0f;
+    saved->brush.shape_axis_y = 0.0f;
+    supported &= gpu_clip_segment(r, saved, 0, &clipped);
+    f32 changing_angles[] = {0.0f, 0.3f};
+    saved->angles = changing_angles;
+    bool unsupported_unchanged = !gpu_clip_segment(r, saved, 0, &clipped);
+    changing_angles[1] = changing_angles[0];
+    supported &= gpu_clip_segment(r, saved, 0, &clipped);
+    saved->angles = NULL;
+    saved->brush.shape_axis_x = 0.5f;
+    unsupported_unchanged &= !gpu_clip_segment(r, saved, 0, &clipped);
+    saved->brush.shape_axis_x = 1.0f;
+    saved->brush.shape_aspect = 0.01f;
+    unsupported_unchanged &= !gpu_clip_segment(r, saved, 0, &clipped);
+    saved->brush.shape = BrushShape_ROUND;
+    pressure[1] = 0.5f;
+    supported &= gpu_clip_segment(r, saved, 0, &clipped);
+    pressure[1] = 1;
+    saved->brush.alpha = 0.5f;
+    supported &= gpu_clip_segment(r, saved, 0, &clipped);
+    saved->brush.alpha = 1;
+    pressure[0] = pressure[1] = 1.1f;
+    unsupported_unchanged &= !gpu_clip_segment(r, saved, 0, &clipped);
+    pressure[0] = pressure[1] = 1;
+    unsupported_unchanged &= !gpu_clip_segment(r, saved, -1, &clipped);
+    unsupported_unchanged &= !gpu_clip_segment(r, saved, 1, &clipped);
+    i64 old_radius = saved->brush.radius;
+    saved->brush.radius = (i64)r->scale * 1024 + 1;
+    unsupported_unchanged &= !gpu_clip_segment(r, saved, 0, &clipped);
+    saved->brush.radius = old_radius;
+    view->angle = 0;
+    view->flipped = 0;
+    view->scale = 4;
+    view->pan_center = {};
+    view->zoom_center = {size / 2, size / 2};
+    gpu_update_canvas(r, milton.canvas, view);
+    r->tile_cache_unlimited = true;
+    auto draw_tiles = [&](u8* pixels) {
+        gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                    &milton.working_stroke, 0, 0, size, size);
+        bool rendered = gpu_render_tile_cache(r, 0, 0, size, size);
+        if ( rendered ) {
+            glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        }
+        return rendered;
+    };
+    gpu_free_strokes(saved, 1, r);
+    points[0] = {-4096, -4093}; points[1] = {4096, 4099};
+    saved->bounding_rect = bounding_box_for_stroke(saved);
+    list_refresh_bounds(layer);
+    bool tile_ok = draw_tiles(reference);
+    gpu_free_strokes(saved, 1, r);
+    points[0] = {-5000000000LL, -4999999997LL}; points[1] = {5000000000LL, 5000000003LL};
+    saved->bounding_rect = bounding_box_for_stroke(saved);
+    list_refresh_bounds(layer);
+    tile_ok = draw_tiles(actual) && tile_ok;
+    int tile_worst = 0;
+    for ( size_t i = 0; i < sizeof(actual); ++i ) {
+        tile_worst = max(tile_worst, abs((int)actual[i] - (int)reference[i]));
+    }
+    r->disable_display_transitions = true;
+    bool worker_ok = gpu_start_canvas_worker(r, window);
+    int worker_worst = 0;
+    if ( worker_ok ) {
+        SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1);
+        gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                    &milton.working_stroke, 0, 0, size, size, ClipFlags_TILE_SCENE);
+        gpu_render(r, 0, 0, size, size);
+        int generation = r->canvas_worker->requested_generation;
+        u32 started = SDL_GetTicks();
+        while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+                && (u32)(SDL_GetTicks() - started) < 10000 ) {
+            SDL_PumpEvents();
+            SDL_Delay(1);
+        }
+        worker_ok = SDL_AtomicGet(&r->canvas_worker->completed) == generation;
+        if ( worker_ok ) {
+            gpu_render(r, 0, 0, size, size);
+            glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, actual);
+            for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                worker_worst = max(worker_worst, abs((int)actual[i] - (int)reference[i]));
+            }
+        }
+        gpu_stop_canvas_worker(r);
+    }
+    passed = worst <= 2 && recooked && zoom_recooked && supported && unsupported_unchanged && tile_ok && tile_worst <= 2
+             && worker_ok && worker_worst <= 2
+             && glGetError() == GL_NO_ERROR;
+    fprintf(passed ? stdout : stderr, "Long segment precision: %s (%d LSB, %zu channels over 2 LSB)\n",
+            passed ? "passed" : "FAILED", worst, differences);
+    if ( !recooked ) { fprintf(stderr, "Long segment geometry did not recook for the expanded view\n"); }
+    if ( !zoom_recooked ) { fprintf(stderr, "Long segment geometry did not recook when zooming in\n"); }
+    if ( !supported ) { fprintf(stderr, "Supported round stroke was not precision-clipped\n"); }
+    if ( !unsupported_unchanged ) { fprintf(stderr, "Ineligible stroke was precision-clipped\n"); }
+    if ( !tile_ok || tile_worst > 2 ) { fprintf(stderr, "Long segment tile comparison failed: %d LSB\n", tile_worst); }
+    if ( !worker_ok || worker_worst > 2 ) { fprintf(stderr, "Long segment worker comparison failed: %d LSB\n", worker_worst); }
+    gpu_free_strokes(r, milton.canvas);
+    gpu_release_data(r);
+    arena_free(&milton.root_arena);
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return passed;
+}
+
+static bool
+test_long_segment_tools()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+#if USE_GL_3_2
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+    const int size = 128;
+    SDL_Window* window = SDL_CreateWindow("Long segment tools", 0, 0, size, size,
+                                          SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+    if ( !context || !gl::load() ) {
+        fprintf(stderr, "Cannot initialize long segment tools OpenGL: %s\n", SDL_GetError());
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+    Milton milton = {};
+    milton_init(&milton, size, size, 1, NULL, MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    CanvasView* view = milton.view;
+    view->scale = 4;
+    view->pan_center = {};
+    RenderBackend* r = milton.renderer;
+    bool passed = gpu_init(r, view, &milton.gui->picker);
+    if ( !passed ) {
+        fprintf(stderr, "Cannot initialize long segment tools renderer\n");
+        arena_free(&milton.root_arena);
+        SDL_GL_DeleteContext(context);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return false;
+    }
+    gpu_resize(r, view);
+    glViewport(0, 0, size, size);
+    Layer* layer = milton.canvas->working_layer;
+    v2l background_points[5][2] = {};
+    f32 background_pressures[5][2] = {};
+    for ( int i = 0; i < 5; ++i ) {
+        background_points[i][0] = {(i - 2) * 80, -1000};
+        background_points[i][1] = {(i - 2) * 80, 1000};
+        background_pressures[i][0] = background_pressures[i][1] = 1;
+        Stroke background = {};
+        background.id = milton.canvas->stroke_id_count++;
+        background.layer_id = layer->id;
+        background.points = background_points[i];
+        background.pressures = background_pressures[i];
+        background.num_points = 2;
+        background.brush = default_brush();
+        background.brush.radius = 24;
+        background.brush.pressure_size = 0;
+        background.brush.color = to_premultiplied(v3f{0.15f, 0.6f, 0.8f}, 1);
+        background.bounding_rect = bounding_box_for_stroke(&background);
+        layer::layer_push_stroke(layer, background);
+    }
+    v2l points[] = {{-4096, -4093}, {4096, 4099}, {}};
+    f32 pressures[] = {0.65f, 0.65f, 0.65f};
+    Stroke stroke = {};
+    stroke.id = milton.canvas->stroke_id_count++;
+    stroke.layer_id = layer->id;
+    stroke.points = points;
+    stroke.pressures = pressures;
+    stroke.num_points = 2;
+    stroke.brush = default_brush();
+    stroke.brush.radius = 28;
+    stroke.brush.pressure_size = 1;
+    stroke.brush.pressure_size_min = 0.3f;
+    stroke.brush.hardness = 3;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    Stroke* saved = layer::layer_push_stroke(layer, stroke);
+    u8 baseline[size * size * 4] = {}, reference[size * size * 4] = {}, actual[size * size * 4] = {};
+    auto render = [&](u8* pixels) {
+        saved->bounding_rect = bounding_box_for_stroke(saved);
+        list_refresh_bounds(layer);
+        gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                    &milton.working_stroke, 0, 0, size, size);
+        r->replay_valid = false;
+        gpu_render_canvas(r, 0, 0, size, size, 0);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    };
+    auto draw_tiles = [&](u8* pixels) {
+        saved->bounding_rect = bounding_box_for_stroke(saved);
+        list_refresh_bounds(layer);
+        gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                    &milton.working_stroke, 0, 0, size, size);
+        bool rendered = gpu_render_tile_cache(r, 0, 0, size, size);
+        if ( rendered ) {
+            glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        }
+        return rendered;
+    };
+    struct ToolCase { const char* name; u32 flags; f32 alpha, pressure_a, pressure_b; };
+    const ToolCase cases[] = {
+        {"hard eraser", StrokeFlag_ERASER, 1, 0.65f, 0.65f},
+        {"soft eraser", StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 0.65f, 0.65f, 0.65f},
+        {"pressure eraser", StrokeFlag_ERASER | StrokeFlag_PRESSURE_TO_OPACITY, 0.8f, 0.65f, 0.65f},
+        {"soft paint", StrokeFlag_DISTANCE_TO_OPACITY, 0.65f, 0.65f, 0.65f},
+        {"pressure paint", StrokeFlag_PRESSURE_TO_OPACITY, 0.8f, 0.65f, 0.65f},
+        {"soft blur", StrokeFlag_BLUR | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.65f, 0.65f},
+        {"pressure blur", StrokeFlag_BLUR | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.65f, 0.65f, 0.65f},
+        {"gradient paint", StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.2f, 0.9f},
+        {"gradient eraser", StrokeFlag_ERASER | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.9f, 0.2f},
+        {"gradient blur", StrokeFlag_BLUR | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.2f, 0.9f},
+    };
+    auto set_pressures = [&](const ToolCase& tool, int cap, bool long_segment) {
+        double long_a = cap == 3 ? -28.0 : -5000000000.0;
+        double long_b = cap == 4 ? 28.0 : 5000000000.0;
+        double x_a = long_segment ? long_a : (cap == 3 ? -28.0 : -4096.0);
+        double x_b = long_segment ? long_b : (cap == 4 ? 28.0 : 4096.0);
+        pressures[0] = (f32)(tool.pressure_a + (tool.pressure_b - tool.pressure_a) * ((x_a - long_a) / (long_b - long_a)));
+        pressures[1] = (f32)(tool.pressure_a + (tool.pressure_b - tool.pressure_a) * ((x_b - long_a) / (long_b - long_a)));
+    };
+    int total_worst = 0;
+    r->tile_cache_unlimited = true;
+    for ( const ToolCase& tool : cases ) {
+        saved->flags = tool.flags;
+        saved->brush.alpha = tool.alpha;
+        saved->brush.color = to_premultiplied(v3f{0.85f, 0.2f, 0.1f}, tool.alpha);
+        int tool_worst = 0;
+        for ( int test = 0; test < 5; ++test ) {
+            view->angle = test == 1 || test == 2 ? 0.31f : 0;
+            view->flipped = test == 2;
+            view->pan_center = test == 1 || test == 2 ? v2l{64, -32} : v2l{0, 0};
+            gpu_update_canvas(r, milton.canvas, view);
+            gpu_free_strokes(saved, 1, r);
+            points[0] = {4096, 4099}; points[1] = {8192, 8195};
+            render(baseline);
+            gpu_free_strokes(saved, 1, r);
+            points[0] = {-4096, -4093}; points[1] = {4096, 4099};
+            if ( test == 3 ) { points[0] = {-28, -25}; }
+            if ( test == 4 ) { points[1] = {28, 31}; }
+            set_pressures(tool, test, false);
+            render(reference);
+            gpu_free_strokes(saved, 1, r);
+            points[0] = {-5000000000LL, -4999999997LL};
+            points[1] = {5000000000LL, 5000000003LL};
+            if ( test == 3 ) { points[0] = {-28, -25}; }
+            if ( test == 4 ) { points[1] = {28, 31}; }
+            set_pressures(tool, test, true);
+            render(actual);
+            int changed = 0;
+            for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                tool_worst = max(tool_worst, abs((int)actual[i] - (int)reference[i]));
+                if ( abs((int)baseline[i] - (int)reference[i]) > 2 ) { ++changed; }
+            }
+            if ( changed < 10 ) {
+                fprintf(stderr, "Long segment %s test %d did not visibly affect the background\n", tool.name, test);
+                passed = false;
+            }
+        }
+        view->angle = 0;
+        view->flipped = 0;
+        view->pan_center = {};
+        gpu_update_canvas(r, milton.canvas, view);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-4096, -4093}; points[1] = {4096, 4099};
+        set_pressures(tool, 0, false);
+        bool tile_ok = draw_tiles(reference);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-5000000000LL, -4999999997LL};
+        points[1] = {5000000000LL, 5000000003LL};
+        set_pressures(tool, 0, true);
+        tile_ok = draw_tiles(actual) && tile_ok;
+        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+            tool_worst = max(tool_worst, abs((int)actual[i] - (int)reference[i]));
+        }
+        if ( !tile_ok ) {
+            fprintf(stderr, "Long segment %s tile render failed\n", tool.name);
+            passed = false;
+        }
+        total_worst = max(total_worst, tool_worst);
+        if ( tool_worst > 2 ) {
+            fprintf(stderr, "Long segment %s mismatch: %d LSB\n", tool.name, tool_worst);
+            passed = false;
+        }
+    }
+    saved->flags = StrokeFlag_DISTANCE_TO_OPACITY;
+    saved->brush.alpha = 0.65f;
+    saved->brush.color = to_premultiplied(v3f{0.85f, 0.2f, 0.1f}, 0.65f);
+    pressures[0] = pressures[1] = 0.65f;
+    for ( int slope = 1; slope <= 4; ++slope ) {
+        view->angle = 0;
+        view->flipped = 0;
+        view->pan_center = {};
+        view->scale = 65536;
+        gpu_update_canvas(r, milton.canvas, view);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-5000000000LL, -5000000000LL / (slope + 1) + 3};
+        points[1] = {5000000000LL, 5000000000LL / (slope + 1) + 3};
+        render(actual);
+        RenderElement* element = get_render_element(saved->render_handle);
+        u64 revision = element->revision;
+        bool clipped = element->precision_clip_extent > 0;
+        view->scale = 32768;
+        gpu_update_canvas(r, milton.canvas, view);
+        render(actual);
+        element = get_render_element(saved->render_handle);
+        bool reused = element->revision == revision;
+        view->scale = 4;
+        gpu_update_canvas(r, milton.canvas, view);
+        render(actual);
+        element = get_render_element(saved->render_handle);
+        bool recooked = element->revision != revision;
+        gpu_free_strokes(saved, 1, r);
+        render(reference);
+        int zoom_worst = 0;
+        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+            zoom_worst = max(zoom_worst, abs((int)actual[i] - (int)reference[i]));
+        }
+        total_worst = max(total_worst, zoom_worst);
+        if ( !clipped || !reused || !recooked || zoom_worst > 2 ) {
+            fprintf(stderr, "Long segment zoom reuse failed for slope %d: clipped %d, reused %d, recooked %d, %d LSB\n",
+                    slope, clipped, reused, recooked, zoom_worst);
+            passed = false;
+        }
+    }
+    r->disable_display_transitions = true;
+    bool worker_ok = gpu_start_canvas_worker(r, window);
+    if ( worker_ok ) {
+        SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1);
+        for ( const ToolCase& tool : cases ) {
+            saved->flags = tool.flags;
+            saved->brush.alpha = tool.alpha;
+            saved->brush.color = to_premultiplied(v3f{0.85f, 0.2f, 0.1f}, tool.alpha);
+            gpu_free_strokes(saved, 1, r);
+            points[0] = {-4096, -4093}; points[1] = {4096, 4099};
+            set_pressures(tool, 0, false);
+            bool tile_ok = draw_tiles(reference);
+            gpu_free_strokes(saved, 1, r);
+            points[0] = {-5000000000LL, -4999999997LL};
+            points[1] = {5000000000LL, 5000000003LL};
+            set_pressures(tool, 0, true);
+            saved->bounding_rect = bounding_box_for_stroke(saved);
+            list_refresh_bounds(layer);
+            gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                        &milton.working_stroke, 0, 0, size, size, ClipFlags_TILE_SCENE);
+            gpu_render(r, 0, 0, size, size);
+            int generation = r->canvas_worker->requested_generation;
+            u32 started = SDL_GetTicks();
+            while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+                    && (u32)(SDL_GetTicks() - started) < 10000 ) {
+                SDL_PumpEvents();
+                SDL_Delay(1);
+            }
+            if ( !tile_ok || SDL_AtomicGet(&r->canvas_worker->completed) != generation ) {
+                fprintf(stderr, "Long segment %s worker did not finish\n", tool.name);
+                worker_ok = false;
+                break;
+            }
+            gpu_render(r, 0, 0, size, size);
+            glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, actual);
+            int worker_worst = 0;
+            for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                worker_worst = max(worker_worst, abs((int)actual[i] - (int)reference[i]));
+            }
+            total_worst = max(total_worst, worker_worst);
+            if ( worker_worst > 2 ) {
+                fprintf(stderr, "Long segment %s worker mismatch: %d LSB\n", tool.name, worker_worst);
+                worker_ok = false;
+            }
+        }
+        gpu_stop_canvas_worker(r);
+    }
+    passed = passed && worker_ok;
+    saved->num_points = 3;
+    const ToolCase multi_cases[] = {
+        {"multi paint", StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.2f, 0.9f},
+        {"multi eraser", StrokeFlag_ERASER | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.2f, 0.9f},
+        {"multi blur", StrokeFlag_BLUR | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.2f, 0.9f},
+    };
+    bool multi_worker_ok = gpu_start_canvas_worker(r, window);
+    if ( multi_worker_ok ) { SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1); }
+    for ( const ToolCase& tool : multi_cases ) {
+        saved->flags = tool.flags;
+        saved->brush.alpha = tool.alpha;
+        saved->brush.color = to_premultiplied(v3f{0.85f, 0.2f, 0.1f}, tool.alpha);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {4096, 4099}; points[1] = {8192, 8195}; points[2] = {12288, 12291};
+        bool tile_ok = draw_tiles(actual);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-4096, -4093}; points[1] = {0, 3}; points[2] = {4096, 4099};
+        pressures[0] = (f32)(0.5 + (tool.pressure_a - 0.5) * 4096.0 / 5000000000.0);
+        pressures[1] = 0.5f;
+        pressures[2] = (f32)(0.5 + (tool.pressure_b - 0.5) * 4096.0 / 5000000000.0);
+        render(reference);
+        tile_ok = draw_tiles(baseline) && tile_ok;
+        int tile_changed = 0;
+        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+            if ( abs((int)actual[i] - (int)baseline[i]) > 2 ) { ++tile_changed; }
+        }
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-5000000000LL, -4999999997LL};
+        points[2] = {5000000000LL, 5000000003LL};
+        pressures[0] = tool.pressure_a;
+        pressures[2] = tool.pressure_b;
+        render(actual);
+        int multi_worst = 0;
+        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+            multi_worst = max(multi_worst, abs((int)actual[i] - (int)reference[i]));
+        }
+        int direct_worst = multi_worst;
+        tile_ok = draw_tiles(actual) && tile_ok;
+        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+            multi_worst = max(multi_worst, abs((int)actual[i] - (int)baseline[i]));
+        }
+        int tile_worst = multi_worst;
+        if ( multi_worker_ok ) {
+            gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                        &milton.working_stroke, 0, 0, size, size, ClipFlags_TILE_SCENE);
+            gpu_render(r, 0, 0, size, size);
+            int generation = r->canvas_worker->requested_generation;
+            u32 started = SDL_GetTicks();
+            while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+                    && (u32)(SDL_GetTicks() - started) < 10000 ) {
+                SDL_PumpEvents();
+                SDL_Delay(1);
+            }
+            if ( SDL_AtomicGet(&r->canvas_worker->completed) != generation ) {
+                multi_worker_ok = false;
+            } else {
+                gpu_render(r, 0, 0, size, size);
+                glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+                glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, actual);
+                for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                    multi_worst = max(multi_worst, abs((int)actual[i] - (int)baseline[i]));
+                }
+            }
+        }
+        total_worst = max(total_worst, multi_worst);
+        if ( !tile_ok || tile_changed < 10 || !multi_worker_ok || multi_worst > 2 ) {
+            fprintf(stderr, "Long segment %s failed: tile %d, changed %d, worker %d, direct %d, tile %d, overall %d LSB\n",
+                    tool.name, tile_ok, tile_changed, multi_worker_ok, direct_worst, tile_worst, multi_worst);
+            passed = false;
+        }
+    }
+    if ( r->canvas_worker ) { gpu_stop_canvas_worker(r); }
+
+    for ( int orientation = 0; orientation < 2; ++orientation ) {
+        view->angle = 0.31f;
+        view->flipped = orientation != 0;
+        view->pan_center = {64, -32};
+        gpu_update_canvas(r, milton.canvas, view);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-4096, -4093}; points[1] = {0, 3}; points[2] = {4096, 4099};
+        pressures[0] = pressures[1] = pressures[2] = 0.5f;
+        render(reference);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-5000000000LL, -4999999997LL};
+        points[2] = {5000000000LL, 5000000003LL};
+        pressures[0] = 0.2f; pressures[2] = 0.9f;
+        render(actual);
+        int orientation_worst = 0;
+        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+            orientation_worst = max(orientation_worst, abs((int)actual[i] - (int)reference[i]));
+        }
+        total_worst = max(total_worst, orientation_worst);
+        if ( orientation_worst > 2 ) {
+            fprintf(stderr, "Multi-segment rotated/flip %d mismatch: %d LSB\n", orientation, orientation_worst);
+            passed = false;
+        }
+    }
+    view->angle = 0;
+    view->flipped = 0;
+    view->pan_center = {};
+    view->scale = 1024;
+    gpu_update_canvas(r, milton.canvas, view);
+    gpu_free_strokes(saved, 1, r);
+    points[0] = {-5000000000LL, -4999999997LL};
+    points[1] = {0, 3};
+    points[2] = {3000000, 3000003};
+    pressures[0] = pressures[1] = pressures[2] = 0.65f;
+    render(actual);
+    RenderElement* mixed_element = get_render_element(saved->render_handle);
+    u64 mixed_revision = mixed_element->revision;
+    ClippedSegment mixed_clip;
+    bool mixed_initial = gpu_clip_segment(r, saved, 0, &mixed_clip)
+                         && !gpu_clip_segment(r, saved, 1, &mixed_clip)
+                         && mixed_element->precision_clip_extent > 0;
+    view->scale = 900;
+    gpu_update_canvas(r, milton.canvas, view);
+    render(actual);
+    bool mixed_reused = get_render_element(saved->render_handle)->revision == mixed_revision;
+    view->scale = 700;
+    gpu_update_canvas(r, milton.canvas, view);
+    render(actual);
+    mixed_element = get_render_element(saved->render_handle);
+    bool mixed_recooked = mixed_element->revision != mixed_revision
+                          && gpu_clip_segment(r, saved, 1, &mixed_clip);
+    mixed_revision = mixed_element->revision;
+    render(actual);
+    bool mixed_stable = get_render_element(saved->render_handle)->revision == mixed_revision;
+    gpu_free_strokes(saved, 1, r);
+    render(reference);
+    int mixed_worst = 0;
+    for ( size_t i = 0; i < sizeof(actual); ++i ) {
+        mixed_worst = max(mixed_worst, abs((int)actual[i] - (int)reference[i]));
+    }
+    if ( !mixed_initial || !mixed_reused || !mixed_recooked || !mixed_stable || mixed_worst > 2 ) {
+        fprintf(stderr, "Mixed segment cache failed: initial %d, reused %d, recooked %d, stable %d, %d LSB\n",
+                mixed_initial, mixed_reused, mixed_recooked, mixed_stable, mixed_worst);
+        passed = false;
+    }
+    saved->num_points = 2;
+    points[0] = {3000000, 3000000};
+    points[1] = {5000000, 5000000};
+    RenderElement probe = {};
+    probe.vbo_stroke = 1;
+    probe.padding_scale = 1024;
+    probe.precision_tested_scale = 1024;
+    probe.precision_uncut_max_distance = 5000000;
+    bool offscreen_reused = !gpu_stroke_needs_cook(&probe, r, saved)
+                            && probe.precision_tested_scale == view->scale
+                            && probe.precision_tested_extent == r->precision_view_extent
+                            && !gpu_stroke_needs_cook(&probe, r, saved);
+    if ( !offscreen_reused ) {
+        fprintf(stderr, "Unclipped offscreen segment was not cached after testing\n");
+        passed = false;
+    }
+    view->scale = 4;
+    view->angle = 0;
+    view->flipped = 0;
+    view->pan_center = {};
+    gpu_update_canvas(r, milton.canvas, view);
+    saved->brush.shape = BrushShape_RECTANGLE;
+    f32 rect_angles[3] = {};
+    const ToolCase rect_cases[] = {
+        {"hard paint", 0, 1, 0.65f, 0.65f},
+        {"soft paint", StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.2f, 0.9f},
+        {"soft eraser", StrokeFlag_ERASER | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.9f, 0.2f},
+        {"soft blur", StrokeFlag_BLUR | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.2f, 0.9f},
+    };
+    bool rect_worker_ok = gpu_start_canvas_worker(r, window);
+    if ( rect_worker_ok ) { SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1); }
+    for ( const ToolCase& tool : rect_cases ) {
+        saved->flags = tool.flags;
+        saved->brush.alpha = tool.alpha;
+        saved->brush.color = to_premultiplied(v3f{0.85f, 0.2f, 0.1f}, tool.alpha);
+        for ( int axis = 0; axis < 3; ++axis ) {
+            f32 angle = axis * 0.37f;
+            saved->brush.shape_aspect = axis == 0 ? 0.05f : (axis == 1 ? 0.2f : 1.0f);
+            saved->brush.shape_axis_x = cosf(angle);
+            saved->brush.shape_axis_y = sinf(angle);
+            rect_angles[0] = rect_angles[1] = angle;
+            saved->angles = axis == 1 ? rect_angles : NULL;
+            for ( int cap = 0; cap <= 4; cap += 4 ) {
+                bool tile_ok = true;
+                if ( axis == 1 && cap == 0 ) {
+                    gpu_free_strokes(saved, 1, r);
+                    points[0] = {4096, 4099}; points[1] = {8192, 8195};
+                    set_pressures(tool, cap, false);
+                    tile_ok = draw_tiles(actual);
+                }
+                gpu_free_strokes(saved, 1, r);
+                points[0] = {-4096, -4093}; points[1] = {4096, 4099};
+                if ( cap == 4 ) { points[1] = {28, 31}; }
+                set_pressures(tool, cap, false);
+                render(reference);
+                int tile_changed = 10;
+                if ( axis == 1 && cap == 0 ) {
+                    tile_ok = draw_tiles(baseline) && tile_ok;
+                    tile_changed = 0;
+                    for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                        if ( abs((int)actual[i] - (int)baseline[i]) > 2 ) { ++tile_changed; }
+                    }
+                }
+                gpu_free_strokes(saved, 1, r);
+                points[0] = {-5000000000LL, -4999999997LL};
+                points[1] = {5000000000LL, 5000000003LL};
+                if ( cap == 4 ) { points[1] = {28, 31}; }
+                set_pressures(tool, cap, true);
+                render(actual);
+                int rect_worst = 0;
+                for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                    rect_worst = max(rect_worst, abs((int)actual[i] - (int)reference[i]));
+                }
+                if ( axis == 1 && cap == 0 ) {
+                    tile_ok = draw_tiles(actual) && tile_ok;
+                    for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                        rect_worst = max(rect_worst, abs((int)actual[i] - (int)baseline[i]));
+                    }
+                    if ( rect_worker_ok ) {
+                        gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                                    &milton.working_stroke, 0, 0, size, size, ClipFlags_TILE_SCENE);
+                        gpu_render(r, 0, 0, size, size);
+                        int generation = r->canvas_worker->requested_generation;
+                        u32 started = SDL_GetTicks();
+                        while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+                                && (u32)(SDL_GetTicks() - started) < 10000 ) {
+                            SDL_PumpEvents();
+                            SDL_Delay(1);
+                        }
+                        if ( SDL_AtomicGet(&r->canvas_worker->completed) != generation ) {
+                            rect_worker_ok = false;
+                        } else {
+                            gpu_render(r, 0, 0, size, size);
+                            glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+                            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+                            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, actual);
+                            for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                                rect_worst = max(rect_worst, abs((int)actual[i] - (int)baseline[i]));
+                            }
+                        }
+                    }
+                }
+                total_worst = max(total_worst, rect_worst);
+                if ( !tile_ok || tile_changed < 10 || !rect_worker_ok || rect_worst > 2 ) {
+                    fprintf(stderr, "Long rectangular %s axis %d cap %d: tile %d, changed %d, worker %d, %d LSB\n",
+                            tool.name, axis, cap, tile_ok, tile_changed, rect_worker_ok, rect_worst);
+                    passed = false;
+                }
+            }
+        }
+    }
+    if ( r->canvas_worker ) { gpu_stop_canvas_worker(r); }
+
+    saved->angles = NULL;
+    saved->brush.shape_aspect = 0.05f;
+    saved->brush.shape_axis_x = cosf(0.37f);
+    saved->brush.shape_axis_y = sinf(0.37f);
+    for ( int direction = 0; direction < 4; ++direction ) {
+        v2l short_delta = direction == 0 ? v2l{4096, 0} :
+                          direction == 1 ? v2l{0, 4096} :
+                          direction == 2 ? v2l{4096, 1024} : v2l{4096, -2048};
+        v2l long_delta = direction == 0 ? v2l{5000000000LL, 0} :
+                         direction == 1 ? v2l{0, 5000000000LL} :
+                         direction == 2 ? v2l{5000000000LL, 1250000000LL} :
+                                          v2l{5000000000LL, -2500000000LL};
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-short_delta.x, 3 - short_delta.y};
+        points[1] = {short_delta.x, 3 + short_delta.y};
+        pressures[0] = pressures[1] = 0.5f;
+        render(reference);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-long_delta.x, 3 - long_delta.y};
+        points[1] = {long_delta.x, 3 + long_delta.y};
+        pressures[0] = 0.2f; pressures[1] = 0.8f;
+        render(actual);
+        int direction_worst = 0;
+        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+            direction_worst = max(direction_worst, abs((int)actual[i] - (int)reference[i]));
+        }
+        total_worst = max(total_worst, direction_worst);
+        if ( direction_worst > 2 ) {
+            fprintf(stderr, "Long rectangular direction %d: %d LSB\n", direction, direction_worst);
+            passed = false;
+        }
+    }
+
+    saved->num_points = 3;
+    saved->angles = NULL;
+    saved->brush.shape_aspect = 0.2f;
+    saved->brush.shape_axis_x = cosf(0.37f);
+    saved->brush.shape_axis_y = sinf(0.37f);
+    for ( int orientation = 0; orientation < 2; ++orientation ) {
+        view->angle = 0.31f;
+        view->flipped = orientation != 0;
+        view->pan_center = {64, -32};
+        gpu_update_canvas(r, milton.canvas, view);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-4096, -4093}; points[1] = {0, 3}; points[2] = {4096, 4099};
+        pressures[0] = pressures[1] = pressures[2] = 0.5f;
+        render(reference);
+        gpu_free_strokes(saved, 1, r);
+        points[0] = {-5000000000LL, -4999999997LL};
+        points[2] = {5000000000LL, 5000000003LL};
+        pressures[0] = 0.2f; pressures[2] = 0.9f;
+        render(actual);
+        int rect_worst = 0;
+        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+            rect_worst = max(rect_worst, abs((int)actual[i] - (int)reference[i]));
+        }
+        total_worst = max(total_worst, rect_worst);
+        if ( rect_worst > 2 ) {
+            fprintf(stderr, "Multi-segment rectangular rotated/flip %d: %d LSB\n", orientation, rect_worst);
+            passed = false;
+        }
+    }
+    view->angle = 0;
+    view->flipped = 0;
+    view->pan_center = {};
+    view->scale = 1024;
+    gpu_update_canvas(r, milton.canvas, view);
+    gpu_free_strokes(saved, 1, r);
+    points[0] = {-5000000000LL, -4999999997LL};
+    points[1] = {0, 3};
+    points[2] = {3000000, 3000003};
+    pressures[0] = pressures[1] = pressures[2] = 0.65f;
+    render(actual);
+    mixed_element = get_render_element(saved->render_handle);
+    mixed_revision = mixed_element->revision;
+    mixed_initial = gpu_clip_segment(r, saved, 0, &mixed_clip)
+                    && !gpu_clip_segment(r, saved, 1, &mixed_clip)
+                    && mixed_element->precision_clip_extent > 0;
+    view->scale = 700;
+    gpu_update_canvas(r, milton.canvas, view);
+    render(actual);
+    mixed_element = get_render_element(saved->render_handle);
+    mixed_recooked = mixed_element->revision != mixed_revision
+                     && gpu_clip_segment(r, saved, 1, &mixed_clip);
+    gpu_free_strokes(saved, 1, r);
+    render(reference);
+    mixed_worst = 0;
+    for ( size_t i = 0; i < sizeof(actual); ++i ) {
+        mixed_worst = max(mixed_worst, abs((int)actual[i] - (int)reference[i]));
+    }
+    if ( !mixed_initial || !mixed_recooked || mixed_worst > 2 ) {
+        fprintf(stderr, "Mixed rectangular segment cache failed: initial %d, recooked %d, %d LSB\n",
+                mixed_initial, mixed_recooked, mixed_worst);
+        passed = false;
+    }
+    saved->num_points = 2;
+    saved->angles = rect_angles;
+    view->scale = 4;
+    gpu_update_canvas(r, milton.canvas, view);
+    struct TiltCase { i64 a, b; f32 angle_a, angle_b, reference_angle; };
+    const TiltCase tilt_cases[] = {
+        {-5000000000LL, 5000000000LL, 0.0f, 0.1f, 0.05f},
+        {-1000000000LL, 9000000000LL, 0.0f, 1.2f, 1.2f / 14.0f},
+        {-3000000000LL, 7000000000LL, 0.0f, 1.2f, 5.0f * 1.2f / 14.0f},
+        {-3000000000LL, 7000000000LL, 1.4f, -1.4f, 1.4f + (3.141592654f - 2.8f) / 4.0f},
+    };
+    bool tilt_worker_ok = gpu_start_canvas_worker(r, window);
+    if ( tilt_worker_ok ) { SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1); }
+    for ( const ToolCase& tool : rect_cases ) {
+        saved->flags = tool.flags;
+        saved->brush.alpha = tool.alpha;
+        saved->brush.color = to_premultiplied(v3f{0.85f, 0.2f, 0.1f}, tool.alpha);
+        for ( size_t ti = 0; ti < array_count(tilt_cases); ++ti ) {
+            const TiltCase& tilt = tilt_cases[ti];
+            view->angle = ti == 1 || ti == 2 ? 0.31f : 0.0f;
+            view->flipped = ti == 2;
+            view->pan_center = ti == 1 || ti == 2 ? v2l{64, -32} : v2l{0, 0};
+            gpu_update_canvas(r, milton.canvas, view);
+            bool tile_ok = true;
+            if ( ti == 1 ) {
+                gpu_free_strokes(saved, 1, r);
+                points[0] = {4096, 4099}; points[1] = {8192, 8195};
+                pressures[0] = pressures[1] = 0.5f;
+                rect_angles[0] = rect_angles[1] = tilt.reference_angle;
+                tile_ok = draw_tiles(actual);
+            }
+            gpu_free_strokes(saved, 1, r);
+            points[0] = {-4096, -4093}; points[1] = {4096, 4099};
+            double span = (double)tilt.b - tilt.a;
+            pressures[0] = (f32)(tool.pressure_a + (tool.pressure_b - tool.pressure_a) * (-4096.0 - tilt.a) / span);
+            pressures[1] = (f32)(tool.pressure_a + (tool.pressure_b - tool.pressure_a) * (4096.0 - tilt.a) / span);
+            rect_angles[0] = rect_angles[1] = tilt.reference_angle;
+            render(reference);
+            int tile_changed = 10;
+            if ( ti == 1 ) {
+                tile_ok = draw_tiles(baseline) && tile_ok;
+                tile_changed = 0;
+                for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                    if ( abs((int)actual[i] - (int)baseline[i]) > 2 ) { ++tile_changed; }
+                }
+            }
+            gpu_free_strokes(saved, 1, r);
+            points[0] = {tilt.a, tilt.a + 3}; points[1] = {tilt.b, tilt.b + 3};
+            pressures[0] = tool.pressure_a; pressures[1] = tool.pressure_b;
+            rect_angles[0] = tilt.angle_a; rect_angles[1] = tilt.angle_b;
+            render(actual);
+            int tilt_worst = 0;
+            for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                tilt_worst = max(tilt_worst, abs((int)actual[i] - (int)reference[i]));
+            }
+            if ( ti == 1 ) {
+                tile_ok = draw_tiles(actual) && tile_ok;
+                for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                    tilt_worst = max(tilt_worst, abs((int)actual[i] - (int)baseline[i]));
+                }
+                if ( tilt_worker_ok ) {
+                    gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                                &milton.working_stroke, 0, 0, size, size, ClipFlags_TILE_SCENE);
+                    gpu_render(r, 0, 0, size, size);
+                    int generation = r->canvas_worker->requested_generation;
+                    u32 started = SDL_GetTicks();
+                    while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+                            && (u32)(SDL_GetTicks() - started) < 10000 ) {
+                        SDL_PumpEvents();
+                        SDL_Delay(1);
+                    }
+                    if ( SDL_AtomicGet(&r->canvas_worker->completed) != generation ) {
+                        tilt_worker_ok = false;
+                    } else {
+                        gpu_render(r, 0, 0, size, size);
+                        glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+                        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+                        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, actual);
+                        for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                            tilt_worst = max(tilt_worst, abs((int)actual[i] - (int)baseline[i]));
+                        }
+                    }
+                }
+            }
+            total_worst = max(total_worst, tilt_worst);
+            if ( !tile_ok || tile_changed < 10 || !tilt_worker_ok || tilt_worst > 2 ) {
+                fprintf(stderr, "Long rectangular varying tilt %s (%.2f to %.2f): tile %d, changed %d, worker %d, %d LSB\n",
+                        tool.name, tilt.angle_a, tilt.angle_b, tile_ok, tile_changed, tilt_worker_ok, tilt_worst);
+                passed = false;
+            }
+        }
+    }
+    if ( r->canvas_worker ) { gpu_stop_canvas_worker(r); }
+    view->angle = 0;
+    view->flipped = 0;
+    view->pan_center = {};
+    gpu_update_canvas(r, milton.canvas, view);
+    for ( const ToolCase& tool : rect_cases ) {
+        saved->flags = tool.flags;
+        saved->brush.alpha = tool.alpha;
+        saved->brush.color = to_premultiplied(v3f{0.85f, 0.2f, 0.1f}, tool.alpha);
+        const i64 starts[] = {-60000, -8571, -42857, -30000};
+        for ( size_t ti = 0; ti < array_count(tilt_cases); ++ti ) {
+            const TiltCase& tilt = tilt_cases[ti];
+            i64 a = starts[ti], b = a + 120000;
+            points[0] = {a, a + 3}; points[1] = {b, b + 3};
+            pressures[0] = tool.pressure_a; pressures[1] = tool.pressure_b;
+            rect_angles[0] = tilt.angle_a; rect_angles[1] = tilt.angle_b;
+            i64 extent = r->precision_view_extent;
+            r->precision_view_extent = 0;
+            gpu_free_strokes(saved, 1, r);
+            render(reference);
+            r->precision_view_extent = extent;
+            gpu_free_strokes(saved, 1, r);
+            render(actual);
+            bool clipped_tilt = get_render_element(saved->render_handle)->precision_clip_extent != 0;
+            int original_worst = 0;
+            for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                original_worst = max(original_worst, abs((int)actual[i] - (int)reference[i]));
+            }
+            total_worst = max(total_worst, original_worst);
+            if ( !clipped_tilt || original_worst > 2 ) {
+                fprintf(stderr, "Varying tilt %s differs from original shader: clipped %d, %d LSB\n",
+                        tool.name, clipped_tilt, original_worst);
+                passed = false;
+            }
+        }
+    }
+    gpu_free_strokes(saved, 1, r);
+    points[0] = {-8571, -8568}; points[1] = {111429, 111432};
+    pressures[0] = 0.2f; pressures[1] = 0.9f;
+    rect_angles[0] = 0.0f; rect_angles[1] = 1.2f;
+    render(actual);
+    mixed_element = get_render_element(saved->render_handle);
+    mixed_revision = mixed_element->revision;
+    bool tilt_clipped = mixed_element->precision_clip_extent != 0;
+    view->scale = 64;
+    gpu_update_canvas(r, milton.canvas, view);
+    render(actual);
+    mixed_element = get_render_element(saved->render_handle);
+    bool tilt_recooked = mixed_element->revision != mixed_revision
+                         && mixed_element->precision_clip_extent == 0;
+    gpu_free_strokes(saved, 1, r);
+    render(reference);
+    int tilt_zoom_worst = 0;
+    for ( size_t i = 0; i < sizeof(actual); ++i ) {
+        tilt_zoom_worst = max(tilt_zoom_worst, abs((int)actual[i] - (int)reference[i]));
+    }
+    if ( !tilt_clipped || !tilt_recooked || tilt_zoom_worst > 2 ) {
+        fprintf(stderr, "Varying tilt zoom recook failed: clipped %d, recooked %d, %d LSB\n",
+                tilt_clipped, tilt_recooked, tilt_zoom_worst);
+        passed = false;
+    }
+    view->scale = 4;
+    gpu_update_canvas(r, milton.canvas, view);
+    points[0] = {-5000000000LL, -4999999997LL};
+    points[1] = {5000000000LL, 5000000003LL};
+    rect_angles[0] = 0.0f; rect_angles[1] = 0.3f;
+    bool tilt_guards = !gpu_clip_segment(r, saved, 0, &mixed_clip);
+    rect_angles[1] = 0.1f;
+    points[0] = {-28, -25};
+    tilt_guards &= !gpu_clip_segment(r, saved, 0, &mixed_clip);
+    points[0] = {-5000000000LL, -4999999997LL};
+    points[1] = {28, 31};
+    tilt_guards &= !gpu_clip_segment(r, saved, 0, &mixed_clip);
+    points[1] = {5000000000LL, 5000000003LL};
+    rect_angles[1] = 0.196349541f;
+    tilt_guards &= !gpu_clip_segment(r, saved, 0, &mixed_clip);
+    if ( !tilt_guards ) {
+        fprintf(stderr, "Varying-tilt clipping accepted a cap, band boundary or ambiguous subdivision\n");
+        passed = false;
+    }
+    saved->angles = NULL;
+    passed = passed && glGetError() == GL_NO_ERROR;
+    fprintf(passed ? stdout : stderr, "Long segment eraser, soft paint and blur: %s (%d LSB)\n",
+            passed ? "passed" : "FAILED", total_worst);
+    gpu_free_strokes(r, milton.canvas);
+    gpu_release_data(r);
+    arena_free(&milton.root_arena);
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return passed;
+}
+
+static bool
+test_large_layer_blur()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+#if USE_GL_3_2
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+    const int width = 48, height = 32;
+    SDL_Window* window = SDL_CreateWindow("Large layer blur test", 0, 0, width, height,
+                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+    if ( !context || !gl::load() ) {
+        fprintf(stderr, "Cannot initialize large layer blur OpenGL: %s\n", SDL_GetError());
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+    Milton milton = {};
+    milton_init(&milton, width, height, 1, NULL, MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    RenderBackend* r = milton.renderer;
+    CanvasView* view = milton.view;
+    bool passed = gpu_init(r, view, &milton.gui->picker);
+    if ( !passed ) {
+        fprintf(stderr, "Cannot initialize large layer blur renderer\n");
+        arena_free(&milton.root_arena);
+        SDL_GL_DeleteContext(context);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return false;
+    }
+    gpu_resize(r, view);
+    gpu_update_canvas(r, milton.canvas, view);
+    u8 source[width * height * 4] = {};
+    u8 legacy[width * height * 4] = {};
+    u8 actual[width * height * 4] = {};
+    for ( int y = 0; y < height; ++y ) {
+        for ( int x = 0; x < width; ++x ) {
+            size_t i = ((size_t)y * width + x) * 4;
+            source[i] = (u8)((x * 53 + y * 17) % 256);
+            source[i + 1] = (u8)((x * 7 + y * 89) % 256);
+            source[i + 2] = (u8)((x * 31 + y * 37) % 256);
+            source[i + 3] = (u8)((x * 11 + y * 23) % 256);
+        }
+    }
+    GLuint input = gl::new_color_texture(width, height);
+    GLuint output = gl::new_color_texture(width, height);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, input);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, source);
+    glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, output, 0);
+    glViewport(0, 0, width, height);
+    glScissor(0, 0, width, height);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    auto run = [&](i64 kernel, int direction, bool large, u8* pixels) {
+        glBindTexture(GL_TEXTURE_2D, input);
+        box_filter_pass(r, kernel, direction, large);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    };
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Large layer blur FAILED: %s\n", message); passed = false; }
+    };
+    int worst = 0;
+    const i64 kernels[] = {99, 100, 149, 150, 999, 1000, 9999, 10000};
+    for ( int direction = 0; direction < 2; ++direction ) {
+        for ( i64 kernel : kernels ) {
+            run(kernel, direction, false, legacy);
+            run(kernel, direction, true, actual);
+            for ( size_t i = 0; i < sizeof(actual); ++i ) {
+                worst = max(worst, abs((int)actual[i] - (int)legacy[i]));
+            }
+        }
+    }
+    check(worst <= 2, "large-kernel path must match legacy edge-clamped pixels");
+    LayerEffect effect = {};
+    effect.blur.kernel_size = 8;
+    effect.blur.original_scale = 536870912;
+    check(layer_blur_kernel_size(&effect, 536870912) == 8,
+          "multiplication must not overflow before scaling");
+    effect.blur.kernel_size = INT32_MAX;
+    effect.blur.original_scale = INT32_MAX;
+    i64 huge = layer_blur_kernel_size(&effect, 4);
+    check(huge == 1152921503533105152LL, "large kernel size must remain 64-bit");
+    bool huge_matches = true;
+    for ( int direction = 0; direction < 2; ++direction ) {
+        run(huge, direction, true, actual);
+        for ( int y = 0; y < height; ++y ) {
+            for ( int x = 0; x < width; ++x ) {
+                for ( int c = 0; c < 4; ++c ) {
+                    size_t pixel = ((size_t)y * width + x) * 4 + c;
+                    size_t low = direction == 0 ? (size_t)x * 4 + c : (size_t)y * width * 4 + c;
+                    size_t high = direction == 0 ? ((size_t)(height - 1) * width + x) * 4 + c
+                                                 : ((size_t)y * width + width - 1) * 4 + c;
+                    int expected = (int)floor(sqrt((source[low] * source[low] + source[high] * source[high]) * 0.5) + 0.5);
+                    if ( abs((int)actual[pixel] - expected) > 1 ) { huge_matches = false; }
+                }
+            }
+            check(huge_matches, "huge kernels must retain the correct clamped-edge weights");
+        }
+    }
+    Layer* layer = milton.canvas->working_layer;
+    effect = {};
+    effect.type = LayerEffectType_BLUR;
+    effect.enabled = true;
+    effect.blur.kernel_size = 8;
+    view->scale = MILTON_DEFAULT_SCALE;  // Leaves room for the 2^20 rescale below within the renderer's i32 scale.
+    effect.blur.original_scale = (i32)view->scale;
+    layer->effects = &effect;
+    v2l line[] = {raster_to_canvas(view, {12, 16}), raster_to_canvas(view, {36, 16})};
+    f32 pressure[] = {1, 1};
+    Stroke stroke = {};
+    stroke.points = line;
+    stroke.pressures = pressure;
+    stroke.num_points = 2;
+    stroke.layer_id = layer->id;
+    stroke.brush = default_brush();
+    stroke.brush.radius = 4 * view->scale;
+    stroke.brush.pressure_size = 0;
+    stroke.brush.color = to_premultiplied(v3f{0.8f, 0.3f, 0.2f}, 1);
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    Stroke* saved = layer::layer_push_stroke(layer, stroke);
+    auto render = [&](u8* pixels) {
+        gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                    &milton.working_stroke, 0, 0, width, height);
+        gpu_render_canvas(r, 0, 0, width, height, 0);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    };
+    gpu_update_canvas(r, milton.canvas, view);
+    render(legacy);
+    gpu_free_strokes(saved, 1, r);
+    const i64 factor = 1048576;
+    for ( int i = 0; i < 2; ++i ) { line[i].x *= factor; line[i].y *= factor; }
+    saved->brush.radius *= factor;
+    saved->bounding_rect = bounding_box_for_stroke(saved);
+    view->pan_center.x *= factor;
+    view->pan_center.y *= factor;
+    view->scale *= factor;
+    effect.blur.original_scale *= (i32)factor;
+    gpu_update_canvas(r, milton.canvas, view);
+    render(actual);
+    int scale_worst = 0;
+    for ( size_t i = 0; i < sizeof(actual); ++i ) {
+        scale_worst = max(scale_worst, abs((int)actual[i] - (int)legacy[i]));
+    }
+    check(scale_worst <= 2, "rescaled layer effects must preserve rendered pixels");
+    effect.blur.kernel_size = INT32_MAX;
+    render(actual);
+    bool huge_pipeline_clear = true;
+    for ( size_t i = 3; i < sizeof(actual); i += 4 ) {
+        if ( actual[i] != 0 ) { huge_pipeline_clear = false; break; }
+    }
+    check(huge_pipeline_clear, "large effect must run through the layer compositor with edge-clamped output");
+    layer->effects = NULL;
+    check(glGetError() == GL_NO_ERROR, "OpenGL must report no errors");
+    fprintf(passed ? stdout : stderr, "Wide layer blur kernels and edge-clamped pixels: %s (legacy %d, rescaled %d LSB)\n",
+            passed ? "passed" : "FAILED", worst, scale_worst);
+    glDeleteTextures(1, &input);
+    glDeleteTextures(1, &output);
+    gpu_free_strokes(r, milton.canvas);
+    gpu_release_data(r);
+    arena_free(&milton.root_arena);
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return passed;
+}
+
+static bool
+test_selection_overlay_coordinates()
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Selection overlay FAILED: %s\n", message); passed = false; }
+    };
+    CanvasView view = {};
+    view.screen_size = {256, 256};
+    view.zoom_center = {128, 128};
+    view.scale = 4;
+    const i64 distance = (i64)1 << 30;
+    for ( int side = 0; side < 2; ++side ) {
+        view.pan_center = {side == 0 ? INT64_MAX - 2 * distance : INT64_MIN + 2 * distance, 0};
+        for ( int variant = 0; variant < 4; ++variant ) {
+            view.angle = variant & 1 ? 0.7853981634f : 0;
+            view.flipped = variant & 2;
+            v2l a = {view.pan_center.x - distance, 0}, b = {view.pan_center.x + distance, 0};
+            v2l short_a = {view.pan_center.x - 4096, 0}, short_b = {view.pan_center.x + 4096, 0};
+            ImVec2 p, q, ref_p, ref_q;
+            SelOverlayClip result = sel_overlay_clip_canvas(&view, a, b, 8, &p, &q);
+            SelOverlayClip reference = sel_overlay_clip_canvas(&view, short_a, short_b, 8, &ref_p, &ref_q);
+            check(result == SelOverlay_VISIBLE && reference == SelOverlay_VISIBLE
+                  && fabs(p.x - ref_p.x) <= 1 && fabs(p.y - ref_p.y) <= 1
+                  && fabs(q.x - ref_q.x) <= 1 && fabs(q.y - ref_q.y) <= 1,
+                  "long crossing segments clip like local geometry at signed boundaries");
+        }
+    }
+    view.pan_center = {};
+    view.angle = 0;
+    view.flipped = 0;
+    ImVec2 p = {12, 13}, q = {14, 15};
+    check(sel_overlay_clip_canvas(&view, {INT64_MIN, 0}, {INT64_MAX, 0}, 8, &p, &q)
+          == SelOverlay_UNREPRESENTABLE && p.x == 12 && p.y == 13 && q.x == 14 && q.y == 15,
+          "extreme unsupported spans are reported without changing output");
+    check(sel_overlay_clip_canvas(&view, {-10000, 20000}, {10000, 20000}, 8, &p, &q)
+          == SelOverlay_OUTSIDE, "offscreen segments are culled");
+    view.angle = NAN;
+    SelOverlayPoint projected = {12, 13};
+    check(!sel_overlay_project_canvas(&view, {}, &projected) && projected.x == 12 && projected.y == 13,
+          "non-finite transforms fail without changing output");
+    view.angle = 0;
+
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    io.DisplaySize = {256, 256};
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+    ImGui::NewFrame();
+    ImDrawList* dl = ImGui::GetOverlayDrawList();
+    v2l ordinary[] = {{-40, -20}, {0, 0}, {40, 20}};
+    b32 limited = false;
+    int start = dl->VtxBuffer.Size;
+    const ImU32 color = IM_COL32(0, 190, 255, 255);
+    sel_overlay_path(dl, &view, ordinary, 3, 1, false, color, 1.5f, 0, 0, 4, &limited);
+    int middle = dl->VtxBuffer.Size;
+    ImVec2 reference[3];
+    for ( int i = 0; i < 3; ++i ) {
+        v2l raster = canvas_to_raster(&view, ordinary[i]);
+        reference[i] = {(f32)raster.x, (f32)raster.y};
+    }
+    dl->AddPolyline(reference, 3, color, false, 1.5f);
+    int end = dl->VtxBuffer.Size;
+    bool same = !limited && middle - start == end - middle;
+    for ( int i = 0; i < middle - start && same; ++i ) {
+        const ImDrawVert& a = dl->VtxBuffer[start + i];
+        const ImDrawVert& b = dl->VtxBuffer[middle + i];
+        same = a.pos.x == b.pos.x && a.pos.y == b.pos.y && a.col == b.col;
+    }
+    check(same, "normal selection paths preserve existing overlay vertices");
+    v2l crossing[] = {{-distance, 0}, {distance, 0}};
+    int before_crossing = dl->VtxBuffer.Size;
+    sel_overlay_path(dl, &view, crossing, 2, 1, false, color, 1.5f, 0, 0, 4, &limited);
+    check(!limited && dl->VtxBuffer.Size > before_crossing,
+          "long crossing selection produces visible clipped overlay vertices");
+    for ( int i = before_crossing; i < dl->VtxBuffer.Size; ++i ) {
+        check(fabs(dl->VtxBuffer[i].pos.x) < 300 && fabs(dl->VtxBuffer[i].pos.y) < 300,
+              "clipped overlay vertices stay near the viewport");
+    }
+    v2l extreme[] = {{INT64_MIN, 0}, {INT64_MAX, 0}};
+    int before_extreme = dl->VtxBuffer.Size;
+    sel_overlay_path(dl, &view, extreme, 2, 1, false, color, 1.5f, 0, 0, 4, &limited);
+    check(limited && dl->VtxBuffer.Size == before_extreme,
+          "unsupported overlay segments are flagged rather than drawn inaccurately");
+    ImGui::Render();
+
+    Layer* layer = (Layer*)calloc(1, sizeof(Layer));
+    if ( !layer ) { milton_die_gracefully("Cannot allocate selection overlay test layer."); }
+    layer->id = 1;
+    strokelist_init_bucket(&layer->strokes.root);
+    CanvasState canvas = {};
+    canvas.root_layer = canvas.working_layer = layer;
+    Selection selection = {};
+    MiltonGui gui = {};
+    gui.scale = 1;
+    PlatformState platform = {};
+    Milton milton = {};
+    milton.canvas = &canvas;
+    milton.view = &view;
+    milton.selection = &selection;
+    milton.gui = &gui;
+    milton.platform = &platform;
+    Stroke stroke = {};
+    stroke.points = crossing;
+    stroke.num_points = 2;
+    stroke.brush = default_brush();
+    stroke.brush.radius = 1;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    selection.active = true;
+    selection.layer_id = layer->id;
+    selection.n = 1;
+    selection.items = (SelItem*)calloc(1, sizeof(SelItem));
+    if ( !selection.items ) { milton_die_gracefully("Cannot allocate selection overlay test items."); }
+    sel_snapshot(&milton);
+    ImGui::NewFrame();
+    selection_draw_overlay(&milton);
+    dl = ImGui::GetOverlayDrawList();
+    check(!selection.overlay_precision_limited && dl->VtxBuffer.Size > 0,
+          "selection overlay renders a long representable crossing");
+    for ( int i = 0; i < dl->VtxBuffer.Size; ++i ) {
+        check(fabs(dl->VtxBuffer[i].pos.x) < 400 && fabs(dl->VtxBuffer[i].pos.y) < 400,
+              "selected crossing and its box submit only bounded vertices");
+    }
+    ImGui::Render();
+    get(&layer->strokes, 0)->points = extreme;
+    get(&layer->strokes, 0)->bounding_rect = bounding_box_for_stroke(get(&layer->strokes, 0));
+    sel_snapshot(&milton);
+    platform.force_next_frame = false;
+    ImGui::NewFrame();
+    selection_draw_overlay(&milton);
+    check(selection.overlay_precision_limited && platform.force_next_frame,
+          "unsupported overlay sets a visible warning and requests another frame");
+    ImGui::Render();
+    ImGui::NewFrame();
+    selection_draw_overlay(&milton);
+    check(ImGui::GetOverlayDrawList()->VtxBuffer.Size > 0,
+          "persistent overlay limitation displays its warning");
+    ImGui::Render();
+    get(&layer->strokes, 0)->points = ordinary;
+    get(&layer->strokes, 0)->num_points = 3;
+    get(&layer->strokes, 0)->bounding_rect = bounding_box_for_stroke(get(&layer->strokes, 0));
+    sel_snapshot(&milton);
+    platform.force_next_frame = false;
+    ImGui::NewFrame();
+    selection_draw_overlay(&milton);
+    check(!selection.overlay_precision_limited && platform.force_next_frame,
+          "overlay warning clears when geometry becomes representable");
+    ImGui::Render();
+    v2l huge_selection[] = {{0, 0}, {(i64)1 << 41, 0}};
+    get(&layer->strokes, 0)->points = huge_selection;
+    get(&layer->strokes, 0)->num_points = 2;
+    get(&layer->strokes, 0)->bounding_rect = bounding_box_for_stroke(get(&layer->strokes, 0));
+    sel_snapshot(&milton);
+    selection.xform_mode = true;
+    platform.pointer = {128, 128};
+    platform.is_pointer_down = true;
+    MiltonInput input = {};
+    input.input_count = 1;
+    input.points[0] = {128, 128};
+    check(selection_tick(&milton, &input) && selection.input_rejected
+          && selection.state == SelState_IDLE && selection.toast_n == -6
+          && huge_selection[0] == v2l{0, 0} && huge_selection[1] == v2l{(i64)1 << 41, 0},
+          "unrepresentable handles reject the drag without changing geometry");
+    selection_reset(&milton);
+    milton.working_stroke.points = crossing;
+    milton.working_stroke.num_points = 2;
+    milton.working_stroke.flags = StrokeFlag_CUT;
+    milton.working_stroke.brush.radius = 4;
+    ImGui::NewFrame();
+    selection_draw_overlay(&milton);
+    check(!selection.overlay_precision_limited && ImGui::GetOverlayDrawList()->VtxBuffer.Size > 0,
+          "cut preview clips a long crossing segment");
+    ImGui::Render();
+    milton.working_stroke.points = extreme;
+    ImGui::NewFrame();
+    selection_draw_overlay(&milton);
+    check(selection.overlay_precision_limited, "unsupported cut preview reports its precision limit");
+    ImGui::Render();
+    milton.working_stroke.num_points = 0;
+    selection_reset(&milton);
+    release(&selection.lasso);
+    release(&selection.undo);
+    release(&selection.redo);
+    free(layer);
+    ImGui::DestroyContext();
+    fprintf(passed ? stdout : stderr, "Selection overlay coordinate safety: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_selection_input_coordinates()
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Selection input FAILED: %s\n", message); passed = false; }
+    };
+    for ( int side = 0; side < 2; ++side ) {
+        const i64 origin = side == 0 ? INT64_MAX - 20 : INT64_MIN + 20;
+        const i32 outward = side == 0 ? 1 : -1;
+        CanvasState canvas = {};
+        canvas.arena = arena_init(1024 * 1024);
+        Layer* layer = (Layer*)calloc(1, sizeof(Layer));
+        if ( !layer ) { milton_die_gracefully("Cannot allocate selection input test layer."); }
+        layer->id = 1;
+        layer->flags = LayerFlags_VISIBLE;
+        strokelist_init_bucket(&layer->strokes.root);
+        canvas.root_layer = canvas.working_layer = layer;
+        CanvasView view = {};
+        view.pan_center = {origin, 0};
+        view.scale = 1;
+        Selection selection = {};
+        MiltonSettings settings = {};
+        settings.lasso_whole = true;
+        MiltonGui gui = {};
+        gui.scale = 0.01f;
+        PlatformState platform = {};
+        Milton milton = {};
+        milton.canvas = &canvas;
+        milton.view = &view;
+        milton.selection = &selection;
+        milton.settings = &settings;
+        milton.gui = &gui;
+        milton.platform = &platform;
+        milton.current_mode = MiltonMode::PEN;
+        v2l points[] = {{origin, 0}, {origin - outward * 10, 0}};
+        f32 pressures[] = {1, 1};
+        Stroke stroke = {};
+        stroke.points = points;
+        stroke.pressures = pressures;
+        stroke.num_points = 2;
+        stroke.brush = default_brush();
+        stroke.brush.radius = 1;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        push(&layer->strokes, stroke);
+        selection.active = true;
+        selection.layer_id = layer->id;
+        selection.n = 1;
+        selection.items = (SelItem*)calloc(1, sizeof(SelItem));
+        if ( !selection.items ) { milton_die_gracefully("Cannot allocate selection input test items."); }
+        sel_snapshot(&milton);
+        auto tick = [&](bool down, const v2l* samples, int count, int flags = 0) {
+            MiltonInput input = {};
+            input.input_count = count;
+            input.flags = flags;
+            for ( int i = 0; i < count; ++i ) { input.points[i] = samples[i]; }
+            if ( count ) { platform.pointer = {(i32)samples[count - 1].x, (i32)samples[count - 1].y}; }
+            platform.is_pointer_down = down;
+            return selection_tick(&milton, &input);
+        };
+        v2l press = {-outward * 5, 0};
+        v2l move = {-outward * 3, 0};
+        v2l invalid[] = {{-outward * 2, 0}, {outward * 21, 0}, {0, 0}};
+        i64 history = canvas.history.count;
+        check(tick(true, &press, 1) && selection.state == SelState_MOVE,
+              "valid press begins a selection move");
+        tick(true, &move, 1);
+        check(points[0] == v2l{origin + outward * 2, 0}, "valid movement updates the selection");
+        check(tick(true, invalid, 3) && selection.state == SelState_IDLE && selection.input_rejected
+              && selection.toast_n == -6 && selection.active
+              && points[0] == v2l{origin, 0} && points[1] == v2l{origin - outward * 10, 0}
+              && canvas.history.count == history,
+              "invalid intermediate sample rolls back the complete move without history");
+        check(tick(true, &press, 1) && selection.state == SelState_IDLE,
+              "rejected selection contact stays consumed while held");
+        check(tick(false, NULL, 0, MiltonInputFlags_END_STROKE) && !selection.input_rejected,
+              "release clears the rejected selection contact");
+        tick(true, &press, 1);
+        tick(true, &move, 1);
+        tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
+        check(canvas.history.count == history + 1 && points[0] == v2l{origin + outward * 2, 0}
+              && selection_undo_op(&milton) && points[0] == v2l{origin, 0}
+              && selection_redo_op(&milton) && points[0] == v2l{origin + outward * 2, 0},
+              "selection movement resumes and remains undoable after rejection");
+        selection_undo_op(&milton);
+        sel_snapshot(&milton);
+
+        selection.xform_mode = true;
+        selection.cx += outward;
+        check(sel_apply(&milton), "prepare an existing uncommitted transform");
+        v2l before_transform[] = {points[0], points[1]};
+        double before_cx = selection.cx, before_cy = selection.cy;
+        history = canvas.history.count;
+        tick(true, &press, 1);
+        check(selection.state == SelState_XFORM_DRAG, "valid press begins a free-transform drag");
+        tick(true, &move, 1);
+        check(tick(true, invalid, 3) && selection.input_rejected && selection.xform_mode
+              && selection.cx == before_cx && selection.cy == before_cy
+              && points[0] == before_transform[0] && points[1] == before_transform[1]
+              && canvas.history.count == history,
+              "failed free-transform drag restores its pre-drag uncommitted transform");
+        tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
+        sel_cancel_xform(&milton);
+        selection.xform_mode = false;
+        selection.armed = true;
+        v2l invalid_start = {outward * 21, 0};
+        check(tick(true, &invalid_start, 1) && selection.input_rejected
+              && selection.active && selection.armed && selection.lasso.count == 0,
+              "invalid lasso start preserves the prior selection");
+        tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
+        tick(true, &press, 1);
+        check(selection.state == SelState_LASSO && selection.active, "lasso begins without discarding the prior selection");
+        check(tick(true, invalid, 3) && selection.input_rejected && selection.lasso.count == 0
+              && selection.active && selection.armed && points[0] == v2l{origin, 0}
+              && canvas.history.count == history,
+              "invalid lasso sample discards the path and preserves the prior selection");
+        tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
+        v2l polygon[] = {{-outward * 15, -3}, {outward, -3}, {outward, 3}, {-outward * 15, 3}};
+        tick(true, &polygon[0], 1);
+        for ( int i = 1; i < 4; ++i ) { tick(true, &polygon[i], 1); }
+        tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
+        check(selection.active && selection.n == 1 && !selection.armed
+              && selection.state == SelState_IDLE && canvas.history.count == history,
+              "a fresh lasso selects normally after rejected input");
+        view.pan_center.x = origin - outward * ((i64)1 << 41);
+        v2l distant = {};
+        check(!tick(true, &distant, 1) && !selection.input_rejected && selection.active
+              && selection.state == SelState_IDLE && canvas.history.count == history,
+              "drawing outside a safely bounded distant selection is not blocked");
+        tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
+        selection.xform_mode = true;
+        check(tick(true, &distant, 1) && selection.input_rejected && selection.active
+              && selection.toast_n == -6 && canvas.history.count == history,
+              "free transform still rejects imprecise selection-relative offsets");
+        tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
+        selection.xform_mode = false;
+        double saved_half_width = selection.h0x;
+        selection.h0x = (double)CANVAS_LOCAL_TRANSFORM_LIMIT * 4.0;
+        check(tick(true, &distant, 1) && selection.input_rejected && selection.active,
+              "an extreme selection cannot be assumed to exclude a distant point");
+        tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
+        selection.h0x = saved_half_width;
+        selection_reset(&milton);
+        release(&selection.lasso);
+        release(&selection.undo);
+        release(&selection.redo);
+        release(&canvas.history);
+        release(&canvas.redo_stack);
+        arena_free(&canvas.arena);
+        free(layer);
+    }
+    fprintf(passed ? stdout : stderr, "Selection input coordinate safety: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_selection_wide_transform()
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Selection wide transform FAILED: %s\n", message); passed = false; }
+    };
+    Layer* layer = (Layer*)calloc(1, sizeof(Layer));
+    if ( !layer ) {
+        fprintf(stderr, "Selection wide transform FAILED: cannot allocate layer\n");
+        return false;
+    }
+    CanvasState canvas = {};
+    canvas.root_layer = layer;
+    layer->id = 1;
+    strokelist_init_bucket(&layer->strokes.root);
+    CanvasView view = {};
+    view.scale = 1;
+    Selection selection = {};
+    Milton milton = {};
+    milton.canvas = &canvas;
+    milton.view = &view;
+    milton.selection = &selection;
+    v2l points[] = {{10, 20}, {30, 40}};
+    f32 angles[] = {0.25f, 0.75f};
+    for ( int i = 0; i < 2; ++i ) {
+        Stroke stroke = {};
+        stroke.points = &points[i];
+        stroke.angles = &angles[i];
+        stroke.num_points = 1;
+        stroke.brush = default_brush();
+        stroke.brush.radius = i == 0 ? (i64)INT32_MAX + 1001 : 32;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        push(&layer->strokes, stroke);
+    }
+    selection.active = true;
+    selection.layer_id = layer->id;
+    selection.n = 2;
+    selection.items = (SelItem*)calloc(2, sizeof(SelItem));
+    if ( !selection.items ) {
+        free(layer);
+        fprintf(stderr, "Selection wide transform FAILED: cannot allocate selection\n");
+        return false;
+    }
+    selection.items[0].index = 0;
+    selection.items[1].index = 1;
+    sel_snapshot(&milton);
+    Stroke* first = get(&layer->strokes, 0);
+    Stroke* second = get(&layer->strokes, 1);
+    const i64 original_radius = first->brush.radius;
+    v2l original_points[] = {points[0], points[1]};
+
+    selection.sx = selection.sy = 2;
+    selection.items[1].orig_radius = INT64_MAX;
+    check(!sel_apply(&milton) && selection.toast_n == -1
+          && first->brush.radius == original_radius && second->brush.radius == 32
+          && points[0] == original_points[0] && points[1] == original_points[1],
+          "unrepresentable radius must reject the entire transform");
+    selection.items[1].orig_radius = 32;
+    selection.sx = selection.sy = 1;
+    selection.cx = 9223372036854775808.0;
+    check(!sel_apply(&milton) && first->brush.radius == original_radius
+          && points[0] == original_points[0] && points[1] == original_points[1],
+          "unrepresentable point must reject the entire transform");
+
+    selection.cx = selection.c0x;
+    selection.drag_kind = SelDrag_TRANSLATE;
+    selection.s_cx = 9223372036854775808.0;
+    selection.s_cy = selection.cy;
+    selection.drag_mx = selection.drag_my = 0;
+    double previous_cx = selection.cx;
+    sel_update_drag(&milton, {1, 0});
+    check(selection.cx == previous_cx && points[0] == original_points[0],
+          "rejected drag must restore its previous selection box");
+
+    selection.sx = selection.sy = 2;
+    check(sel_apply(&milton) && first->brush.radius == original_radius * 2
+          && second->brush.radius == 64, "scale must retain 64-bit brush radii");
+    sel_commit_xform(&milton);
+    check(selection_undo_op(&milton) && first->brush.radius == original_radius
+          && second->brush.radius == 32 && points[0] == original_points[0],
+          "undo must restore the original 64-bit radii and points");
+    check(selection_redo_op(&milton) && first->brush.radius == original_radius * 2
+          && second->brush.radius == 64, "redo must restore the scaled radii");
+    selection_undo_op(&milton);
+
+    points[0] = {INT64_MAX - 2, INT64_MIN + 2};
+    first->bounding_rect = bounding_box_for_stroke(first);
+    sel_snapshot(&milton);
+    points[0] = {0, 0};
+    sel_cancel_xform(&milton);
+    check(points[0].x == INT64_MAX - 2 && points[0].y == INT64_MIN + 2,
+          "cancel must restore exact coordinates beyond double integer precision");
+
+    i64 coordinate = 0;
+    check(sel_add_local_coordinate(INT64_MAX - 2, 2, &coordinate) && coordinate == INT64_MAX
+          && !sel_add_local_coordinate(INT64_MAX - 2, 3, &coordinate)
+          && sel_add_local_coordinate(INT64_MIN + 2, -2, &coordinate) && coordinate == INT64_MIN
+          && !sel_add_local_coordinate(INT64_MIN + 2, -3, &coordinate)
+          && sel_add_local_coordinate(INT64_MIN, 9223372036854775808.0, &coordinate) && coordinate == 0
+          && sel_add_local_coordinate(INT64_MAX, -9223372036854775808.0, &coordinate) && coordinate == -1,
+          "local offsets must check both coordinate limits without signed overflow");
+
+    const i64 large_origin = (i64)1 << 61;
+    v2l far_points[] = {{large_origin + 10, -large_origin + 20}, {large_origin + 18, -large_origin + 28}};
+    first->points = far_points;
+    first->num_points = 2;
+    first->angles = NULL;
+    first->brush.radius = 2;
+    first->bounding_rect = bounding_box_for_stroke(first);
+    selection.n = 1;
+    view.pan_center = far_points[0];
+    view.zoom_center = {};
+    sel_snapshot(&milton);
+    check(sel_point_in_box(&milton, {4, 4}) && !sel_point_in_box(&milton, {100, 100}),
+          "selection hit testing must use the local origin");
+    SelOverlayPoint box_center;
+    check(sel_overlay_project_local(&view, &selection, selection.cx, selection.cy, &box_center)
+          && box_center.x == 4 && box_center.y == 4,
+          "selection handles must remain aligned at large coordinates");
+    selection.drag_kind = SelDrag_TRANSLATE;
+    selection.s_cx = selection.cx;
+    selection.s_cy = selection.cy;
+    selection.drag_mx = selection.drag_my = 0;
+    sel_update_drag(&milton, {3, -5});
+    check(far_points[0] == v2l{large_origin + 13, -large_origin + 15}
+          && far_points[1] == v2l{large_origin + 21, -large_origin + 23},
+          "small drag must translate points at large coordinates exactly");
+    sel_commit_xform(&milton);
+    check(selection_undo_op(&milton) && far_points[0] == v2l{large_origin + 10, -large_origin + 20}
+          && selection_redo_op(&milton) && far_points[1] == v2l{large_origin + 21, -large_origin + 23},
+          "large-coordinate translation must round-trip through undo and redo");
+    selection_undo_op(&milton);
+    sel_snapshot(&milton);
+    selection.theta = 3.14159265358979323846;
+    check(sel_apply(&milton) && far_points[0] == v2l{large_origin + 18, -large_origin + 28}
+          && far_points[1] == v2l{large_origin + 10, -large_origin + 20},
+          "rotation must preserve local offsets at large coordinates");
+    sel_cancel_xform(&milton);
+    selection.sx = selection.sy = 2;
+    check(sel_apply(&milton) && far_points[0] == v2l{large_origin + 6, -large_origin + 16}
+          && far_points[1] == v2l{large_origin + 22, -large_origin + 32},
+          "scaling must preserve local offsets at large coordinates");
+    sel_cancel_xform(&milton);
+    far_points[0] = {INT64_MAX - 4, INT64_MIN + 4};
+    far_points[1] = {INT64_MAX - 2, INT64_MIN + 6};
+    first->bounding_rect = bounding_box_for_stroke(first);
+    sel_snapshot(&milton);
+    selection.cx += 3;
+    check(!sel_apply(&milton) && far_points[0] == v2l{INT64_MAX - 4, INT64_MIN + 4}
+          && far_points[1] == v2l{INT64_MAX - 2, INT64_MIN + 6},
+          "overflow at large coordinates must leave every point unchanged");
+    sel_cancel_xform(&milton);
+    selection.n = 2;
+    selection_reset(&milton);
+    release(&canvas.history);
+    release(&canvas.redo_stack);
+    release(&selection.undo);
+    release(&selection.redo);
+    free(layer);
+    fprintf(passed ? stdout : stderr, "Wide selection scaling, overflow and undo/redo: %s\n",
+            passed ? "passed" : "FAILED");
+    bool input_passed = test_selection_input_coordinates();
+    bool overlay_passed = test_selection_overlay_coordinates();
+    return passed && input_passed && overlay_passed;
+}
+
+static bool
+test_lasso_precision()
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Lasso precision FAILED: %s\n", message); passed = false; }
+    };
+    auto exercise = [&](v2l center) {
+        CanvasState canvas = {};
+        canvas.arena = arena_init(1024 * 1024);
+        Layer* layer = (Layer*)calloc(1, sizeof(Layer));
+        if ( !layer ) { milton_die_gracefully("Cannot allocate lasso test layer."); }
+        layer->id = 1;
+        layer->flags = LayerFlags_VISIBLE;
+        strokelist_init_bucket(&layer->strokes.root);
+        canvas.root_layer = canvas.working_layer = layer;
+        Selection selection = {};
+        MiltonSettings settings = {};
+        Milton milton = {};
+        milton.canvas = &canvas;
+        milton.selection = &selection;
+        milton.settings = &settings;
+
+        v2l line[] = {{center.x - 20, center.y}, {center.x + 20, center.y}};
+        v2l inside = {center.x + 1, center.y + 1};
+        v2l outside = {center.x + 20, center.y + 20};
+        f32 pressure[] = {0.25f, 0.75f};
+        f32 angle[] = {0.0f, 1.0f};
+        f32 single_pressure = 1;
+        Stroke stroke = {};
+        stroke.brush = default_brush();
+        stroke.brush.radius = 1;
+        stroke.points = line;
+        stroke.pressures = pressure;
+        stroke.angles = angle;
+        stroke.num_points = 2;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        push(&layer->strokes, stroke);
+        stroke.points = &inside;
+        stroke.pressures = &single_pressure;
+        stroke.angles = NULL;
+        stroke.num_points = 1;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        push(&layer->strokes, stroke);
+        stroke.points = &outside;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        push(&layer->strokes, stroke);
+        push(&selection.lasso, v2l{center.x - 4, center.y - 4});
+        push(&selection.lasso, v2l{center.x + 4, center.y - 4});
+        push(&selection.lasso, v2l{center.x + 4, center.y + 4});
+        push(&selection.lasso, v2l{center.x - 4, center.y + 4});
+
+        settings.lasso_whole = true;
+        sel_pick_from_lasso(&milton);
+        check(selection.n == 2 && selection.items[0].index == 0 && selection.items[1].index == 1
+              && layer->strokes.count == 3, "whole-stroke selection must detect crossings and enclosed points");
+        sel_deselect(&milton);
+        settings.lasso_whole = false;
+        sel_pick_from_lasso(&milton);
+        check(layer->strokes.count == 5 && selection.n == 2
+              && selection.items[0].index == 1 && selection.items[1].index == 3,
+              "split selection must preserve enclosed and outside strokes");
+        if ( layer->strokes.count == 5 ) {
+            Stroke* middle = get(&layer->strokes, 1);
+            check(middle->points[0] == v2l{center.x - 4, center.y}
+                  && middle->points[middle->num_points - 1] == v2l{center.x + 4, center.y}
+                  && fabsf(middle->pressures[0] - 0.45f) < 0.0001f
+                  && fabsf(middle->pressures[middle->num_points - 1] - 0.55f) < 0.0001f
+                  && middle->angles && fabsf(middle->angles[0] - 0.4f) < 0.0001f
+                  && fabsf(middle->angles[middle->num_points - 1] - 0.6f) < 0.0001f,
+                  "split points, pressure and tilt must be interpolated precisely");
+        }
+        sel_free_items(&selection);
+        check(selection_undo_op(&milton) && layer->strokes.count == 3
+              && get(&layer->strokes, 0)->points[0] == line[0]
+              && selection_redo_op(&milton) && layer->strokes.count == 5,
+              "lasso split must round-trip through undo and redo");
+        selection_reset(&milton);
+        release(&selection.lasso);
+        release(&selection.undo);
+        release(&selection.redo);
+        release(&canvas.history);
+        release(&canvas.redo_stack);
+        arena_free(&canvas.arena);
+        free(layer);
+    };
+    const i64 large_origin = (i64)1 << 61;
+    exercise({large_origin, -large_origin});
+    exercise({INT64_MAX - 100, INT64_MIN + 100});
+
+    CanvasState canvas = {};
+    canvas.arena = arena_init(1024 * 1024);
+    Layer* layer = (Layer*)calloc(1, sizeof(Layer));
+    if ( !layer ) { milton_die_gracefully("Cannot allocate lasso test layer."); }
+    layer->id = 1;
+    layer->flags = LayerFlags_VISIBLE;
+    strokelist_init_bucket(&layer->strokes.root);
+    canvas.root_layer = canvas.working_layer = layer;
+    Selection selection = {};
+    MiltonSettings settings = {};
+    Milton milton = {};
+    milton.canvas = &canvas;
+    milton.selection = &selection;
+    milton.settings = &settings;
+    const i64 half_length = (i64)1 << 39;
+    v2l line[] = {{-half_length, 0}, {half_length, 0}};
+    f32 pressure[] = {1, 1};
+    Stroke stroke = {};
+    stroke.brush = default_brush();
+    stroke.brush.radius = 1;
+    stroke.points = line;
+    stroke.pressures = pressure;
+    stroke.num_points = 2;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    push(&selection.lasso, v2l{-4, -4});
+    push(&selection.lasso, v2l{4, -4});
+    push(&selection.lasso, v2l{4, 4});
+    push(&selection.lasso, v2l{-4, 4});
+    sel_pick_from_lasso(&milton);
+    check(layer->strokes.count == 3 && selection.n == 1
+          && get(&layer->strokes, 1)->points[0] == v2l{-4, 0}
+          && get(&layer->strokes, 1)->points[1] == v2l{4, 0},
+          "small lasso must split a long segment without dropping short intervals");
+    selection_reset(&milton);
+    reset(&layer->strokes);
+    v2l nearby[] = {{-20, 0}, {20, 0}};
+    stroke.points = nearby;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    line[0] = {INT64_MIN + 1, 0};
+    line[1] = {INT64_MAX - 1, 0};
+    stroke.points = line;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    i32 old_id_count = canvas.stroke_id_count;
+    i64 old_history_count = canvas.history.count;
+    push(&selection.lasso, v2l{-4, -4});
+    push(&selection.lasso, v2l{4, -4});
+    push(&selection.lasso, v2l{4, 4});
+    push(&selection.lasso, v2l{-4, 4});
+    sel_pick_from_lasso(&milton);
+    check(!selection.active && selection.toast_n == -2 && layer->strokes.count == 2
+          && get(&layer->strokes, 0)->points[0] == nearby[0]
+          && get(&layer->strokes, 1)->points[0] == line[0]
+          && get(&layer->strokes, 1)->points[1] == line[1]
+          && canvas.stroke_id_count == old_id_count && selection.undo.count == 0
+          && canvas.history.count == old_history_count,
+          "unsafe lasso must warn without changing strokes or history");
+    settings.lasso_whole = true;
+    selection.toast_n = 0;
+    sel_pick_from_lasso(&milton);
+    check(!selection.active && selection.toast_n == -2 && layer->strokes.count == 2,
+          "whole-stroke lasso must also warn when its intersections cannot be processed safely");
+    selection_reset(&milton);
+    release(&selection.lasso);
+    release(&selection.undo);
+    release(&selection.redo);
+    release(&canvas.history);
+    release(&canvas.redo_stack);
+    arena_free(&canvas.arena);
+    free(layer);
+
+    i64 rounded = 0;
+    check(sel_lasso_round_coordinate(-10, 4.5, &rounded) && rounded == -6
+          && sel_lasso_round_coordinate(0, -0.5, &rounded) && rounded == -1
+          && sel_lasso_round_coordinate(10, -10.5, &rounded) && rounded == -1
+          && sel_lasso_round_coordinate(10, -9.5, &rounded) && rounded == 1,
+          "split rounding must preserve half-away-from-zero semantics");
+    fprintf(passed ? stdout : stderr, "Large-coordinate lasso selection and splitting: %s\n",
+            passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_legacy_resolution_migration()
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Legacy resolution migration FAILED: %s\n", message); passed = false; }
+    };
+    Layer* layer = (Layer*)calloc(1, sizeof(Layer));
+    if ( !layer ) {
+        fprintf(stderr, "Legacy resolution migration FAILED: cannot allocate layer\n");
+        return false;
+    }
+    CanvasState canvas = {};
+    canvas.root_layer = layer;
+    strokelist_init_bucket(&layer->strokes.root);
+    CanvasView view = {};
+    view.scale = 4;
+    view.pan_center = {150, -250};
+    view.angle = 0.25f;
+    Brush brushes[2] = {};
+    brushes[0].radius = 10;
+    brushes[1].radius = 20;
+    LayerEffect effect = {}, group_effect = {};
+    effect.type = group_effect.type = LayerEffectType_BLUR;
+    effect.blur.original_scale = 512;
+    group_effect.blur.original_scale = 1024;
+    layer->effects = &effect;
+    LayerGroup parent = {}, child = {};
+    parent.children = &child;
+    child.effects = &group_effect;
+    layer->groups = &parent;
+    v2l points[] = {{-100, 200}, {500, -600}};
+    f32 pressures[] = {0.25f, 0.75f};
+    f32 angles[] = {0.3f, 0.8f};
+    Stroke stroke = {};
+    stroke.points = points;
+    stroke.pressures = pressures;
+    stroke.angles = angles;
+    stroke.num_points = 2;
+    stroke.brush = default_brush();
+    stroke.brush.radius = 30;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    Stroke* saved = get(&layer->strokes, 0);
+
+    auto expect_unchanged_failure = [&](LegacyResolutionResult expected, const char* message) {
+        CanvasView before_view = view;
+        Brush before_brushes[2] = {brushes[0], brushes[1]};
+        Stroke before_stroke = *saved;
+        v2l before_points[] = {points[0], points[1]};
+        Rect before_bucket = layer->strokes.root.bounding_rect;
+        i32 before_effect = effect.blur.original_scale;
+        i32 before_group_effect = group_effect.blur.original_scale;
+        LegacyResolutionResult result = rescale_loaded_legacy_canvas(&canvas, &view, brushes, 2);
+        check(result == expected && memcmp(&view, &before_view, sizeof(view)) == 0
+              && brush_equal(brushes[0], before_brushes[0])
+              && brush_equal(brushes[1], before_brushes[1])
+              && memcmp(saved, &before_stroke, sizeof(*saved)) == 0
+              && memcmp(points, before_points, sizeof(points)) == 0
+              && memcmp(&layer->strokes.root.bounding_rect, &before_bucket, sizeof(Rect)) == 0
+              && effect.blur.original_scale == before_effect
+              && group_effect.blur.original_scale == before_group_effect, message);
+    };
+
+    points[1].x = INT64_MAX / LEGACY_RESOLUTION_FACTOR + 1;
+    expect_unchanged_failure(LegacyResolution_OUT_OF_RANGE, "point overflow must not partially migrate");
+    points[1].x = INT64_MAX / LEGACY_RESOLUTION_FACTOR;
+    expect_unchanged_failure(LegacyResolution_OUT_OF_RANGE, "expanded stroke bounds must fit");
+    points[1].x = 500;
+    points[1].y = INT64_MIN / LEGACY_RESOLUTION_FACTOR - 1;
+    expect_unchanged_failure(LegacyResolution_OUT_OF_RANGE, "negative point overflow must not partially migrate");
+    points[1].y = -600;
+    StrokeBucket* second = (StrokeBucket*)calloc(1, sizeof(StrokeBucket));
+    if ( second ) {
+        for ( int i = 1; i < STROKELIST_BUCKET_COUNT; ++i ) { layer->strokes.root.data[i] = *saved; }
+        v2l distant = {INT64_MAX / LEGACY_RESOLUTION_FACTOR + 1, 0};
+        second->data[0] = *saved;
+        second->data[0].points = &distant;
+        second->data[0].num_points = 1;
+        layer->strokes.root.next = second;
+        layer->strokes.count = STROKELIST_BUCKET_COUNT + 1;
+        expect_unchanged_failure(LegacyResolution_OUT_OF_RANGE, "later bucket overflow must not partially migrate");
+        layer->strokes.root.next = NULL;
+        layer->strokes.count = 1;
+        free(second);
+    } else {
+        check(false, "cannot allocate second test bucket");
+    }
+    view.pan_center.y = INT64_MIN / LEGACY_RESOLUTION_FACTOR - 1;
+    expect_unchanged_failure(LegacyResolution_OUT_OF_RANGE, "camera overflow must not partially migrate");
+    view.pan_center.y = -250;
+    view.scale = INT32_MAX / LEGACY_RESOLUTION_FACTOR + 1;
+    expect_unchanged_failure(LegacyResolution_OUT_OF_RANGE, "renderer scale overflow must not partially migrate");
+    view.scale = 4;
+    brushes[1].radius = INT64_MAX / LEGACY_RESOLUTION_FACTOR + 1;
+    expect_unchanged_failure(LegacyResolution_OUT_OF_RANGE, "tool radius overflow must not partially migrate");
+    brushes[1].radius = 20;
+    saved->brush.radius = INT64_MAX / LEGACY_RESOLUTION_FACTOR + 1;
+    expect_unchanged_failure(LegacyResolution_OUT_OF_RANGE, "stroke radius overflow must not partially migrate");
+    saved->brush.radius = 30;
+    group_effect.blur.original_scale = INT32_MAX / (i32)LEGACY_RESOLUTION_FACTOR + 1;
+    expect_unchanged_failure(LegacyResolution_OUT_OF_RANGE, "nested blur overflow must not partially migrate");
+    group_effect.blur.original_scale = 1024;
+    canvas.redo_stack.count = 1;
+    expect_unchanged_failure(LegacyResolution_NOT_FRESHLY_LOADED, "redo state must prevent migration");
+    canvas.redo_stack.count = 0;
+    saved->render_handle = 1;
+    expect_unchanged_failure(LegacyResolution_NOT_FRESHLY_LOADED, "cooked geometry must prevent migration");
+    saved->render_handle = 0;
+
+    check(rescale_loaded_legacy_canvas(&canvas, &view, brushes, 2) == LegacyResolution_OK,
+          "representable drawing must migrate");
+    check(view.scale == 1024 && view.pan_center.x == 38400 && view.pan_center.y == -64000
+          && view.angle == 0.25f && brushes[0].radius == 2560 && brushes[1].radius == 5120,
+          "camera and tool brush conversion");
+    check(points[0].x == -25600 && points[0].y == 51200
+          && points[1].x == 128000 && points[1].y == -153600
+          && saved->brush.radius == 7680 && pressures[0] == 0.25f && angles[1] == 0.8f,
+          "stroke geometry must scale without changing pressure or tilt");
+    Rect bounds = bounding_box_for_stroke(saved);
+    check(memcmp(&saved->bounding_rect, &bounds, sizeof(Rect)) == 0
+          && memcmp(&layer->strokes.root.bounding_rect, &bounds, sizeof(Rect)) == 0,
+          "stroke and bucket bounds must be rebuilt");
+    check(effect.blur.original_scale == 131072 && group_effect.blur.original_scale == 262144,
+          "layer and nested group blur scales must be converted");
+
+    view.scale = 4;
+    view.pan_center = {};
+    points[0] = {INT64_MIN / LEGACY_RESOLUTION_FACTOR + 30, 0};
+    points[1] = {INT64_MAX / LEGACY_RESOLUTION_FACTOR - 30, 0};
+    saved->brush.radius = 30;
+    effect.blur.original_scale = 512;
+    group_effect.blur.original_scale = 1024;
+    check(rescale_loaded_legacy_canvas(&canvas, &view, brushes, 2) == LegacyResolution_OK
+          && saved->bounding_rect.left == INT64_MIN
+          && saved->bounding_rect.right == INT64_MAX - 255,
+          "representable bounds at both signed limits must migrate exactly");
+    free(layer);
+    fprintf(passed ? stdout : stderr, "Atomic legacy coordinate migration: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_deep_zoom_documents()
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Deep zoom documents FAILED: %s\n", message); passed = false; }
+    };
+    Milton source = {}, restored = {};
+    milton_init(&source, 320, 320, 1, NULL, MiltonInit_FOR_TEST);
+    milton_init(&restored, 320, 320, 1, NULL, MiltonInit_FOR_TEST);
+    check(source.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+          && source.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH
+          && source.view->scale == (i64)MILTON_DEFAULT_SCALE * MLT_RESOLUTION_DEEP
+          && milton_min_scale(&source) == MINIMUM_SCALE
+          && milton_max_scale(&source) == (i64)VIEW_SCALE_LIMIT * MLT_RESOLUTION_DEEP,
+          "new documents must use deep coordinates and limits");
+
+    PATH_CHAR* path = TO_PATH_STR("TEST_deep_zoom_legacy.mlt");
+    PATH_CHAR* backup = TO_PATH_STR("TEST_deep_zoom_legacy.pre-deep-zoom.mlt");
+    persist_remove_file(backup);
+    source.persist->mlt_file_path = path;
+    restored.persist->mlt_file_path = path;
+    v2l saved_points[2] = {{-100, 200}, {500, -600}};
+    auto write_legacy = [&](v2l second) {
+        milton_reset_canvas_and_set_default(&source);
+        source.persist->mlt_file_path = path;
+        source.persist->coordinate_resolution = MLT_RESOLUTION_LEGACY;
+        source.persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH - 1;
+        source.view->scale = MILTON_DEFAULT_SCALE;
+        for ( int i = 0; i < BrushEnum_COUNT; ++i ) {
+            source.brushes[i].radius = source.brush_sizes[i] * MILTON_DEFAULT_SCALE;
+        }
+        Stroke stroke = {};
+        stroke.brush = default_brush();
+        stroke.brush.radius = 10 * MILTON_DEFAULT_SCALE;
+        stroke.num_points = 2;
+        stroke.points = arena_alloc_array(&source.canvas->arena, 2, v2l);
+        stroke.pressures = arena_alloc_array(&source.canvas->arena, 2, f32);
+        saved_points[1] = second;
+        stroke.points[0] = saved_points[0];
+        stroke.points[1] = saved_points[1];
+        stroke.pressures[0] = stroke.pressures[1] = 1.0f;
+        stroke.layer_id = source.canvas->working_layer->id;
+        stroke.id = source.canvas->stroke_id_count++;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        layer::layer_push_stroke(source.canvas->working_layer, stroke);
+        source.flags &= ~MiltonStateFlags_LAST_SAVE_FAILED;
+        milton_save(&source);
+        return !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED);
+    };
+    auto header_version = [&]() {
+        u32 header[3] = {};
+        FILE* file = platform_fopen(path, TO_PATH_STR("rb"));
+        bool ok = file && fread(header, sizeof(u32), 2, file) == 2;
+        if ( file ) { fclose(file); }
+        return ok ? header[1] : 0u;
+    };
+
+    // Representable legacy drawings upgrade in place after a byte-identical backup.
+    check(write_legacy({500, -600}) && header_version() == MLT_VERSION_WIDE_BRUSH - 1, "write legacy drawing");
+    milton_load(&restored, false);
+    Stroke* loaded = restored.canvas->working_layer->strokes.count
+                     ? get(&restored.canvas->working_layer->strokes, 0) : NULL;
+    const i64 deep = MLT_RESOLUTION_DEEP;
+    check(restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+          && restored.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH
+          && restored.view->scale == (i64)MILTON_DEFAULT_SCALE * deep
+          && loaded && loaded->points[1].x == 500 * deep
+          && loaded->points[1].y == -600 * deep
+          && loaded->brush.radius == 10 * MILTON_DEFAULT_SCALE * deep
+          && milton_max_scale(&restored) == (i64)VIEW_SCALE_LIMIT * MLT_RESOLUTION_DEEP,
+          "legacy drawing must upgrade to deep coordinates");
+    check(persist_path_exists(backup), "upgrade must back up the legacy file");
+    milton_load(&restored, false);
+    check(restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP && persist_files_equal(path, backup)
+          && !persist_path_exists(TO_PATH_STR("TEST_deep_zoom_legacy.pre-deep-zoom-2.mlt")),
+          "reopening an unsaved upgrade must reuse its identical backup");
+    milton_save(&restored);
+    check(header_version() == MLT_VERSION_WIDE_BRUSH, "upgraded drawing must save as version 14");
+    milton_load(&restored, false);
+    loaded = get(&restored.canvas->working_layer->strokes, 0);
+    check(restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+          && loaded->points[1].x == 500 * deep,
+          "saved deep drawing must reload without another upgrade");
+    persist_remove_file(backup);
+
+    // Geometry that cannot be multiplied stays legacy, untouched and without a backup.
+    v2l distant = {INT64_MAX / deep + 1, 0};
+    check(write_legacy(distant), "write out-of-range legacy drawing");
+    milton_load(&restored, false);
+    loaded = restored.canvas->working_layer->strokes.count
+             ? get(&restored.canvas->working_layer->strokes, 0) : NULL;
+    check(restored.persist->coordinate_resolution == MLT_RESOLUTION_LEGACY
+          && restored.view->scale == MILTON_DEFAULT_SCALE
+          && loaded && loaded->points[1].x == distant.x && loaded->points[0].x == -100
+          && milton_max_scale(&restored) == VIEW_SCALE_LIMIT
+          && milton_default_scale(&restored) == MILTON_DEFAULT_SCALE
+          && !persist_path_exists(backup),
+          "out-of-range drawing must open unchanged in legacy mode");
+    milton_save(&restored);
+    check(header_version() == MLT_VERSION_WIDE_BRUSH - 1, "legacy fallback must keep its legacy file format");
+
+    persist_remove_file(path);
+    persist_remove_file(backup);
+    arena_free(&source.root_arena);
+    arena_free(&restored.root_arena);
+    fprintf(passed ? stdout : stderr, "Deep zoom defaults, upgrade backup and legacy fallback: %s\n",
+            passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_canvas_precision()
+{
+    CanvasView view = {};
+    view.pan_center = {17823855, -41081297};
+    view.zoom_center = {1132, 503};
+    view.angle = 0.17288072407245636f;
+    struct Case { i64 scale; v2l raster; i32 flipped; v2l canvas; };
+    const Case cases[] = {
+        {4, {1201, 547}, 0, {17824097, -41081076}},
+        {1024, {1201, 547}, 0, {17885707, -41024758}},
+        {4, {1201, 547}, 1, {17823553, -41081171}},
+        {4, {500, 1300}, 0, {17820816, -41078591}},
+    };
+    bool passed = true;
+    for ( const Case& c : cases ) {
+        view.scale = c.scale;
+        view.flipped = c.flipped;
+        v2l p = raster_to_canvas(&view, c.raster);
+        if ( p.x != c.canvas.x || p.y != c.canvas.y ) {
+            fprintf(stderr, "Canvas transform precision FAILED: got (%lld, %lld), expected (%lld, %lld)\n",
+                    (long long)p.x, (long long)p.y, (long long)c.canvas.x, (long long)c.canvas.y);
+            passed = false;
+        }
+        v2l checked = {};
+        if ( !try_raster_to_canvas_with_scale(&view, c.raster, c.scale, &checked)
+             || checked != c.canvas ) {
+            fprintf(stderr, "Checked raster-to-canvas transform disagrees with existing behavior\n");
+            passed = false;
+        }
+        v2l reverse = {};
+        if ( !try_canvas_to_raster_with_scale(&view, c.canvas, c.scale, &reverse)
+             || reverse != canvas_to_raster_with_scale(&view, c.canvas, c.scale) ) {
+            fprintf(stderr, "Checked canvas-to-raster transform disagrees with existing behavior\n");
+            passed = false;
+        }
+    }
+    view.pan_center = {INT64_MAX - 8, INT64_MIN + 8};
+    view.zoom_center = {};
+    view.angle = 0;
+    view.flipped = 0;
+    v2l checked = {};
+    if ( !try_raster_to_canvas_with_scale(&view, {2, -2}, 4, &checked)
+         || checked.x != INT64_MAX || checked.y != INT64_MIN ) {
+        fprintf(stderr, "Checked raster transform failed at representable signed limits\n");
+        passed = false;
+    }
+    checked = {123, 456};
+    bool rejected = !try_raster_to_canvas_with_scale(&view, {3, 0}, 4, &checked)
+                    && checked == v2l{123, 456};
+    rejected &= !try_raster_to_canvas_with_scale(&view, {0, -3}, 4, &checked)
+                && checked == v2l{123, 456};
+    rejected &= !try_raster_to_canvas_with_scale(&view, {0, 0}, 0, &checked);
+    rejected &= !try_raster_to_canvas_with_scale(&view, {INT64_MIN, 0}, 4, &checked);
+    rejected &= !try_canvas_to_raster_with_scale(&view, {INT64_MIN, 0}, 4, &checked)
+                && checked == v2l{123, 456};
+    rejected &= !try_canvas_to_raster_with_scale(&view, view.pan_center, 0, &checked)
+                && checked == v2l{123, 456};
+    view.angle = NAN;
+    rejected &= !try_raster_to_canvas_with_scale(&view, {0, 0}, 4, &checked);
+    rejected &= !try_canvas_to_raster_with_scale(&view, view.pan_center, 4, &checked)
+                && checked == v2l{123, 456};
+    if ( !rejected ) {
+        fprintf(stderr, "Checked raster transform failed to reject invalid coordinates atomically\n");
+        passed = false;
+    }
+    view.pan_center = {INT64_MAX - 4, INT64_MIN + 4};
+    view.scale = 4;
+    view.angle = 0;
+    view.zoom_center = {INT32_MAX, INT32_MIN};
+    checked = {123, 456};
+    bool inverse_ok = try_canvas_to_raster_with_scale(&view, view.pan_center, 4, &checked)
+                      && checked == v2l{INT32_MAX, INT32_MIN};
+    inverse_ok &= try_canvas_to_raster_with_scale(&view, {INT64_MAX, INT64_MIN}, 4, &checked)
+                  && checked == v2l{(i64)INT32_MAX + 1, (i64)INT32_MIN - 1};
+    if ( !inverse_ok ) {
+        fprintf(stderr, "Checked canvas-to-raster signed boundaries FAILED\n");
+        passed = false;
+    }
+    view.zoom_center = {};
+    checked = {};
+    bool smooth_ok = try_raster_to_canvas_f(&view, {1.0f, -1.0f}, &checked)
+                     && checked.x == INT64_MAX && checked.y == INT64_MIN;
+    smooth_ok &= try_raster_to_canvas_f(&view, {-0.375f, 0}, &checked)
+                 && checked.x == INT64_MAX - 5 && checked.y == INT64_MIN + 4;
+    checked = {123, 456};
+    smooth_ok &= !try_raster_to_canvas_f(&view, {2.0f, 0}, &checked) && checked == v2l{123, 456};
+    smooth_ok &= !try_raster_to_canvas_f(&view, {0, NAN}, &checked) && checked == v2l{123, 456};
+    if ( !smooth_ok ) {
+        fprintf(stderr, "Checked smoothed raster transform FAILED\n");
+        passed = false;
+    }
+    view.pan_center = {};
+    view.zoom_center = {1132, 503};
+    view.angle = 0.17288072407245636f;
+    view.flipped = 1;
+    v2l local = {}, rebased = {};
+    bool rebased_ok = try_raster_to_canvas_with_scale(&view, {1201, 547}, 16777216, &local);
+    view.pan_center = {(i64)1 << 61, -((i64)1 << 61)};
+    rebased_ok &= try_raster_to_canvas_with_scale(&view, {1201, 547}, 16777216, &rebased)
+                  && rebased.x == view.pan_center.x + local.x
+                  && rebased.y == view.pan_center.y + local.y;
+    if ( !rebased_ok ) {
+        fprintf(stderr, "Checked raster transform lost local precision at large positions\n");
+        passed = false;
+    }
+    Rect checked_bounds = {};
+    Rect ordinary_bounds = raster_to_canvas_bounding_rect(&view, 100, 200, 300, 400, 16777216);
+    bool bounds_ok = try_raster_to_canvas_bounding_rect(&view, 100, 200, 300, 400, 16777216, &checked_bounds)
+                     && checked_bounds.left == ordinary_bounds.left && checked_bounds.right == ordinary_bounds.right
+                     && checked_bounds.top == ordinary_bounds.top && checked_bounds.bottom == ordinary_bounds.bottom;
+    view.pan_center = {INT64_MAX - 8, INT64_MIN + 8};
+    view.zoom_center = {};
+    view.angle = 0;
+    view.flipped = 0;
+    bounds_ok &= try_raster_to_canvas_bounding_rect(&view, 0, 0, 2, 2, 4, &checked_bounds)
+                 && checked_bounds.left == INT64_MAX - 8 && checked_bounds.right == INT64_MAX
+                 && checked_bounds.top == INT64_MIN + 8 && checked_bounds.bottom == INT64_MIN + 16;
+    Rect before = checked_bounds;
+    bounds_ok &= !try_raster_to_canvas_bounding_rect(&view, 0, 0, 3, 2, 4, &checked_bounds)
+                 && checked_bounds.left == before.left && checked_bounds.right == before.right
+                 && checked_bounds.top == before.top && checked_bounds.bottom == before.bottom;
+    view.pan_center = {};
+    bounds_ok &= try_raster_to_canvas_bounding_rect(&view, INT32_MAX, 0, INT32_MAX, 1, 1, &checked_bounds)
+                 && checked_bounds.left == INT32_MAX && checked_bounds.right == (i64)INT32_MAX * 2;
+    if ( !bounds_ok ) {
+        fprintf(stderr, "Checked raster bounds FAILED\n");
+        passed = false;
+    }
+    view.pan_center = {(i64)1 << 61, -((i64)1 << 61)};
+    view.zoom_center = {100, 100};
+    view.angle = 0.31f;
+    view.flipped = true;
+    view.scale = 4;
+    Rect canvas_bounds = {};
+    canvas_bounds.top_left = {view.pan_center.x - 100, view.pan_center.y - 100};
+    canvas_bounds.bot_right = {view.pan_center.x + 100, view.pan_center.y + 100};
+    Rect expected_raster_bounds = canvas_to_raster_bounding_rect(&view, canvas_bounds);
+    Rect raster_bounds = {};
+    bool inverse_bounds_ok = try_canvas_to_raster_bounding_rect(&view, canvas_bounds, &raster_bounds)
+                             && raster_bounds.left == expected_raster_bounds.left
+                             && raster_bounds.top == expected_raster_bounds.top
+                             && raster_bounds.right == expected_raster_bounds.right
+                             && raster_bounds.bottom == expected_raster_bounds.bottom;
+    before = raster_bounds;
+    canvas_bounds.left = INT64_MIN;
+    inverse_bounds_ok &= !try_canvas_to_raster_bounding_rect(&view, canvas_bounds, &raster_bounds)
+                         && raster_bounds.left == before.left && raster_bounds.top == before.top
+                         && raster_bounds.right == before.right && raster_bounds.bottom == before.bottom;
+    if ( !inverse_bounds_ok ) {
+        fprintf(stderr, "Checked canvas-to-raster bounds FAILED\n");
+        passed = false;
+    }
+    Rect screen = {};
+    screen.top_left = {INT64_MAX - 1000, INT64_MIN + 100};
+    screen.bot_right = {INT64_MAX - 900, INT64_MIN + 200};
+    Rect nearby = {};
+    nearby.top_left = {INT64_MAX - 899, INT64_MIN + 100};
+    nearby.bot_right = {INT64_MAX - 800, INT64_MIN + 200};
+    Rect distant_bounds = {};
+    distant_bounds.top_left = {INT64_MIN, INT64_MIN + 100};
+    distant_bounds.bot_right = {INT64_MIN + 100, INT64_MIN + 200};
+    if ( gpu_stroke_far_from_view(nearby, screen) || !gpu_stroke_far_from_view(distant_bounds, screen) ) {
+        fprintf(stderr, "Stroke cache distance at signed boundaries FAILED\n");
+        passed = false;
+    }
+    const f32 indicator_angles[] = {0.0f, 0.31f, -1.2f, 3.14159265f};
+    for ( int flipped = 0; flipped < 2; ++flipped ) {
+        for ( f32 angle : indicator_angles ) {
+            view.pan_center = {};
+            view.angle = angle;
+            view.flipped = flipped;
+            v2l center = raster_to_canvas(&view, {100, 100});
+            v2l old_up = canvas_to_raster(&view, {center.x, center.y - 1000 * view.scale});
+            double old_x = (double)old_up.x - 100, old_y = (double)old_up.y - 100;
+            double length = sqrt(old_x * old_x + old_y * old_y);
+            v2f direction = {};
+            bool direction_ok = gui_canvas_up_direction(&view, &direction)
+                                && fabs(direction.x - old_x / length) < 0.002
+                                && fabs(direction.y - old_y / length) < 0.002;
+            view.pan_center = {INT64_MAX, INT64_MIN};
+            v2f boundary = {};
+            direction_ok &= gui_canvas_up_direction(&view, &boundary)
+                            && boundary.x == direction.x && boundary.y == direction.y;
+            if ( !direction_ok ) {
+                fprintf(stderr, "Rotation indicator direction FAILED for angle %.2f and flip %d\n",
+                        angle, flipped);
+                passed = false;
+            }
+        }
+    }
+    view.angle = NAN;
+    v2f unchanged_direction = {1, 2};
+    if ( gui_canvas_up_direction(&view, &unchanged_direction)
+         || unchanged_direction.x != 1 || unchanged_direction.y != 2 ) {
+        fprintf(stderr, "Rotation indicator accepted an invalid angle\n");
+        passed = false;
+    }
+    i64 sum = 123;
+    bool addition_ok = canvas_add_integral_offset(INT64_MIN, 9223372036854775808.0, &sum) && sum == 0;
+    addition_ok &= canvas_add_integral_offset(INT64_MAX, -9223372036854775808.0, &sum) && sum == -1;
+    addition_ok &= canvas_add_integral_offset(INT64_MIN, 18446744073709549568.0, &sum)
+                   && sum == INT64_MAX - 2047;
+    sum = 123;
+    addition_ok &= !canvas_add_integral_offset(INT64_MAX, 1.0, &sum) && sum == 123;
+    addition_ok &= !canvas_add_integral_offset(INT64_MIN, -1.0, &sum) && sum == 123;
+    addition_ok &= !canvas_add_integral_offset(0, 0.5, &sum) && sum == 123;
+    addition_ok &= !canvas_add_integral_offset(0, 18446744073709551616.0, &sum) && sum == 123;
+    addition_ok &= !canvas_add_integral_offset(0, NAN, &sum) && sum == 123;
+    if ( !addition_ok ) {
+        fprintf(stderr, "Checked canvas offset addition FAILED\n");
+        passed = false;
+    }
+    view.pan_center = {};
+    view.zoom_center = {};
+    view.angle = 0;
+    view.flipped = 0;
+    view.scale = 4;
+    v2l raster = canvas_to_raster(&view, {16777219, 0});
+    if ( raster.x != 4194304 || raster.y != 0 ) {
+        fprintf(stderr, "Canvas-to-raster precision FAILED: got (%lld, %lld)\n",
+                (long long)raster.x, (long long)raster.y);
+        passed = false;
+    }
+    view.pan_center = {(i64)1 << 60, -((i64)1 << 60)};
+    raster = canvas_to_raster(&view, {view.pan_center.x + 7, view.pan_center.y - 7});
+    if ( raster.x != 1 || raster.y != -1 ) {
+        fprintf(stderr, "Nearby 64-bit canvas coordinate precision FAILED\n");
+        passed = false;
+    }
+    view.pan_center = {INT64_MAX - 100, INT64_MIN + 100};
+    view.scale = 65536;
+    raster = canvas_to_raster(&view, {INT64_MIN + 100, INT64_MAX - 100});
+    if ( raster.x > -281474976710655LL || raster.x < -281474976710656LL
+         || raster.y < 281474976710655LL || raster.y > 281474976710656LL ) {
+        fprintf(stderr, "Opposite-end canvas coordinate difference FAILED: (%lld, %lld)\n",
+                (long long)raster.x, (long long)raster.y);
+        passed = false;
+    }
+    Rect bounds = {};
+    bounds.left = INT64_MIN + 4;
+    bounds.top = INT64_MIN + 7;
+    bounds.right = INT64_MAX - 4;
+    bounds.bottom = INT64_MAX - 7;
+    Rect expanded = rect_enlarge(bounds, 5);
+    if ( expanded.left != INT64_MIN || expanded.top != INT64_MIN + 2
+         || expanded.right != INT64_MAX || expanded.bottom != INT64_MAX - 2 ) {
+        fprintf(stderr, "64-bit stroke bounds saturation FAILED\n");
+        passed = false;
+    }
+    fprintf(passed ? stdout : stderr, "Rotated canvas transform precision: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
 test_optimize()
 {
     if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
@@ -1739,6 +4268,8 @@ test_optimize()
         if ( !condition ) { fprintf(stderr, "Optimize FAILED: %s\n", message); passed = false; }
     };
     auto setup_view = [&]() {
+        // Fixtures are sized for the legacy zoom-out limit; the proofs scale with the document resolution.
+        milton.persist->coordinate_resolution = MLT_RESOLUTION_LEGACY;
         view->screen_size = {size, size};
         view->zoom_center = {0, 0};
         view->pan_center = {0, 0};
@@ -1803,6 +4334,233 @@ test_optimize()
         while ( g_opt.phase == 2 && steps++ < 10000 ) { opt_step(&milton); }
         check(g_opt.phase == 3, "optimization completes");
     };
+
+    Layer* large_layer = milton.canvas->working_layer;
+    view->scale = 256;
+    view->zoom_center = {size / 2, size / 2};
+    view->pan_center = {32768, 0};
+    add(large_layer, 0, {1, 0, 0}, 1, 1, {0, 0}, {1, 0});
+    Stroke* large = get(&large_layer->strokes, 0);
+    large->brush.radius = 32768;
+    large->points[0] = {0, 0};
+    large->points[1] = {65536, 0};
+    large->bounding_rect = bounding_box_for_stroke(large);
+    render();
+    u8 large_pixel[4] = {};
+    pixel(size / 2, size / 2, large_pixel);
+    check(large_pixel[0] > 240 && large_pixel[3] > 240,
+          "large visible strokes are not culled by bounding-box area overflow");
+    reset_canvas();
+
+    view->scale = 65536;
+    view->zoom_center = {size / 2, size / 2};
+    add(milton.canvas->working_layer, 0, {1, 0, 0}, 1, 1, {size / 2 - 1, size / 2}, {size / 2 + 1, size / 2});
+    Stroke* wide = get(&milton.canvas->working_layer->strokes, 0);
+    wide->brush.radius = (i64)INT32_MAX + 65537;
+    wide->bounding_rect = bounding_box_for_stroke(wide);
+    for ( int shape = BrushShape_ROUND; shape <= BrushShape_RECTANGLE; ++shape ) {
+        for ( int soft = 0; soft <= 1; ++soft ) {
+            wide->brush.shape = shape;
+            wide->flags = soft ? StrokeFlag_DISTANCE_TO_OPACITY : 0;
+            gpu_free_strokes(wide, 1, renderer);
+            render();
+            u8 result[4] = {};
+            pixel(size / 2, size / 2, result);
+            check(result[0] > 240 && result[3] > 240,
+                  "64-bit brush radii render without signed 32-bit truncation");
+        }
+    }
+    wide->points[1] = wide->points[0];
+    wide->brush.shape = BrushShape_RECTANGLE;
+    wide->flags = 0;
+    wide->bounding_rect = bounding_box_for_stroke(wide);
+    gpu_free_strokes(wide, 1, renderer);
+    render();
+    u8 wide_dot[4] = {};
+    pixel(size / 2, size / 2, wide_dot);
+    check(wide_dot[0] > 240 && wide_dot[3] > 240, "wide single-point rectangle renders");
+    add(milton.canvas->working_layer, StrokeFlag_ERASER, {0, 0, 0}, 1, 1,
+        {size / 2 - 1, size / 2}, {size / 2 + 1, size / 2});
+    Stroke* wide_eraser = get(&milton.canvas->working_layer->strokes, 1);
+    wide_eraser->brush.radius = wide->brush.radius;
+    wide_eraser->bounding_rect = bounding_box_for_stroke(wide_eraser);
+    render();
+    u8 erased[4] = {};
+    pixel(size / 2, size / 2, erased);
+    check(erased[3] == 0, "64-bit eraser radii remove paint");
+    reset_canvas();
+
+    u8* radius_reference = (u8*)mlt_calloc((size_t)size * size * 4, 1, "Wide radius reference");
+    u8* radius_result = (u8*)mlt_calloc((size_t)size * size * 4, 1, "Wide radius result");
+    auto render_radius_edge = [&](i64 scale, u8* image) {
+        reset_canvas();
+        view->scale = scale;
+        view->zoom_center = {size / 2, size / 2};
+        view->pan_center = {32689 * scale, 0};
+        Stroke s = {};
+        s.id = milton.canvas->stroke_id_count++;
+        s.layer_id = milton.canvas->working_layer->id;
+        s.brush = default_brush();
+        s.brush.radius = 32769 * scale;
+        s.brush.pressure_size = 0;
+        s.brush.color = {1, 0, 0, 1};
+        s.num_points = 2;
+        s.points = arena_alloc_array(&milton.canvas->arena, 2, v2l);
+        s.pressures = arena_alloc_array(&milton.canvas->arena, 2, f32);
+        s.points[0] = {-scale, 0};
+        s.points[1] = {scale, 0};
+        s.pressures[0] = s.pressures[1] = 1;
+        s.bounding_rect = bounding_box_for_stroke(&s);
+        layer::layer_push_stroke(milton.canvas->working_layer, s);
+        render();
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, image);
+    };
+    render_radius_edge(32768, radius_reference);
+    render_radius_edge(65536, radius_result);
+    check(radius_reference[((size_t)(size / 2) * size + size / 2) * 4 + 3] > 240
+          && radius_reference[((size_t)(size / 2) * size + size - 1) * 4 + 3] == 0,
+          "wide radius edge reference contains paint and empty space");
+    int radius_worst = 0;
+    for ( size_t i = 0; i < (size_t)size * size * 4; ++i ) {
+        radius_worst = max(radius_worst, abs((int)radius_reference[i] - (int)radius_result[i]));
+    }
+    if ( radius_worst > 2 ) { fprintf(stderr, "Wide radius edge worst difference: %d LSB\n", radius_worst); }
+    check(radius_worst <= 2, "64-bit radius preserves the equivalent 32-bit brush edge");
+    free(radius_reference);
+    free(radius_result);
+    reset_canvas();
+
+    view->scale = 4;
+    view->zoom_center = {size / 2, size / 2};
+    add(milton.canvas->working_layer, 0, {1, 0, 0}, 1, 1, {-96, size / 2}, {416, size / 2});
+    Stroke* zoomed_stroke = get(&milton.canvas->working_layer->strokes, 0);
+    render();
+    view->scale = 64;
+    render();
+    u8* zoom_warm_image = (u8*)mlt_calloc((size_t)size * size * 4, 1, "Cached zoom image");
+    u8* zoom_cold_image = (u8*)mlt_calloc((size_t)size * size * 4, 1, "Fresh zoom image");
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, zoom_warm_image);
+    gpu_free_strokes(zoomed_stroke, 1, renderer, false);
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, zoom_cold_image);
+    u8 cold_zoom[4] = {};
+    pixel(size / 2, size / 2, cold_zoom);
+    int zoom_worst = 0;
+    for ( size_t i = 0; i < (size_t)size * size * 4; ++i ) {
+        zoom_worst = max(zoom_worst, abs((int)zoom_warm_image[i] - (int)zoom_cold_image[i]));
+    }
+    check(cold_zoom[3] > 0, "zoomed-out thin stroke contributes antialiasing");
+    check(zoom_worst <= 1, "zoomed-out cached geometry retains its antialiasing");
+    free(zoom_warm_image);
+    free(zoom_cold_image);
+    u64 revision = get_render_element(zoomed_stroke->render_handle)->revision;
+    u64 content_revision = zoomed_stroke->content_revision;
+    view->scale = 65;
+    render();
+    u64 larger_revision = get_render_element(zoomed_stroke->render_handle)->revision;
+    check(larger_revision != revision, "crossing the padding scale rebuilds geometry");
+    check(zoomed_stroke->content_revision == content_revision,
+          "zoom-dependent geometry rebuilding does not change stroke content");
+    view->scale = 96;
+    render();
+    check(get_render_element(zoomed_stroke->render_handle)->revision == larger_revision,
+          "zoom changes within the padding scale reuse geometry");
+    view->scale = 32;
+    render();
+    check(get_render_element(zoomed_stroke->render_handle)->revision == larger_revision,
+          "zooming in reuses sufficiently padded geometry");
+    reset_canvas();
+
+    view->scale = 4;
+    view->zoom_center = {size / 2, size / 2};
+    Stroke distant = {};
+    distant.id = milton.canvas->stroke_id_count++;
+    distant.layer_id = milton.canvas->working_layer->id;
+    distant.brush = default_brush();
+    distant.brush.radius = 24;
+    distant.brush.pressure_size = 0;
+    distant.brush.color = {1, 0, 0, 1};
+    distant.num_points = 4;
+    distant.points = arena_alloc_array(&milton.canvas->arena, 4, v2l);
+    distant.pressures = arena_alloc_array(&milton.canvas->arena, 4, f32);
+    distant.points[0] = {-5000000000LL, -5000000000LL};
+    distant.points[1] = {4294967296LL, 0};
+    distant.points[2] = {4294967696LL, 0};
+    distant.points[3] = {5000000000LL, -5000000000LL};
+    for ( int i = 0; i < distant.num_points; ++i ) { distant.pressures[i] = 1; }
+    distant.bounding_rect = bounding_box_for_stroke(&distant);
+    layer::layer_push_stroke(milton.canvas->working_layer, distant);
+    render();
+    u8* phantom = (u8*)mlt_calloc((size_t)size * size * 4, 1, "Distant stroke image");
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, phantom);
+    bool phantom_visible = false;
+    for ( size_t i = 3; i < (size_t)size * size * 4; i += 4 ) { phantom_visible |= phantom[i] != 0; }
+    check(!phantom_visible, "distant stroke endpoints do not wrap into the visible viewport");
+    free(phantom);
+    reset_canvas();
+
+    u8* origin_image = (u8*)mlt_calloc((size_t)size * size * 4, 1, "Render origin reference");
+    u8* translated_image = (u8*)mlt_calloc((size_t)size * size * 4, 1, "Render origin result");
+    view->scale = 4;
+    view->zoom_center = {size / 2, size / 2};
+    view->angle = 0.17288072407245636f;
+    add(milton.canvas->working_layer, StrokeFlag_DISTANCE_TO_OPACITY, {1, 0, 0}, 1, 6, {80, 160}, {240, 160});
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, origin_image);
+    check(origin_image[((size_t)(size / 2) * size + size / 2) * 4 + 3] > 100,
+          "render-origin reference contains visible paint");
+    reset_canvas();
+    view->scale = 4;
+    view->zoom_center = {size / 2, size / 2};
+    view->pan_center = {17823855, -41081297};
+    view->angle = 0.17288072407245636f;
+    add(milton.canvas->working_layer, StrokeFlag_DISTANCE_TO_OPACITY, {1, 0, 0}, 1, 6, {80, 160}, {240, 160});
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, translated_image);
+    int origin_worst = 0;
+    for ( size_t i = 0; i < (size_t)size * size * 4; ++i ) {
+        origin_worst = max(origin_worst, abs((int)origin_image[i] - (int)translated_image[i]));
+    }
+    if ( origin_worst > 2 ) { fprintf(stderr, "Translated render worst difference: %d LSB\n", origin_worst); }
+    check(origin_worst <= 2, "render precision is preserved away from the canvas origin");
+    reset_canvas();
+    view->scale = 4;
+    view->zoom_center = {size / 2, size / 2};
+    view->pan_center = {6000000012345LL, -5000000067890LL};
+    view->angle = 0.17288072407245636f;
+    add(milton.canvas->working_layer, StrokeFlag_DISTANCE_TO_OPACITY, {1, 0, 0}, 1, 6, {80, 160}, {240, 160});
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, translated_image);
+    origin_worst = 0;
+    for ( size_t i = 0; i < (size_t)size * size * 4; ++i ) {
+        origin_worst = max(origin_worst, abs((int)origin_image[i] - (int)translated_image[i]));
+    }
+    if ( origin_worst > 2 ) { fprintf(stderr, "Distant render worst difference: %d LSB\n", origin_worst); }
+    check(origin_worst <= 2, "render origins support large 64-bit canvas positions");
+    reset_canvas();
+    view->scale = 4;
+    view->zoom_center = {size / 2, size / 2};
+    view->pan_center = {16380, 0};
+    add(milton.canvas->working_layer, StrokeFlag_DISTANCE_TO_OPACITY, {1, 0, 0}, 1, 6, {80, 160}, {240, 160});
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, origin_image);
+    view->pan_center.x += 8;
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, translated_image);
+    origin_worst = 0;
+    for ( int y = 0; y < size; ++y ) {
+        for ( int x = 0; x < size - 2; ++x ) {
+            for ( int c = 0; c < 4; ++c ) {
+                size_t at = ((size_t)y * size + x) * 4 + c;
+                origin_worst = max(origin_worst, abs((int)origin_image[at + 8] - (int)translated_image[at]));
+            }
+        }
+    }
+    if ( origin_worst > 2 ) { fprintf(stderr, "Rebased pan worst difference: %d LSB\n", origin_worst); }
+    check(origin_worst <= 2, "crossing a render-origin boundary recooks cached geometry");
+    free(origin_image);
+    free(translated_image);
+    reset_canvas();
 
     Layer* lower = milton.canvas->working_layer;
     add(lower, 0, {0, 0, 1}, 1, 12, {40, 100}, {280, 100});
@@ -1901,7 +4659,7 @@ test_optimize()
         bool saved = milton_save(&milton) > 0 && !(milton.flags & MiltonStateFlags_LAST_SAVE_FAILED);
         check(saved, "save optimized strokes");
         if ( saved ) {
-            milton_load(&milton, false);
+            milton_load(&milton, false, false);
             layer = milton.canvas->working_layer;
             Stroke* loaded = layer->strokes.count ? get(&layer->strokes, 0) : NULL;
             check(loaded && loaded->angles && loaded->num_points >= 2 && loaded->pressures[0] > 0.25f
@@ -2142,6 +4900,30 @@ test_optimize()
 extern "C" int
 main(int argc, char** argv)
 {
+    if ( argc == 2 && strcmp(argv[1], "--long-segment-precision") == 0 ) {
+        return test_long_segment_precision() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--long-segment-tools") == 0 ) {
+        return test_long_segment_tools() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--large-layer-blur") == 0 ) {
+        return test_large_layer_blur() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--selection-wide-transform") == 0 ) {
+        return test_selection_wide_transform() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--lasso-precision") == 0 ) {
+        return test_lasso_precision() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--legacy-resolution-migration") == 0 ) {
+        return test_legacy_resolution_migration() && test_deep_zoom_documents() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--deep-zoom-documents") == 0 ) {
+        return test_deep_zoom_documents() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--canvas-precision") == 0 ) {
+        return test_canvas_precision() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--optimize") == 0 ) {
         return test_optimize() ? 0 : 1;
     }
@@ -2151,11 +4933,17 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--merge-down") == 0 ) {
         return test_merge_down() ? 0 : 1;
     }
+    if ( argc == 2 && strcmp(argv[1], "--merge-down-v14") == 0 ) {
+        return test_merge_down(true) ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--navigation-drawing") == 0 ) {
         return test_navigation_drawing() ? 0 : 1;
     }
     if ( argc == 3 && strcmp(argv[1], "--merge-canvas") == 0 ) {
         return test_profile_canvas(argv[2], true) ? 0 : 1;
+    }
+    if ( argc == 3 && strcmp(argv[1], "--migration-canvas") == 0 ) {
+        return test_profile_canvas(argv[2], false, true) ? 0 : 1;
     }
     if ( argc == 3 && strcmp(argv[1], "--profile-canvas") == 0 ) {
         return test_profile_canvas(argv[2]) ? 0 : 1;

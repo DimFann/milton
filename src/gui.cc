@@ -1469,12 +1469,10 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     ImGui::EndMenu();
                 }
                 if ( ImGui::MenuItem(loc(TXT_zoom_in)) ) {
-                    input->scale++;
-                    milton_set_zoom_at_screen_center(milton);
+                    if ( milton_set_zoom_at_screen_center(milton) ) { input->scale++; }
                 }
                 if ( ImGui::MenuItem(loc(TXT_zoom_out)) ) {
-                    input->scale--;
-                    milton_set_zoom_at_screen_center(milton);
+                    if ( milton_set_zoom_at_screen_center(milton) ) { input->scale--; }
                 }
                 ImGui::EndMenu();
             }
@@ -1591,15 +1589,16 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
             WallTime lst = milton->persist->last_save_time;
 
             // TODO: Translate!
-            snprintf(msg, 1024, "\t%s -- Last saved: %.2d:%.2d:%.2d\t\tZoom level %.2f",
+            snprintf(msg, 1024, "\t%s -- Last saved: %.2d:%.2d:%.2d\t\tZoom level %.2f%s",
                      (milton->flags & MiltonStateFlags_DEFAULT_CANVAS) ? loc(TXT_OPENBRACKET_default_canvas_CLOSE_BRACKET):
                      file_name,
                      lst.hours, lst.minutes, lst.seconds,
-                     // We divide by MILTON_DEFAULT_SCALE to give a frame of
+                     // We divide by the default scale to give a frame of
                      // reference to the user, where 1.0 is the default. For
                      // our calculations in other places, we don't do the
                      // divide.
-                     log2(1 + milton->view->scale / (double)MILTON_DEFAULT_SCALE) / log2(SCALE_FACTOR));
+                     log2(1 + milton->view->scale / (double)milton_default_scale(milton)) / log2(SCALE_FACTOR),
+                     milton_coordinate_resolution(milton) == MLT_RESOLUTION_DEEP ? "" : " (legacy zoom)");
 
             if ( ImGui::BeginMenu(msg, /*bool enabled = */false) ) {
                 ImGui::EndMenu();
@@ -1614,8 +1613,9 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                 ImGui::PushItemWidth(gui->scale * 44);
                 if ( ImGui::InputInt("##rotation", &angle, 0, 0,
                                      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsDecimal) ) {
+                    f32 previous_angle = view->angle;
                     view->angle = (f32)angle / 180.0f * PI;
-                    milton_set_zoom_at_screen_center(milton);
+                    if ( !milton_set_zoom_at_screen_center(milton) ) { view->angle = previous_angle; }
                 }
                 ImGui::PopItemWidth();
                 if ( ImGui::Button("Reset") ) {
@@ -1700,6 +1700,17 @@ gui_perf_stats(Milton* milton)
     dl->AddText(font, fsize, ImVec2(p0.x + pad, p0.y + pad), light ? IM_COL32(30, 30, 30, 170) : IM_COL32(230, 230, 230, 160), text);
     gui_rendering_indicator(milton, ImVec2(p0.x + pad + sz.x + ui * 8, p0.y + pad + sz.y * 0.5f));
 }
+static b32
+gui_canvas_up_direction(CanvasView* view, v2f* direction)
+{
+    f32 x = -sinf(view->angle);
+    f32 y = -cosf(view->angle);
+    if ( !(fabsf(x) <= 1.0f && fabsf(y) <= 1.0f) ) { return false; }
+    if ( view->flipped ) { x = -x; }
+    *direction = {x, y};
+    return true;
+}
+
 void
 milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, PlatformSettings* prefs)
 {
@@ -1838,13 +1849,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         const ImVec2 c = ImVec2((f32)view->screen_size.w * 0.5f, (f32)view->screen_size.h * 0.5f);
         const f32 r = ui_scale * 70;
 
-        v2l canvas_c = raster_to_canvas(view, v2l{ (i64)c.x, (i64)c.y });
-        v2l canvas_up = { canvas_c.x, canvas_c.y - 1000 * view->scale };
-        v2l up_raster = canvas_to_raster(view, canvas_up);
-        f32 dx = (f32)(up_raster.x - (i64)c.x);
-        f32 dy = (f32)(up_raster.y - (i64)c.y);
-        f32 len = sqrtf(dx*dx + dy*dy);
-        if ( len > 0.0f ) { dx /= len; dy /= len; }
+        v2f direction;
+        b32 valid_direction = gui_canvas_up_direction(view, &direction);
 
         ImDrawList* dl = ImGui::GetOverlayDrawList();
         const ImU32 dark = IM_COL32(0, 0, 0, 200);
@@ -1853,9 +1859,13 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         dl->AddCircle(c, r, light, 64, ui_scale * 4);
         dl->AddCircle(c, r, dark, 64, ui_scale * 2);
         dl->AddCircleFilled(c, ui_scale * 4, dark, 16);
-        ImVec2 tip = ImVec2(c.x + dx * r * 1.3f, c.y + dy * r * 1.3f);
-        dl->AddLine(c, tip, light, ui_scale * 5);
-        dl->AddLine(c, tip, red, ui_scale * 3);
+        if ( valid_direction ) {
+            ImVec2 tip = ImVec2(c.x + direction.x * r * 1.3f, c.y + direction.y * r * 1.3f);
+            dl->AddLine(c, tip, light, ui_scale * 5);
+            dl->AddLine(c, tip, red, ui_scale * 3);
+        } else {
+            milton_log("Cannot draw rotation indicator: canvas angle is invalid.\n");
+        }
         (void)display;
     }
 
@@ -2227,13 +2237,15 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     size_t size = (size_t)w * h * bpp;
                     u8* buffer = (u8*)mlt_calloc(1, size, "Bitmap");
                     if ( buffer ) {
-                        opened = false;
-                        gpu_render_to_buffer(milton, buffer, exporter->scale,
-                                             x,y, raster_w, raster_h, transparent_background ? 0.0f : 1.0f);
-                        //milton_render_to_buffer(milton, buffer, x,y, raster_w, raster_h, exporter->scale);
-                        PATH_CHAR* fname = platform_save_dialog(FileKind_IMAGE);
-                        if ( fname ) {
-                            milton_save_buffer_to_file(fname, buffer, w, h);
+                        if ( gpu_render_to_buffer(milton, buffer, exporter->scale,
+                                                  x,y, raster_w, raster_h, transparent_background ? 0.0f : 1.0f) ) {
+                            opened = false;
+                            PATH_CHAR* fname = platform_save_dialog(FileKind_IMAGE);
+                            if ( fname ) {
+                                milton_save_buffer_to_file(fname, buffer, w, h);
+                            }
+                        } else {
+                            platform_dialog("Cannot export this selection: invalid dimensions or canvas coordinate limit.", "Export error");
                         }
                         mlt_free (buffer, "Bitmap");
                     } else {
@@ -2337,10 +2349,10 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
             i64 stroke_count = layer::count_strokes(milton->canvas->root_layer);
 
             auto* view = milton->view;
-            int screen_height = view->screen_size.h * view->scale;
-            int screen_width = view->screen_size.w * view->scale;
+            i64 screen_height = (i64)view->screen_size.h * view->scale;
+            i64 screen_width = (i64)view->screen_size.w * view->scale;
 
-            if ( screen_height>0 && screen_height>0 ) {
+            if ( screen_height>0 && screen_width>0 ) {
                 v2l pan = view->pan_center;
 
                 i64 radius = ((i64)((1ull)<<63ull)-1);

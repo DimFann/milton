@@ -8,6 +8,7 @@
 #include "StrokeList.h"
 
 #define MAX_LAYER_NAME_LEN          64
+static constexpr i64 CANVAS_LOCAL_TRANSFORM_LIMIT = (i64)1 << 40;
 
 struct LayerEffect
 {
@@ -118,11 +119,17 @@ struct CanvasViewPreV4
 v2l     canvas_to_raster (CanvasView* view, v2l canvas_point);
 v2l     raster_to_canvas (CanvasView* view, v2l raster_point);
 
+double  canvas_coordinate_difference (i64 a, i64 b);
+b32     canvas_add_integral_offset (i64 origin, double offset, i64* result);
+b32     try_raster_to_canvas_with_scale (CanvasView* view, v2l raster_point, i64 scale, v2l* result);
+b32     try_canvas_to_raster_with_scale (CanvasView* view, v2l canvas_point, i64 scale, v2l* result);
 b32     stroke_point_contains_point (v2l p0, i64 r0, v2l p1, i64 r1);  // Does point p0 with radius r0 contain point p1 with radius r1?
 Rect    bounding_box_for_stroke (Stroke* stroke);
 Rect    bounding_box_for_last_n_points (Stroke* stroke, i32 last_n);
 
 Rect    raster_to_canvas_bounding_rect(CanvasView* view, i32 x, i32 y, i32 w, i32 h, i64 scale);
+b32     try_raster_to_canvas_bounding_rect(CanvasView* view, i32 x, i32 y, i32 w, i32 h, i64 scale, Rect* result);
+b32     try_canvas_to_raster_bounding_rect(CanvasView* view, Rect rect, Rect* result);
 Rect    canvas_to_raster_bounding_rect(CanvasView* view, Rect rect);
 
 void    reset_transform_at_origin(v2l* pan_center, i64* scale, f32* angle);

@@ -4,20 +4,118 @@
 #include "canvas.h"
 #include "utils.h"
 
+double
+canvas_coordinate_difference(i64 a, i64 b)
+{
+    if ( a >= b ) { return (double)((u64)a - (u64)b); }
+    return -(double)((u64)b - (u64)a);
+}
+
+b32
+canvas_add_integral_offset(i64 origin, double offset, i64* result)
+{
+    if ( !(offset > -18446744073709551616.0 && offset < 18446744073709551616.0)
+         || trunc(offset) != offset ) {
+        return false;
+    }
+    if ( offset >= 0 ) {
+        u64 amount = (u64)offset;
+        u64 to_zero = origin < 0 ? (u64)0 - (u64)origin : 0;
+        if ( origin < 0 && amount < to_zero ) {
+            u64 remaining = to_zero - amount;
+            *result = remaining == ((u64)1 << 63) ? INT64_MIN : -(i64)remaining;
+        } else {
+            u64 positive = amount - to_zero;
+            if ( origin >= 0 ) {
+                if ( positive > (u64)INT64_MAX - (u64)origin ) { return false; }
+                positive += (u64)origin;
+            } else if ( positive > (u64)INT64_MAX ) {
+                return false;
+            }
+            *result = (i64)positive;
+        }
+    } else {
+        u64 amount = (u64)-offset;
+        u64 to_zero = origin > 0 ? (u64)origin : 0;
+        if ( origin > 0 && amount < to_zero ) {
+            *result = origin - (i64)amount;
+        } else {
+            u64 negative = amount - to_zero;
+            if ( origin <= 0 ) {
+                u64 initial = (u64)0 - (u64)origin;
+                if ( negative > ((u64)1 << 63) - initial ) { return false; }
+                negative += initial;
+            } else if ( negative > ((u64)1 << 63) ) {
+                return false;
+            }
+            *result = negative == ((u64)1 << 63) ? INT64_MIN : -(i64)negative;
+        }
+    }
+    return true;
+}
+
+b32
+try_raster_to_canvas_with_scale(CanvasView* view, v2l raster_point, i64 scale, v2l* result)
+{
+    if ( scale <= 0 || scale > INT32_MAX ) { return false; }
+    double x = canvas_coordinate_difference(raster_point.x, view->zoom_center.x);
+    double y = canvas_coordinate_difference(raster_point.y, view->zoom_center.y);
+    // Keep intermediate products well below double's unit-resolution limit.
+    const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
+    if ( !(fabs(x) <= limit / scale && fabs(y) <= limit / scale) ) { return false; }
+    if ( view->flipped ) { x = -x; }
+    double cos_angle = cos((double)view->angle);
+    double sin_angle = sin((double)view->angle);
+    double dx = (x * cos_angle - y * sin_angle) * scale;
+    double dy = (y * cos_angle + x * sin_angle) * scale;
+    if ( !(fabs(dx) <= limit && fabs(dy) <= limit) ) { return false; }
+    v2l point;
+    if ( !canvas_add_integral_offset(view->pan_center.x, round(dx), &point.x)
+         || !canvas_add_integral_offset(view->pan_center.y, round(dy), &point.y) ) {
+        return false;
+    }
+    *result = point;
+    return true;
+}
+
+b32
+try_canvas_to_raster_with_scale(CanvasView* view, v2l canvas_point, i64 scale, v2l* result)
+{
+    if ( scale <= 0 || scale > INT32_MAX ) { return false; }
+    double x = canvas_coordinate_difference(canvas_point.x, view->pan_center.x);
+    double y = canvas_coordinate_difference(canvas_point.y, view->pan_center.y);
+    const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
+    if ( !(fabs(x) <= limit && fabs(y) <= limit) ) { return false; }
+    double cos_angle = cos(-(double)view->angle);
+    double sin_angle = sin(-(double)view->angle);
+    double dx = (x * cos_angle - y * sin_angle) / scale;
+    double dy = (y * cos_angle + x * sin_angle) / scale;
+    if ( !(fabs(dx) <= limit && fabs(dy) <= limit) ) { return false; }
+    dx = trunc(dx);
+    if ( view->flipped ) { dx = -dx; }
+    v2l point;
+    if ( !canvas_add_integral_offset(view->zoom_center.x, dx, &point.x)
+         || !canvas_add_integral_offset(view->zoom_center.y, trunc(dy), &point.y) ) {
+        return false;
+    }
+    *result = point;
+    return true;
+}
+
 v2l
 canvas_to_raster_with_scale(CanvasView* view, v2l canvas_point, i64 scale)
 {
 
-    f32 x = (canvas_point.x - view->pan_center.x);
-    f32 y = (canvas_point.y - view->pan_center.y);
+    double x = canvas_coordinate_difference(canvas_point.x, view->pan_center.x);
+    double y = canvas_coordinate_difference(canvas_point.y, view->pan_center.y);
 
 
-    f32 cos_angle = cosf(-view->angle);
-    f32 sin_angle = sinf(-view->angle);
+    double cos_angle = cos(-(double)view->angle);
+    double sin_angle = sin(-(double)view->angle);
 
     v2l raster_point = {
-        i64(x * cos_angle - y * sin_angle) / scale,
-        i64(y * cos_angle + x * sin_angle) / scale + view->zoom_center.y,
+        i64((x * cos_angle - y * sin_angle) / scale),
+        i64((y * cos_angle + x * sin_angle) / scale) + view->zoom_center.y,
     };
     if ( view->flipped ) { raster_point.x = -raster_point.x; }
     raster_point.x += view->zoom_center.x;
@@ -27,19 +125,16 @@ canvas_to_raster_with_scale(CanvasView* view, v2l canvas_point, i64 scale)
 v2l
 raster_to_canvas_with_scale(CanvasView* view, v2l raster_point, i64 scale)
 {
-    f32 cos_angle = cosf(view->angle);
-    f32 sin_angle = sinf(view->angle);
-
-    // i64 x = raster_point.x * cos_angle - raster_point.y * sin_angle;
-    // i64 y = raster_point.y * cos_angle + raster_point.x * sin_angle;
+    double cos_angle = cos((double)view->angle);
+    double sin_angle = sin((double)view->angle);
 
     i64 x = (raster_point.x - view->zoom_center.x);
     i64 y = (raster_point.y - view->zoom_center.y);
     if ( view->flipped ) { x = -x; }
 
     v2l canvas_point = {
-        i64(x * cos_angle - y * sin_angle) * scale + view->pan_center.x,
-        i64(y * cos_angle + x * sin_angle) * scale + view->pan_center.y,
+        (i64)llround((x * cos_angle - y * sin_angle) * scale) + view->pan_center.x,
+        (i64)llround((y * cos_angle + x * sin_angle) * scale) + view->pan_center.y,
     };
 
     return canvas_point;
@@ -55,6 +150,28 @@ v2l
 canvas_to_raster(CanvasView* view, v2l canvas_point)
 {
     return canvas_to_raster_with_scale(view, canvas_point, view->scale);
+}
+
+b32
+try_raster_to_canvas_bounding_rect(CanvasView* view, i32 x, i32 y, i32 w, i32 h, i64 scale, Rect* result)
+{
+    v2l corners[4] = {
+        {(i64)x, (i64)y},
+        {(i64)x + w, (i64)y},
+        {(i64)x + w, (i64)y + h},
+        {(i64)x, (i64)y + h},
+    };
+    Rect bounds = rect_without_size();
+    for ( int i = 0; i < 4; ++i ) {
+        v2l p;
+        if ( !try_raster_to_canvas_with_scale(view, corners[i], scale, &p) ) { return false; }
+        bounds.left = min(bounds.left, p.x);
+        bounds.right = max(bounds.right, p.x);
+        bounds.top = min(bounds.top, p.y);
+        bounds.bottom = max(bounds.bottom, p.y);
+    }
+    *result = bounds;
+    return true;
 }
 
 Rect
@@ -86,6 +203,26 @@ raster_to_canvas_bounding_rect(CanvasView* view, i32 x, i32 y, i32 w, i32 h, i64
     }
 
     return result;
+}
+
+b32
+try_canvas_to_raster_bounding_rect(CanvasView* view, Rect rect, Rect* result)
+{
+    v2l corners[] = {
+        {rect.left, rect.top}, {rect.right, rect.top},
+        {rect.right, rect.bottom}, {rect.left, rect.bottom},
+    };
+    Rect bounds = rect_without_size();
+    for ( v2l corner : corners ) {
+        v2l point;
+        if ( !try_canvas_to_raster_with_scale(view, corner, view->scale, &point) ) { return false; }
+        bounds.left = min(bounds.left, point.x);
+        bounds.right = max(bounds.right, point.x);
+        bounds.top = min(bounds.top, point.y);
+        bounds.bottom = max(bounds.bottom, point.y);
+    }
+    *result = bounds;
+    return true;
 }
 
 Rect

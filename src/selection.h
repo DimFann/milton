@@ -46,6 +46,8 @@ void        selection_reset(Milton* milton);
 void        selection_finish(Milton* milton);
 
 void        selection_draw_overlay(Milton* milton);
+void        selection_warn_stroke_input(Milton* milton, b32 invalid_grid);
+void        selection_warn_navigation_coordinate_limit(Milton* milton);
 void        optimize_request(Milton* milton);
 b32         layer_merge_down(Milton* milton);
 b32         optimize_active();

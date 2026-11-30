@@ -25,7 +25,7 @@ milton_set_background_color(Milton* milton, v3f background_color)
 }
 
 static void
-init_view(CanvasView* view, v3f background_color, i32 width, i32 height)
+init_view(CanvasView* view, v3f background_color, i32 width, i32 height, i64 default_scale)
 {
     milton_log("Setting default view\n");
 
@@ -37,10 +37,35 @@ init_view(CanvasView* view, v3f background_color, i32 width, i32 height)
     view->background_color  = background_color;
     view->screen_size       = size;
     view->zoom_center       = size / 2;
-    view->scale             = MILTON_DEFAULT_SCALE;
+    view->scale             = default_scale;
     view->angle             = 0.0f;
     view->flipped           = 0;
     view->screen_size       = { width, height };
+}
+
+i64
+milton_coordinate_resolution(Milton const* milton)
+{
+    return milton->persist && milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+           ? MLT_RESOLUTION_DEEP : MLT_RESOLUTION_LEGACY;
+}
+
+i64
+milton_min_scale(Milton const*)
+{
+    return MINIMUM_SCALE;
+}
+
+i64
+milton_default_scale(Milton const* milton)
+{
+    return (i64)MILTON_DEFAULT_SCALE * milton_coordinate_resolution(milton);
+}
+
+i64
+milton_max_scale(Milton const* milton)
+{
+    return (i64)VIEW_SCALE_LIMIT * milton_coordinate_resolution(milton);
 }
 
 int
@@ -200,9 +225,12 @@ brush_canvas_angle(CanvasView* view, f32 screen_angle)
 {
     const float rad = screen_angle * 3.14159265f / 180.0f;
     v2f dir = { cosf(rad), sinf(rad) };
-    v2l c0 = raster_to_canvas(view, { 0, 0 });
-    v2l c1 = raster_to_canvas(view, { (i32)(dir.x * 1024.0f), (i32)(dir.y * 1024.0f) });
-    return atan2f((f32)(c1.y - c0.y), (f32)(c1.x - c0.x));
+    CanvasView local = *view;
+    local.pan_center = {};
+    v2l c0 = raster_to_canvas(&local, { 0, 0 });
+    v2l c1 = raster_to_canvas(&local, { (i32)(dir.x * 1024.0f), (i32)(dir.y * 1024.0f) });
+    return atan2f((f32)canvas_coordinate_difference(c1.y, c0.y),
+                  (f32)canvas_coordinate_difference(c1.x, c0.x));
 }
 
 static Brush
@@ -222,9 +250,12 @@ milton_get_brush(Milton const* milton)
     // The angle is relative to the screen; strokes store the axis in canvas space.
     const float rad = brush_effective_angle(brush) * 3.14159265f / 180.0f;
     v2f dir = { cosf(rad), sinf(rad) };
-    v2l c0 = raster_to_canvas(milton->view, { 0, 0 });
-    v2l c1 = raster_to_canvas(milton->view, { (i32)(dir.x * 1024.0f), (i32)(dir.y * 1024.0f) });
-    v2f axis = normalized(v2f{ (float)(c1.x - c0.x), (float)(c1.y - c0.y) });
+    CanvasView local = *milton->view;
+    local.pan_center = {};
+    v2l c0 = raster_to_canvas(&local, { 0, 0 });
+    v2l c1 = raster_to_canvas(&local, { (i32)(dir.x * 1024.0f), (i32)(dir.y * 1024.0f) });
+    v2f axis = normalized(v2f{ (float)canvas_coordinate_difference(c1.x, c0.x),
+                               (float)canvas_coordinate_difference(c1.y, c0.y) });
     brush.shape_axis_x = axis.x;
     brush.shape_axis_y = axis.y;
 
@@ -340,14 +371,23 @@ milton_commit_background_color(Milton* milton, v3f background_color)
     milton_set_background_color(milton, background_color);
 }
 
+void reset_working_stroke(Milton* milton);  // forward declaration
+static void milton_reject_stroke(Milton* milton, b32 invalid_grid);
+
 static void
 milton_primitive_line_input(Milton* milton, MiltonInput const* input, b32 end_stroke)
 {
+    if ( milton->flags & MiltonStateFlags_STROKE_INPUT_ERROR ) { return; }
     if ( end_stroke && milton->primitive_fsm == Primitive_DRAWING) {
         milton->primitive_fsm = Primitive_WAITING;
     }
     else if (input->input_count > 0) {
-        v2l point = raster_to_canvas(milton->view, input->points[input->input_count - 1]);
+        v2l point;
+        if ( !try_raster_to_canvas_with_scale(milton->view, input->points[input->input_count - 1],
+                                              milton->view->scale, &point) ) {
+            milton_reject_stroke(milton, false);
+            return;
+        }
         Stroke* ws = &milton->working_stroke;
         if ( milton->primitive_fsm == Primitive_WAITING ) {
             milton->primitive_fsm             = Primitive_DRAWING;
@@ -366,11 +406,17 @@ milton_primitive_line_input(Milton* milton, MiltonInput const* input, b32 end_st
 static void
 milton_primitive_rectangle_input(Milton* milton, MiltonInput const* input, b32 end_stroke)
 {
+    if ( milton->flags & MiltonStateFlags_STROKE_INPUT_ERROR ) { return; }
     if ( end_stroke && milton->primitive_fsm == Primitive_DRAWING) {
         milton->primitive_fsm = Primitive_WAITING;
     }
     else if (input->input_count > 0) {
-        v2l point = raster_to_canvas(milton->view, input->points[input->input_count - 1]);
+        v2l point;
+        if ( !try_raster_to_canvas_with_scale(milton->view, input->points[input->input_count - 1],
+                                              milton->view->scale, &point) ) {
+            milton_reject_stroke(milton, false);
+            return;
+        }
 
         Stroke* ws = &milton->working_stroke;
         if ( milton->primitive_fsm == Primitive_WAITING ) {
@@ -384,12 +430,17 @@ milton_primitive_rectangle_input(Milton* milton, MiltonInput const* input, b32 e
             ws->layer_id                      = milton->view->working_layer_id;
         }
         else if ( milton->primitive_fsm == Primitive_DRAWING ) {
-            v2l p0 = canvas_to_raster(milton->view, ws->points[0]);
+            v2l p0, p1, p3;
             v2l p2 = input->points[input->input_count - 1];
-
-            ws->points[1] = raster_to_canvas(milton->view, { p2.x, p0.y });
+            if ( !try_canvas_to_raster_with_scale(milton->view, ws->points[0], milton->view->scale, &p0)
+                 || !try_raster_to_canvas_with_scale(milton->view, {p2.x, p0.y}, milton->view->scale, &p1)
+                 || !try_raster_to_canvas_with_scale(milton->view, {p0.x, p2.y}, milton->view->scale, &p3) ) {
+                milton_reject_stroke(milton, false);
+                return;
+            }
+            ws->points[1] = p1;
             ws->points[2] = point;
-            ws->points[3] = raster_to_canvas(milton->view, { p0.x, p2.y });
+            ws->points[3] = p3;
             ws->points[4] = ws->points[0];
         }
     }
@@ -398,6 +449,7 @@ milton_primitive_rectangle_input(Milton* milton, MiltonInput const* input, b32 e
 static void
 milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_stroke)
 {
+    if ( milton->flags & MiltonStateFlags_STROKE_INPUT_ERROR ) { return; }
     int c = milton->grid_columns;
     int r = milton->grid_rows;
 
@@ -405,7 +457,16 @@ milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_st
         milton->primitive_fsm = Primitive_WAITING;
     }
     else if (input->input_count > 0) {
-        v2l point = raster_to_canvas(milton->view, input->points[input->input_count - 1]);
+        if ( c < 1 || c > MILTON_MAX_GRID_SIZE || r < 1 || r > MILTON_MAX_GRID_SIZE ) {
+            milton_reject_stroke(milton, true);
+            return;
+        }
+        v2l point;
+        if ( !try_raster_to_canvas_with_scale(milton->view, input->points[input->input_count - 1],
+                                              milton->view->scale, &point) ) {
+            milton_reject_stroke(milton, false);
+            return;
+        }
         Stroke* ws = &milton->working_stroke;
         if ( milton->primitive_fsm == Primitive_WAITING ) {
             milton->primitive_fsm             = Primitive_DRAWING;
@@ -418,18 +479,34 @@ milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_st
             ws->layer_id                      = milton->view->working_layer_id;
         }
         else if ( milton->primitive_fsm == Primitive_DRAWING ) {
-            v2l p0 = canvas_to_raster(milton->view, ws->points[0]);
+            v2l p0;
             v2l p2 = input->points[input->input_count - 1];
-
-            ws->points[1] = raster_to_canvas(milton->view, { p2.x, p0.y });
-            ws->points[2] = point;
-            ws->points[3] = raster_to_canvas(milton->view, { p0.x, p2.y });
-            ws->points[4] = ws->points[0];
+            v2l generated[5 + 4 * MILTON_MAX_GRID_SIZE];
+            if ( ws->num_points < 0 || ws->num_points > 4 + 4 * MILTON_MAX_GRID_SIZE ) {
+                milton_reject_stroke(milton, true);
+                return;
+            }
+            for ( int i = 0; i < ws->num_points; ++i ) { generated[i] = ws->points[i]; }
+            if ( !try_canvas_to_raster_with_scale(milton->view, ws->points[0], milton->view->scale, &p0)
+                 || !try_raster_to_canvas_with_scale(milton->view, {p2.x, p0.y}, milton->view->scale, &generated[1])
+                 || !try_raster_to_canvas_with_scale(milton->view, {p0.x, p2.y}, milton->view->scale, &generated[3]) ) {
+                milton_reject_stroke(milton, false);
+                return;
+            }
+            generated[0] = generated[4] = ws->points[0];
+            generated[2] = point;
 
             v2l current_point = p0;
             int index = 5;
-            int h = p2.y - p0.y;
-            int w = p2.x - p0.x;
+            double height = canvas_coordinate_difference(p2.y, p0.y);
+            double width = canvas_coordinate_difference(p2.x, p0.x);
+            if ( !(height >= INT32_MIN && height <= INT32_MAX
+                   && width >= INT32_MIN && width <= INT32_MAX) ) {
+                milton_reject_stroke(milton, false);
+                return;
+            }
+            int h = (int)height;
+            int w = (int)width;
             int y_sign = 1;
 
             f32 cw = (f32) w / (f32)c;
@@ -438,10 +515,16 @@ milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_st
             for (int i = 0; i < c; ++i) {
                 current_point.y = y_sign == 1 ? p2.y : p0.y;
                 y_sign *= -1;
-                ws->points[index++] = raster_to_canvas(milton->view, current_point);
+                if ( !try_raster_to_canvas_with_scale(milton->view, current_point, milton->view->scale, &generated[index++]) ) {
+                    milton_reject_stroke(milton, false);
+                    return;
+                }
 
                 current_point.x = p0.x + (cw * (i+1));
-                ws->points[index++] = raster_to_canvas(milton->view, current_point);
+                if ( !try_raster_to_canvas_with_scale(milton->view, current_point, milton->view->scale, &generated[index++]) ) {
+                    milton_reject_stroke(milton, false);
+                    return;
+                }
             }
 
             y_sign = c % 2 == 0 ? 1 : -1;
@@ -450,11 +533,18 @@ milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_st
             for (int i = 0; i < r; ++i) {
                 current_point.x = x_sign == 1 ? p2.x : p0.x;
                 x_sign *= -1;
-                ws->points[index++] = raster_to_canvas(milton->view, current_point);
+                if ( !try_raster_to_canvas_with_scale(milton->view, current_point, milton->view->scale, &generated[index++]) ) {
+                    milton_reject_stroke(milton, false);
+                    return;
+                }
 
                 current_point.y = y_sign == 1 ? p2.y - (rh * (i+1)) : p0.y + (rh * (i+1));
-                ws->points[index++] = raster_to_canvas(milton->view, current_point);
+                if ( !try_raster_to_canvas_with_scale(milton->view, current_point, milton->view->scale, &generated[index++]) ) {
+                    milton_reject_stroke(milton, false);
+                    return;
+                }
             }
+            for ( int i = 0; i < ws->num_points; ++i ) { ws->points[i] = generated[i]; }
         }
     }
 }
@@ -501,20 +591,31 @@ smooth_filter(SmoothFilter* filter, v2l input, f32 alpha)
     return v2f{ filter->prediction.x + filter->center.x, filter->prediction.y + filter->center.y };
 }
 
-// Same as raster_to_canvas but keeps the fractional part of the raster position.
-static v2l
-raster_to_canvas_f(CanvasView* view, v2f p)
+// Keeps the existing fractional-input rounding behavior while checking the canvas limits.
+static b32
+try_raster_to_canvas_f(CanvasView* view, v2f p, v2l* result)
 {
+    if ( view->scale <= 0 || view->scale > INT32_MAX ) { return false; }
     f32 cos_angle = cosf(view->angle);
     f32 sin_angle = sinf(view->angle);
     f32 x = p.x - view->zoom_center.x;
     f32 y = p.y - view->zoom_center.y;
+    const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
+    if ( !(fabs((double)x) <= limit / view->scale && fabs((double)y) <= limit / view->scale) ) {
+        return false;
+    }
     if ( view->flipped ) { x = -x; }
     double scale = (double)view->scale;
-    return v2l{
-        (i64)((double)(x * cos_angle - y * sin_angle) * scale) + view->pan_center.x,
-        (i64)((double)(y * cos_angle + x * sin_angle) * scale) + view->pan_center.y,
-    };
+    double dx = (double)(x * cos_angle - y * sin_angle) * scale;
+    double dy = (double)(y * cos_angle + x * sin_angle) * scale;
+    if ( !(fabs(dx) <= limit && fabs(dy) <= limit) ) { return false; }
+    v2l point;
+    if ( !canvas_add_integral_offset(view->pan_center.x, trunc(dx), &point.x)
+         || !canvas_add_integral_offset(view->pan_center.y, trunc(dy), &point.y) ) {
+        return false;
+    }
+    *result = point;
+    return true;
 }
 
 static void
@@ -569,9 +670,21 @@ milton_render_scale(Milton* milton)
 }
 
 static void
+milton_reject_stroke(Milton* milton, b32 invalid_grid)
+{
+    milton_log(invalid_grid ? "Stroke cancelled: invalid grid dimensions.\n"
+                            : "Stroke cancelled: canvas coordinate limit exceeded.\n");
+    reset_working_stroke(milton);
+    milton->primitive_fsm = Primitive_WAITING;
+    milton->flags |= MiltonStateFlags_STROKE_INPUT_ERROR;
+    milton->render_settings.do_full_redraw = true;
+    selection_warn_stroke_input(milton, invalid_grid);
+}
+
+static void
 milton_stroke_input(Milton* milton, MiltonInput const* input)
 {
-    if ( input->input_count == 0 ) {
+    if ( input->input_count == 0 || (milton->flags & MiltonStateFlags_STROKE_INPUT_ERROR) ) {
         return;
     }
 
@@ -579,6 +692,11 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         return;  // We can't draw while peeking.
     }
 
+    v2l first_point;
+    if ( !try_raster_to_canvas_with_scale(milton->view, input->points[0], milton->view->scale, &first_point) ) {
+        milton_reject_stroke(milton, false);
+        return;
+    }
     Stroke* ws = &milton->working_stroke;
 
     if ((milton->flags & MiltonStateFlags_BRUSH_SMOOTHING) && ws->num_points == 0) {
@@ -604,11 +722,18 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
 
         v2l in_point = input->points[input_i];
         v2l canvas_point;
+        if ( input_i == 0 ) {
+            canvas_point = first_point;
+        } else if ( !try_raster_to_canvas_with_scale(milton->view, in_point, milton->view->scale, &canvas_point) ) {
+            milton_reject_stroke(milton, false);
+            return;
+        }
         if (milton->flags & MiltonStateFlags_BRUSH_SMOOTHING) {
             v2f smoothed = smooth_filter(milton->smooth_filter, in_point, milton->settings->position_smoothing);
-            canvas_point = raster_to_canvas_f(milton->view, smoothed);
-        } else {
-            canvas_point = raster_to_canvas(milton->view, in_point);
+            if ( !try_raster_to_canvas_f(milton->view, smoothed, &canvas_point) ) {
+                milton_reject_stroke(milton, false);
+                return;
+            }
         }
 
         f32 pressure = NO_PRESSURE_INFO;
@@ -644,24 +769,37 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
     }
 }
 
-void
+static void
+milton_warn_navigation_limit(Milton* milton)
+{
+    milton_log("Navigation stopped: canvas coordinate limit exceeded.\n");
+    selection_warn_navigation_coordinate_limit(milton);
+}
+
+static b32
 milton_set_zoom_at_point_with_scale(Milton* milton, v2i new_zoom_center, i64 scale)
 {
-    milton->view->pan_center = raster_to_canvas_with_scale(milton->view, v2i_to_v2l(new_zoom_center), scale);
+    v2l pan_center;
+    if ( !try_raster_to_canvas_with_scale(milton->view, v2i_to_v2l(new_zoom_center), scale, &pan_center) ) {
+        milton_warn_navigation_limit(milton);
+        return false;
+    }
+    milton->view->pan_center = pan_center;
     milton->view->zoom_center = new_zoom_center;
     gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+    return true;
 }
 
-void
+b32
 milton_set_zoom_at_point(Milton* milton, v2i new_zoom_center)
 {
-    milton_set_zoom_at_point_with_scale(milton, new_zoom_center, milton_render_scale(milton));
+    return milton_set_zoom_at_point_with_scale(milton, new_zoom_center, milton_render_scale(milton));
 }
 
-void
+b32
 milton_set_zoom_at_screen_center(Milton* milton)
 {
-    milton_set_zoom_at_point(milton, milton->view->screen_size / 2);
+    return milton_set_zoom_at_point(milton, milton->view->screen_size / 2);
 }
 
 void
@@ -912,6 +1050,8 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
     milton->transform = arena_alloc_elem(&milton->root_arena, TransformMode);
     milton->selection = selection_create(&milton->root_arena);
 
+    milton->persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH;
+    milton->persist->coordinate_resolution = MLT_RESOLUTION_DEEP;
     milton->persist->target_MB_per_sec = 0.2f;
 
     gui_init(&milton->root_arena, milton->gui, ui_scale);
@@ -945,7 +1085,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
 
     milton->view = arena_alloc_elem(&milton->root_arena, CanvasView);
 
-    init_view(milton->view, milton->settings->background_color, width, height);
+    init_view(milton->view, milton->settings->background_color, width, height, milton_default_scale(milton));
     gui_anchor_picker_top_right(milton->gui, width);
     if (init_graphics) { gpu_init(milton->renderer, milton->view, &milton->gui->picker); }
 
@@ -1050,7 +1190,6 @@ upload_gui(Milton* milton)
     }
 }
 
-// Returns false if the pan_delta moves the pan vector outside of the canvas.
 void
 milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
 {
@@ -1073,10 +1212,18 @@ milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
         f32 sin_angle = sinf(milton->view->angle);
 
         v2f deltaf = v2f{x * cos_angle - y * sin_angle, y * cos_angle + x * sin_angle };
-        // Add delta to pan vector
-        v2l pan_center = milton->view->pan_center - (v2f_to_v2l(deltaf) * milton->view->scale);
-
-        milton->view->pan_center = pan_center;
+        double dx = -trunc((double)deltaf.x) * (double)milton->view->scale;
+        double dy = -trunc((double)deltaf.y) * (double)milton->view->scale;
+        v2l pan_center;
+        const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
+        if ( milton->view->scale > 0 && milton->view->scale <= INT32_MAX
+             && fabs(dx) <= limit && fabs(dy) <= limit
+             && canvas_add_integral_offset(milton->view->pan_center.x, dx, &pan_center.x)
+             && canvas_add_integral_offset(milton->view->pan_center.y, dy, &pan_center.y) ) {
+            milton->view->pan_center = pan_center;
+        } else {
+            milton_warn_navigation_limit(milton);
+        }
 
         if ( resized ) { upload_gui(milton); }
         else if ( milton->gl ) { gpu_update_canvas(milton->renderer, milton->canvas, milton->view); }
@@ -1091,8 +1238,10 @@ milton_reset_canvas(Milton* milton)
     CanvasState* canvas = milton->canvas;
 
     gpu_free_strokes(milton->renderer, milton->canvas);
-    milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
+    milton->persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH;
+    milton->persist->coordinate_resolution = MLT_RESOLUTION_DEEP;
     milton->persist->last_save_time = {};
+    for ( int i = 0; i < BrushEnum_COUNT; ++i ) { milton->brush_ref_size[i] = 0; }
 
     selection_reset(milton);
 
@@ -1122,7 +1271,8 @@ milton_reset_canvas_and_set_default(Milton* milton)
     init_view(milton->view,
         milton->settings->background_color,
         milton->view->screen_size.x,
-        milton->view->screen_size.y);
+        milton->view->screen_size.y,
+        milton_default_scale(milton));
     milton->view->background_color = milton->settings->background_color;
     gpu_update_background(milton->renderer, milton->view->background_color);
 
@@ -1459,7 +1609,7 @@ static i64
 peek_out_target_scale(Milton* milton)
 {
     double log_scale = log2(1 + milton->view->scale) / log2(SCALE_FACTOR);
-    i64 target = min(pow(SCALE_FACTOR, log_scale + milton->settings->peek_out_increment), VIEW_SCALE_LIMIT);
+    i64 target = min(pow(SCALE_FACTOR, log_scale + milton->settings->peek_out_increment), (double)milton_max_scale(milton));
     return target;
 }
 
@@ -1473,7 +1623,7 @@ peek_out_duration_ms(Milton* milton)
 void
 peek_out_trigger_start(Milton* milton, int peek_out_flags)
 {
-    milton_set_zoom_at_screen_center(milton);
+    if ( !milton_set_zoom_at_screen_center(milton) ) { return; }
     milton->peek_out->begin_pan = milton->view->pan_center;
 
     milton->peek_out->low_scale = milton_render_scale(milton);
@@ -1491,15 +1641,39 @@ void
 peek_out_trigger_stop(Milton* milton)
 {
     if (milton->current_mode == MiltonMode::PEEK_OUT && !milton->peek_out->peek_out_ended) {
-        milton_set_zoom_at_point(milton, milton->platform->pointer);
+        if ( !milton_set_zoom_at_point(milton, milton->platform->pointer) ) {
+            milton->view->pan_center = milton->peek_out->begin_pan;
+            milton->view->zoom_center = milton->view->screen_size / 2;
+            milton_leave_mode(milton);
+            gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+            return;
+        }
 
         i64 scale = milton_render_scale(milton);
         milton->peek_out->high_scale = scale;
         milton->peek_out->low_scale = milton->view->scale;
         milton->peek_out->begin_anim_time = platform_get_walltime();
         milton->peek_out->peek_out_ended = true;
-        milton->peek_out->end_pan = raster_to_canvas_with_scale(milton->view, v2i_to_v2l(milton->platform->pointer), scale);
+        milton->peek_out->end_pan = milton->view->pan_center;
     }
+}
+
+static b32
+peek_out_interpolate_pan(v2l from, v2l to, float interp, v2l* result)
+{
+    double dx = canvas_coordinate_difference(to.x, from.x);
+    double dy = canvas_coordinate_difference(to.y, from.y);
+    const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
+    if ( !(interp >= 0.0f && interp <= 1.0f && fabs(dx) <= limit && fabs(dy) <= limit) ) {
+        return false;
+    }
+    v2l pan;
+    if ( !canvas_add_integral_offset(from.x, trunc(dx * interp), &pan.x)
+         || !canvas_add_integral_offset(from.y, trunc(dy * interp), &pan.y) ) {
+        return false;
+    }
+    *result = pan;
+    return true;
 }
 
 static void
@@ -1514,13 +1688,19 @@ peek_out_tick(Milton* milton, MiltonInput const* input)
         if ((peek->flags & PeekOut_CLICK_TO_EXIT) && input->input_count > 0)
         {
             peek_out_trigger_stop(milton);
+            if ( milton->current_mode != MiltonMode::PEEK_OUT ) { return; }
         }
 
         if ( milton->peek_out->peek_out_ended ) {
-            i64 panx = lerp(peek->end_pan.x, peek->begin_pan.x, interp);
-            i64 pany = lerp(peek->end_pan.y, peek->begin_pan.y, interp);
-
-            v2l pan = { panx, pany };
+            v2l pan;
+            if ( !peek_out_interpolate_pan(peek->end_pan, peek->begin_pan, interp, &pan) ) {
+                milton_warn_navigation_limit(milton);
+                milton->view->pan_center = peek->begin_pan;
+                milton->view->zoom_center = milton->view->screen_size / 2;
+                milton_leave_mode(milton);
+                gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+                return;
+            }
 
             milton->view->pan_center = pan;
             milton->view->zoom_center = milton->view->screen_size / 2;
@@ -1636,16 +1816,22 @@ drag_zoom_tick(Milton* milton, MiltonInput const* input)
     // Exponential mapping: the same drag distance always changes the zoom by the same factor,
     // regardless of the current zoom level. Dragging right zooms in.
     const f32 zoom_per_pixel = milton->settings->zoom_drag_speed;
-    f32 factor = expf(-zoom_per_pixel * static_cast<f32>(cursor.x - drag->start_point.x));
-    i64 new_size = static_cast<i64>(static_cast<f32>(drag->start_size) * factor);
+    f32 factor = expf(-zoom_per_pixel * (f32)canvas_coordinate_difference(cursor.x, drag->start_point.x));
+    f32 scaled = static_cast<f32>(drag->start_size) * factor;
+    if ( !(scaled >= 0.0f) ) {
+        milton_warn_navigation_limit(milton);
+        return;
+    }
+    i64 min_scale = milton_min_scale(milton);
+    i64 max_scale = milton_max_scale(milton);
+    i64 new_size = scaled <= (f32)min_scale ? min_scale
+                   : scaled >= (f32)max_scale ? max_scale : (i64)scaled;
 
-    if ( new_size < MINIMUM_SCALE )
-        new_size = MINIMUM_SCALE;
-    if ( new_size > VIEW_SCALE_LIMIT )
-        new_size = VIEW_SCALE_LIMIT;
-
+    i64 previous_scale = milton->view->scale;
     milton->view->scale = new_size;
-    milton_set_zoom_at_point(milton, drag->new_zoom_center);
+    if ( !milton_set_zoom_at_point(milton, drag->new_zoom_center) ) {
+        milton->view->scale = previous_scale;
+    }
 }
 
 
@@ -1653,23 +1839,24 @@ void
 milton_flip_canvas_horizontal(Milton* milton)
 {
     milton->view->flipped = !milton->view->flipped;
-    milton_set_zoom_at_screen_center(milton);  // Also uploads the new transform.
+    if ( !milton_set_zoom_at_screen_center(milton) ) { milton->view->flipped = !milton->view->flipped; }
 }
 
 void
 milton_reset_rotation(Milton* milton)
 {
+    f32 previous_angle = milton->view->angle;
     milton->view->angle = 0.0f;
-    milton_set_zoom_at_screen_center(milton);
+    if ( !milton_set_zoom_at_screen_center(milton) ) { milton->view->angle = previous_angle; }
 }
 
 void
 transform_start(Milton* milton, v2i pointer)
 {
     if (milton->current_mode != MiltonMode::TRANSFORM) {
+        if ( !milton_set_zoom_at_screen_center(milton) ) { return; }
         milton_enter_mode(milton, MiltonMode::TRANSFORM);
         milton->transform->fsm = TransformModeFSM::START;
-        milton_set_zoom_at_screen_center(milton);
     }
 }
 
@@ -1842,18 +2029,18 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         milton->render_settings.do_full_redraw = true;
 
         f32 scale_factor = SCALE_FACTOR;
-        i32 view_scale_limit = VIEW_SCALE_LIMIT;
+        i64 view_scale_limit = milton_max_scale(milton);
 
-        i32 min_scale = MINIMUM_SCALE;
+        i64 min_scale = milton_min_scale(milton);
 
         if ( input->scale > 0 && milton->view->scale > min_scale ) {
             // At small scales the ratio alone can round back to the same value, so always step by at least 1.
-            i32 next = (i32)(ceilf(milton->view->scale / scale_factor));
-            if ( next >= milton->view->scale ) { next = (i32)milton->view->scale - 1; }
+            i64 next = (i64)(ceil((double)milton->view->scale / scale_factor));
+            if ( next >= milton->view->scale ) { next = milton->view->scale - 1; }
             milton->view->scale = max(next, min_scale);
         }
         else if ( input->scale < 0 && milton->view->scale < view_scale_limit ) {
-            milton->view->scale = (i32)(milton->view->scale * scale_factor) + 1;
+            milton->view->scale = (i64)((double)milton->view->scale * scale_factor) + 1;
         }
 
         milton_update_brushes(milton);
@@ -2164,10 +2351,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     new_stroke.bounding_rect = bounding_box_for_stroke(&new_stroke);
 
                     new_stroke.id = milton->canvas->stroke_id_count++;
-
-                    Rect bounds = new_stroke.bounding_rect;
-                    bounds.top_left = canvas_to_raster(milton->view, bounds.top_left);
-                    bounds.bot_right = canvas_to_raster(milton->view, bounds.bot_right);
                 }
 
                 mlt_assert(new_stroke.num_points > 0);
@@ -2199,6 +2382,10 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         new_bounds.bottom = max(new_bounds.bottom, previous_bounds.bottom);
 
         milton->working_stroke.bounding_rect  = new_bounds;
+    }
+    if ( (input->flags & MiltonInputFlags_END_STROKE)
+         || (milton->platform && !milton->platform->is_pointer_down) ) {
+        milton->flags &= ~MiltonStateFlags_STROKE_INPUT_ERROR;
     }
 
     MiltonMode current_mode = milton->current_mode;
@@ -2465,6 +2652,26 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         milton->render_settings.do_full_redraw = true;
     }
 
+    Rect dirty_bounds = {};
+    if ( !milton->render_settings.do_full_redraw && has_working_stroke ) {
+        b32 valid = try_canvas_to_raster_bounding_rect(milton->view, milton->working_stroke.bounding_rect,
+                                                      &dirty_bounds)
+                    && dirty_bounds.left >= INT32_MIN && dirty_bounds.top >= INT32_MIN
+                    && dirty_bounds.right <= INT32_MAX && dirty_bounds.bottom <= INT32_MAX
+                    && dirty_bounds.top >= (i64)milton->view->screen_size.h - INT32_MAX
+                    && canvas_coordinate_difference(dirty_bounds.right, dirty_bounds.left) <= INT32_MAX
+                    && canvas_coordinate_difference(dirty_bounds.bottom, dirty_bounds.top) <= INT32_MAX;
+        if ( !valid ) {
+            if ( !milton->render_settings.dirty_bounds_precision_limited ) {
+                milton_log("Working stroke bounds exceed raster precision; using a full redraw.\n");
+            }
+            milton->render_settings.do_full_redraw = true;
+        }
+        milton->render_settings.dirty_bounds_precision_limited = !valid;
+    } else if ( !has_working_stroke ) {
+        milton->render_settings.dirty_bounds_precision_limited = false;
+    }
+
     // Note: We flip the rectangles. GL is bottom-left by default.
     if ( milton->render_settings.do_full_redraw ) {
         view_width = milton->view->screen_size.w;
@@ -2477,13 +2684,10 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         angle_of_last_full_redraw = milton->view->angle;
     }
     else if (has_working_stroke) {
-        Rect bounds  = canvas_to_raster_bounding_rect(milton->view, milton->working_stroke.bounding_rect);
-
-        view_x           = bounds.left;
-        view_y           = bounds.top;
-
-        view_width  = bounds.right - bounds.left;
-        view_height = bounds.bottom - bounds.top;
+        view_x = (i32)dirty_bounds.left;
+        view_y = (i32)dirty_bounds.top;
+        view_width = (i32)(dirty_bounds.right - dirty_bounds.left);
+        view_height = (i32)(dirty_bounds.bottom - dirty_bounds.top);
     }
 
     PROFILE_GRAPH_BEGIN(clipping);

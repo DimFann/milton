@@ -58,6 +58,35 @@ test_navigation_drawing()
             milton_update_and_render(&milton, &input);
         };
         auto count = [&]() { return milton.canvas->working_layer->strokes.count; };
+        frame({}, 0, false);
+        frame({}, 0, false);
+        milton.current_mode = MiltonMode::PEN;
+        platform.is_pointer_down = true;
+        frame({80, 80}, 0, true);
+        check(milton.working_stroke.num_points > 0, "prepare a working stroke for dirty bounds");
+        milton.working_stroke.bounding_rect.top_left = {INT64_MIN, INT64_MIN};
+        milton.working_stroke.bounding_rect.bot_right = {INT64_MAX, INT64_MAX};
+        frame({}, 0, false);
+        check(milton.render_settings.dirty_bounds_precision_limited
+              && milton.render_settings.do_full_redraw && milton.working_stroke.num_points > 0,
+              "unrepresentable dirty bounds use a full redraw without cancelling the stroke");
+        milton.working_stroke.bounding_rect = bounding_box_for_stroke(&milton.working_stroke);
+        frame({}, 0, false);
+        check(!milton.render_settings.dirty_bounds_precision_limited,
+              "representable dirty bounds resume partial redraw");
+        const i64 beyond_raster = ((i64)INT32_MAX + 1) * milton.view->scale;
+        milton.working_stroke.bounding_rect.top_left = {
+            milton.view->pan_center.x - beyond_raster, milton.view->pan_center.y - beyond_raster};
+        milton.working_stroke.bounding_rect.bot_right = {
+            milton.view->pan_center.x + beyond_raster, milton.view->pan_center.y + beyond_raster};
+        frame({}, 0, false);
+        check(milton.render_settings.dirty_bounds_precision_limited
+              && milton.render_settings.do_full_redraw,
+              "dirty bounds exceeding 32-bit raster dimensions use a full redraw");
+        platform.is_pointer_down = false;
+        frame({}, MiltonInputFlags_END_STROKE, false);
+        check(!milton.render_settings.dirty_bounds_precision_limited,
+              "dirty-bounds limitation clears after the stroke");
         const MiltonMode tools[] = {MiltonMode::PEN, MiltonMode::ERASER, MiltonMode::BLUR,
                                     MiltonMode::PRIMITIVE_LINE, MiltonMode::PRIMITIVE_RECTANGLE,
                                     MiltonMode::PRIMITIVE_GRID};
@@ -232,6 +261,343 @@ test_navigation_drawing()
             check(count() == before && !milton.gui->owns_user_input,
                   "dragging from the picker onto the canvas must not draw");
         }
+        milton.mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = false;
+        const MiltonMode limit_tools[] = {MiltonMode::PEN, MiltonMode::ERASER, MiltonMode::BLUR};
+        for ( MiltonMode tool : limit_tools ) {
+            for ( int variant = 0; variant < 4; ++variant ) {
+                int smooth = variant / 2, side = variant % 2;
+                CanvasView original_view = *milton.view;
+                milton.current_mode = tool;
+                milton.view->pan_center = {side == 0 ? INT64_MAX - 4 : INT64_MIN + 4, 0};
+                milton.view->zoom_center = {};
+                milton.view->angle = 0;
+                milton.view->flipped = 0;
+                milton.view->scale = 4;
+                if ( smooth ) { milton.flags |= MiltonStateFlags_BRUSH_SMOOTHING; }
+                else { milton.flags &= ~MiltonStateFlags_BRUSH_SMOOTHING; }
+                reset_working_stroke(&milton);
+                before = count();
+                i64 history_before = milton.canvas->history.count;
+                MiltonInput packet = {};
+                packet.input_count = 2;
+                packet.points[0] = {side == 0 ? 1 : -1, 0};
+                packet.points[1] = {side == 0 ? 2 : -2, 0};
+                packet.pressures[0] = packet.pressures[1] = NO_PRESSURE_INFO;
+                platform.is_pointer_down = true;
+                if ( side == 1 ) {
+                    packet.input_count = 1;
+                    milton_stroke_input(&milton, &packet);
+                    check(milton.working_stroke.num_points == 1,
+                          "representable samples are accepted at the canvas boundary");
+                    packet.points[0] = packet.points[1];
+                }
+                milton_stroke_input(&milton, &packet);
+                check(milton.working_stroke.num_points == 0
+                      && (milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR)
+                      && count() == before && milton.canvas->history.count == history_before
+                      && milton.selection->toast_n == -3 && milton.render_settings.do_full_redraw,
+                      "out-of-range samples cancel the entire stroke and show a warning");
+                packet.input_count = 1;
+                packet.points[0] = {side == 0 ? -1 : 1, 0};
+                milton_stroke_input(&milton, &packet);
+                check(milton.working_stroke.num_points == 0,
+                      "cancelled contact remains blocked until release");
+                *milton.view = original_view;
+                gpu_update_canvas(r, milton.canvas, milton.view);
+                milton.flags |= MiltonStateFlags_FINISH_CURRENT_STROKE;
+                frame({}, 0, false);
+                check((milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR) != 0,
+                      "synthetic stroke finish must not unblock a held contact");
+                platform.is_pointer_down = false;
+                frame({}, MiltonInputFlags_END_STROKE, false);
+                check(!(milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR) && count() == before,
+                      "release clears the rejected contact without committing it");
+                platform.is_pointer_down = true;
+                frame({80, 80}, 0, true);
+                platform.is_pointer_down = false;
+                frame({}, MiltonInputFlags_END_STROKE, false);
+                check(count() == before + 1, "drawing resumes after a rejected contact");
+            }
+        }
+        const MiltonMode primitives[] = {MiltonMode::PRIMITIVE_LINE, MiltonMode::PRIMITIVE_RECTANGLE,
+                                          MiltonMode::PRIMITIVE_GRID};
+        auto primitive_input = [&](MiltonMode tool, v2l point) {
+            MiltonInput input = {};
+            input.input_count = 1;
+            input.points[0] = point;
+            if ( tool == MiltonMode::PRIMITIVE_LINE ) { milton_primitive_line_input(&milton, &input, false); }
+            else if ( tool == MiltonMode::PRIMITIVE_RECTANGLE ) { milton_primitive_rectangle_input(&milton, &input, false); }
+            else { milton_primitive_grid_input(&milton, &input, false); }
+        };
+        CanvasView saved_view = *milton.view;
+        milton.grid_columns = milton.grid_rows = 2;
+        for ( MiltonMode tool : primitives ) {
+            for ( int side = 0; side < 2; ++side ) {
+                milton.current_mode = tool;
+                milton.view->pan_center = {side == 0 ? INT64_MAX - 4 : INT64_MIN + 4, 0};
+                milton.view->zoom_center = {};
+                milton.view->angle = 0;
+                milton.view->flipped = 0;
+                milton.view->scale = 4;
+                before = count();
+                i64 history_before = milton.canvas->history.count;
+                platform.is_pointer_down = true;
+                primitive_input(tool, {0, 0});
+                check(milton.primitive_fsm == Primitive_DRAWING && milton.working_stroke.num_points > 0,
+                      "primitive accepts a representable starting point");
+                primitive_input(tool, {side == 0 ? 2 : -2, 0});
+                check(milton.primitive_fsm == Primitive_WAITING && milton.working_stroke.num_points == 0
+                      && (milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR)
+                      && milton.selection->toast_n == -3 && count() == before
+                      && milton.canvas->history.count == history_before,
+                      "out-of-range primitive cancels atomically and warns");
+                primitive_input(tool, {0, 0});
+                check(milton.working_stroke.num_points == 0, "rejected primitive contact remains blocked");
+                *milton.view = saved_view;
+                gpu_update_canvas(r, milton.canvas, milton.view);
+                milton.flags |= MiltonStateFlags_FINISH_CURRENT_STROKE;
+                frame({}, 0, false);
+                check((milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR) != 0,
+                      "synthetic finish does not unblock a rejected primitive");
+                platform.is_pointer_down = false;
+                frame({}, MiltonInputFlags_END_STROKE, false);
+                check(!(milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR) && count() == before,
+                      "primitive release does not commit cancelled geometry");
+                platform.is_pointer_down = true;
+                frame({80, 80}, 0, true);
+                platform.is_pointer_down = false;
+                frame({}, MiltonInputFlags_END_STROKE, false);
+                check(count() == before + 1, "primitive drawing resumes after release");
+            }
+        }
+        const MiltonMode area_primitives[] = {MiltonMode::PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_GRID};
+        for ( MiltonMode tool : area_primitives ) {
+            for ( int side = 0; side < 2; ++side ) {
+                milton.current_mode = tool;
+                milton.view->pan_center = {side == 0 ? INT64_MAX - 4 : INT64_MIN + 4, 0};
+                milton.view->zoom_center = {};
+                milton.view->angle = 0.7853981634f;
+                milton.view->flipped = 0;
+                milton.view->scale = 4;
+                platform.is_pointer_down = true;
+                before = count();
+                primitive_input(tool, {-2, -2});
+                primitive_input(tool, {2, 2});
+                check(milton.working_stroke.num_points == 0 && milton.primitive_fsm == Primitive_WAITING
+                      && (milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR) && count() == before,
+                      "rotated primitive rejects an unrepresentable intermediate corner");
+                *milton.view = saved_view;
+                gpu_update_canvas(r, milton.canvas, milton.view);
+                platform.is_pointer_down = false;
+                frame({}, MiltonInputFlags_END_STROKE, false);
+            }
+        }
+        for ( int side = 0; side < 2; ++side ) {
+            milton.view->pan_center = {side == 0 ? INT64_MAX - 4 : INT64_MIN + 4, 17};
+            milton.view->zoom_center = {};
+            milton.view->angle = 0;
+            milton.view->flipped = 0;
+            milton.view->scale = 4;
+            v2l pan_before = milton.view->pan_center;
+            v2i original_size = milton.view->screen_size;
+            milton_resize_and_pan(&milton, {side == 0 ? -2 : 2, 1}, original_size + v2i{1, 1});
+            check(milton.view->pan_center == pan_before && milton.selection->toast_n == -5
+                  && milton.view->screen_size == original_size + v2i{1, 1},
+                  "overflowing pan is rejected atomically without preventing resize");
+            milton_resize_and_pan(&milton, {side == 0 ? 1 : -1, 0}, original_size);
+            check(milton.view->pan_center == v2l{side == 0 ? INT64_MAX - 8 : INT64_MIN + 8, 17},
+                  "panning away from a coordinate boundary succeeds");
+
+            milton.view->pan_center = pan_before;
+            milton.view->zoom_center = {side == 0 ? 0 : original_size.x, 0};
+            CanvasView rejected_view = *milton.view;
+            MiltonInput zoom = {};
+            binding_dispatch_action(Action_ZOOM_IN, &zoom, &milton, {});
+            check(zoom.scale == 0 && milton.view->pan_center == rejected_view.pan_center
+                  && milton.view->zoom_center == rejected_view.zoom_center
+                  && milton.selection->toast_n == -5,
+                  "unrepresentable zoom anchor does not queue a zoom");
+            u8 unchanged[] = {17, 18, 19, 20};
+            bool exported = gpu_render_to_buffer(&milton, unchanged, 1, 0, 0, 1, 1, 1);
+            check(!exported && unchanged[0] == 17 && unchanged[1] == 18
+                  && unchanged[2] == 19 && unchanged[3] == 20
+                  && memcmp(milton.view, &rejected_view, sizeof(rejected_view)) == 0,
+                  "unrepresentable export camera leaves the view and output untouched");
+            milton.view->zoom_center = original_size / 2;
+            rejected_view = *milton.view;
+            exported = gpu_render_to_buffer(&milton, unchanged, 1, side == 0 ? 256 : -256, 0, 1, 1, 1);
+            check(!exported && unchanged[0] == 17
+                  && memcmp(milton.view, &rejected_view, sizeof(rejected_view)) == 0,
+                  "unrepresentable export crop leaves the view and output untouched");
+        }
+        milton.view->pan_center = {12345, -54321};
+        milton.view->zoom_center = {37, 51};
+        milton.view->angle = 0.41f;
+        milton.view->flipped = 1;
+        milton.view->scale = 8;
+        CanvasView ordinary = *milton.view;
+        v2l delta = {17, -23};
+        f32 px = -(f32)delta.x, py = (f32)delta.y;
+        f32 cs = cosf(ordinary.angle), sn = sinf(ordinary.angle);
+        v2l expected_pan = ordinary.pan_center - v2f_to_v2l({px * cs - py * sn, py * cs + px * sn}) * ordinary.scale;
+        milton_resize_and_pan(&milton, delta, ordinary.screen_size);
+        check(milton.view->pan_center == expected_pan, "ordinary rotated and flipped pan remains unchanged");
+        v2i anchor = {71, 89};
+        v2l expected_anchor = raster_to_canvas(milton.view, VEC2L(anchor));
+        check(milton_set_zoom_at_point(&milton, anchor)
+              && milton.view->pan_center == expected_anchor && milton.view->zoom_center == anchor,
+              "ordinary zoom anchor preserves the existing camera transform");
+        v2l interpolated = {};
+        check(peek_out_interpolate_pan({INT64_MAX - 10, INT64_MIN + 10},
+                                       {INT64_MAX - 2, INT64_MIN + 2}, 0.5f, &interpolated)
+              && interpolated == v2l{INT64_MAX - 6, INT64_MIN + 6},
+              "peek animation preserves local precision at signed boundaries");
+        interpolated = {17, 18};
+        check(!peek_out_interpolate_pan({INT64_MIN, 0}, {INT64_MAX, 0}, 0.5f, &interpolated)
+              && interpolated == v2l{17, 18},
+              "peek animation rejects an imprecise span atomically");
+        milton.view->pan_center = {INT64_MAX - 4, 17};
+        milton.view->zoom_center = milton.view->screen_size / 2;
+        milton.view->angle = 0;
+        milton.view->flipped = 0;
+        milton.view->scale = 4;
+        v2l peek_begin = milton.view->pan_center;
+        MiltonMode previous_mode = milton.current_mode;
+        platform.pointer = milton.view->zoom_center + v2i{2, 0};
+        peek_out_trigger_start(&milton, 0);
+        check(milton.current_mode == MiltonMode::PEEK_OUT, "peek begins at a representable center");
+        peek_out_trigger_stop(&milton);
+        check(milton.current_mode == previous_mode && milton.view->pan_center == peek_begin
+              && milton.view->zoom_center == milton.view->screen_size / 2
+              && milton.selection->toast_n == -5,
+              "failed peek exit restores the original camera and mode");
+        *milton.view = saved_view;
+        gpu_update_canvas(r, milton.canvas, milton.view);
+        milton.current_mode = MiltonMode::PRIMITIVE_GRID;
+        platform.is_pointer_down = true;
+        before = count();
+        milton.grid_columns = 0;
+        primitive_input(milton.current_mode, {10, 20});
+        check((milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR) && milton.selection->toast_n == -4
+              && milton.working_stroke.num_points == 0 && count() == before,
+              "invalid grid dimensions cancel with a distinct warning");
+        platform.is_pointer_down = false;
+        frame({}, MiltonInputFlags_END_STROKE, false);
+        milton.grid_columns = milton.grid_rows = 2;
+        platform.is_pointer_down = true;
+        primitive_input(milton.current_mode, {10, 20});
+        milton.grid_rows = MILTON_MAX_GRID_SIZE + 1;
+        primitive_input(milton.current_mode, {22, 28});
+        check((milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR) && milton.selection->toast_n == -4
+              && milton.working_stroke.num_points == 0 && count() == before,
+              "invalid dimensions during a grid drag cancel existing geometry");
+        platform.is_pointer_down = false;
+        frame({}, MiltonInputFlags_END_STROKE, false);
+        milton.grid_columns = milton.grid_rows = 2;
+        milton.view->pan_center = {};
+        milton.view->zoom_center = {};
+        milton.view->angle = 0;
+        milton.view->flipped = 0;
+        milton.view->scale = 4;
+        primitive_input(milton.current_mode, {10, 20});
+        primitive_input(milton.current_mode, {22, 28});
+        const v2l expected_grid[] = {{40, 80}, {88, 80}, {88, 112}, {40, 112}, {40, 80},
+                                     {40, 112}, {64, 112}, {64, 80}, {88, 80},
+                                     {40, 80}, {40, 96}, {88, 96}};
+        bool geometry_ok = milton.working_stroke.num_points == 12;
+        for ( int i = 0; i < 12 && geometry_ok; ++i ) {
+            geometry_ok &= milton.working_stroke.points[i] == expected_grid[i];
+        }
+        check(geometry_ok, "normal grid geometry remains unchanged");
+        reset_working_stroke(&milton);
+        milton.primitive_fsm = Primitive_WAITING;
+        const v2l expected_rectangle[] = {{40, 80}, {88, 80}, {88, 112}, {40, 112}, {40, 80}};
+        for ( MiltonMode tool : primitives ) {
+            if ( tool == MiltonMode::PRIMITIVE_GRID ) { continue; }
+            primitive_input(tool, {10, 20});
+            primitive_input(tool, {22, 28});
+            int points = tool == MiltonMode::PRIMITIVE_LINE ? 2 : 5;
+            bool matches = milton.working_stroke.num_points == points;
+            for ( int i = 0; i < points && matches; ++i ) {
+                v2l expected = tool == MiltonMode::PRIMITIVE_LINE && i == 1
+                               ? expected_rectangle[2] : expected_rectangle[i];
+                matches &= milton.working_stroke.points[i] == expected;
+            }
+            check(matches, "normal line and rectangle geometry remains unchanged");
+            reset_working_stroke(&milton);
+            milton.primitive_fsm = Primitive_WAITING;
+        }
+        milton.view->scale = 1;
+        platform.is_pointer_down = true;
+        primitive_input(milton.current_mode, {INT32_MIN, 0});
+        primitive_input(milton.current_mode, {INT32_MAX, 0});
+        check((milton.flags & MiltonStateFlags_STROKE_INPUT_ERROR)
+              && milton.working_stroke.num_points == 0 && count() == before,
+              "grid rejects an unrepresentable raster span without overflowing");
+        *milton.view = saved_view;
+        gpu_update_canvas(r, milton.canvas, milton.view);
+        platform.is_pointer_down = false;
+        frame({}, MiltonInputFlags_END_STROKE, false);
+        milton.current_mode = MiltonMode::PEN;
+        before = count();
+        selection_command(&milton, SelCmd_ARM_LASSO);
+        MiltonInput rejected_selection = {};
+        rejected_selection.mode_to_set = MiltonMode::MODE_COUNT;
+        rejected_selection.input_count = 1;
+        rejected_selection.points[0] = {INT64_MAX, 0};
+        platform.pointer = {80, 80};
+        platform.is_pointer_down = true;
+        milton_update_and_render(&milton, &rejected_selection);
+        check(milton.selection->input_rejected && milton.selection->armed
+              && milton.working_stroke.num_points == 0 && count() == before,
+              "rejected lasso input must not fall through to drawing");
+        rejected_selection.points[0] = {80, 80};
+        milton_update_and_render(&milton, &rejected_selection);
+        check(milton.working_stroke.num_points == 0 && count() == before,
+              "rejected selection contact stays blocked through the drawing pipeline");
+        platform.is_pointer_down = false;
+        frame({}, MiltonInputFlags_END_STROKE, false);
+        selection_command(&milton, SelCmd_CANCEL);
+        frame({}, 0, false);
+        platform.is_pointer_down = true;
+        frame({80, 80}, 0, true);
+        platform.is_pointer_down = false;
+        frame({}, MiltonInputFlags_END_STROKE, false);
+        check(count() == before + 1, "drawing resumes after a rejected selection is released");
+
+        Selection* selection = milton.selection;
+        Layer* selected_layer = milton.canvas->working_layer;
+        selection->active = true;
+        selection->layer_id = selected_layer->id;
+        selection->n = 1;
+        selection->items = (SelItem*)calloc(1, sizeof(SelItem));
+        if ( !selection->items ) { milton_die_gracefully("Cannot allocate selection input test items."); }
+        i32 selected_index = (i32)(selected_layer->strokes.count - 1);
+        selection->items[0].index = selected_index;
+        sel_snapshot(&milton);
+        v2l selected_point = get(&selected_layer->strokes, selected_index)->points[0];
+        CanvasView before_distant_view = *milton.view;
+        milton.view->pan_center = {selection->origin.x + ((i64)1 << 41), selection->origin.y};
+        gpu_update_canvas(r, milton.canvas, milton.view);
+        frame({}, 0, false);
+        frame({}, 0, false);
+        before = count();
+        MiltonInput distant_input = {};
+        distant_input.mode_to_set = MiltonMode::MODE_COUNT;
+        distant_input.input_count = 1;
+        distant_input.points[0] = {80, 80};
+        distant_input.pressures[0] = NO_PRESSURE_INFO;
+        platform.pointer = {80, 80};
+        platform.is_pointer_down = true;
+        milton_update_and_render(&milton, &distant_input);
+        platform.is_pointer_down = false;
+        frame({}, MiltonInputFlags_END_STROKE, false);
+        check(count() == before + 1 && selection->active && !selection->input_rejected
+              && get(&selected_layer->strokes, selected_index)->points[0] == selected_point,
+              "drawing far from a bounded selection leaves the selection unchanged");
+        selection_reset(&milton);
+        *milton.view = before_distant_view;
+        gpu_update_canvas(r, milton.canvas, milton.view);
     }
     if ( platform.cursor_eyedropper ) { SDL_FreeCursor(platform.cursor_eyedropper); }
     gpu_free_strokes(r, milton.canvas);
@@ -245,7 +611,7 @@ test_navigation_drawing()
 }
 
 static bool
-test_merge_down()
+test_merge_down(bool wide_format = false)
 {
     const int size = 256;
     const size_t bytes = (size_t)size * size * 4;
@@ -358,14 +724,17 @@ test_merge_down()
     upper->effects = &effect;
     u8* export_before = (u8*)calloc(bytes, 1);
     if ( !export_before ) { milton_die_gracefully("Cannot allocate merge export comparison."); }
-    gpu_render_to_buffer(&milton, export_before, 2, 0, 0, size / 2, size / 2, 0);
+    check(gpu_render_to_buffer(&milton, export_before, 2, 0, 0, size / 2, size / 2, 0), "export before merge");
     draw(before);
     i64 strokes = layer::count_strokes(milton.canvas->root_layer);
+    if ( wide_format ) { milton.persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH; }
     check(layer_merge_down(&milton), "first merge");
+    check(!wide_format || milton.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH,
+          "merging must not downgrade the canvas format");
     check(milton.canvas->working_layer == lower && layer::number_of_layers(milton.canvas->root_layer) == 2
           && layer::count_strokes(milton.canvas->root_layer) == strokes, "one layer removed, no strokes lost");
     compare("hard, soft, pressure, rectangular erasers, blur and layer opacity/effect");
-    gpu_render_to_buffer(&milton, after, 2, 0, 0, size / 2, size / 2, 0);
+    check(gpu_render_to_buffer(&milton, after, 2, 0, 0, size / 2, size / 2, 0), "export after merge");
     int export_worst = 0;
     for ( size_t i = 0; i < bytes; ++i ) { export_worst = max(export_worst, abs((int)export_before[i] - (int)after[i])); }
     fprintf(stdout, "Merge transparent 2x cropped export: %d LSB/channel\n", export_worst);
@@ -390,7 +759,9 @@ test_merge_down()
     gpu_free_strokes(r, milton.canvas);
     milton_load(&milton);
     check((milton.flags & MiltonStateFlags_JUST_SAVED) != 0
-          && layer::group_count(milton.canvas->working_layer->groups) == 8, "reload group structure");
+          && layer::group_count(milton.canvas->working_layer->groups) == 8
+          && (!wide_format || milton.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH),
+          "reload group structure and format");
     merged = milton.canvas->working_layer;
     compare("save/load", 0);
     draw(before);
@@ -1109,7 +1480,8 @@ test_tile_cache()
     u8* export_after = (u8*)mlt_calloc(export_bytes, 1, "Tile export test");
     CanvasView saved_view = *view;
     gpu_clear_tile_cache(r);
-    gpu_render_to_buffer(&milton, export_before, export_scale, 224, 280, export_w, export_h, 1.0f);
+    check(gpu_render_to_buffer(&milton, export_before, export_scale, 224, 280, export_w, export_h, 1.0f),
+          "cropped export before navigation");
     check(memcmp(view, &saved_view, sizeof(saved_view)) == 0, "export must restore the view");
     bool exported_paint = false;
     for ( size_t i = 0; i < export_bytes; i += 4 ) {
@@ -1131,7 +1503,8 @@ test_tile_cache()
           "export setup navigation must reuse tiles without reconstruction");
     *view = saved_view;
     gpu_update_canvas(r, milton.canvas, view);
-    gpu_render_to_buffer(&milton, export_after, export_scale, 224, 280, export_w, export_h, 1.0f);
+    check(gpu_render_to_buffer(&milton, export_after, export_scale, 224, 280, export_w, export_h, 1.0f),
+          "cropped export after navigation");
     check((r->flags & RenderBackendFlags_NAVIGATION_PREVIEW) != 0
           && memcmp(view, &saved_view, sizeof(saved_view)) == 0,
           "export must restore view and preserve navigation state");

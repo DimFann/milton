@@ -43,10 +43,10 @@ static i32 g_opt_scope = OptScope_LAYER;
 static f32 g_opt_min_pct = 5.0f;
 
 static double
-opt_proof_scale(CanvasView* view)
+opt_proof_scale(Milton* milton)
 {
     // Zooming out can expose antialiased paint outside a hard eraser's footprint.
-    return max((double)view->scale, ceil((double)VIEW_SCALE_LIMIT * (double)SCALE_FACTOR) + 2.0);
+    return max((double)milton->view->scale, ceil((double)milton_max_scale(milton) * (double)SCALE_FACTOR) + 2.0);
 }
 
 static OptBounds
@@ -242,7 +242,7 @@ opt_discard_piece(Milton* milton, OptLayer* target, i64 index, Stroke* candidate
                   DArray<OptNeighbor>* neighbors, double complex_alpha, u32 start, b32* timed_out)
 {
     OptState* o = &g_opt;
-    double scale = opt_proof_scale(milton->view);
+    double scale = opt_proof_scale(milton);
     OptBounds bounds = opt_bounds(candidate, scale);
     if ( o->scope == OptScope_VIEW && !opt_in_view(milton->view, opt_bounds(candidate, (double)milton->view->scale)) ) { return false; }
 
@@ -429,7 +429,7 @@ opt_prune_complex_eraser(Milton* milton, OptLayer* plan, i64 index)
     }
     if ( opt_group_has_effects(children) ) { return; }
 
-    double scale = opt_proof_scale(milton->view);
+    double scale = opt_proof_scale(milton);
     OptBounds eb = plan->bounds[index];
     u32 start = SDL_GetTicks();
     for ( i64 i = 0; i < plan->count; ++i ) {
@@ -455,7 +455,7 @@ opt_prune_eraser(Milton* milton, OptLayer* plan, i64 index)
     if ( plan->complex ) { opt_prune_complex_eraser(milton, plan, index); return; }
     Stroke* eraser = get(&plan->layer->strokes, index);
     if ( !(eraser->flags & StrokeFlag_ERASER) || eraser->num_points <= 0 ) { return; }
-    double scale = opt_proof_scale(milton->view);
+    double scale = opt_proof_scale(milton);
     OptBounds eb = plan->bounds[index];
     if ( g_opt.scope == OptScope_VIEW && !opt_in_view(milton->view, opt_bounds(eraser, (double)milton->view->scale)) ) { return; }
     u32 start = SDL_GetTicks();
@@ -578,7 +578,7 @@ opt_step(Milton* milton)
             }
             i64 i = o->prepare_cursor++;
             Stroke* s = get(&l->strokes, i);
-            double scale = opt_proof_scale(milton->view);
+            double scale = opt_proof_scale(milton);
             plan->bounds[i] = plan->complex ? opt_footprint_bounds(s, scale) : opt_bounds(s, scale);
             if ( !plan->complex && s->num_points > 0 ) { push(&o->strokes, OptNeighbor{l, s, i, plan->bounds[i]}); }
         }

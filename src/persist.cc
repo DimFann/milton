@@ -37,6 +37,139 @@ struct PersistStrokePoint
 };
 #pragma pack(pop)
 
+struct PersistBrushV13
+{
+    i32 radius;
+    v4f color;
+    f32 alpha;
+    f32 pressure_opacity_min;
+    f32 hardness;
+    i32 shape;
+    i32 pressure_size;
+    f32 pressure_size_min;
+    f32 shape_aspect;
+    f32 shape_angle;
+    f32 shape_axis_x;
+    f32 shape_axis_y;
+    i32 tilt_angle;
+};
+static_assert(sizeof(PersistBrushV13) == 64, "Unexpected legacy brush layout");
+static_assert(offsetof(PersistBrushV13, radius) == 0
+              && offsetof(PersistBrushV13, color) == 4
+              && offsetof(PersistBrushV13, alpha) == 20
+              && offsetof(PersistBrushV13, pressure_opacity_min) == 24
+              && offsetof(PersistBrushV13, hardness) == 28
+              && offsetof(PersistBrushV13, shape) == 32
+              && offsetof(PersistBrushV13, pressure_size) == 36
+              && offsetof(PersistBrushV13, pressure_size_min) == 40
+              && offsetof(PersistBrushV13, shape_aspect) == 44
+              && offsetof(PersistBrushV13, shape_angle) == 48
+              && offsetof(PersistBrushV13, shape_axis_x) == 52
+              && offsetof(PersistBrushV13, shape_axis_y) == 56
+              && offsetof(PersistBrushV13, tilt_angle) == 60,
+              "Unexpected legacy brush field offsets");
+
+#pragma pack(push, 1)
+struct PersistBrushV14
+{
+    i64 radius;
+    v4f color;
+    f32 alpha;
+    f32 pressure_opacity_min;
+    f32 hardness;
+    i32 shape;
+    i32 pressure_size;
+    f32 pressure_size_min;
+    f32 shape_aspect;
+    f32 shape_angle;
+    f32 shape_axis_x;
+    f32 shape_axis_y;
+    i32 tilt_angle;
+};
+#pragma pack(pop)
+static_assert(sizeof(PersistBrushV14) == 68 && offsetof(PersistBrushV14, color) == 8
+              && offsetof(PersistBrushV14, tilt_angle) == 64, "Unexpected wide brush layout");
+
+static bool write_data(void* address, size_t size, size_t count, FILE* fd);
+
+static PersistBrushV14
+persist_brush_v14(const Brush& brush)
+{
+    return {brush.radius, brush.color, brush.alpha, brush.pressure_opacity_min, brush.hardness,
+            brush.shape, brush.pressure_size, brush.pressure_size_min, brush.shape_aspect,
+            brush.shape_angle, brush.shape_axis_x, brush.shape_axis_y, brush.tilt_angle};
+}
+
+static Brush
+restore_brush_v14(const PersistBrushV14& saved)
+{
+    Brush brush = {};
+    brush.radius = saved.radius;
+    brush.color = saved.color;
+    brush.alpha = saved.alpha;
+    brush.pressure_opacity_min = saved.pressure_opacity_min;
+    brush.hardness = saved.hardness;
+    brush.shape = saved.shape;
+    brush.pressure_size = saved.pressure_size;
+    brush.pressure_size_min = saved.pressure_size_min;
+    brush.shape_aspect = saved.shape_aspect;
+    brush.shape_angle = saved.shape_angle;
+    brush.shape_axis_x = saved.shape_axis_x;
+    brush.shape_axis_y = saved.shape_axis_y;
+    brush.tilt_angle = saved.tilt_angle;
+    return brush;
+}
+
+static bool
+persist_brush_v13(const Brush& brush, PersistBrushV13* saved)
+{
+    if ( brush.radius < INT32_MIN || brush.radius > INT32_MAX ) {
+        milton_log("Cannot save brush radius outside the version-13 range.\n");
+        return false;
+    }
+    *saved = {(i32)brush.radius, brush.color, brush.alpha, brush.pressure_opacity_min, brush.hardness,
+              brush.shape, brush.pressure_size, brush.pressure_size_min, brush.shape_aspect,
+              brush.shape_angle, brush.shape_axis_x, brush.shape_axis_y, brush.tilt_angle};
+    return true;
+}
+
+static Brush
+restore_brush_v13(const PersistBrushV13& saved)
+{
+    Brush brush = {};
+    brush.radius = saved.radius;
+    brush.color = saved.color;
+    brush.alpha = saved.alpha;
+    brush.pressure_opacity_min = saved.pressure_opacity_min;
+    brush.hardness = saved.hardness;
+    brush.shape = saved.shape;
+    brush.pressure_size = saved.pressure_size;
+    brush.pressure_size_min = saved.pressure_size_min;
+    brush.shape_aspect = saved.shape_aspect;
+    brush.shape_angle = saved.shape_angle;
+    brush.shape_axis_x = saved.shape_axis_x;
+    brush.shape_axis_y = saved.shape_axis_y;
+    brush.tilt_angle = saved.tilt_angle;
+    return brush;
+}
+
+static void
+restore_brush_pre_v7(Brush* brush, const BrushPreV7& saved)
+{
+    brush->radius = saved.radius;
+    brush->color = saved.color;
+    brush->alpha = saved.alpha;
+}
+
+static void
+restore_brush_pre_v8(Brush* brush, const BrushPreV8& saved)
+{
+    brush->radius = saved.radius;
+    brush->color = saved.color;
+    brush->alpha = saved.alpha;
+    brush->pressure_opacity_min = saved.pressure_opacity_min;
+}
+
 static b32
 fread_checked(void* dst, size_t sz, size_t count, FILE* fd)
 {
@@ -60,20 +193,55 @@ milton_unset_last_canvas_fname()
 }
 
 static b32
-read_brushes(Brush* brushes, i32 num_brushes, FILE* fd)
+read_brushes(Brush* brushes, i32 num_brushes, FILE* fd, u32 version = MILTON_MINOR_VERSION)
 {
     i32 size = 0;
     b32 ok = fread_checked(&size, sizeof(size), 1, fd);
 
-    if (size == 0 || size > sizeof(Brush)) {
+    if ( version >= MLT_VERSION_WIDE_BRUSH ) {
+        if ( !ok || size != sizeof(PersistBrushV14) ) { return false; }
+        for ( i32 i = 0; i < num_brushes; ++i ) {
+            PersistBrushV14 saved = {};
+            if ( !fread_checked(&saved, sizeof(saved), 1, fd) || saved.radius < 0 ) { return false; }
+            brushes[i] = restore_brush_v14(saved);
+        }
+        return true;
+    }
+
+    if (size <= 0 || size > sizeof(PersistBrushV13)) {
         ok = false;
     }
 
     for (i32 i = 0; i < num_brushes; ++i) {
-        brushes[i] = default_brush();
-        if (ok) { ok = fread_checked(brushes + i, size, 1, fd); }
+        PersistBrushV13 saved = {};
+        if ( !persist_brush_v13(default_brush(), &saved) ) { return false; }
+        if (ok) { ok = fread_checked(&saved, size, 1, fd); }
+        brushes[i] = restore_brush_v13(saved);
     }
     return ok;
+}
+
+static bool
+write_brushes(Brush* brushes, i32 count, FILE* fd, u32 version)
+{
+    i32 size = version >= MLT_VERSION_WIDE_BRUSH ? sizeof(PersistBrushV14) : sizeof(PersistBrushV13);
+    if ( !write_data(&size, sizeof(size), 1, fd) ) { return false; }
+    for ( i32 i = 0; i < count; ++i ) {
+        if ( version >= MLT_VERSION_WIDE_BRUSH ) {
+            if ( brushes[i].radius < 0 ) {
+                milton_log("Cannot save a negative brush radius.\n");
+                return false;
+            }
+            PersistBrushV14 saved = persist_brush_v14(brushes[i]);
+            if ( !write_data(&saved, sizeof(saved), 1, fd) ) { return false; }
+        } else {
+            PersistBrushV13 saved = {};
+            if ( !persist_brush_v13(brushes[i], &saved) || !write_data(&saved, sizeof(saved), 1, fd) ) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 static bool
@@ -126,8 +294,265 @@ read_layer_groups(Layer* layer, Arena* arena, FILE* fd)
     return true;
 }
 
+static constexpr i64 LEGACY_RESOLUTION_FACTOR = MLT_RESOLUTION_DEEP;
+
+enum LegacyResolutionResult
+{
+    LegacyResolution_OK,
+    LegacyResolution_OUT_OF_RANGE,
+    LegacyResolution_NOT_FRESHLY_LOADED,
+};
+
+static bool
+legacy_resolution_fits(i64 value)
+{
+    return value >= INT64_MIN / LEGACY_RESOLUTION_FACTOR
+           && value <= INT64_MAX / LEGACY_RESOLUTION_FACTOR;
+}
+
+static LegacyResolutionResult
+rescale_legacy_effects(LayerEffect* effects, bool apply)
+{
+    for ( LayerEffect* effect = effects; effect; effect = effect->next ) {
+        if ( effect->type != LayerEffectType_BLUR
+             || effect->blur.original_scale <= 0
+             || effect->blur.original_scale > INT32_MAX / LEGACY_RESOLUTION_FACTOR ) {
+            return LegacyResolution_OUT_OF_RANGE;
+        }
+        if ( apply ) { effect->blur.original_scale *= (i32)LEGACY_RESOLUTION_FACTOR; }
+    }
+    return LegacyResolution_OK;
+}
+
+static LegacyResolutionResult
+rescale_legacy_groups(LayerGroup* groups, bool apply, int depth = 1)
+{
+    if ( groups && depth > MAX_LAYER_GROUP_DEPTH ) { return LegacyResolution_OUT_OF_RANGE; }
+    for ( LayerGroup* group = groups; group; group = group->next ) {
+        LegacyResolutionResult result = rescale_legacy_effects(group->effects, apply);
+        if ( result != LegacyResolution_OK ) { return result; }
+        result = rescale_legacy_groups(group->children, apply, depth + 1);
+        if ( result != LegacyResolution_OK ) { return result; }
+    }
+    return LegacyResolution_OK;
+}
+
+// Only call during loading, before any render handles or selection/redo state exist.
+// With apply == false, only checks whether the conversion can succeed.
+static LegacyResolutionResult
+rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brushes, int brush_count, bool apply = true)
+{
+    if ( !canvas || !view || brush_count < 0 || (brush_count && !brushes)
+         || canvas->redo_stack.count || canvas->stroke_graveyard.count ) {
+        return LegacyResolution_NOT_FRESHLY_LOADED;
+    }
+    if ( view->scale <= 0 || view->scale > INT32_MAX / LEGACY_RESOLUTION_FACTOR
+         || !legacy_resolution_fits(view->pan_center.x)
+         || !legacy_resolution_fits(view->pan_center.y) ) {
+        return LegacyResolution_OUT_OF_RANGE;
+    }
+    for ( int i = 0; i < brush_count; ++i ) {
+        if ( brushes[i].radius < 0 || !legacy_resolution_fits(brushes[i].radius) ) {
+            return LegacyResolution_OUT_OF_RANGE;
+        }
+    }
+    for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
+        LegacyResolutionResult result = rescale_legacy_effects(layer->effects, false);
+        if ( result != LegacyResolution_OK ) { return result; }
+        result = rescale_legacy_groups(layer->groups, false);
+        if ( result != LegacyResolution_OK ) { return result; }
+        i64 remaining = layer->strokes.count;
+        if ( remaining < 0 ) { return LegacyResolution_NOT_FRESHLY_LOADED; }
+        for ( StrokeBucket* bucket = &layer->strokes.root; bucket && remaining; bucket = bucket->next ) {
+            i64 count = min(remaining, (i64)STROKELIST_BUCKET_COUNT);
+            for ( i64 s = 0; s < count; ++s ) {
+                Stroke* stroke = &bucket->data[s];
+                if ( stroke->render_handle ) { return LegacyResolution_NOT_FRESHLY_LOADED; }
+                if ( stroke->num_points <= 0 || !stroke->points || stroke->brush.radius < 0
+                     || !legacy_resolution_fits(stroke->brush.radius) ) {
+                    return LegacyResolution_OUT_OF_RANGE;
+                }
+                i64 radius = stroke->brush.radius * LEGACY_RESOLUTION_FACTOR;
+                for ( i32 i = 0; i < stroke->num_points; ++i ) {
+                    v2l point = stroke->points[i];
+                    if ( !legacy_resolution_fits(point.x) || !legacy_resolution_fits(point.y) ) {
+                        return LegacyResolution_OUT_OF_RANGE;
+                    }
+                    point.x *= LEGACY_RESOLUTION_FACTOR;
+                    point.y *= LEGACY_RESOLUTION_FACTOR;
+                    if ( point.x < INT64_MIN + radius || point.x > INT64_MAX - radius
+                         || point.y < INT64_MIN + radius || point.y > INT64_MAX - radius ) {
+                        return LegacyResolution_OUT_OF_RANGE;
+                    }
+                }
+            }
+            remaining -= count;
+        }
+        if ( remaining ) { return LegacyResolution_NOT_FRESHLY_LOADED; }
+    }
+    if ( !apply ) { return LegacyResolution_OK; }
+
+    view->scale *= LEGACY_RESOLUTION_FACTOR;
+    view->pan_center.x *= LEGACY_RESOLUTION_FACTOR;
+    view->pan_center.y *= LEGACY_RESOLUTION_FACTOR;
+    for ( int i = 0; i < brush_count; ++i ) { brushes[i].radius *= LEGACY_RESOLUTION_FACTOR; }
+    for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
+        rescale_legacy_effects(layer->effects, true);
+        rescale_legacy_groups(layer->groups, true);
+        i64 remaining = layer->strokes.count;
+        for ( StrokeBucket* bucket = &layer->strokes.root; bucket; bucket = bucket->next ) {
+            bucket->bounding_rect = rect_without_size();
+            i64 count = min(remaining, (i64)STROKELIST_BUCKET_COUNT);
+            for ( i64 i = 0; i < count; ++i ) {
+                Stroke* stroke = &bucket->data[i];
+                stroke->brush.radius *= LEGACY_RESOLUTION_FACTOR;
+                for ( i32 p = 0; p < stroke->num_points; ++p ) {
+                    stroke->points[p].x *= LEGACY_RESOLUTION_FACTOR;
+                    stroke->points[p].y *= LEGACY_RESOLUTION_FACTOR;
+                }
+                stroke->bounding_rect = bounding_box_for_stroke(stroke);
+                bucket->bounding_rect = rect_union(bucket->bounding_rect, stroke->bounding_rect);
+            }
+            remaining -= count;
+        }
+    }
+    return LegacyResolution_OK;
+}
+
+static bool
+persist_files_equal(PATH_CHAR* a, PATH_CHAR* b)
+{
+    FILE* fa = platform_fopen(a, TO_PATH_STR("rb"));
+    FILE* fb = platform_fopen(b, TO_PATH_STR("rb"));
+    bool equal = fa && fb;
+    static u8 buffer_a[1 << 16];
+    static u8 buffer_b[1 << 16];
+    while ( equal ) {
+        size_t na = fread(buffer_a, 1, sizeof(buffer_a), fa);
+        size_t nb = fread(buffer_b, 1, sizeof(buffer_b), fb);
+        if ( na != nb || memcmp(buffer_a, buffer_b, na) != 0 || ferror(fa) || ferror(fb) ) { equal = false; }
+        if ( na == 0 ) { break; }
+    }
+    if ( fa ) { fclose(fa); }
+    if ( fb ) { fclose(fb); }
+    return equal;
+}
+
+static void
+persist_remove_file(PATH_CHAR* path)
+{
+#if defined(_WIN32)
+    _wremove(path);
+#else
+    remove(path);
+#endif
+}
+
+static bool
+persist_copy_file(PATH_CHAR* src, PATH_CHAR* dest)
+{
+    PATH_CHAR tmp[MAX_PATH] = {};
+    PATH_SNPRINTF(tmp, MAX_PATH, TO_PATH_STR("%s.tmp_%d"), dest, (int)getpid());
+    FILE* in = platform_fopen(src, TO_PATH_STR("rb"));
+    FILE* out = in ? platform_fopen(tmp, TO_PATH_STR("wb")) : NULL;
+    bool ok = in && out;
+    static u8 buffer[1 << 16];
+    while ( ok ) {
+        size_t n = fread(buffer, 1, sizeof(buffer), in);
+        if ( ferror(in) || (n && fwrite(buffer, 1, n, out) != n) ) { ok = false; }
+        if ( n == 0 ) { break; }
+    }
+    if ( in ) { fclose(in); }
+    if ( out && fclose(out) != 0 ) { ok = false; }
+    if ( out && !ok ) { persist_remove_file(tmp); }
+    return ok && platform_move_file(tmp, dest);
+}
+
+static bool
+persist_path_exists(PATH_CHAR* path)
+{
+    FILE* f = platform_fopen(path, TO_PATH_STR("rb"));
+    if ( f ) { fclose(f); }
+    return f != NULL;
+}
+
+// Copies the legacy file next to itself before upgrading. Reuses an identical existing backup.
+static bool
+backup_legacy_resolution_file(PATH_CHAR* path, PATH_CHAR* backup)
+{
+    size_t len = PATH_STRLEN(path);
+    if ( len + 32 >= MAX_PATH ) { return false; }
+    PATH_CHAR base[MAX_PATH] = {};
+    PATH_STRNCPY(base, path, MAX_PATH - 1);
+    if ( len > 4 && base[len - 4] == '.' && PATH_TOLOWER(base[len - 3]) == 'm'
+         && PATH_TOLOWER(base[len - 2]) == 'l' && PATH_TOLOWER(base[len - 1]) == 't' ) {
+        base[len - 4] = 0;
+    }
+    for ( int i = 1; i < 100; ++i ) {
+        if ( i == 1 ) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-deep-zoom.mlt"), base); }
+        else { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-deep-zoom-%d.mlt"), base, i); }
+        backup[MAX_PATH - 1] = 0;
+        if ( persist_path_exists(backup) ) {
+            if ( persist_files_equal(path, backup) ) { return true; }
+            continue;
+        }
+        return persist_copy_file(path, backup) && persist_files_equal(path, backup);
+    }
+    return false;
+}
+
+static void
+open_in_legacy_resolution(b32 interactive, char const* reason)
+{
+    milton_log("Opening canvas in legacy zoom mode: %s\n", reason);
+    if ( interactive ) {
+        char msg[1024];
+        snprintf(msg, sizeof(msg),
+                 "%s\n\nThe drawing will open in legacy zoom mode. It keeps its previous zoom limit "
+                 "and file format, and its artwork is unchanged.", reason);
+        platform_dialog(msg, "Legacy zoom");
+    }
+}
+
+// Converts a freshly loaded legacy-resolution canvas to deep resolution, or leaves it in legacy mode.
+static void
+upgrade_loaded_legacy_resolution(Milton* milton, b32 interactive)
+{
+    if ( interactive
+         && !platform_dialog_yesno("This drawing uses Milton's previous coordinate resolution.\n\n"
+                                   "Upgrade it to allow zooming 256x closer? A backup copy of the original "
+                                   "file is saved next to it first. Older versions of Milton won't be able "
+                                   "to open the upgraded drawing.\n\n"
+                                   "Choose No to keep it in legacy zoom mode.",
+                                   "Deep zoom upgrade") ) {
+        milton_log("Deep zoom upgrade declined; using legacy zoom mode.\n");
+        return;
+    }
+    LegacyResolutionResult check = rescale_loaded_legacy_canvas(milton->canvas, milton->view,
+                                                                milton->brushes, BrushEnum_COUNT, false);
+    if ( check != LegacyResolution_OK ) {
+        open_in_legacy_resolution(interactive, "This drawing has coordinates or sizes too large to upgrade for deep zoom.");
+        return;
+    }
+    PATH_CHAR backup[MAX_PATH] = {};
+    if ( !backup_legacy_resolution_file(milton->persist->mlt_file_path, backup) ) {
+        open_in_legacy_resolution(interactive, "A backup of the original drawing could not be saved, so it was not upgraded for deep zoom.");
+        return;
+    }
+    LegacyResolutionResult result = rescale_loaded_legacy_canvas(milton->canvas, milton->view,
+                                                                 milton->brushes, BrushEnum_COUNT);
+    mlt_assert(result == LegacyResolution_OK);
+    if ( result != LegacyResolution_OK ) {
+        open_in_legacy_resolution(interactive, "The drawing could not be upgraded for deep zoom.");
+        return;
+    }
+    milton->persist->coordinate_resolution = MLT_RESOLUTION_DEEP;
+    milton->persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH;
+    milton_log("Upgraded canvas to deep zoom resolution.\n");
+}
+
 void
-milton_load(Milton* milton, b32 confirm_upgrade)
+milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 {
     // Declare variables here to silence compiler warnings about using GOTO.
     i32 history_count = 0;
@@ -143,6 +568,8 @@ milton_load(Milton* milton, b32 confirm_upgrade)
     milton_log("Loading file %s\n", milton->persist->mlt_file_path);
     // Reset the canvas.
     milton_reset_canvas(milton);
+    // Files without a resolution tag use legacy coordinates.
+    milton->persist->coordinate_resolution = MLT_RESOLUTION_LEGACY;
 
     CanvasState* canvas = milton->canvas;
 #define READ(address, size, num, fd) do { ok = fread_checked(address,size,num,fd); if (!ok){ goto END; } } while(0)
@@ -175,13 +602,26 @@ milton_load(Milton* milton, b32 confirm_upgrade)
             }
         }
 
-        if ( milton_binary_version > MILTON_MINOR_VERSION ) {
+        if ( milton_binary_version > MLT_VERSION_WIDE_BRUSH ) {
             platform_dialog("This file was created with a newer version of Milton.", "Could not open.");
 
             // Stop loading, but exit without prompting.
             ok = false;
             handled = true;
             goto END;
+        }
+
+        if ( milton_binary_version >= MLT_VERSION_WIDE_BRUSH ) {
+            u32 resolution = 0;
+            READ(&resolution, sizeof(resolution), 1, fd);
+            if ( resolution != MLT_RESOLUTION_LEGACY && resolution != MLT_RESOLUTION_DEEP ) {
+                milton_log("Unsupported canvas coordinate resolution %u.\n", resolution);
+                platform_dialog("This canvas uses an unsupported coordinate resolution.", "Could not open.");
+                ok = false;
+                handled = true;
+                goto END;
+            }
+            milton->persist->coordinate_resolution = resolution;
         }
 
         if ( milton_binary_version >= 9 ) {
@@ -202,7 +642,7 @@ milton_load(Milton* milton, b32 confirm_upgrade)
             milton->view->size = sizeof(CanvasView);
         }
         else if ( milton_binary_version >= 4 && milton_binary_version < 9) {
-            init_view(milton->view, milton->settings->background_color, milton->view->screen_size.x, milton->view->screen_size.y); // defaults
+            init_view(milton->view, milton->settings->background_color, milton->view->screen_size.x, milton->view->screen_size.y, MILTON_DEFAULT_SCALE); // defaults
 
             size_t bytes_offset = offsetof(CanvasView, screen_size);
 
@@ -268,7 +708,9 @@ milton_load(Milton* milton, b32 confirm_upgrade)
                     stroke.id = milton->canvas->stroke_id_count++;
 
                     if ( milton_binary_version < 7 ) {
-                        READ(&stroke.brush, sizeof(BrushPreV7), 1, fd);
+                        BrushPreV7 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        restore_brush_pre_v7(&stroke.brush, saved);
 
                         // Previous versions used a magic value for the eraser.
                         v4f k_eraser_color = {23,34,45,56};
@@ -279,12 +721,14 @@ milton_load(Milton* milton, b32 confirm_upgrade)
                         stroke.brush.hardness = 10.0f;
                     }
                     else if ( milton_binary_version < 8 ) {
-                        READ(&stroke.brush, sizeof(BrushPreV8), 1, fd);
+                        BrushPreV8 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        restore_brush_pre_v8(&stroke.brush, saved);
                         READ(&stroke.flags, sizeof(stroke.flags), 1, fd);
                         stroke.brush.hardness = 2.0f;
                     }
                     else {
-                        if (!read_brushes(&stroke.brush, 1, fd)) {
+                        if (!read_brushes(&stroke.brush, 1, fd, milton_binary_version)) {
                             ok = false;
                             goto END;
                         }
@@ -431,7 +875,9 @@ milton_load(Milton* milton, b32 confirm_upgrade)
         if ( milton_binary_version >= 2 && milton_binary_version <= 5  ) {
             // PEN, ERASER
             for (int i = 0; i < 2; ++i) {
-                READ(&milton->brushes[i], sizeof(BrushPreV7), 1, fd);
+                BrushPreV7 saved = {};
+                READ(&saved, sizeof(saved), 1, fd);
+                restore_brush_pre_v7(&milton->brushes[i], saved);
             }
             // Sizes
             READ(&milton->brush_sizes, sizeof(i32), 2, fd);
@@ -439,23 +885,30 @@ milton_load(Milton* milton, b32 confirm_upgrade)
         else if ( milton_binary_version > 5 ) {
             u16 num_brushes = 0;
             READ(&num_brushes, sizeof(u16), 1, fd);
-            if ( num_brushes > BrushEnum_COUNT ) {
-                milton_log("Error loading file: too many brushes: %d\n", num_brushes);
+            if ( num_brushes > BrushEnum_COUNT
+                 || (milton_binary_version >= MLT_VERSION_WIDE_BRUSH && num_brushes != BrushEnum_COUNT) ) {
+                milton_log("Error loading file: invalid brush count: %d\n", num_brushes);
+                ok = false;
+                goto END;
             }
             if ( milton_binary_version < 7 ) {
                 for (int i = 0; i < num_brushes; ++i) {
                     milton->brushes[i] = default_brush();
-                    READ(milton->brushes + i, sizeof(BrushPreV7), 1, fd);
+                    BrushPreV7 saved = {};
+                    READ(&saved, sizeof(saved), 1, fd);
+                    restore_brush_pre_v7(&milton->brushes[i], saved);
                 }
             }
             else if (milton_binary_version < 8) {
                 for (int i = 0; i < num_brushes; ++i) {
                     milton->brushes[i] = default_brush();
-                    READ(milton->brushes + i, sizeof(BrushPreV8), 1, fd);
+                    BrushPreV8 saved = {};
+                    READ(&saved, sizeof(saved), 1, fd);
+                    restore_brush_pre_v8(&milton->brushes[i], saved);
                 }
             }
             else {
-                if (!read_brushes(milton->brushes, num_brushes, fd)) {
+                if (!read_brushes(milton->brushes, num_brushes, fd, milton_binary_version)) {
                     ok = false;
                     goto END;
                 }
@@ -546,6 +999,11 @@ milton_load(Milton* milton, b32 confirm_upgrade)
 END:
         err = fclose(fd);
         if ( err != 0 ) { ok = false; }
+        if ( ok && milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+             && (milton->view->scale < MINIMUM_SCALE || milton->view->scale > INT32_MAX) ) {
+            milton_log("Invalid deep-resolution view scale %lld.\n", (long long)milton->view->scale);
+            ok = false;
+        }
         // Finished loading
         if ( !ok ) {
             if ( !handled ) {
@@ -565,6 +1023,10 @@ END:
                 }
             }
             milton->canvas->layer_guid = layer_guid;
+
+            if ( upgrade_resolution && milton->persist->coordinate_resolution == MLT_RESOLUTION_LEGACY ) {
+                upgrade_loaded_legacy_resolution(milton, confirm_upgrade);
+            }
 
             // Update GPU
             milton->flags |= MiltonStateFlags_JUST_SAVED;
@@ -633,6 +1095,15 @@ milton_save(Milton* milton)
     u32 milton_binary_version = 0;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
 
+    if ( milton->persist->mlt_binary_version > MLT_VERSION_WIDE_BRUSH
+         || (milton->persist->coordinate_resolution != MLT_RESOLUTION_LEGACY
+             && !(milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+                  && milton->persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH)) ) {
+        milton_log("Cannot save an unsupported canvas version or coordinate resolution.\n");
+        platform_dialog("This canvas has an unsupported coordinate resolution or file version.", "Save error.");
+        return end_data_tracking();
+    }
+
     int pid = (int)getpid();
     PATH_CHAR tmp_fname[MAX_PATH] = {};
     PATH_SNPRINTF(tmp_fname, MAX_PATH, TO_PATH_STR("%s.mlt_tmp_%d"), milton->persist->mlt_file_path, pid);
@@ -651,6 +1122,8 @@ milton_save(Milton* milton)
             mlt_assert(sizeof(CanvasView) == milton->view->size);
 
             if ( write_data(&milton_binary_version, sizeof(u32), 1, fd) &&
+                 (milton_binary_version < MLT_VERSION_WIDE_BRUSH
+                  || write_data(&milton->persist->coordinate_resolution, sizeof(u32), 1, fd)) &&
                  write_data(milton->view, sizeof(CanvasView), 1, fd) &&
                  write_data(&num_layers, sizeof(i32), 1, fd) &&
                  write_data(&milton->canvas->layer_guid, sizeof(i32), 1, fd) ) {
@@ -685,9 +1158,7 @@ milton_save(Milton* milton)
                             Stroke* stroke = get(&layer->strokes, stroke_i);
                             mlt_assert(stroke->num_points > 0);
                             if ( stroke->num_points > 0 && stroke->num_points <= STROKE_MAX_POINTS ) {
-                                i32 size_of_brush = sizeof(Brush);
-                                if ( !write_data(&size_of_brush, sizeof(i32), 1, fd ) ||
-                                     !write_data(&stroke->brush, sizeof(Brush), 1, fd) ||
+                                if ( !write_brushes(&stroke->brush, 1, fd, milton_binary_version) ||
                                      !write_data(&stroke->flags, sizeof(stroke->flags), 1, fd) ||
                                      !write_data(&stroke->num_points, sizeof(i32), 1, fd) ||
                                      !write_data(stroke->points, sizeof(v2l), (size_t)stroke->num_points, fd) ||
@@ -789,13 +1260,12 @@ milton_save(Milton* milton)
                         //
                         b32 could_write_brushes = true;
 
-                        i32 size_of_brush = sizeof(Brush);
-
-                        u16 num_brushes = 3;  // Brush, eraser, primitive.
+                        u16 num_brushes = milton_binary_version >= MLT_VERSION_WIDE_BRUSH ? BrushEnum_COUNT : 3;
                         if ( !write_data(&num_brushes, sizeof(num_brushes), 1, fd) ||
-                             !write_data(&size_of_brush, sizeof(i32), 1, fd) ||
-                             !write_data(&milton->brushes, sizeof(Brush), num_brushes, fd) ||
-                             !write_data(&milton->brush_sizes, sizeof(i32), num_brushes, fd) ) {
+                             !write_brushes(milton->brushes, num_brushes, fd, milton_binary_version) ) {
+                            could_write_brushes = false;
+                        }
+                        if ( could_write_brushes && !write_data(&milton->brush_sizes, sizeof(i32), num_brushes, fd) ) {
                             could_write_brushes = false;
                         }
 

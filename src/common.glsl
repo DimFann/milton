@@ -12,7 +12,7 @@ uniform ivec2 u_pan_center;
 uniform ivec2 u_zoom_center;
 uniform vec2  u_screen_size;
 uniform int   u_scale;
-uniform int   u_radius;
+uniform float u_radius;
 
 // Brush shape. 0: round. 1: rectangle with its long half-extent along u_shape_axis (canvas space).
 // For rectangles u_radius is the long half-extent and u_shape_aspect the short/long ratio.
