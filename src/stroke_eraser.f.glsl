@@ -4,7 +4,6 @@
 in vec4 v_pointa;
 in vec4 v_pointb;
 
-uniform sampler2D u_canvas;
 uniform sampler2D u_info;
 uniform int u_from_info;
 
@@ -17,7 +16,7 @@ main()
         vec4 info = texture(u_info, icoord);
         float a = max(info.g, min(info.a, info.r));
         if ( a <= 0.0 ) { discard; }
-        out_color = texture(u_canvas, icoord) * a;
+        out_color = vec4(a);
         return;
     }
 
@@ -45,9 +44,7 @@ main()
     }
 
     if ( dist < 0 ) {
-        vec2 coord = gl_FragCoord.xy / u_screen_size;
-        vec4 eraser_color = texture(u_canvas, coord);
-        out_color = eraser_color;
+        out_color = vec4(1.0);
     } else {
         discard;
     }

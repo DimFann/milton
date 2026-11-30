@@ -1315,6 +1315,15 @@ test_tilt_stroke()
     eraser.flags = StrokeFlag_ERASER;
     eraser.render_handle = 0;
     Stroke* erased = layer::layer_push_stroke(layer, eraser);
+    render(0.0f);
+    passed = passed && alpha(80, 172) > 200 && alpha(160, 169) < 20 && alpha(240, 172) < 20;
+    gpu_free_strokes(erased, 1, r);
+    erased->brush.alpha = 0.5f;
+    render(0.0f);
+    int partial_alpha = alpha(160, 169);
+    passed = passed && partial_alpha >= 120 && partial_alpha <= 135;
+    gpu_free_strokes(erased, 1, r);
+    erased->brush.alpha = 1.0f;
     render(1.0f);
     auto green = [&](int x, int y) {
         u8 pixel[4] = {};
@@ -1701,9 +1710,441 @@ test_brush_cursor()
 }
 #endif
 
+static bool
+test_optimize()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+#if USE_GL_3_2
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+    const int size = 320;
+    SDL_Window* window = SDL_CreateWindow("Optimize test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+    if ( !context || !gl::load() ) {
+        fprintf(stderr, "Cannot initialize optimize test OpenGL: %s\n", SDL_GetError());
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+    Milton milton = {};
+    milton_init(&milton, size, size, 1, NULL, MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    CanvasView* view = milton.view;
+    RenderBackend* renderer = milton.renderer;
+    bool passed = gpu_init(renderer, view, &milton.gui->picker);
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Optimize FAILED: %s\n", message); passed = false; }
+    };
+    auto setup_view = [&]() {
+        view->screen_size = {size, size};
+        view->zoom_center = {0, 0};
+        view->pan_center = {0, 0};
+        view->scale = 16001;
+        view->angle = 0;
+        view->flipped = 0;
+        gpu_resize(renderer, view);
+        gpu_update_canvas(renderer, milton.canvas, view);
+        glViewport(0, 0, size, size);
+    };
+    setup_view();
+    auto reset_canvas = [&]() {
+        milton_reset_canvas_and_set_default(&milton);
+        setup_view();
+    };
+    auto add = [&](Layer* layer, u32 flags, v3f color, float alpha, int radius,
+                   v2l a, v2l b, bool tilted = false) {
+        Stroke s = {};
+        s.id = milton.canvas->stroke_id_count++;
+        s.layer_id = layer->id;
+        s.flags = flags;
+        s.brush = default_brush();
+        s.brush.radius = radius * view->scale;
+        s.brush.pressure_size = 0;
+        s.brush.alpha = alpha;
+        s.brush.color = to_premultiplied(color, alpha);
+        s.num_points = 2;
+        s.points = arena_alloc_array(&milton.canvas->arena, 2, v2l);
+        s.pressures = arena_alloc_array(&milton.canvas->arena, 2, f32);
+        s.points[0] = raster_to_canvas(view, a);
+        s.points[1] = raster_to_canvas(view, b);
+        s.pressures[0] = 0.25f; s.pressures[1] = 0.75f;
+        if ( tilted ) {
+            s.brush.shape = BrushShape_RECTANGLE;
+            s.brush.shape_aspect = 0.4f;
+            s.angles = arena_alloc_array(&milton.canvas->arena, 2, f32);
+            s.angles[0] = 0; s.angles[1] = 1;
+        }
+        s.bounding_rect = bounding_box_for_stroke(&s);
+        layer::layer_push_stroke(layer, s);
+    };
+    auto render = [&]() {
+        gpu_update_canvas(renderer, milton.canvas, view);
+        gpu_clip_strokes_and_update(&milton.root_arena, renderer, view, view->scale, milton.canvas->root_layer,
+                                    &milton.working_stroke, 0, 0, size, size, ClipFlags_JUST_CLIP);
+        renderer->replay_valid = false;
+        gpu_render_canvas(renderer, 0, 0, size, size, 0.0f);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, renderer->canvas_texture, 0);
+    };
+    auto pixel = [&](int x, int y, u8* out) {
+        glReadPixels(x, size - 1 - y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+    };
+    auto begin = [&](int scope) {
+        optimize_request(&milton);
+        g_opt.scope = scope;
+        g_opt.min_pct = 5;
+        g_opt.phase = 2;
+        g_opt.stage = 0;
+    };
+    auto finish = [&]() {
+        int steps = 0;
+        while ( g_opt.phase == 2 && steps++ < 10000 ) { opt_step(&milton); }
+        check(g_opt.phase == 3, "optimization completes");
+    };
+
+    Layer* lower = milton.canvas->working_layer;
+    add(lower, 0, {0, 0, 1}, 1, 12, {40, 100}, {280, 100});
+    milton_new_layer(&milton);
+    Layer* upper = milton.canvas->working_layer;
+    add(upper, 0, {1, 0, 0}, 1, 12, {40, 100}, {280, 100});
+    add(upper, StrokeFlag_ERASER, {}, 1, 20, {80, 100}, {240, 100});
+    render();
+    u8 p[4] = {};
+    pixel(160, 100, p);
+    if ( !(p[2] > 240 && p[0] < 15 && p[3] > 240) ) { fprintf(stderr, "Hard eraser pixel: %u %u %u %u\n", p[0], p[1], p[2], p[3]); }
+    check(p[2] > 240 && p[0] < 15 && p[3] > 240, "opaque eraser reveals the lower layer on transparent output");
+    Stroke* eraser = get(&upper->strokes, 1);
+    gpu_free_strokes(eraser, 1, renderer);
+    eraser->brush.alpha = 0.5f;
+    render();
+    pixel(160, 100, p);
+    if ( !(p[0] >= 120 && p[0] <= 135 && p[2] >= 120 && p[2] <= 135 && p[3] > 240) ) {
+        fprintf(stderr, "Partial eraser pixel: %u %u %u %u\n", p[0], p[1], p[2], p[3]);
+    }
+    check(p[0] >= 120 && p[0] <= 135 && p[2] >= 120 && p[2] <= 135 && p[3] > 240,
+          "partial eraser composites the lower layer correctly");
+
+    reset_canvas();
+    Layer* layer = milton.canvas->working_layer;
+    add(layer, 0, {1, 0, 0}, 0.02f, 4, {30, 45}, {90, 45});
+    add(layer, 0, {1, 0, 0}, 1, 4, {40, 90}, {120, 90});
+    add(layer, StrokeFlag_ERASER, {}, 1, 20, {30, 90}, {130, 90});
+    add(layer, 0, {1, 0, 0}, 0.02f, 4, {30, 200}, {290, 200}, true);
+    add(layer, 0, {0, 1, 0}, 1, 4, {180, 200}, {290, 200});
+    add(layer, 0, {1, 0, 0}, 1, 4, {40, 260}, {120, 260});
+    add(layer, 0, {0, 0, 1}, 1, 20, {30, 260}, {130, 260});
+    const size_t image_bytes = (size_t)size * size * 4;
+    u8* before = (u8*)mlt_calloc(image_bytes, 1, "Optimize test image");
+    u8* after = (u8*)mlt_calloc(image_bytes, 1, "Optimize test image");
+    u8* zoomed = (u8*)mlt_calloc(image_bytes * 2, 1, "Optimize zoomed test images");
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, before);
+    for ( int z = 0; z < 2; ++z ) {
+        view->scale = z == 0 ? 32002 : 65536;
+        render();
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, zoomed + z * image_bytes);
+    }
+    view->scale = 16001;
+    render();
+    push(&milton.canvas->history, HistoryElement{});
+    begin(OptScope_LAYER);
+    opt_step(&milton);
+    opt_step(&milton);
+    check(layer->strokes.count == 7 && milton.canvas->history.count == 1, "staging does not change canvas or history");
+    opt_free(&g_opt);
+    check(layer->strokes.count == 7 && !(milton.flags & MiltonStateFlags_AUTOSAVE_BLOCKED), "cancellation leaves canvas unchanged");
+    i32 next_id = milton.canvas->stroke_id_count;
+    milton.canvas->stroke_id_count = INT_MAX;
+    begin(OptScope_LAYER);
+    finish();
+    check(g_opt.too_many_strokes && layer->strokes.count == 7 && milton.canvas->history.count == 1
+          && !(milton.flags & MiltonStateFlags_AUTOSAVE_BLOCKED), "identifier overflow rejects the complete operation");
+    opt_free(&g_opt);
+    milton.canvas->stroke_id_count = next_id;
+    begin(OptScope_LAYER);
+    finish();
+    check(g_opt.removed_strokes == 3 && g_opt.removed_erasers == 1 && g_opt.cut_strokes == 1,
+          "removes faint, erased and covered paint, prunes eraser, and trims partially obscured paint");
+    check(layer->strokes.count == 3 && milton.canvas->history.count == 0
+          && (milton.flags & MiltonStateFlags_AUTOSAVE_BLOCKED), "apply clears history and pauses autosave");
+    Stroke* piece = get(&layer->strokes, 0);
+    check(piece->angles && piece->num_points >= 2 && piece->pressures[0] > 0.25f && piece->angles[0] > 0.0f
+          && piece->pressures[piece->num_points - 1] == 0.75f && fabsf(piece->angles[piece->num_points - 1] - 1.0f) < 0.001f,
+          "trimmed vector piece preserves interpolated pressure and tilt");
+    opt_free(&g_opt);
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, after);
+    int worst = 0;
+    for ( size_t i = 0; i < image_bytes; ++i ) { worst = max(worst, abs((int)before[i] - (int)after[i])); }
+    check(worst <= 13, "transparent image changes by no more than the chosen 5% threshold");
+    for ( int z = 0; z < 2; ++z ) {
+        view->scale = z == 0 ? 32002 : 65536;
+        render();
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, before);
+        int zoom_worst = 0;
+        for ( size_t i = 0; i < image_bytes; ++i ) { zoom_worst = max(zoom_worst, abs((int)zoomed[z * image_bytes + i] - (int)before[i])); }
+        fprintf(stdout, "Optimizer zoom scale %lld: worst difference %d LSB\n", (long long)view->scale, zoom_worst);
+        check(zoom_worst <= 13, "optimized canvas remains within threshold when zoomed out");
+    }
+    view->scale = 16001;
+    render();
+    free(zoomed);
+#if defined(_WIN32)
+    PATH_CHAR temp_dir[MAX_PATH] = {}, temp_file[MAX_PATH] = {};
+    bool have_temp = GetTempPathW(MAX_PATH, temp_dir) > 0 && GetTempFileNameW(temp_dir, L"mlo", 0, temp_file) != 0;
+    check(have_temp, "create a unique temporary file for save/load");
+    if ( have_temp ) {
+        PATH_CHAR* saved_path = milton.persist->mlt_file_path;
+        milton.persist->mlt_file_path = temp_file;
+        bool saved = milton_save(&milton) > 0 && !(milton.flags & MiltonStateFlags_LAST_SAVE_FAILED);
+        check(saved, "save optimized strokes");
+        if ( saved ) {
+            milton_load(&milton, false);
+            layer = milton.canvas->working_layer;
+            Stroke* loaded = layer->strokes.count ? get(&layer->strokes, 0) : NULL;
+            check(loaded && loaded->angles && loaded->num_points >= 2 && loaded->pressures[0] > 0.25f
+                  && loaded->angles[0] > 0.0f, "reload trimmed pressure and tilt samples");
+            render();
+            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, before);
+            check(memcmp(before, after, image_bytes) == 0, "save/load preserves optimized pixels");
+        }
+        milton.persist->mlt_file_path = saved_path;
+        check(DeleteFileW(temp_file) != 0, "remove temporary save/load fixture");
+    }
+#endif
+    free(before);
+    free(after);
+    pixel(50, 45, p);
+    check(p[3] == 0, "faint region removed from transparent output");
+    pixel(250, 200, p);
+    if ( !(p[1] > 240 && p[3] > 240) ) { fprintf(stderr, "Overlapping paint pixel: %u %u %u %u\n", p[0], p[1], p[2], p[3]); }
+    check(p[1] > 240 && p[3] > 240, "visible overlapping paint remains");
+
+    reset_canvas();
+    layer = milton.canvas->working_layer;
+    add(layer, 0, {1, 0, 0}, 0.2f, 4, {40, 100}, {120, 100});
+    add(layer, StrokeFlag_ERASER, {}, 0.8f, 20, {30, 100}, {130, 100});
+    add(layer, StrokeFlag_ERASER, {}, 0.8f, 20, {30, 100}, {130, 100});
+    begin(OptScope_LAYER);
+    finish();
+    check(layer->strokes.count == 0 && g_opt.removed_strokes == 1 && g_opt.removed_erasers == 2,
+          "repeated soft erasers can reduce opacity below the threshold");
+    opt_free(&g_opt);
+
+    reset_canvas();
+    layer = milton.canvas->working_layer;
+    add(layer, 0, {1, 0, 0}, 0.0f, 4, {40, 100}, {120, 100});
+    add(layer, 0, {1, 0, 0}, 0.01f, 4, {40, 220}, {120, 220});
+    begin(OptScope_LAYER);
+    g_opt.min_pct = 0.0f;
+    finish();
+    check(layer->strokes.count == 1 && get(&layer->strokes, 0)->brush.color.a > 0.0f,
+          "zero threshold removes only proved-invisible paint");
+    opt_free(&g_opt);
+
+    reset_canvas();
+    layer = milton.canvas->working_layer;
+    view->scale = 1024;
+    add(layer, 0, {1, 0, 0}, 1, 4, {30, 55}, {130, 55});
+    add(layer, StrokeFlag_ERASER, {}, 1, 20, {30, 55}, {130, 55});
+    view->scale = 65536;
+    render();
+    u8 coarse_before[4] = {};
+    pixel(0, 0, coarse_before);
+    check(coarse_before[3] > 13, "zoomed-out fixture actually exposes erased paint");
+    view->scale = 1024;
+    begin(OptScope_LAYER);
+    finish();
+    opt_free(&g_opt);
+    view->scale = 65536;
+    render();
+    u8 coarse_after[4] = {};
+    pixel(0, 0, coarse_after);
+    check(abs((int)coarse_before[3] - (int)coarse_after[3]) <= 13,
+          "an apparently erased stroke that reappears when zoomed out is retained");
+    view->scale = 1024;
+
+    reset_canvas();
+    layer = milton.canvas->working_layer;
+    add(layer, 0, {1, 0, 0}, 0.02f, 4, {20, 150}, {300, 150}, true);
+    add(layer, 0, {0, 1, 0}, 1, 4, {20, 150}, {95, 150});
+    add(layer, 0, {0, 1, 0}, 1, 4, {225, 150}, {300, 150});
+    begin(OptScope_LAYER);
+    finish();
+    check(g_opt.cut_strokes == 1 && layer->strokes.count == 4, "a faint middle section splits a vector stroke");
+    if ( layer->strokes.count == 4 ) {
+        Stroke* left = get(&layer->strokes, 0);
+        Stroke* right = get(&layer->strokes, 1);
+        check(left->angles && right->angles && left->pressures[left->num_points - 1] < right->pressures[0]
+              && left->angles[left->num_points - 1] < right->angles[0], "both surviving pieces retain tilt and pressure");
+    }
+    opt_free(&g_opt);
+
+    reset_canvas();
+    layer = milton.canvas->working_layer;
+    layer->alpha = 0.5f;
+    add(layer, 0, {1, 0, 0}, 0.08f, 5, {40, 100}, {280, 100});
+    begin(OptScope_LAYER);
+    g_opt.min_pct = 1.0f;
+    finish();
+    check(layer->strokes.count == 1, "content above a lower threshold is retained");
+    opt_free(&g_opt);
+    begin(OptScope_LAYER);
+    finish();
+    check(layer->strokes.count == 0, "layer opacity participates in the selected-layer threshold");
+    opt_free(&g_opt);
+
+    reset_canvas();
+    layer = milton.canvas->working_layer;
+    view->angle = 0.55f;
+    view->flipped = 1;
+    add(layer, 0, {1, 0, 0}, 0.02f, 4, {-100, 100}, {200, 100});
+    begin(OptScope_VIEW);
+    finish();
+    check(g_opt.cut_strokes == 1 && layer->strokes.count == 1
+          && canvas_to_raster(view, get(&layer->strokes, 0)->points[0]).x < 0,
+          "rotated and flipped view scope retains offscreen parts of a faint stroke");
+    opt_free(&g_opt);
+
+    reset_canvas();
+    lower = milton.canvas->working_layer;
+    add(lower, 0, {1, 0, 0}, 0.03f, 8, {40, 100}, {280, 100});
+    add(lower, 0, {1, 0, 0}, 0.02f, 4, {40, 180}, {280, 180});
+    milton_new_layer(&milton);
+    upper = milton.canvas->working_layer;
+    add(upper, 0, {0, 0, 1}, 0.03f, 8, {40, 100}, {280, 100});
+    begin(OptScope_CANVAS);
+    finish();
+    check(lower->strokes.count == 1 && upper->strokes.count == 1,
+          "canvas scope retains overlapping faint layers whose combined opacity exceeds the threshold");
+    opt_free(&g_opt);
+
+    reset_canvas();
+    lower = milton.canvas->working_layer;
+    add(lower, 0, {1, 0, 0}, 0.01f, 5, {40, 100}, {280, 100});
+    lower->flags &= ~LayerFlags_VISIBLE;
+    milton_new_layer(&milton);
+    upper = milton.canvas->working_layer;
+    add(upper, StrokeFlag_BLUR, {}, 1, 5, {40, 100}, {280, 100});
+    begin(OptScope_CANVAS);
+    finish();
+    check(g_opt.skipped_layers == 2 && lower->strokes.count == 1 && upper->strokes.count == 1,
+          "hidden layers and blur dependencies are retained");
+    opt_free(&g_opt);
+
+    reset_canvas();
+    lower = milton.canvas->working_layer;
+    add(lower, 0, {1, 0, 0}, 0.01f, 5, {40, 100}, {280, 100});
+    milton_new_layer(&milton);
+    upper = milton.canvas->working_layer;
+    add(upper, StrokeFlag_ERASER, {}, 1, 10, {40, 100}, {280, 100});
+    check(layer_merge_down(&milton), "create grouped layer");
+    begin(OptScope_LAYER);
+    finish();
+    check(g_opt.skipped_layers == 1 && lower->strokes.count == 1 && lower->groups
+          && g_opt.removed_erasers == 1,
+          "an eraser cannot affect paint in a sibling merged group");
+    opt_free(&g_opt);
+
+    reset_canvas();
+    layer = milton.canvas->working_layer;
+    LayerGroup sibling = {}, parent = {}, child = {};
+    sibling.id = 1; sibling.alpha = 1; sibling.next = &parent;
+    parent.id = 2; parent.alpha = 1; parent.children = &child;
+    child.id = 3; child.alpha = 1;
+    layer->groups = &sibling;
+    auto add_group = [&](int group, u32 flags, int y) {
+        add(layer, flags, {1, 0, 0}, 1, 4, {40, y}, {280, y});
+        get(&layer->strokes, layer->strokes.count - 1)->group_id = group;
+    };
+    add_group(1, StrokeFlag_DISTANCE_TO_OPACITY, 80);
+    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 80);
+    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 160);
+    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
+    add_group(2, StrokeFlag_BLUR | StrokeFlag_DISTANCE_TO_OPACITY, 240);
+    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
+    add_group(3, StrokeFlag_DISTANCE_TO_OPACITY, 160);
+    u8* group_before = (u8*)mlt_calloc(image_bytes * 3, 1, "Optimize group reference");
+    u8* group_after = (u8*)mlt_calloc(image_bytes, 1, "Optimize group result");
+    for ( int z = 0; z < 3; ++z ) {
+        view->scale = z == 0 ? 16001 : z == 1 ? 32002 : 65536;
+        render();
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, group_before + z * image_bytes);
+    }
+    view->scale = 16001;
+    begin(OptScope_LAYER);
+    finish();
+    check(g_opt.removed_erasers == 2 && layer->strokes.count == 5,
+          "group erasers respect siblings, descendants and the order of blur strokes");
+    opt_free(&g_opt);
+    for ( int z = 0; z < 3; ++z ) {
+        view->scale = z == 0 ? 16001 : z == 1 ? 32002 : 65536;
+        render();
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, group_after);
+        check(memcmp(group_before + z * image_bytes, group_after, image_bytes) == 0,
+              "removing unused grouped erasers preserves pixels at multiple zoom levels");
+    }
+    free(group_before);
+    free(group_after);
+    view->scale = 16001;
+
+    reset_canvas();
+    layer = milton.canvas->working_layer;
+    LayerGroup geometry_group = {};
+    geometry_group.id = 1; geometry_group.alpha = 1;
+    layer->groups = &geometry_group;
+    add(layer, StrokeFlag_DISTANCE_TO_OPACITY, {1, 0, 0}, 1, 4, {30, 30}, {250, 250});
+    get(&layer->strokes, 0)->group_id = 1;
+    add(layer, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, {}, 1, 4, {30, 60}, {250, 280});
+    get(&layer->strokes, 1)->group_id = 1;
+    begin(OptScope_LAYER);
+    while ( g_opt.phase == 2 && g_opt.stage < 3 ) { opt_step(&milton); }
+    check(g_opt.removed_erasers == 1 && layer->strokes.count == 2,
+          "disjoint feathered paths are detected despite overlapping bounds");
+    opt_free(&g_opt);
+    check(layer->strokes.count == 2, "cancelling grouped eraser pruning leaves strokes intact");
+    get(&layer->strokes, 0)->flags = 0;
+    get(&layer->strokes, 1)->flags = StrokeFlag_ERASER;
+    begin(OptScope_LAYER);
+    finish();
+    check(g_opt.removed_erasers == 0 && layer->strokes.count == 2,
+          "hard strokes retain the maximum-zoom antialiasing margin");
+    opt_free(&g_opt);
+
+    reset_canvas();
+    layer = milton.canvas->working_layer;
+    LayerGroup effect_parent = {}, effect_child = {};
+    LayerEffect effect = {};
+    effect_parent.id = 1; effect_parent.alpha = 1; effect_parent.children = &effect_child;
+    effect_child.id = 2; effect_child.alpha = 1; effect_child.effects = &effect;
+    layer->groups = &effect_parent;
+    add_group(2, 0, 80);
+    add_group(1, StrokeFlag_ERASER, 240);
+    begin(OptScope_LAYER);
+    finish();
+    check(g_opt.removed_erasers == 0 && layer->strokes.count == 2,
+          "descendant effects prevent unsafe eraser pruning");
+    opt_free(&g_opt);
+    layer->groups = NULL;
+
+    fprintf(passed ? stdout : stderr, "Optimizer scopes, conservative trimming, cancellation and eraser compositing: %s\n", passed ? "passed" : "FAILED");
+    gpu_free_strokes(renderer, milton.canvas);
+    gpu_release_data(renderer);
+    arena_free(&milton.root_arena);
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return passed;
+}
+
 extern "C" int
 main(int argc, char** argv)
 {
+    if ( argc == 2 && strcmp(argv[1], "--optimize") == 0 ) {
+        return test_optimize() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--background-picker") == 0 ) {
         return test_background_picker_deferred() ? 0 : 1;
     }

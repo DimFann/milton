@@ -833,7 +833,7 @@ gui_tools_window(MiltonInput* input, Milton* milton)
                 optimize_request(milton);
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Optimize current layer: remove hidden strokes (clears undo history)");
+                ImGui::SetTooltip("Optimize the view, selected layer or canvas (clears undo history)");
             }
             ImGui::SetCursorPosY(ImGui::GetWindowHeight() - box - label_h - s*10);
             ImGui::Text("Bg Clr");
@@ -1456,7 +1456,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     input->flags |= MiltonInputFlags_REDO;
                 }
                 ImGui::Separator();
-                if ( ImGui::MenuItem("Optimize Layer...") ) {
+                if ( ImGui::MenuItem("Optimize...") ) {
                     optimize_request(milton);
                 }
                 ImGui::EndMenu();

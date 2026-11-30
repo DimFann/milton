@@ -624,7 +624,6 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
         r->stroke_eraser_program = glCreateProgram();
         gl::link_program(r->stroke_eraser_program, objs, array_count(objs));
 
-        gl::set_uniform_i(r->stroke_eraser_program, "u_canvas", 0);
         gl::set_uniform_i(r->stroke_eraser_program, "u_info", 1);
     }
     // Stroke info program
@@ -2169,7 +2168,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                         stroke_pass(re, r->stroke_info_program);
 
                         glBlendEquation(GL_FUNC_ADD);
-                        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                        glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
                         glEnable(GL_DEPTH_TEST);
                         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                                   texture_target, layer_texture, 0);
@@ -2181,9 +2180,10 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                         stroke_pass(re, r->stroke_eraser_program);
                         gl::set_uniform_i(r->stroke_eraser_program, "u_from_info", 0);
                     } else {
-                        glBindTexture(texture_target, r->eraser_texture);
+                        glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
                         stroke_pass(re, r->stroke_eraser_program);
                     }
+                    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 }
                 else if ( (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY)) ) {
                     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,

@@ -34,8 +34,9 @@ Older canvases load with no groups; version 10 and older readers reject version 
 
 The merged layer's opacity starts at 100%; its original opacities and effects
 remain inside the groups. Merge still clears undo/redo and pauses autosave until
-an explicit save. Cleanup and optimization are disabled for grouped layers because
-their flat-stroke coverage assumptions would change the result. Grouped layers
+an explicit save. Cleanup retains grouped layers. Optimization retains their
+paint but can remove erasers proved not to touch earlier paint in their group
+or its descendants. Grouped layers
 use full replay on the rendering worker, including the blur-prefix cache, rather
 than the per-layer tile cache. Unmodified full-opacity groups reuse their exact
 child composite to avoid low-alpha rounding changes, including in transparent
