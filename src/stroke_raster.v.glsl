@@ -2,11 +2,11 @@
 // License: https://github.com/serge-rgb/milton#license
 
 in vec3 a_position;
-in vec3 a_pointa;
-in vec3 a_pointb;
+in vec4 a_pointa;
+in vec4 a_pointb;
 
-out vec3 v_pointa;
-out vec3 v_pointb;
+out vec4 v_pointa;
+out vec4 v_pointb;
 
 #if STROKE_DEBUG_VIZ
 in vec3 a_debug_color;

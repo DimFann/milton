@@ -486,6 +486,17 @@ resize_depth_stencil_texture(GLuint t, int w, int h)
 }
 
 void
+vertex_attrib_v4f(GLuint program, char* name, GLuint vbo)
+{
+    GLint loc = glGetAttribLocation(program, name);
+    if (loc >= 0) {
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glEnableVertexAttribArray((GLuint)loc);
+        glVertexAttribPointer((GLuint)loc, 4, GL_FLOAT, GL_FALSE, 0, 0);
+    }
+}
+
+void
 vertex_attrib_v3f(GLuint program, char* name, GLuint vbo)
 {
     GLint loc = glGetAttribLocation(program, name);

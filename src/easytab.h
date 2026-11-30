@@ -620,6 +620,8 @@ typedef struct EasyTab_s
     int32_t PosX[EASYTAB_PACKETQUEUE_SIZE];
     int32_t PosY[EASYTAB_PACKETQUEUE_SIZE];
     float   Pressure[EASYTAB_PACKETQUEUE_SIZE]; // Range: 0.0f to 1.0f
+    float   PacketTiltAngle[EASYTAB_PACKETQUEUE_SIZE];
+    int32_t PacketTiltValid[EASYTAB_PACKETQUEUE_SIZE];
     int32_t NumPackets;  // Number of PosX, PosY, Pressure elements available in arrays.
     EASYTAB_BOOL PenInProximity;  // EASYTAB_TRUE if pen is in proximity to table. EASYTAB_FALSE otherwise.
 #else
@@ -844,6 +846,8 @@ EasyTabResult EasyTab_HandleEvent(XEvent* Event)
         EasyTab->PosX[0]     = MotionEvent->x;
         EasyTab->PosY[0]     = MotionEvent->y;
         EasyTab->Pressure[0] = (float)MotionEvent->axis_data[2] / (float)EasyTab->MaxPressure;
+        EasyTab->PacketTiltAngle[0] = EasyTab->TiltAngleDeg;
+        EasyTab->PacketTiltValid[0] = EasyTab->TiltValid;
 
         if (EasyTab->Pressure[0] > 0.0f)
         {
@@ -1146,6 +1150,14 @@ EasyTabResult EasyTab_HandleEvent(HWND Window, UINT Message, LPARAM LParam, WPAR
             EasyTab->PosY[i] = point.y;
 
             EasyTab->Pressure[i] = (float)PacketBuffer[i].pkNormalPressure / (float)EasyTab->MaxPressure;
+            int alt = PacketBuffer[i].pkOrientation.orAltitude;
+            if ( alt < 0 ) { alt = -alt; }
+            if ( alt > 0 && alt < 850 ) {
+                EasyTab->TiltAngleDeg = (float)PacketBuffer[i].pkOrientation.orAzimuth / 10.0f - 90.0f;
+                EasyTab->TiltValid = 1;
+            }
+            EasyTab->PacketTiltAngle[i] = EasyTab->TiltAngleDeg;
+            EasyTab->PacketTiltValid[i] = EasyTab->TiltValid;
 
             // Setting the Buttons variable if any of the packets had a button pushed
             EasyTab->Buttons |= PacketBuffer[i].pkButtons;
@@ -1158,12 +1170,6 @@ EasyTabResult EasyTab_HandleEvent(HWND Window, UINT Message, LPARAM LParam, WPAR
             EasyTab->Orientation.Altitude = PacketBuffer[NumPackets - 1].pkOrientation.orAltitude;
             EasyTab->Orientation.Twist = PacketBuffer[NumPackets - 1].pkOrientation.orTwist;
 
-            // Altitude is in tenths of a degree; 900 is vertical. Ignore near-vertical pens.
-            int alt = EasyTab->Orientation.Altitude < 0 ? -EasyTab->Orientation.Altitude : EasyTab->Orientation.Altitude;
-            if ( alt > 0 && alt < 850 ) {
-                EasyTab->TiltAngleDeg = (float)EasyTab->Orientation.Azimuth / 10.0f - 90.0f;
-                EasyTab->TiltValid = 1;
-            }
         }
 
         EasyTab->NumPackets = NumPackets;

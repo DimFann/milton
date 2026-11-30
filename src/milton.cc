@@ -195,6 +195,16 @@ brush_effective_angle(Brush const& b)
     return angle;
 }
 
+static f32
+brush_canvas_angle(CanvasView* view, f32 screen_angle)
+{
+    const float rad = screen_angle * 3.14159265f / 180.0f;
+    v2f dir = { cosf(rad), sinf(rad) };
+    v2l c0 = raster_to_canvas(view, { 0, 0 });
+    v2l c1 = raster_to_canvas(view, { (i32)(dir.x * 1024.0f), (i32)(dir.y * 1024.0f) });
+    return atan2f((f32)(c1.y - c0.y), (f32)(c1.x - c0.x));
+}
+
 static Brush
 milton_get_brush(Milton const* milton)
 {
@@ -577,13 +587,15 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
 
     //milton_log("Stroke input with %d packets\n", input->input_count);
     {
-        // The tip angle is fixed when the stroke starts; later tilt must not change the stroke.
         f32 ax = ws->brush.shape_axis_x, ay = ws->brush.shape_axis_y;
         b32 in_progress = ws->num_points > 0;
         ws->brush = milton_get_brush(milton);
         if ( in_progress ) {
             ws->brush.shape_axis_x = ax;
             ws->brush.shape_axis_y = ay;
+        }
+        else if ( ws->brush.shape == BrushShape_RECTANGLE && ws->brush.tilt_angle ) {
+            ws->angles = milton->working_angles;
         }
     }
     ws->layer_id = milton->view->working_layer_id;
@@ -616,7 +628,19 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             pressure = 1.0f;
         }
 
+        i32 index = ws->num_points;
         stroke_append_point(ws, canvas_point, pressure);
+        if ( ws->angles && ws->num_points > index ) {
+            f32 angle;
+            if ( input->tilt_valid[input_i] ) {
+                angle = brush_canvas_angle(milton->view, ws->brush.shape_angle + input->tilt_angles[input_i] + 90.0f);
+            } else if ( index > 0 ) {
+                angle = ws->angles[index - 1];
+            } else {
+                angle = brush_canvas_angle(milton->view, ws->brush.shape_angle);
+            }
+            ws->angles[index] = angle;
+        }
     }
 }
 
@@ -848,6 +872,7 @@ reset_working_stroke(Milton* milton)
 {
     milton->working_stroke.group_id = 0;
     milton->working_stroke.num_points = 0;
+    milton->working_stroke.angles = NULL;
     gpu_reset_stroke(milton->renderer, milton->working_stroke.render_handle);
     milton->working_stroke.bounding_rect = rect_without_size();
 }
@@ -864,6 +889,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
     milton->canvas = arena_bootstrap(CanvasState, arena, 1024*1024);
     milton->working_stroke.points    = arena_alloc_array(&milton->root_arena, STROKE_MAX_POINTS, v2l);
     milton->working_stroke.pressures = arena_alloc_array(&milton->root_arena, STROKE_MAX_POINTS, f32);
+    milton->working_angles = arena_alloc_array(&milton->root_arena, STROKE_MAX_POINTS, f32);
 #if STROKE_DEBUG_VIZ
     milton->working_stroke.debug_flags = arena_alloc_array(&milton->root_arena, STROKE_MAX_POINTS, int);
 #endif
@@ -1416,6 +1442,10 @@ copy_stroke(Arena* arena, CanvasView* view, Stroke* in_stroke, Stroke* out_strok
 
     memcpy(out_stroke->points, in_stroke->points, num_points * sizeof(v2l));
     memcpy(out_stroke->pressures, in_stroke->pressures, num_points * sizeof(f32));
+    if ( in_stroke->angles ) {
+        out_stroke->angles = arena_alloc_array(arena, num_points, f32);
+        memcpy(out_stroke->angles, in_stroke->angles, num_points * sizeof(f32));
+    }
 
 #if STROKE_DEBUG_VIZ
     out_stroke->debug_flags = arena_alloc_array(arena, num_points * sizeof(int), int);

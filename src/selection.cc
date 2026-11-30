@@ -16,6 +16,7 @@ struct SelItem
     i32     index;          // Index in the layer's stroke list
     i32     num_points;
     v2l*    orig_pts;       // Points as of the last committed state (malloc'd)
+    f32*    orig_angles;
     i32     orig_radius;
     f32     orig_ax, orig_ay;
 };
@@ -26,6 +27,8 @@ struct SelOpItem
     i32     num_points;
     v2l*    old_pts;        // TRANSFORM only (malloc'd)
     v2l*    new_pts;
+    f32*    old_angles;
+    f32*    new_angles;
     i32     old_radius, new_radius;
     f32     old_ax, old_ay, new_ax, new_ay;
     Stroke  stroke;         // DELETE only
@@ -255,6 +258,8 @@ sel_op_free(SelOp* op)
     for ( i32 i = 0; i < op->n; ++i ) {
         free(op->items[i].old_pts);
         free(op->items[i].new_pts);
+        free(op->items[i].old_angles);
+        free(op->items[i].new_angles);
     }
     free(op->items);
     free(op->items2);
@@ -266,6 +271,7 @@ sel_free_items(Selection* s)
 {
     for ( i32 i = 0; i < s->n; ++i ) {
         free(s->items[i].orig_pts);
+        free(s->items[i].orig_angles);
     }
     free(s->items);
     s->items = NULL;
@@ -309,9 +315,16 @@ sel_snapshot(Milton* milton)
         SelItem* it = &s->items[i];
         Stroke* st = get(&l->strokes, it->index);
         free(it->orig_pts);
+        free(it->orig_angles);
+        it->orig_angles = NULL;
         it->num_points = st->num_points;
         it->orig_pts = (v2l*)malloc(sizeof(v2l) * (size_t)(st->num_points > 0 ? st->num_points : 1));
         memcpy(it->orig_pts, st->points, sizeof(v2l) * (size_t)st->num_points);
+        if ( st->angles ) {
+            it->orig_angles = (f32*)malloc(sizeof(f32) * (size_t)st->num_points);
+            if ( !it->orig_angles ) { milton_die_gracefully("Cannot allocate selection angles."); }
+            memcpy(it->orig_angles, st->angles, sizeof(f32) * (size_t)st->num_points);
+        }
         it->orig_radius = st->brush.radius;
         it->orig_ax = st->brush.shape_axis_x;
         it->orig_ay = st->brush.shape_axis_y;
@@ -354,6 +367,11 @@ sel_apply(Milton* milton)
             double px = s->cx + dx * cs - dy * sn;
             double py = s->cy + dx * sn + dy * cs;
             st->points[p] = v2l{ (i64)floor(px + 0.5), (i64)floor(py + 0.5) };
+            if ( st->angles ) {
+                double ax = cos(it->orig_angles[p]) * s->sx;
+                double ay = sin(it->orig_angles[p]) * s->sy;
+                st->angles[p] = (f32)atan2(ax * sn + ay * cs, ax * cs - ay * sn);
+            }
         }
         i32 r = (i32)floor((double)it->orig_radius * rs + 0.5);
         st->brush.radius = r < 1 ? 1 : r;
@@ -395,6 +413,13 @@ sel_commit_xform(Milton* milton)
         oi->num_points = it->num_points;
         oi->old_pts = it->orig_pts;  // Ownership moves to the op
         it->orig_pts = NULL;
+        oi->old_angles = it->orig_angles;
+        it->orig_angles = NULL;
+        if ( st->angles ) {
+            oi->new_angles = (f32*)malloc(sizeof(f32) * (size_t)it->num_points);
+            if ( !oi->new_angles ) { milton_die_gracefully("Cannot allocate selection angles."); }
+            memcpy(oi->new_angles, st->angles, sizeof(f32) * (size_t)it->num_points);
+        }
         oi->new_pts = (v2l*)malloc(sizeof(v2l) * (size_t)(it->num_points > 0 ? it->num_points : 1));
         memcpy(oi->new_pts, st->points, sizeof(v2l) * (size_t)it->num_points);
         oi->old_radius = it->orig_radius;
@@ -1012,19 +1037,34 @@ struct CutPoints
 {
     v2l* p;
     f32* q;
+    f32* angle;
     i32  n, cap;
 };
 
+static f32
+sel_angle_at(Stroke* stroke, i32 i, f32 t)
+{
+    if ( !stroke->angles ) { return 0.0f; }
+    f32 a = stroke->angles[i], b = stroke->angles[min(i + 1, stroke->num_points - 1)];
+    f32 delta = fmodf(b - a + 1.570796327f, 3.14159265f);
+    if ( delta < 0 ) { delta += 3.14159265f; }
+    delta -= 1.570796327f;
+    return a + delta * t;
+}
+
 static void
-cut_points_push(CutPoints* b, v2l p, f32 q)
+cut_points_push(CutPoints* b, v2l p, f32 q, f32 angle)
 {
     if ( b->n == b->cap ) {
         b->cap = b->cap ? b->cap * 2 : 64;
         b->p = (v2l*)realloc(b->p, sizeof(v2l) * (size_t)b->cap);
         b->q = (f32*)realloc(b->q, sizeof(f32) * (size_t)b->cap);
+        b->angle = (f32*)realloc(b->angle, sizeof(f32) * (size_t)b->cap);
+        if ( !b->p || !b->q || !b->angle ) { milton_die_gracefully("Cannot allocate cut samples."); }
     }
     b->p[b->n] = p;
     b->q[b->n] = q;
+    b->angle[b->n] = angle;
     ++b->n;
 }
 
@@ -1047,6 +1087,8 @@ opt_view_alpha_at(Milton* milton, double cx, double cy)
 static double
 opt_rect_eraser_alpha(Stroke* e, i32 k, double px, double py, double scale)
 {
+    // The fixed-axis estimate is not a safe lower bound for a rotating tip.
+    if ( e->angles ) { return 0.0; }
     const Brush& b = e->brush;
     i32 k2 = min(k + 1, e->num_points - 1);
     double pr = min((double)e->pressures[k], (double)e->pressures[k2]);
@@ -1155,7 +1197,7 @@ opt_paint_stroke(Milton* milton, Stroke* st, double scale)
     }
 }
 
-struct OptSample { v2l p; f32 q; double r, dx, dy; b32 vertex, keep; };
+struct OptSample { v2l p; f32 q, angle; double r, dx, dy; b32 vertex, keep; };
 
 // Samples the stroke along its path, drops the samples whose surroundings are fainter than the minimum, and
 // rebuilds the stroke from the runs that remain.
@@ -1170,12 +1212,12 @@ opt_eval_stroke(Milton* milton, Layer* l, i64 idx, double scale)
     static OptSample* smp = NULL;
     static i64 smp_cap = 0;
     i64 n = 0;
-    auto add = [&](v2l p, f32 q, double r, double dx, double dy, b32 vertex) {
+    auto add = [&](v2l p, f32 q, f32 angle, double r, double dx, double dy, b32 vertex) {
         if ( n == smp_cap ) {
             smp_cap = smp_cap ? smp_cap * 2 : 256;
             smp = (OptSample*)realloc(smp, sizeof(OptSample) * (size_t)smp_cap);
         }
-        smp[n].p = p; smp[n].q = q; smp[n].r = r; smp[n].dx = dx; smp[n].dy = dy;
+        smp[n].p = p; smp[n].q = q; smp[n].angle = angle; smp[n].r = r; smp[n].dx = dx; smp[n].dy = dy;
         smp[n].vertex = vertex; smp[n].keep = false;
         ++n;
     };
@@ -1185,7 +1227,7 @@ opt_eval_stroke(Milton* milton, Layer* l, i64 idx, double scale)
         double dx = 0, dy = 0;
         if ( i + 1 < ns ) { dx = (double)st->points[i + 1].x - ax; dy = (double)st->points[i + 1].y - ay; }
         else if ( i > 0 ) { dx = ax - (double)st->points[i - 1].x; dy = ay - (double)st->points[i - 1].y; }
-        add(st->points[i], st->pressures[i], r, dx, dy, true);
+        add(st->points[i], st->pressures[i], sel_angle_at(st, i, 0), r, dx, dy, true);
         if ( i + 1 >= ns ) { break; }
         double len = sqrt(dx * dx + dy * dy);
         i32 m = (i32)ceil(len / step);
@@ -1194,7 +1236,7 @@ opt_eval_stroke(Milton* milton, Layer* l, i64 idx, double scale)
             double t = (double)s / m;
             v2l p = { (i64)llround(ax + dx * t), (i64)llround(ay + dy * t) };
             f32 q = st->pressures[i] + (st->pressures[i + 1] - st->pressures[i]) * (f32)t;
-            add(p, q, r + (r2 - r) * t, dx, dy, false);
+            add(p, q, sel_angle_at(st, i, (f32)t), r + (r2 - r) * t, dx, dy, false);
         }
     }
 
@@ -1222,7 +1264,7 @@ opt_eval_stroke(Milton* milton, Layer* l, i64 idx, double scale)
         if ( !smp[j].keep ) { continue; }
         b32 prev_keep = j > 0 && smp[j - 1].keep;
         b32 next_keep = j + 1 < n && smp[j + 1].keep;
-        if ( !prev_keep || !next_keep || smp[j].vertex ) { cut_points_push(&cur, smp[j].p, smp[j].q); }
+        if ( !prev_keep || !next_keep || smp[j].vertex ) { cut_points_push(&cur, smp[j].p, smp[j].q, smp[j].angle); }
         if ( next_keep ) { continue; }
         Stroke piece = *st;
         piece.num_points = cur.n;
@@ -1230,6 +1272,10 @@ opt_eval_stroke(Milton* milton, Layer* l, i64 idx, double scale)
         piece.pressures = arena_alloc_array(&milton->canvas->arena, cur.n, f32);
         memcpy(piece.points, cur.p, sizeof(v2l) * (size_t)cur.n);
         memcpy(piece.pressures, cur.q, sizeof(f32) * (size_t)cur.n);
+        if ( st->angles ) {
+            piece.angles = arena_alloc_array(&milton->canvas->arena, cur.n, f32);
+            memcpy(piece.angles, cur.angle, sizeof(f32) * (size_t)cur.n);
+        }
         piece.render_handle = 0;
         piece.id = milton->canvas->stroke_id_count++;
         piece.bounding_rect = bounding_box_for_stroke(&piece);
@@ -1244,6 +1290,7 @@ opt_eval_stroke(Milton* milton, Layer* l, i64 idx, double scale)
     }
     free(cur.p);
     free(cur.q);
+    free(cur.angle);
     o->dead[idx] = 2;
     ++o->cut_strokes;
 }
@@ -1532,7 +1579,6 @@ sel_cap_build_rect_hull(CutCap* c, Stroke* cutter, i32 k, i32 k2)
     double al = sqrt(axx * axx + axy * axy);
     if ( al < 1e-9 ) { axx = 1; axy = 0; al = 1; }
     axx /= al; axy /= al;
-    double pxx = -axy, pxy = axx;
     double aspect = (double)cutter->brush.shape_aspect;
     double ends[2] = { sel_radius_at(cutter, k, false), sel_radius_at(cutter, k2, false) };
     double r = max(ends[0], ends[1]);
@@ -1540,6 +1586,12 @@ sel_cap_build_rect_hull(CutCap* c, Stroke* cutter, i32 k, i32 k2)
     double pts[16][2];
     i32 n = 0;
     for ( int e = 0; e < 2; ++e ) {
+        if ( cutter->angles ) {
+            double angle = cutter->angles[e ? k2 : k];
+            axx = cos(angle);
+            axy = sin(angle);
+        }
+        double pxx = -axy, pxy = axx;
         double cx = e ? c->bx : c->ax, cy = e ? c->by : c->ay;
         for ( int sx = -1; sx <= 1; sx += 2 ) {
             for ( int sy = -1; sy <= 1; sy += 2 ) {
@@ -1653,6 +1705,7 @@ struct CutPiece
 {
     v2l* p;
     f32* q;
+    f32* angle;
     i32  n;
 };
 
@@ -1715,8 +1768,14 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
                 pc.n = cur.n;
                 pc.p = (v2l*)malloc(sizeof(v2l) * (size_t)cur.n);
                 pc.q = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
+                pc.angle = NULL;
                 memcpy(pc.p, cur.p, sizeof(v2l) * (size_t)cur.n);
                 memcpy(pc.q, cur.q, sizeof(f32) * (size_t)cur.n);
+                if ( st->angles ) {
+                    pc.angle = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
+                    if ( !pc.angle ) { milton_die_gracefully("Cannot allocate cut angles."); }
+                    memcpy(pc.angle, cur.angle, sizeof(f32) * (size_t)cur.n);
+                }
                 pieces[n_pieces++] = pc;
                 cur.n = 0;
             };
@@ -1764,8 +1823,8 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
 
                     if ( niv == 0 ) {
                         // Untouched segment: carry on the current piece.
-                        if ( cur.n == 0 ) { cut_points_push(&cur, st->points[i], qa); }
-                        cut_points_push(&cur, st->points[i + 1], qb);
+                        if ( cur.n == 0 ) { cut_points_push(&cur, st->points[i], qa, sel_angle_at(st, i, 0)); }
+                        cut_points_push(&cur, st->points[i + 1], qb, sel_angle_at(st, i, 1));
                         continue;
                     }
                     touched = true;
@@ -1798,17 +1857,17 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
                         if ( k1 - k0 > 1e-9 ) {
                             v2l p; f32 q;
                             if ( k0 <= 0.0 ) {
-                                if ( cur.n == 0 ) { cut_points_push(&cur, st->points[i], qa); }
+                                if ( cur.n == 0 ) { cut_points_push(&cur, st->points[i], qa, sel_angle_at(st, i, 0)); }
                             } else {
                                 break_piece();
                                 point_at(k0, &p, &q);
-                                cut_points_push(&cur, p, q);
+                                cut_points_push(&cur, p, q, sel_angle_at(st, i, (f32)k0));
                             }
                             if ( k1 >= 1.0 ) {
-                                cut_points_push(&cur, st->points[i + 1], qb);
+                                cut_points_push(&cur, st->points[i + 1], qb, sel_angle_at(st, i, 1));
                             } else {
                                 point_at(k1, &p, &q);
-                                cut_points_push(&cur, p, q);
+                                cut_points_push(&cur, p, q, sel_angle_at(st, i, (f32)k1));
                                 break_piece();
                             }
                         } else if ( first && k0 <= 0.0 ) {
@@ -1824,6 +1883,11 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
         }
 
         if ( !touched ) {
+            for ( i32 pi = 0; pi < n_pieces; ++pi ) {
+                free(pieces[pi].p);
+                free(pieces[pi].q);
+                free(pieces[pi].angle);
+            }
             ++new_index;
             continue;
         }
@@ -1843,11 +1907,16 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
             ns_.pressures = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, f32);
             memcpy(ns_.points, pieces[pi].p, sizeof(v2l) * (size_t)pieces[pi].n);
             memcpy(ns_.pressures, pieces[pi].q, sizeof(f32) * (size_t)pieces[pi].n);
+            if ( st->angles ) {
+                ns_.angles = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, f32);
+                memcpy(ns_.angles, pieces[pi].angle, sizeof(f32) * (size_t)pieces[pi].n);
+            }
             ns_.render_handle = 0;
             ns_.id = milton->canvas->stroke_id_count++;
             ns_.bounding_rect = bounding_box_for_stroke(&ns_);
             free(pieces[pi].p);
             free(pieces[pi].q);
+            free(pieces[pi].angle);
 
             if ( n_new == cap_new ) {
                 cap_new = cap_new ? cap_new * 2 : 16;
@@ -1865,6 +1934,7 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
     free(iv);
     free(cur.p);
     free(cur.q);
+    free(cur.angle);
     free(pieces);
 
     if ( n_old == 0 ) {
@@ -1911,6 +1981,10 @@ sel_op_apply_transform(Milton* milton, SelOp* op, b32 use_new)
         Stroke* st = get(&l->strokes, oi->index);
         v2l* pts = use_new ? oi->new_pts : oi->old_pts;
         memcpy(st->points, pts, sizeof(v2l) * (size_t)oi->num_points);
+        if ( st->angles ) {
+            f32* angles = use_new ? oi->new_angles : oi->old_angles;
+            memcpy(st->angles, angles, sizeof(f32) * (size_t)oi->num_points);
+        }
         st->brush.radius = use_new ? oi->new_radius : oi->old_radius;
         st->brush.shape_axis_x = use_new ? oi->new_ax : oi->old_ax;
         st->brush.shape_axis_y = use_new ? oi->new_ay : oi->old_ay;
@@ -2079,8 +2153,14 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
                 pc.n = cur.n;
                 pc.p = (v2l*)malloc(sizeof(v2l) * (size_t)cur.n);
                 pc.q = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
+                pc.angle = NULL;
                 memcpy(pc.p, cur.p, sizeof(v2l) * (size_t)cur.n);
                 memcpy(pc.q, cur.q, sizeof(f32) * (size_t)cur.n);
+                if ( st->angles ) {
+                    pc.angle = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
+                    if ( !pc.angle ) { milton_die_gracefully("Cannot allocate lasso angles."); }
+                    memcpy(pc.angle, cur.angle, sizeof(f32) * (size_t)cur.n);
+                }
                 piece_in[n_pieces] = cur_in;
                 pieces[n_pieces++] = pc;
             }
@@ -2142,8 +2222,8 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
                 v2l p1 = (t1 >= 1.0) ? st->points[i + 1] : v2l{ (i64)llround(Ax + Dx * t1), (i64)llround(Ay + Dy * t1) };
                 f32 q0 = qa + (qb - qa) * (f32)t0, q1 = qa + (qb - qa) * (f32)t1;
                 if ( cur.n > 0 && in != cur_in ) { break_piece(); touched = true; }
-                if ( cur.n == 0 ) { cur_in = in; cut_points_push(&cur, p0, q0); }
-                cut_points_push(&cur, p1, q1);
+                if ( cur.n == 0 ) { cur_in = in; cut_points_push(&cur, p0, q0, sel_angle_at(st, i, (f32)t0)); }
+                cut_points_push(&cur, p1, q1, sel_angle_at(st, i, (f32)t1));
                 if ( in ) { any_in = true; }
             }
         }
@@ -2154,7 +2234,7 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
                 if ( npicked == cap_picked ) { cap_picked *= 2; picked = (i32*)realloc(picked, sizeof(i32) * (size_t)cap_picked); }
                 picked[npicked++] = (i32)new_index;
             }
-            for ( i32 pi = 0; pi < n_pieces; ++pi ) { free(pieces[pi].p); free(pieces[pi].q); }
+            for ( i32 pi = 0; pi < n_pieces; ++pi ) { free(pieces[pi].p); free(pieces[pi].q); free(pieces[pi].angle); }
             ++new_index;
             continue;
         }
@@ -2174,11 +2254,16 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
             ns_.pressures = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, f32);
             memcpy(ns_.points, pieces[pi].p, sizeof(v2l) * (size_t)pieces[pi].n);
             memcpy(ns_.pressures, pieces[pi].q, sizeof(f32) * (size_t)pieces[pi].n);
+            if ( st->angles ) {
+                ns_.angles = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, f32);
+                memcpy(ns_.angles, pieces[pi].angle, sizeof(f32) * (size_t)pieces[pi].n);
+            }
             ns_.render_handle = 0;
             ns_.id = milton->canvas->stroke_id_count++;
             ns_.bounding_rect = bounding_box_for_stroke(&ns_);
             free(pieces[pi].p);
             free(pieces[pi].q);
+            free(pieces[pi].angle);
 
             if ( n_new == cap_new ) {
                 cap_new = cap_new ? cap_new * 2 : 16;
@@ -2198,6 +2283,7 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, double lminx, double lminy
 
     free(cur.p);
     free(cur.q);
+    free(cur.angle);
     free(pieces);
     free(piece_in);
     free(ts);

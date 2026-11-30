@@ -252,6 +252,7 @@ struct Milton
     i32         brush_ref_size[BrushEnum_COUNT];
 
     Stroke      working_stroke;
+    f32*        working_angles;
     // The pressure-to-opacity flag is per tool; the eraser's lives here while the pen's is stashed.
     bool        eraser_pressure_opacity;
     bool        pen_pressure_opacity_stash;
@@ -351,6 +352,8 @@ struct MiltonInput
 
     v2l  points[MAX_INPUT_BUFFER_ELEMS];
     f32  pressures[MAX_INPUT_BUFFER_ELEMS];
+    f32  tilt_angles[MAX_INPUT_BUFFER_ELEMS];
+    b32  tilt_valid[MAX_INPUT_BUFFER_ELEMS];
     i32  input_count;
 
     v2i  click;

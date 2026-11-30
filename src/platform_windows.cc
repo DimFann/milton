@@ -253,6 +253,8 @@ struct InkEvent
     struct {
         POINT position;
         f32 pressure;
+        f32 tilt_x, tilt_y;
+        b32 tilt_valid;
     } samples[EASYTAB_PACKETQUEUE_SIZE];
 };
 
@@ -272,6 +274,9 @@ ink_collect_samples(InkEvent* batch, HWND hwnd, const POINTER_PEN_INFO* history,
         auto& sample = batch->samples[batch->count++];
         sample.position = p;
         sample.pressure = (pen.penMask & PEN_MASK_PRESSURE) ? (f32)pen.pressure / 1024.0f : 1.0f;
+        sample.tilt_x = (f32)pen.tiltX;
+        sample.tilt_y = (f32)pen.tiltY;
+        sample.tilt_valid = (pen.penMask & PEN_MASK_TILT_X) && (pen.penMask & PEN_MASK_TILT_Y);
     }
 }
 
@@ -418,13 +423,6 @@ platform_handle_ink_event(const SDL_Event& event, v2i* position)
 
     // Eraser end of the pen maps to negative altitude (see the pen/eraser switch in the main loop).
     EasyTab->Orientation.Altitude = (pen.penFlags & PEN_FLAG_INVERTED) ? -1 : 1;
-    if ( (pen.penMask & PEN_MASK_TILT_X) && (pen.penMask & PEN_MASK_TILT_Y) ) {
-        f32 tx = (f32)pen.tiltX, ty = (f32)pen.tiltY;
-        if ( tx*tx + ty*ty > 25.0f ) {
-            EasyTab->TiltAngleDeg = atan2f(ty, tx) * 180.0f / 3.14159265f;
-            EasyTab->TiltValid = 1;
-        }
-    }
     if ( pen.penMask & PEN_MASK_ROTATION ) { EasyTab->Orientation.Twist = (int32_t)pen.rotation; }
 
     *position = batch->position;
@@ -433,6 +431,20 @@ platform_handle_ink_event(const SDL_Event& event, v2i* position)
         EasyTab->PosX[i] = batch->samples[i].position.x;
         EasyTab->PosY[i] = batch->samples[i].position.y;
         EasyTab->Pressure[i] = batch->samples[i].pressure;
+        f32 tx = batch->samples[i].tilt_x, ty = batch->samples[i].tilt_y;
+        if ( batch->samples[i].tilt_valid && tx * tx + ty * ty > 25.0f ) {
+            EasyTab->TiltAngleDeg = atan2f(ty, tx) * 180.0f / 3.14159265f;
+            EasyTab->TiltValid = 1;
+        }
+        EasyTab->PacketTiltAngle[i] = EasyTab->TiltAngleDeg;
+        EasyTab->PacketTiltValid[i] = EasyTab->TiltValid;
+    }
+    if ( (pen.penMask & PEN_MASK_TILT_X) && (pen.penMask & PEN_MASK_TILT_Y) ) {
+        f32 tx = (f32)pen.tiltX, ty = (f32)pen.tiltY;
+        if ( tx * tx + ty * ty > 25.0f ) {
+            EasyTab->TiltAngleDeg = atan2f(ty, tx) * 180.0f / 3.14159265f;
+            EasyTab->TiltValid = 1;
+        }
     }
     free(batch);
     return EASYTAB_OK;

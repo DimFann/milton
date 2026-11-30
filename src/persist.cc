@@ -333,6 +333,27 @@ milton_load(Milton* milton, b32 confirm_upgrade)
                         stroke.pressures = arena_alloc_array(&canvas->arena, stroke.num_points, f32);
                         READ(stroke.pressures, sizeof(f32), (size_t)stroke.num_points, fd);
                         READ(&stroke.layer_id, sizeof(i32), 1, fd);
+                        if ( milton_binary_version >= 13 ) {
+                            i32 angle_count = 0;
+                            READ(&angle_count, sizeof(angle_count), 1, fd);
+                            if ( angle_count != 0 && angle_count != stroke.num_points ) {
+                                milton_log("ERROR: Invalid stroke angle count %d\n", angle_count);
+                                ok = false;
+                                goto END;
+                            }
+                            if ( angle_count ) {
+                                stroke.angles = arena_alloc_array(&canvas->arena, angle_count, f32);
+                                READ(stroke.angles, sizeof(f32), (size_t)angle_count, fd);
+                                for ( i32 ai = 0; ai < angle_count; ++ai ) {
+                                    f32 angle = stroke.angles[ai];
+                                    if ( angle != angle || angle < -1000.0f || angle > 1000.0f ) {
+                                        milton_log("ERROR: Invalid stroke angle\n");
+                                        ok = false;
+                                        goto END;
+                                    }
+                                }
+                            }
+                        }
                         stroke.bounding_rect = bounding_box_for_stroke(&stroke);
                         layer::layer_push_stroke(layer, stroke);
                     }
@@ -674,6 +695,14 @@ milton_save(Milton* milton)
                                      !write_data(&stroke->layer_id, sizeof(i32), 1, fd) ) {
                                     could_write_strokes = false;
                                     break;
+                                }
+                                if ( milton_binary_version >= 13 ) {
+                                    i32 angle_count = stroke->angles ? stroke->num_points : 0;
+                                    if ( !write_data(&angle_count, sizeof(angle_count), 1, fd)
+                                         || (angle_count && !write_data(stroke->angles, sizeof(f32), (size_t)angle_count, fd)) ) {
+                                        could_write_strokes = false;
+                                        break;
+                                    }
                                 }
                             } else {
                                 milton_log("WARNING: Trying to write a stroke of size %d\n", stroke->num_points);

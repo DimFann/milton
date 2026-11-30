@@ -24,9 +24,9 @@ struct Brush
     f32 pressure_size_min;  // Size fraction (0-1) at zero pressure.
     f32 shape_aspect;   // Short / long extent of the rectangle.
     f32 shape_angle;    // Degrees, relative to the screen. Set in the UI.
-    f32 shape_axis_x;   // Canvas-space direction of the long axis. Set when a stroke starts.
+    f32 shape_axis_x;   // Canvas-space direction of the long axis for fixed-angle strokes.
     f32 shape_axis_y;
-    i32 tilt_angle;     // Non-zero: pen tilt direction rotates the rectangle tip (sampled at stroke start).
+    i32 tilt_angle;     // Non-zero: pen tilt direction rotates the rectangle tip.
 };
 
 enum BrushShape
@@ -56,6 +56,7 @@ struct Stroke
     Brush           brush;
     v2l*            points;
     f32*            pressures;
+    f32*            angles;  // Optional per-point canvas-space tip angles in radians.
     i32             num_points;
     i32             layer_id;
     i32             group_id;  // Zero: new strokes acting on the complete layer.

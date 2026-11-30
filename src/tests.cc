@@ -29,7 +29,7 @@ test_ink_get_history(UINT32, UINT32* count, POINTER_PEN_INFO* history)
 }
 
 static void
-test_ink_message(HWND hwnd, UINT message, int first_x, UINT32 count, bool release)
+test_ink_message(HWND hwnd, UINT message, int first_x, UINT32 count, bool release, bool tilt = false)
 {
     test_ink_count = count;
     for ( UINT32 i = 0; i < count; ++i ) {
@@ -44,6 +44,11 @@ test_ink_message(HWND hwnd, UINT message, int first_x, UINT32 count, bool releas
         ClientToScreen(hwnd, &pen.pointerInfo.ptPixelLocation);
         pen.penMask = PEN_MASK_PRESSURE;
         pen.pressure = 256 * (i + 1);
+        if ( tilt && i != 2 ) {
+            pen.penMask |= PEN_MASK_TILT_X | PEN_MASK_TILT_Y;
+            pen.tiltX = i == 0 ? 30 : (i == 3 ? 1 : 0);
+            pen.tiltY = i == 1 ? 30 : (i == 3 ? 1 : 0);
+        }
     }
     ink_capture_message(hwnd, hwnd, message, 1, 0);
 }
@@ -69,6 +74,16 @@ test_windows_ink()
     milton.current_mode = MiltonMode::PEN;
     milton.settings = &settings;
 
+    test_ink_message(hwnd, WM_POINTERUPDATE, 1, 4, false, true);
+    MiltonInput tilt = sdl_event_loop(&milton, &platform);
+    bool passed = platform.num_point_results == 4;
+    const f32 expected_tilt[] = {0, 90, 90, 90};
+    for ( int i = 0; i < 4; ++i ) {
+        passed = passed && tilt.tilt_valid[i] && fabsf(tilt.tilt_angles[i] - expected_tilt[i]) < 0.01f;
+    }
+    tablet = {};
+    platform = {};
+
     // Simulate one slow render frame with several native messages, including a lift
     // and the start of the next stroke. Capture must not defer reading message data.
     test_ink_message(hwnd, WM_POINTERDOWN, 10, 1, false);
@@ -76,8 +91,8 @@ test_windows_ink()
     test_ink_message(hwnd, WM_POINTERUP, 14, 2, true);
     test_ink_message(hwnd, WM_POINTERDOWN, 30, 1, false);
     MiltonInput input = sdl_event_loop(&milton, &platform);
-    bool passed = platform.num_point_results == 5 && platform.num_pressure_results == 5
-                  && (input.flags & MiltonInputFlags_END_STROKE) && !platform.is_pointer_down;
+    passed = passed && platform.num_point_results == 5 && platform.num_pressure_results == 5
+             && (input.flags & MiltonInputFlags_END_STROKE) && !platform.is_pointer_down;
     const f32 pressures[] = {0.25f, 0.25f, 0.5f, 0.75f, 0.25f};
     for ( int i = 0; passed && i < 5; ++i ) {
         passed = input.points[i].x == 10 + i && input.points[i].y == 20
@@ -1180,6 +1195,210 @@ test_blur(bool benchmark = false)
 }
 
 static bool
+test_tilt_stroke()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+#if USE_GL_3_2
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+    const int size = 320;
+    SDL_Window* window = SDL_CreateWindow("Tilt test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+    if ( !context || !gl::load() ) {
+        fprintf(stderr, "Cannot initialize tilt test OpenGL: %s\n", SDL_GetError());
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+    Milton milton = {};
+    milton_init(&milton, size, size, 1, NULL, MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    CanvasView* view = milton.view;
+    RenderBackend* r = milton.renderer;
+    if ( !gpu_init(r, view, &milton.gui->picker) ) {
+        fprintf(stderr, "Cannot initialize tilt test renderer\n");
+        SDL_GL_DeleteContext(context);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return false;
+    }
+    gpu_resize(r, view);
+    glViewport(0, 0, size, size);
+    gpu_update_canvas(r, milton.canvas, view);
+    Brush* brush = &milton.brushes[BrushEnum_PEN];
+    brush->shape = BrushShape_RECTANGLE;
+    brush->shape_aspect = 0.2f;
+    brush->tilt_angle = 1;
+    brush->shape_angle = 0;
+    brush->radius = 18 * view->scale;
+    brush->pressure_size = 0;
+    brush->alpha = 1;
+    brush->color = to_premultiplied(v3f{1, 0, 0}, 1);
+    milton.flags &= ~MiltonStateFlags_BRUSH_SMOOTHING;
+    MiltonInput input = {};
+    input.input_count = 3;
+    for ( int i = 0; i < 3; ++i ) {
+        input.points[i] = v2l{80 + 80 * i, 160};
+        input.pressures[i] = 1;
+        input.tilt_valid[i] = true;
+        input.tilt_angles[i] = -90.0f + 45.0f * i;
+    }
+    milton_stroke_input(&milton, &input);
+    Stroke* working = &milton.working_stroke;
+    bool passed = working->num_points == 3 && working->angles
+                  && fabsf(working->angles[0]) < 0.01f
+                  && fabsf(working->angles[1] - 0.785398f) < 0.01f
+                  && fabsf(working->angles[2] - 1.570796f) < 0.01f;
+    CanvasSnapshotStroke* snapshot = canvas_snapshot_stroke(working, 0, NULL, true);
+    working->angles[1] += 0.1f;
+    passed = passed && !canvas_snapshot_stroke_matches(snapshot, working, 0, true)
+             && fabsf(snapshot->data.angles[1] - 0.785398f) < 0.01f;
+    working->angles[1] -= 0.1f;
+    canvas_snapshot_stroke_release(snapshot);
+
+    Stroke committed = {};
+    copy_stroke(&milton.canvas->arena, view, working, &committed);
+    committed.id = milton.canvas->stroke_id_count++;
+    committed.bounding_rect = bounding_box_for_stroke(&committed);
+    Layer* layer = milton.canvas->working_layer;
+    layer::layer_push_stroke(layer, committed);
+    reset_working_stroke(&milton);
+    gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, milton.canvas->root_layer,
+                                working, 0, 0, size, size);
+    gpu_render_canvas(r, 0, 0, size, size, 0.0f);
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+    auto alpha = [&](int x, int y) {
+        u8 pixel[4] = {};
+        glReadPixels(x, size - 1 - y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        return pixel[3];
+    };
+    int start = alpha(80, 172), middle = alpha(160, 169), end = alpha(240, 172);
+    passed = passed && start < 20 && middle > 200 && end > 200 && glGetError() == GL_NO_ERROR;
+
+    Stroke* drawn = get(&layer->strokes, 0);
+    auto render = [&](float background = 0.0f) {
+        gpu_free_strokes(drawn, 1, r);
+        gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, milton.canvas->root_layer,
+                                    working, 0, 0, size, size);
+        gpu_render_canvas(r, 0, 0, size, size, background);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+    };
+    size_t bytes = size * size * 4;
+    u8* reference = (u8*)malloc(bytes);
+    u8* equivalent = (u8*)malloc(bytes);
+    if ( !reference || !equivalent ) { milton_die_gracefully("Cannot allocate tilt test images."); }
+    drawn->angles[0] = drawn->angles[1] = drawn->angles[2] = 0;
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, reference);
+    drawn->angles[1] = 3.14159265f;
+    render();
+    glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, equivalent);
+    for ( size_t i = 0; i < bytes; ++i ) {
+        if ( abs((int)reference[i] - (int)equivalent[i]) > 2 ) { passed = false; break; }
+    }
+    free(reference);
+    free(equivalent);
+    drawn->angles[0] = 0;
+    drawn->angles[1] = 0.785398f;
+    drawn->angles[2] = 1.570796f;
+    gpu_free_strokes(drawn, 1, r);
+    Stroke original = *drawn;
+    drawn->angles = NULL;
+    drawn->brush.shape = BrushShape_ROUND;
+    drawn->brush.radius = 36 * view->scale;
+    drawn->bounding_rect = bounding_box_for_stroke(drawn);
+    Stroke eraser = original;
+    eraser.id = milton.canvas->stroke_id_count++;
+    eraser.flags = StrokeFlag_ERASER;
+    eraser.render_handle = 0;
+    Stroke* erased = layer::layer_push_stroke(layer, eraser);
+    render(1.0f);
+    auto green = [&](int x, int y) {
+        u8 pixel[4] = {};
+        glReadPixels(x, size - 1 - y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        return pixel[1];
+    };
+    int erase_start = green(80, 172), erase_middle = green(160, 169), erase_end = green(240, 172);
+    passed = passed && erase_start < 20 && erase_middle > 200 && erase_end > 200;
+    gpu_free_strokes(erased, 1, r);
+    pop(&layer->strokes);
+    gpu_free_strokes(drawn, 1, r);
+    *drawn = original;
+
+    Selection* selection = milton.selection;
+    selection->active = true;
+    selection->layer_id = layer->id;
+    selection->n = 1;
+    selection->items = (SelItem*)calloc(1, sizeof(SelItem));
+    sel_snapshot(&milton);
+    selection->theta = 1.57079632679;
+    sel_apply(&milton);
+    sel_commit_xform(&milton);
+    Stroke* transformed = get(&layer->strokes, 0);
+    passed = passed && fabsf(transformed->angles[0] - 1.570796f) < 0.01f;
+    passed = passed && selection_undo_op(&milton) && fabsf(transformed->angles[0]) < 0.01f;
+    passed = passed && selection_redo_op(&milton) && fabsf(transformed->angles[0] - 1.570796f) < 0.01f;
+    passed = passed && selection_undo_op(&milton);
+    Stroke cutter = {};
+    v2l cut_point = raster_to_canvas(view, v2l{160, 160});
+    f32 cut_pressure = 1;
+    cutter.points = &cut_point;
+    cutter.pressures = &cut_pressure;
+    cutter.num_points = 1;
+    cutter.brush = default_brush();
+    cutter.brush.radius = 5 * view->scale;
+    cutter.brush.pressure_size = 0;
+    selection_cut(&milton, &cutter);
+    passed = passed && layer->strokes.count == 2;
+    if ( layer->strokes.count == 2 ) {
+        Stroke* first = get(&layer->strokes, 0);
+        Stroke* last = get(&layer->strokes, 1);
+        passed = passed && first->angles && last->angles
+                 && fabsf(first->angles[0]) < 0.01f
+                 && first->angles[first->num_points - 1] > 0
+                 && last->angles[0] < 1.570796f
+                 && fabsf(last->angles[last->num_points - 1] - 1.570796f) < 0.01f;
+    }
+    passed = passed && selection_undo_op(&milton) && layer->strokes.count == 1
+             && selection_redo_op(&milton) && layer->strokes.count == 2;
+    passed = passed && selection_undo_op(&milton);
+    v2l a = raster_to_canvas(view, v2l{120, 120});
+    v2l b = raster_to_canvas(view, v2l{200, 200});
+    push(&selection->lasso, v2l{a.x, a.y});
+    push(&selection->lasso, v2l{b.x, a.y});
+    push(&selection->lasso, v2l{b.x, b.y});
+    push(&selection->lasso, v2l{a.x, b.y});
+    i32 picked_count = 0;
+    i32* picked = sel_lasso_split(&milton, layer, &picked_count,
+                                   (double)a.x, (double)a.y, (double)b.x, (double)b.y);
+    passed = passed && layer->strokes.count == 3 && picked_count == 1;
+    if ( layer->strokes.count == 3 ) {
+        Stroke* first = get(&layer->strokes, 0);
+        Stroke* last = get(&layer->strokes, 2);
+        passed = passed && first->angles && last->angles
+                 && fabsf(first->angles[first->num_points - 1] - 0.392699f) < 0.01f
+                 && fabsf(last->angles[0] - 1.178097f) < 0.01f;
+    }
+    free(picked);
+    passed = passed && selection_undo_op(&milton) && layer->strokes.count == 1
+             && selection_redo_op(&milton) && layer->strokes.count == 3;
+    fprintf(passed ? stdout : stderr, "Tilt samples, snapshots, render (%d/%d/%d), eraser (%d/%d/%d), edits and undo/redo: %s\n",
+            start, middle, end, erase_start, erase_middle, erase_end, passed ? "passed" : "FAILED");
+    selection_reset(&milton);
+    release(&selection->lasso);
+    gpu_free_strokes(r, milton.canvas);
+    gpu_release_data(r);
+    arena_free(&milton.root_arena);
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return passed;
+}
+
+static bool
 test_tool_pressure_persistence()
 {
     Milton source = {}, restored = {};
@@ -1256,9 +1475,12 @@ test_tool_pressure_persistence()
     stroke.num_points = 2;
     stroke.points = arena_alloc_array(&source.canvas->arena, 2, v2l);
     stroke.pressures = arena_alloc_array(&source.canvas->arena, 2, f32);
+    stroke.angles = arena_alloc_array(&source.canvas->arena, 2, f32);
     stroke.points[0] = {0, 0};
     stroke.points[1] = {1000, 1000};
     stroke.pressures[0] = stroke.pressures[1] = 1.0f;
+    stroke.angles[0] = -0.5f;
+    stroke.angles[1] = 1.2f;
     stroke.layer_id = source.canvas->working_layer->id;
     stroke.id = source.canvas->stroke_id_count++;
     stroke.bounding_rect = bounding_box_for_stroke(&stroke);
@@ -1270,7 +1492,15 @@ test_tool_pressure_persistence()
         restored.working_stroke.flags = enabled ? StrokeFlag_PRESSURE_TO_OPACITY : 0;
         milton_load(&restored);
         passed = passed && ((restored.working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY) != 0) == (enabled != 0);
+        Stroke* loaded = get(&restored.canvas->working_layer->strokes, 0);
+        passed = passed && loaded->angles && loaded->angles[0] == -0.5f && loaded->angles[1] == 1.2f;
     }
+    saved_stroke->angles = NULL;
+    source.persist->mlt_binary_version = 12;
+    milton_save(&source);
+    milton_load(&restored, false);
+    passed = passed && restored.canvas->working_layer->strokes.count == 1
+             && get(&restored.canvas->working_layer->strokes, 0)->angles == NULL;
     arena_free(&source.root_arena);
     arena_free(&restored.root_arena);
     fprintf(passed ? stdout : stderr, "Pen/eraser/blur pressure options, legacy/current tool files, and canvas loading: %s\n", passed ? "passed" : "FAILED");
@@ -1519,6 +1749,12 @@ main(int argc, char** argv)
     }
     if ( argc == 2 && strcmp(argv[1], "--tool-pressure") == 0 ) {
         return test_tool_pressure_persistence() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--tilt") == 0 ) {
+#if defined(_WIN32)
+        if ( !test_windows_ink() ) { return 1; }
+#endif
+        return test_tilt_stroke() && test_tool_pressure_persistence() ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--retired-opacity-compatibility") == 0 ) {
         return test_retired_opacity_compatibility() ? 0 : 1;

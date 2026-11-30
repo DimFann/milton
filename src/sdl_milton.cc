@@ -510,7 +510,10 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 
                             if ( point.x >= 0 && point.y >= 0 ) {
                                 if ( platform->num_point_results < MAX_INPUT_BUFFER_ELEMS ) {
-                                    milton_input.points[platform->num_point_results++] = point;
+                                    int index = platform->num_point_results++;
+                                    milton_input.points[index] = point;
+                                    milton_input.tilt_angles[index] = EasyTab->PacketTiltAngle[pi];
+                                    milton_input.tilt_valid[index] = EasyTab->PacketTiltValid[pi];
                                 }
                                 if ( platform->num_pressure_results < MAX_INPUT_BUFFER_ELEMS ) {
                                     milton_input.pressures[platform->num_pressure_results++] = EasyTab->Pressure[pi];

@@ -291,6 +291,7 @@ canvas_snapshot_stroke_release(CanvasSnapshotStroke* stroke)
     if ( stroke && SDL_AtomicDecRef(&stroke->refs) ) {
         free(stroke->data.points);
         free(stroke->data.pressures);
+        free(stroke->data.angles);
 #if STROKE_DEBUG_VIZ
         free(stroke->data.debug_flags);
 #endif
@@ -319,7 +320,9 @@ canvas_snapshot_stroke_matches(CanvasSnapshotStroke* previous, Stroke* stroke, i
 {
     if ( !previous || !tile_key_equal(previous->key, tile_stroke_key(stroke, position)) ) { return false; }
     return !working || (memcmp(previous->data.points, stroke->points, stroke->num_points * sizeof(v2l)) == 0
-                        && memcmp(previous->data.pressures, stroke->pressures, stroke->num_points * sizeof(f32)) == 0);
+                        && memcmp(previous->data.pressures, stroke->pressures, stroke->num_points * sizeof(f32)) == 0
+                        && (!!previous->data.angles == !!stroke->angles)
+                        && (!stroke->angles || memcmp(previous->data.angles, stroke->angles, stroke->num_points * sizeof(f32)) == 0));
 }
 
 static CanvasSnapshotStroke*
@@ -343,6 +346,12 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
     }
     memcpy(copy->data.points, stroke->points, count * sizeof(v2l));
     memcpy(copy->data.pressures, stroke->pressures, count * sizeof(f32));
+    copy->data.angles = NULL;
+    if ( stroke->angles ) {
+        copy->data.angles = (f32*)calloc(count, sizeof(f32));
+        if ( !copy->data.angles ) { milton_die_gracefully("Cannot allocate canvas angle snapshot."); }
+        memcpy(copy->data.angles, stroke->angles, count * sizeof(f32));
+    }
 #if STROKE_DEBUG_VIZ
     copy->data.debug_flags = (int*)calloc(count, sizeof(int));
     if ( !copy->data.debug_flags ) { milton_die_gracefully("Cannot allocate stroke debug snapshot."); }

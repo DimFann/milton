@@ -64,6 +64,7 @@ struct RenderElement
             f32     min_opacity;
             f32     hardness;
             i32     shape;
+            i32     dynamic_angle;
             i32     pressure_size;
             f32     pressure_size_min;
             f32     shape_aspect;
@@ -1081,6 +1082,10 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             duplicate.points[1] = stroke->points[0];
             duplicate.pressures[0] = stroke->pressures[0];
             duplicate.pressures[1] = stroke->pressures[0];
+            if ( stroke->angles ) {
+                duplicate.angles = arena_alloc_array(&scratch_arena, 2, f32);
+                duplicate.angles[0] = duplicate.angles[1] = stroke->angles[0];
+            }
 
             gpu_cook_stroke(&scratch_arena, r, &duplicate, cook_option);
 
@@ -1102,8 +1107,8 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
 
             size_t count_debug = 0;
             v3f* bounds;
-            v3f* apoints;
-            v3f* bpoints;
+            v4f* apoints;
+            v4f* bpoints;
             v3f* debug = NULL;
             u16* indices;
             Arena scratch_arena = arena_push(arena,
@@ -1113,8 +1118,8 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
                                              + count_indices*sizeof(decltype(*indices)));  // Interpolation points
 
             bounds  = arena_alloc_array(&scratch_arena, count_attribs, v3f);
-            apoints = arena_alloc_array(&scratch_arena, count_attribs, v3f);
-            bpoints = arena_alloc_array(&scratch_arena, count_attribs, v3f);
+            apoints = arena_alloc_array(&scratch_arena, count_attribs, v4f);
+            bpoints = arena_alloc_array(&scratch_arena, count_attribs, v4f);
             indices = arena_alloc_array(&scratch_arena, count_indices, u16);
 #if STROKE_DEBUG_VIZ
             debug = arena_alloc_array(&scratch_arena, count_debug, v3f);
@@ -1204,11 +1209,13 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
 
                 float pressure_a = stroke->pressures[i];
                 float pressure_b = stroke->pressures[i+1];
+                float angle_a = stroke->angles ? stroke->angles[i] : 0.0f;
+                float angle_b = stroke->angles ? stroke->angles[i+1] : 0.0f;
 
                 // Add attributes for each new vertex.
                 for ( int repeat = 0; repeat < 4; ++repeat ) {
-                    apoints[apoints_i++] = { (float)point_i.x, (float)point_i.y, pressure_a };
-                    bpoints[bpoints_i++] = { (float)point_j.x, (float)point_j.y, pressure_b };
+                    apoints[apoints_i++] = { (float)point_i.x, (float)point_i.y, pressure_a, angle_a };
+                    bpoints[bpoints_i++] = { (float)point_j.x, (float)point_j.y, pressure_b, angle_b };
                     #if STROKE_DEBUG_VIZ
                         v3f debug_color;
 
@@ -1305,6 +1312,7 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             re->min_opacity = stroke->brush.pressure_opacity_min;
             re->hardness = stroke->brush.hardness;
             re->shape = stroke->brush.shape;
+            re->dynamic_angle = stroke->angles != NULL;
             re->pressure_size = stroke->brush.pressure_size;
             re->pressure_size_min = clamp(stroke->brush.pressure_size_min, 0.0f, 1.0f);
             re->shape_aspect = stroke->brush.shape_aspect;
@@ -1753,6 +1761,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         gl::set_uniform_vec4(program, "u_brush_color", 1, re->color.d);
         gl::set_uniform_i(program, "u_radius", re->radius);
         gl::set_uniform_i(program, "u_shape", re->shape);
+        gl::set_uniform_i(program, "u_dynamic_angle", re->dynamic_angle);
         gl::set_uniform_i(program, "u_size_pressure", re->pressure_size);
         gl::set_uniform_f(program, "u_size_min", re->pressure_size_min);
         gl::set_uniform_vec2(program, "u_shape_axis", re->shape_axis_x, re->shape_axis_y);
@@ -1762,8 +1771,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         DEBUG_gl_validate_buffer(re->vbo_pointa);
         DEBUG_gl_validate_buffer(re->vbo_pointb);
         DEBUG_gl_validate_buffer(re->indices);
-        gl::vertex_attrib_v3f(program, "a_pointa", re->vbo_pointa);
-        gl::vertex_attrib_v3f(program, "a_pointb", re->vbo_pointb);
+        gl::vertex_attrib_v4f(program, "a_pointa", re->vbo_pointa);
+        gl::vertex_attrib_v4f(program, "a_pointb", re->vbo_pointb);
         gl::vertex_attrib_v3f(program, "a_position", re->vbo_stroke);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, re->indices);
         glDrawElements(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0);

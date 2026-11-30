@@ -337,6 +337,35 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         frame();
         compare(false, "latest immutable edit");
 
+        Layer* tilt_layer = milton->canvas->root_layer;
+        Stroke tilted = {};
+        tilted.id = milton->canvas->stroke_id_count++;
+        tilted.layer_id = tilt_layer->id;
+        tilted.num_points = 2;
+        tilted.points = arena_alloc_array(&milton->canvas->arena, 2, v2l);
+        tilted.pressures = arena_alloc_array(&milton->canvas->arena, 2, f32);
+        tilted.angles = arena_alloc_array(&milton->canvas->arena, 2, f32);
+        tilted.points[0] = raster_to_canvas(view, v2l{r->width / 4, r->height / 2});
+        tilted.points[1] = raster_to_canvas(view, v2l{r->width * 3 / 4, r->height / 2});
+        tilted.pressures[0] = tilted.pressures[1] = 1;
+        tilted.angles[0] = 0;
+        tilted.angles[1] = 1.570796f;
+        tilted.brush = default_brush();
+        tilted.brush.shape = BrushShape_RECTANGLE;
+        tilted.brush.shape_aspect = 0.2f;
+        tilted.brush.radius = 18 * view->scale;
+        tilted.brush.pressure_size = 0;
+        tilted.brush.color = to_premultiplied(v3f{0.8f, 0.1f, 0.2f}, 1);
+        tilted.bounding_rect = bounding_box_for_stroke(&tilted);
+        Stroke* tilted_stroke = layer::layer_push_stroke(tilt_layer, tilted);
+        frame();
+        latest = worker->requested_generation;
+        check(wait(&worker->completed, latest), "worker must finish the tilted stroke");
+        frame();
+        compare(false, "per-sample tilt");
+        gpu_free_strokes(tilted_stroke, 1, r);
+        pop(&tilt_layer->strokes);
+
         for ( int i = 0; i < 16; ++i ) {
             view->angle = 0.005f * (i % 3);
             view->pan_center.x = (i % 5) * 8 * view->scale;

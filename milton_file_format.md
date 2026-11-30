@@ -50,3 +50,10 @@ count, and that many pairs of RGB `float32` colors (before and after). Backgroun
 history entries index these pairs using the existing history record's layer ID
 field. Undo history is saved; redo remains session-only as before. Older files
 have no background color history, and older versions cannot open version 12.
+
+### Per-sample tilt (MLT minor version 13)
+
+After each stroke's layer ID, version 13 stores an `int32` angle count, followed
+by that many canvas-space `float32` angles in radians. The count is zero for a
+fixed tip or equals the stroke's point count. Older strokes retain their fixed
+brush axis. Older Milton versions cannot open version 13 files.

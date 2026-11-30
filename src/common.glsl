@@ -20,6 +20,7 @@ uniform int   u_shape;
 uniform float u_size_min;       // Minimum size fraction when pressure controls size.
 uniform int   u_size_pressure;  // 0: pressure does not change the brush size.
 uniform vec2  u_shape_axis;
+uniform int   u_dynamic_angle;
 uniform float u_shape_aspect;
 
 vec2
@@ -62,10 +63,11 @@ shape_q(vec2 v)
 // The distance along the segment is convex and piecewise linear, so the minimum is at an endpoint
 // or at one of the points where a coordinate crosses zero or the two coordinates are equal in size.
 vec2
-rect_metric(vec2 p, vec2 a, vec2 b)
+rect_metric_axis(vec2 p, vec2 a, vec2 b, vec2 axis)
 {
-    vec2 d0 = shape_q(p - a);
-    vec2 e = shape_q(b - a);
+    vec2 normal = vec2(-axis.y, axis.x);
+    vec2 d0 = vec2(dot(p - a, axis) * u_shape_aspect, dot(p - a, normal));
+    vec2 e = vec2(dot(b - a, axis) * u_shape_aspect, dot(b - a, normal));
     float ts[6];
     ts[0] = 0.0;
     ts[1] = 1.0;
@@ -87,4 +89,32 @@ rect_metric(vec2 p, vec2 a, vec2 b)
         }
     }
     return vec2(best, t_best);
+}
+
+vec2
+rect_metric(vec2 p, vec2 a, vec2 b, float angle_a, float angle_b)
+{
+    if ( u_dynamic_angle == 0 ) { return rect_metric_axis(p, a, b, u_shape_axis); }
+    float delta = mod(angle_b - angle_a + 1.570796327, 3.141592654) - 1.570796327;
+    if ( abs(delta) < 0.00001 ) {
+        return rect_metric_axis(p, a, b, vec2(cos(angle_a), sin(angle_a)));
+    }
+    int pieces = int(clamp(ceil(abs(delta) / 0.196349541), 1.0, 8.0));
+    vec2 best = vec2(1e30, 0.0);
+    for ( int i = 0; i < 8; ++i ) {
+        if ( i >= pieces ) { break; }
+        float t0 = float(i) / float(pieces);
+        float t1 = float(i + 1) / float(pieces);
+        float angle = angle_a + delta * (t0 + t1) * 0.5;
+        vec2 axis = vec2(cos(angle), sin(angle));
+        vec2 candidate = rect_metric_axis(p, mix(a, b, t0), mix(a, b, t1), axis);
+        if ( candidate.x < best.x ) { best = vec2(candidate.x, mix(t0, t1, candidate.y)); }
+    }
+    for ( int i = 0; i < 2; ++i ) {
+        float t = float(i);
+        float angle = angle_a + delta * t;
+        vec2 candidate = rect_metric_axis(p, mix(a, b, t), mix(a, b, t), vec2(cos(angle), sin(angle)));
+        if ( candidate.x < best.x ) { best = vec2(candidate.x, t); }
+    }
+    return best;
 }

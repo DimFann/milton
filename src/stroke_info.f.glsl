@@ -1,8 +1,8 @@
 // Copyright (c) 2019 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
-in vec3 v_pointa;
-in vec3 v_pointb;
+in vec4 v_pointa;
+in vec4 v_pointb;
 
 uniform float u_opacity_min;
 uniform float u_hardness;
@@ -42,7 +42,7 @@ main()
     float aa = float(u_scale);
     if ( u_shape == 1 ) {
         // Rectangle: dist and rad are in rectangle space (see rect_metric).
-        vec2 rm = rect_metric(canvas_point, a, b);
+        vec2 rm = rect_metric(canvas_point, a, b, v_pointa.w, v_pointb.w);
         dist = rm.x;
         pressure = mix(v_pointa.z, v_pointb.z, rm.y);
         rad = u_radius * mix(1.0, mix(u_size_min, 1.0, pressure), float(u_size_pressure)) * u_shape_aspect;

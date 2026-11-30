@@ -1,8 +1,8 @@
 // Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
-in vec3 v_pointa;
-in vec3 v_pointb;
+in vec4 v_pointa;
+in vec4 v_pointb;
 
 uniform sampler2D u_canvas;
 uniform sampler2D u_info;
@@ -32,7 +32,7 @@ main()
 
     float dist;
     if ( u_shape == 1 ) {
-        vec2 rm = rect_metric(canvas_point, a, b);
+        vec2 rm = rect_metric(canvas_point, a, b, v_pointa.w, v_pointb.w);
         float metric = rm.x;
         float pressure = mix(v_pointa.z, v_pointb.z, rm.y);
         dist = metric - u_radius * mix(1.0, mix(u_size_min, 1.0, pressure), float(u_size_pressure)) * u_shape_aspect;
