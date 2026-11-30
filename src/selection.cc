@@ -733,6 +733,7 @@ layer_merge_down(Milton* milton)
     CanvasState* canvas = milton->canvas;
     reset(&canvas->history);
     reset(&canvas->redo_stack);
+    reset(&canvas->background_changes);
     reset(&canvas->stroke_graveyard);
     selection_reset(milton);
     milton->selection->dirty = true;
@@ -1317,6 +1318,7 @@ opt_apply(Milton* milton, Layer* l)
     CanvasState* canvas = milton->canvas;
     reset(&canvas->history);
     reset(&canvas->redo_stack);
+    reset(&canvas->background_changes);
     reset(&canvas->stroke_graveyard);
     selection_reset(milton);
     milton->selection->dirty = true;

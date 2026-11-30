@@ -66,6 +66,7 @@ void gpu_update_picker(RenderBackend* renderer, ColorPicker* picker);
 void gpu_update_scale(RenderBackend* renderer, i32 scale);
 void gpu_update_export_rect(RenderBackend* renderer, Exporter* exporter);
 void gpu_update_background(RenderBackend* renderer, v3f background_color);
+void gpu_set_background_preview(RenderBackend* renderer, bool active, v3f original, v3f preview);
 void gpu_update_canvas(RenderBackend* renderer, CanvasState* canvas, CanvasView* view);
 void gpu_set_navigation_cache_budget(RenderBackend* renderer, u64 bytes);
 

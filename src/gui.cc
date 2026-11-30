@@ -21,6 +21,49 @@ static void milton_update_brushes(Milton* milton);
 static void picker_update_points(ColorPicker* picker, float angle);
 static void update_button_bounds(ColorPicker* picker, f32 ui_scale);
 
+enum BackgroundPickerSource
+{
+    BackgroundPickerSource_NONE,
+    BackgroundPickerSource_SWATCH,
+    BackgroundPickerSource_MENU,
+};
+
+static void
+gui_background_picker(Milton* milton, BackgroundPickerSource source)
+{
+    MiltonGui* gui = milton->gui;
+    v3f color = gui->background_picker_source == source
+                ? gui->pending_background_color : milton->view->background_color;
+    bool changed = source == BackgroundPickerSource_SWATCH
+                   ? ImGui::ColorPicker3("##bg_color", color.d)
+                   : ImGui::ColorEdit3(loc(TXT_color), color.d);
+    bool active = ImGui::IsItemActive();
+    if ( changed ) {
+        gui->pending_background_color = clamp_01(color);
+        gui->background_picker_source = source;
+        gpu_set_background_preview(milton->renderer, true, milton->view->background_color,
+                                   gui->pending_background_color);
+    }
+    if ( gui->background_picker_source == source ) {
+        gui->background_picker_active = active;
+    }
+}
+
+static void
+gui_commit_background_picker(MiltonInput* input, Milton* milton)
+{
+    MiltonGui* gui = milton->gui;
+    if ( gui->background_picker_source != BackgroundPickerSource_NONE
+         && !gui->background_picker_active && !ImGui::IsMouseDown(0) ) {
+        if ( gui->pending_background_color != milton->view->background_color ) {
+            milton_commit_background_color(milton, gui->pending_background_color);
+            input->flags |= MiltonInputFlags_FULL_REFRESH | MiltonInputFlags_BACKGROUND_CHANGED;
+        }
+        gpu_set_background_preview(milton->renderer, false, {}, {});
+        gui->background_picker_source = BackgroundPickerSource_NONE;
+    }
+}
+
 // Moves `src` to the position `dst` currently occupies in the layer list (as displayed, top first).
 static void
 layer_reorder(CanvasState* canvas, Layer* src, Layer* dst)
@@ -794,7 +837,8 @@ gui_tools_window(MiltonInput* input, Milton* milton)
             }
             ImGui::SetCursorPosY(ImGui::GetWindowHeight() - box - label_h - s*10);
             ImGui::Text("Bg Clr");
-            v3f bg = milton->view->background_color;
+            v3f bg = milton->gui->background_picker_source == BackgroundPickerSource_SWATCH
+                     ? milton->gui->pending_background_color : milton->view->background_color;
             ImVec4 col = ImVec4(bg.r, bg.g, bg.b, 1.0f);
             ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1, 1, 1, 1));
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, s*2);
@@ -804,10 +848,8 @@ gui_tools_window(MiltonInput* input, Milton* milton)
             ImGui::PopStyleVar();
             ImGui::PopStyleColor();
             if ( ImGui::BeginPopup("bg_picker") ) {
-                if ( ImGui::ColorPicker3("##bg_color", bg.d) ) {
-                    milton_set_background_color(milton, clamp_01(bg));
-                    input->flags |= (i32)MiltonInputFlags_FULL_REFRESH;
-                }
+                gui_background_picker(milton, BackgroundPickerSource_SWATCH);
+                ImGui::TextDisabled("Preview is approximate until released.");
                 ImGui::EndPopup();
             }
         }
@@ -1422,12 +1464,8 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
 
             if ( ImGui::BeginMenu(loc(TXT_canvas), /*enabled=*/true) ) {
                 if ( ImGui::BeginMenu(loc(TXT_set_background_color)) ) {
-                    v3f bg = milton->view->background_color;
-                    if (ImGui::ColorEdit3(loc(TXT_color), bg.d))
-                    {
-                        milton_set_background_color(milton, clamp_01(bg));
-                        input->flags |= (i32)MiltonInputFlags_FULL_REFRESH;
-                    }
+                    gui_background_picker(milton, BackgroundPickerSource_MENU);
+                    ImGui::TextDisabled("Preview is approximate until released.");
                     ImGui::EndMenu();
                 }
                 if ( ImGui::MenuItem(loc(TXT_zoom_in)) ) {
@@ -1667,6 +1705,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
 {
     CanvasState* canvas = milton->canvas;
     MiltonGui* gui = milton->gui;
+    gui->background_picker_active = false;
     tool_state_tick(milton);
     // ImGui Section
 
@@ -2217,6 +2256,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
             exporter_init(&milton->gui->exporter);
         }
     } // exporting
+    gui_commit_background_picker(input, milton);
 
 #if MILTON_ENABLE_PROFILING
     ImGui::SetNextWindowPos(ImVec2(ui_scale*300, ui_scale*205), ImGuiSetCond_FirstUseEver);
@@ -2736,10 +2776,8 @@ gui_consume_input(MiltonGui* gui, MiltonInput const* input)
             gui->owns_user_input = true;
         }
         if ( accepts ) {
-            ColorPickResult pick_result = picker_update(&gui->picker, point);
-            if ( pick_result == ColorPickResult_CHANGE_COLOR ) {
-                gui->owns_user_input = true;
-            }
+            gui->owns_user_input = true;
+            picker_update(&gui->picker, point);
         }
     }
     return accepts;
@@ -2761,6 +2799,9 @@ void
 gui_init(Arena* root_arena, MiltonGui* gui, f32 ui_scale)
 {
     gui->scale = ui_scale;
+    gui->pending_background_color = {};
+    gui->background_picker_source = BackgroundPickerSource_NONE;
+    gui->background_picker_active = false;
     gui->panel_width = ui_scale*240;
     gui->layers_height = 0;
     gui->panel_screen_w = (i32)gui->panel_width;

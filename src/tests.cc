@@ -116,6 +116,75 @@ test_windows_ink()
     input = sdl_event_loop(&milton, &platform);
     passed = passed && platform.pointer == v2i{120, 130} && !eyedropper_uses_tablet(&milton, &input);
 
+    milton.current_mode = MiltonMode::PEN;
+    SDL_Event space = {};
+    space.type = SDL_KEYDOWN;
+    space.key.keysym.sym = SDLK_SPACE;
+    space.key.keysym.scancode = SDL_SCANCODE_SPACE;
+    passed = passed && SDL_PushEvent(&space) == 1;
+    test_ink_message(hwnd, WM_POINTERDOWN, 150, 1, false);
+    test_ink_message(hwnd, WM_POINTERUPDATE, 151, 2, false);
+    space.type = SDL_KEYUP;
+    passed = passed && SDL_PushEvent(&space) == 1;
+    test_ink_message(hwnd, WM_POINTERUP, 153, 2, true);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && !platform.is_space_down && !platform.is_pointer_down
+             && (input.flags & MiltonInputFlags_TRANSFORM_INPUT)
+             && (input.flags & MiltonInputFlags_END_STROKE);
+
+    SDL_SetModState(KMOD_LALT);
+    test_ink_message(hwnd, WM_POINTERDOWN, 170, 1, false);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && input.mode_to_set == MiltonMode::EYEDROPPER && platform.is_pointer_down;
+    milton.current_mode = MiltonMode::EYEDROPPER;
+    test_ink_message(hwnd, WM_POINTERUPDATE, 171, 1, false);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && platform.is_pointer_down && platform.num_point_results == 0;
+    test_ink_message(hwnd, WM_POINTERUP, 172, 1, true);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && !platform.is_pointer_down && (input.flags & MiltonInputFlags_CLICKUP);
+    milton.current_mode = MiltonMode::PEN;
+    test_ink_message(hwnd, WM_POINTERDOWN, 175, 1, false);
+    test_ink_message(hwnd, WM_POINTERUP, 176, 2, true);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && input.mode_to_set == MiltonMode::EYEDROPPER
+             && (input.flags & MiltonInputFlags_CLICKUP) && !platform.is_pointer_down;
+    tablet.PenInProximity = EASYTAB_FALSE;
+    SDL_Event button = {};
+    button.type = SDL_MOUSEBUTTONDOWN;
+    button.button.windowID = platform.window_id;
+    button.button.button = SDL_BUTTON_LEFT;
+    button.button.x = 50;
+    button.button.y = 50;
+    passed = passed && SDL_PushEvent(&button) == 1;
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && input.mode_to_set == MiltonMode::EYEDROPPER && platform.is_pointer_down;
+    button.type = SDL_MOUSEBUTTONUP;
+    passed = passed && SDL_PushEvent(&button) == 1;
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && (input.flags & MiltonInputFlags_CLICKUP) && !platform.is_pointer_down;
+    SDL_SetModState(KMOD_NONE);
+
+    test_ink_message(hwnd, WM_POINTERDOWN, 180, 1, false);
+    input = sdl_event_loop(&milton, &platform);
+    int captured_flags = input.flags;
+    suppress_imgui_pointer_input(&platform, true, &captured_flags);
+    passed = passed && platform.imgui_pointer_captured && platform.num_point_results == 0;
+    test_ink_message(hwnd, WM_POINTERUPDATE, 181, 2, false);
+    input = sdl_event_loop(&milton, &platform);
+    captured_flags = input.flags;
+    suppress_imgui_pointer_input(&platform, false, &captured_flags);
+    passed = passed && platform.imgui_pointer_captured && platform.num_point_results == 0;
+    test_ink_message(hwnd, WM_POINTERUP, 183, 2, true);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && !platform.imgui_pointer_captured && platform.num_point_results == 0
+             && (input.flags & MiltonInputFlags_END_STROKE);
+    test_ink_message(hwnd, WM_POINTERDOWN, 190, 1, false);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && platform.num_point_results == 1 && platform.is_pointer_down;
+    test_ink_message(hwnd, WM_POINTERUP, 191, 1, true);
+    sdl_event_loop(&milton, &platform);
+
     ink_deinit();
     EasyTab = NULL;
     ImGui::DestroyContext();
@@ -231,6 +300,87 @@ test_save_load()
     }
     puts("Color picker layout and history round-trip passed");
     return true;
+}
+
+static bool
+test_background_picker_deferred()
+{
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    io.DisplaySize = ImVec2(600, 500);
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+    Milton milton = {};
+    milton_init(&milton, 600, 500, 1, TO_PATH_STR("background-picker-test.mlt"), MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    bool passed = true;
+    auto check = [&](bool ok, const char* message) {
+        if ( !ok ) { fprintf(stderr, "Background picker FAILED: %s\n", message); passed = false; }
+    };
+    for ( int source = BackgroundPickerSource_SWATCH; source <= BackgroundPickerSource_MENU; ++source ) {
+        milton_set_background_color(&milton, v3f{0.7f, 0.3f, 0.2f});
+        v3f original = milton.view->background_color;
+        ImVec2 pos = {};
+        auto frame = [&](ImVec2 mouse, bool down, bool show = true) {
+            io.MousePos = mouse;
+            io.MouseDown[0] = down;
+            ImGui::NewFrame();
+            milton.gui->background_picker_active = false;
+            MiltonInput input = {};
+            ImGui::SetNextWindowPos(ImVec2(20, 20));
+            ImGui::SetNextWindowSize(ImVec2(500, 450));
+            ImGui::Begin("##background-test", NULL, ImGuiWindowFlags_NoDecoration);
+            ImGui::PushItemWidth(200);
+            pos = ImGui::GetCursorScreenPos();
+            if ( show ) { gui_background_picker(&milton, (BackgroundPickerSource)source); }
+            ImGui::PopItemWidth();
+            gui_commit_background_picker(&input, &milton);
+            ImGui::End();
+            ImGui::Render();
+            return input.flags;
+        };
+        frame(ImVec2(0, 0), false);
+        ImVec2 start = source == BackgroundPickerSource_SWATCH
+                       ? ImVec2(pos.x + 45, pos.y + 45) : ImVec2(pos.x + 30, pos.y + 10);
+        frame(start, true);
+        int flags = frame(ImVec2(start.x + 35, start.y + 12), true);
+        check(milton.gui->background_picker_source == source, "drag must retain a pending color");
+        check(milton.view->background_color == original && !(flags & MiltonInputFlags_FULL_REFRESH),
+              "drag must not change the canvas or request reconstruction");
+        check(milton.renderer->background_color == original, "renderer background must remain unchanged during drag");
+        check(milton.renderer->preview_background, "drag must show a live canvas preview");
+        v3f pending = milton.gui->pending_background_color;
+        check(pending != original, "drag must update the picker preview");
+        flags = frame(ImVec2(start.x + 35, start.y + 12), false);
+        check(milton.view->background_color == pending && (flags & MiltonInputFlags_FULL_REFRESH)
+              && (flags & MiltonInputFlags_BACKGROUND_CHANGED)
+              && milton.gui->background_picker_source == BackgroundPickerSource_NONE
+              && !milton.renderer->preview_background,
+              "release must apply the final color once");
+        check(milton.canvas->history.count > 0
+              && peek(&milton.canvas->history)->type == HistoryElement_BACKGROUND_COLOR,
+              "completed adjustment must create a background undo entry");
+        flags = frame(ImVec2(0, 0), false);
+        check(!(flags & MiltonInputFlags_FULL_REFRESH), "idle frames must not request another refresh");
+        original = milton.view->background_color;
+        frame(start, true);
+        frame(ImVec2(start.x + 20, start.y + 10), true);
+        pending = milton.gui->pending_background_color;
+        frame(ImVec2(start.x + 20, start.y + 10), true, false);
+        check(milton.view->background_color == original, "closing while held must not apply before release");
+        flags = frame(ImVec2(start.x + 20, start.y + 10), false, false);
+        check(milton.view->background_color == pending && (flags & MiltonInputFlags_FULL_REFRESH),
+              "closing the picker must commit the pending color on release");
+        milton.gui->pending_background_color = milton.view->background_color;
+        milton.gui->background_picker_source = source;
+        flags = frame(ImVec2(0, 0), false, false);
+        check(!(flags & MiltonInputFlags_FULL_REFRESH), "unchanged color must not trigger reconstruction");
+    }
+    arena_free(&milton.root_arena);
+    ImGui::DestroyContext();
+    fprintf(passed ? stdout : stderr, "Background picker deferred swatch/menu drag and close: %s\n", passed ? "passed" : "FAILED");
+    return passed;
 }
 
 static bool
@@ -1324,8 +1474,14 @@ test_brush_cursor()
 extern "C" int
 main(int argc, char** argv)
 {
+    if ( argc == 2 && strcmp(argv[1], "--background-picker") == 0 ) {
+        return test_background_picker_deferred() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--merge-down") == 0 ) {
         return test_merge_down() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--navigation-drawing") == 0 ) {
+        return test_navigation_drawing() ? 0 : 1;
     }
     if ( argc == 3 && strcmp(argv[1], "--merge-canvas") == 0 ) {
         return test_profile_canvas(argv[2], true) ? 0 : 1;

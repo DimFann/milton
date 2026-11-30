@@ -202,6 +202,7 @@ gpu_clear_tile_cache(RenderBackend* r)
 bool
 gpu_tile_cache_pending(RenderBackend* r)
 {
+    if ( r->preview_background ) { return false; }
     if ( r->canvas_worker ) {
         return canvas_worker_has_result(r) || (r->tiles && r->tiles->display_fading);
     }

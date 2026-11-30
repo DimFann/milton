@@ -171,6 +171,19 @@ eyedropper_deinit(Eyedropper* e)
     e->waiting = false;
 }
 
+static void
+eyedropper_sample(Milton* milton)
+{
+    v2i point = milton->platform->pointer;
+    if ( !milton->eyedropper->buffer ) { eyedropper_init(milton); }
+    eyedropper_input(milton->eyedropper, milton->gui,
+                     milton->eyedropper->sample_view.screen_size.w,
+                     milton->eyedropper->sample_view.screen_size.h,
+                     point, milton->view);
+    platform_update_eyedropper_cursor(milton->platform, gui_get_picker_rgb(milton->gui), milton->gui->scale);
+    gpu_update_picker(milton->renderer, &milton->gui->picker);
+}
+
 // Screen-space tip angle in degrees. With tilt enabled the long axis is perpendicular to the pen's lean.
 static f32
 brush_effective_angle(Brush const& b)
@@ -300,6 +313,21 @@ clear_stroke_redo(Milton* milton)
     // Any new edit invalidates everything that could be redone.
     reset(&milton->canvas->redo_stack);
     selection_clear_redo(milton);
+}
+
+void
+milton_commit_background_color(Milton* milton, v3f background_color)
+{
+    if ( milton->view->background_color == background_color ) { return; }
+    if ( milton->canvas->background_changes.count >= MAX_BACKGROUND_HISTORY ) {
+        milton_die_gracefully("Cannot record another background color change.");
+    }
+    BackgroundColorChange change = {milton->view->background_color, background_color};
+    i32 index = (i32)milton->canvas->background_changes.count;
+    push(&milton->canvas->background_changes, change);
+    push(&milton->canvas->history, HistoryElement{HistoryElement_BACKGROUND_COLOR, index});
+    clear_stroke_redo(milton);
+    milton_set_background_color(milton, background_color);
 }
 
 static void
@@ -1045,6 +1073,7 @@ milton_reset_canvas(Milton* milton)
     // Clear history
     release(&canvas->history);
     release(&canvas->redo_stack);
+    release(&canvas->background_changes);
     release(&canvas->stroke_graveyard);
 
     size_t size = canvas->arena.min_block_size;
@@ -1335,7 +1364,12 @@ milton_validate(Milton* milton)
     }
 
     i64 history_count = 0;
+    bool has_background_history = false;
     for ( i64 hi = 0; hi < milton->canvas->history.count; ++hi ) {
+        if ( milton->canvas->history.data[hi].type == HistoryElement_BACKGROUND_COLOR ) {
+            has_background_history = true;
+        }
+        if ( milton->canvas->history.data[hi].type != HistoryElement_STROKE_ADD ) { continue; }
         i32 id = milton->canvas->history.data[hi].layer_id;
         for ( i64 li = 0; li < num_layers; ++li ) {
             if ( id == layer_ids[li] ) {
@@ -1345,7 +1379,9 @@ milton_validate(Milton* milton)
     }
 
     i64 stroke_count = layer::count_strokes(milton->canvas->root_layer);
-    if ( history_count != stroke_count ) {
+    // Operations such as Merge Down intentionally clear old stroke history.
+    // Do not discard subsequent background edits or invent older undo steps.
+    if ( history_count != stroke_count && !has_background_history ) {
         milton_log("WARNING: Recreating history. File says History: %d(max %d) Actual strokes: %d\n",
                    history_count, milton->canvas->history.count,
                    stroke_count);
@@ -1685,11 +1721,28 @@ canvas_transform_active(Milton const* milton, MiltonInput const* input, i64 scal
 {
     return milton->platform->is_panning || milton->platform->is_space_down
            || milton->platform->is_middle_button_down
-           || (input->flags & MiltonInputFlags_PANNING) || input->scale != 0
+           || (input->flags & (MiltonInputFlags_PANNING | MiltonInputFlags_TRANSFORM_INPUT)) || input->scale != 0
            || milton->current_mode == MiltonMode::DRAG_ZOOM
            || milton->current_mode == MiltonMode::TRANSFORM
            || milton->current_mode == MiltonMode::PEEK_OUT
            || canvas_view_changed(&milton->render_settings, *milton->view, scale);
+}
+
+static bool
+block_drawing_for_interaction(Milton* milton, MiltonInput const* input)
+{
+    bool active = canvas_transform_active(milton, input, milton_render_scale(milton))
+                  || milton->current_mode == MiltonMode::EYEDROPPER
+                  || input->mode_to_set == MiltonMode::EYEDROPPER;
+    bool blocked = active || milton->drawing_interaction_active || milton->drawing_interaction_contact;
+    if ( active && (milton->platform->is_pointer_down || input->input_count > 0) ) {
+        milton->drawing_interaction_contact = true;
+    }
+    if ( !active && !milton->platform->is_pointer_down ) {
+        milton->drawing_interaction_contact = false;
+    }
+    milton->drawing_interaction_active = active;
+    return blocked;
 }
 
 static bool
@@ -1731,7 +1784,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             ((input->flags & MiltonInputFlags_SAVE_FILE)) ||
             ((input->flags & MiltonInputFlags_END_STROKE)) ||
             ((input->flags & MiltonInputFlags_UNDO)) ||
-            ((input->flags & MiltonInputFlags_REDO));
+            ((input->flags & MiltonInputFlags_REDO)) ||
+            ((input->flags & MiltonInputFlags_BACKGROUND_CHANGED));
 
     if ( input->flags & MiltonInputFlags_OPEN_FILE ) {
         milton_load(milton);
@@ -1783,6 +1837,13 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         }
     }
 
+    bool drawing_blocked = block_drawing_for_interaction(milton, input);
+    if ( drawing_blocked && is_user_drawing(milton) ) {
+        end_stroke = true;
+        should_save = true;
+        milton->primitive_fsm = Primitive_WAITING;
+    }
+
     if ( input->mode_to_set != milton->current_mode
          && mode_is_for_drawing(input->mode_to_set)) {
         end_stroke = true;
@@ -1800,6 +1861,17 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     if ( selection_undo_op(milton) ) {
                         push(&milton->canvas->redo_stack, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
+                    }
+                    break;
+                }
+                if ( h.type == HistoryElement_BACKGROUND_COLOR ) {
+                    if ( h.layer_id >= 0 && h.layer_id < milton->canvas->background_changes.count ) {
+                        milton_set_background_color(milton, milton->canvas->background_changes[h.layer_id].before);
+                        push(&milton->canvas->redo_stack, h);
+                        render_flags |= RenderBackendFlags_HISTORY_CHANGED;
+                        milton->render_settings.do_full_redraw = true;
+                    } else {
+                        milton_log("Invalid background color undo history entry %d\n", h.layer_id);
                     }
                     break;
                 }
@@ -1828,6 +1900,16 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     if ( selection_redo_op(milton) ) {
                         push(&milton->canvas->history, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
+                    }
+                } break;
+                case HistoryElement_BACKGROUND_COLOR: {
+                    if ( h.layer_id >= 0 && h.layer_id < milton->canvas->background_changes.count ) {
+                        milton_set_background_color(milton, milton->canvas->background_changes[h.layer_id].after);
+                        push(&milton->canvas->history, h);
+                        render_flags |= RenderBackendFlags_HISTORY_CHANGED;
+                        milton->render_settings.do_full_redraw = true;
+                    } else {
+                        milton_log("Invalid background color redo history entry %d\n", h.layer_id);
                     }
                 } break;
                 case HistoryElement_STROKE_ADD: {
@@ -1951,7 +2033,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             milton->working_stroke.flags &= ~StrokeFlag_DISTANCE_TO_OPACITY;
         }
     }
-    if ( current_mode_is_for_drawing(milton) && !sel_consumed &&
+    if ( current_mode_is_for_drawing(milton) && !drawing_blocked && !sel_consumed &&
         (input->input_count > 0 || end_stroke) ) {
         if ( !is_user_drawing(milton)
              && gui_consume_input(milton->gui, input) ) {
@@ -2003,14 +2085,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         milton->gui->flags &= ~(MiltonGuiFlags_SHOWING_PREVIEW);
     }
     else if ( milton->current_mode == MiltonMode::EYEDROPPER ) {
-        v2i point = milton->platform->pointer;
-        if ( !milton->eyedropper->buffer ) { eyedropper_init(milton); }
-        eyedropper_input(milton->eyedropper, milton->gui,
-                         milton->eyedropper->sample_view.screen_size.w,
-                         milton->eyedropper->sample_view.screen_size.h,
-                         point, milton->view);
-        platform_update_eyedropper_cursor(milton->platform, gui_get_picker_rgb(milton->gui), milton->gui->scale);
-        gpu_update_picker(milton->renderer, &milton->gui->picker);
+        eyedropper_sample(milton);
         if( input->flags & MiltonInputFlags_CLICKUP ) {
             milton_update_brushes(milton);
             milton_leave_mode(milton);
@@ -2139,6 +2214,11 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 }
             }
             milton_enter_mode(milton, input->mode_to_set);
+            if ( input->mode_to_set == MiltonMode::EYEDROPPER && (input->flags & MiltonInputFlags_CLICKUP) ) {
+                eyedropper_sample(milton);
+                milton_update_brushes(milton);
+                milton_leave_mode(milton);
+            }
         }
     }
 

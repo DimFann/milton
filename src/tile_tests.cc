@@ -2,6 +2,249 @@
 #include "canvas_worker_tests.cc"
 
 static bool
+test_navigation_drawing()
+{
+    const int size = 256;
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+        fprintf(stderr, "Navigation drawing test: SDL initialization failed: %s\n", SDL_GetError());
+        return false;
+    }
+#if USE_GL_3_2
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+    SDL_Window* window = SDL_CreateWindow("Navigation drawing test", 0, 0, size, size,
+                                          SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+    if ( !context || !gl::load() ) {
+        fprintf(stderr, "Navigation drawing test: OpenGL initialization failed: %s\n", SDL_GetError());
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+    Milton milton = {};
+    milton.root_arena = arena_init(8 * 1024 * 1024);
+    milton_init(&milton, size, size, 1, NULL, MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    PlatformState platform = {};
+    platform.window = window;
+    platform.width = platform.height = size;
+    milton.platform = &platform;
+    milton.flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
+    milton.mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = false;
+    RenderBackend* r = milton.renderer;
+    bool passed = gpu_init(r, milton.view, &milton.gui->picker);
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Navigation drawing FAILED: %s\n", message); passed = false; }
+    };
+    if ( passed ) {
+        gpu_resize(r, milton.view);
+        gpu_update_canvas(r, milton.canvas, milton.view);
+        gpu_update_brush_outline(r, -100, -100, -1);
+        glViewport(0, 0, size, size);
+        check(gpu_start_canvas_worker(r, window), "start canvas worker");
+        auto frame = [&](v2l point, int flags, bool sample, int scale = 0,
+                         MiltonMode mode = MiltonMode::MODE_COUNT) {
+            MiltonInput input = {};
+            input.mode_to_set = mode;
+            input.flags = flags | MiltonInputFlags_IMGUI_GRABBED_INPUT;
+            input.input_count = sample ? 1 : 0;
+            input.scale = scale;
+            input.points[0] = point;
+            input.pressures[0] = NO_PRESSURE_INFO;
+            if ( sample ) { platform.pointer = {(i32)point.x, (i32)point.y}; }
+            milton_update_and_render(&milton, &input);
+        };
+        auto count = [&]() { return milton.canvas->working_layer->strokes.count; };
+        const MiltonMode tools[] = {MiltonMode::PEN, MiltonMode::ERASER, MiltonMode::BLUR,
+                                    MiltonMode::PRIMITIVE_LINE, MiltonMode::PRIMITIVE_RECTANGLE,
+                                    MiltonMode::PRIMITIVE_GRID};
+        for ( MiltonMode tool : tools ) {
+            milton.current_mode = tool;
+            i64 before = count();
+            platform.is_pointer_down = true;
+            platform.is_space_down = true;
+            platform.is_panning = true;
+            frame({60, 60}, MiltonInputFlags_PANNING, true);
+            frame({100, 100}, MiltonInputFlags_PANNING, true);
+            check(count() == before && milton.working_stroke.num_points == 0,
+                  "panning must not create tool strokes");
+            platform.is_space_down = false;
+            platform.is_panning = false;
+            frame({120, 120}, 0, true);
+            check(count() == before && milton.working_stroke.num_points == 0,
+                  "a contact begun during navigation remains blocked after navigation ends");
+            platform.is_pointer_down = false;
+            frame({120, 120}, MiltonInputFlags_END_STROKE, true);
+            check(count() == before, "navigation contact release must not create a stroke");
+            platform.is_pointer_down = true;
+            frame({80, 80}, 0, true);
+            platform.is_pointer_down = false;
+            frame({80, 80}, MiltonInputFlags_END_STROKE, false);
+            check(count() == before + 1, "a new contact must draw normally after navigation");
+        }
+        milton.current_mode = MiltonMode::PEN;
+        platform.is_pointer_down = true;
+        frame({40, 50}, 0, true);
+        v2l original_point = milton.working_stroke.points[0];
+        i64 before = count();
+        platform.is_panning = true;
+        frame({200, 200}, MiltonInputFlags_PANNING, true);
+        check(count() == before + 1 && milton.working_stroke.num_points == 0
+              && peek(&milton.canvas->working_layer->strokes)->points[0] == original_point
+              && peek(&milton.canvas->working_layer->strokes)->num_points == 1,
+              "starting navigation finishes an existing stroke without navigation samples");
+        platform.is_panning = false;
+        platform.is_pointer_down = false;
+        frame({200, 200}, MiltonInputFlags_END_STROKE, true);
+        milton.current_mode = MiltonMode::TRANSFORM;
+        milton.transform->fsm = TransformModeFSM::START;
+        platform.is_pointer_down = true;
+        before = count();
+        f32 old_angle = milton.view->angle;
+        frame({200, 128}, 0, true);
+        frame({190, 160}, 0, true);
+        check(milton.view->angle != old_angle && count() == before,
+              "rotation must receive its samples without drawing");
+        milton.current_mode = MiltonMode::BLUR;
+        frame({160, 180}, 0, true);
+        check(count() == before && milton.working_stroke.num_points == 0,
+              "releasing rotate while still touching must not start a blur stroke");
+        platform.is_pointer_down = false;
+        frame({160, 180}, MiltonInputFlags_END_STROKE, true);
+        check(count() == before, "the rotation release sample must remain blocked");
+        frame({}, 0, false);
+        milton.current_mode = MiltonMode::PEN;
+        const int variants[] = {0, 1, 2};
+        for ( int variant : variants ) {
+            before = count();
+            platform.is_pointer_down = true;
+            platform.is_middle_button_down = variant == 0;
+            frame({90, 90}, variant == 1 ? MiltonInputFlags_TRANSFORM_INPUT : 0,
+                  true, variant == 2 ? 1 : 0);
+            platform.is_middle_button_down = false;
+            frame({100, 100}, 0, true);
+            platform.is_pointer_down = false;
+            frame({100, 100}, MiltonInputFlags_END_STROKE, true);
+            check(count() == before && milton.working_stroke.num_points == 0,
+                  "middle-button pan, batched navigation and wheel zoom must block drawing");
+            frame({}, 0, false);
+        }
+        before = count();
+        frame({95, 95}, MiltonInputFlags_TRANSFORM_INPUT | MiltonInputFlags_END_STROKE, true);
+        check(count() == before, "a completed navigation contact in one event batch must not draw");
+        frame({}, 0, false);
+        frame({95, 95}, MiltonInputFlags_END_STROKE, true);
+        check(count() == before + 1, "a fresh press-and-release batch must still draw");
+        milton.current_mode = MiltonMode::PRIMITIVE_LINE;
+        platform.is_pointer_down = true;
+        frame({30, 30}, 0, true);
+        before = count();
+        platform.is_panning = true;
+        frame({200, 200}, MiltonInputFlags_PANNING, true);
+        check(count() == before + 1 && milton.primitive_fsm == Primitive_WAITING,
+              "interrupting a primitive must finish it and reset its input state");
+        platform.is_panning = false;
+        platform.is_pointer_down = false;
+        frame({}, MiltonInputFlags_END_STROKE, false);
+        frame({}, 0, false);
+        for ( MiltonMode tool : tools ) {
+            milton.current_mode = tool;
+            before = count();
+            platform.is_pointer_down = true;
+            frame({70, 70}, 0, true, 0, MiltonMode::EYEDROPPER);
+            check(count() == before && milton.working_stroke.num_points == 0
+                  && milton.current_mode == MiltonMode::EYEDROPPER,
+                  "entering the eyedropper must not draw queued samples");
+            frame({80, 80}, 0, true);
+            frame({90, 90}, 0, true, 0, tool);
+            frame({100, 100}, 0, true);
+            check(count() == before && milton.working_stroke.num_points == 0,
+                  "leaving the eyedropper while touching must keep the contact blocked");
+            platform.is_pointer_down = false;
+            frame({110, 110}, MiltonInputFlags_END_STROKE, true);
+            check(count() == before, "the eyedropper release must not create a stroke");
+            frame({}, 0, false);
+            platform.is_pointer_down = true;
+            frame({80, 80}, 0, true);
+            platform.is_pointer_down = false;
+            frame({80, 80}, MiltonInputFlags_END_STROKE, false);
+            check(count() == before + 1, "drawing must resume on the next contact after picking");
+        }
+        milton.current_mode = MiltonMode::PEN;
+        size_t bytes = (size_t)size * size * 4;
+        milton.eyedropper->buffer = (u8*)mlt_calloc(bytes, 1, "Bitmap");
+        milton.eyedropper->sample_view = *milton.view;
+        for ( size_t i = 0; i < bytes; i += 4 ) {
+            milton.eyedropper->buffer[i] = 30;
+            milton.eyedropper->buffer[i + 1] = 180;
+            milton.eyedropper->buffer[i + 2] = 90;
+            milton.eyedropper->buffer[i + 3] = 255;
+        }
+        before = count();
+        frame({95, 95}, MiltonInputFlags_CLICKUP | MiltonInputFlags_END_STROKE,
+              true, 0, MiltonMode::EYEDROPPER);
+        v3f picked = gui_get_picker_rgb(milton.gui);
+        check(count() == before && milton.current_mode == MiltonMode::PEN
+              && fabsf(picked.r - 30.0f / 255) < 0.01f
+              && fabsf(picked.g - 180.0f / 255) < 0.01f
+              && fabsf(picked.b - 90.0f / 255) < 0.01f,
+              "a single-batch pick must sample the color and return without drawing");
+        frame({}, 0, false);
+        platform.is_pointer_down = true;
+        frame({40, 50}, 0, true);
+        v2l stroke_start = milton.working_stroke.points[0];
+        frame({150, 150}, 0, true, 0, MiltonMode::EYEDROPPER);
+        check(count() == before + 1 && milton.working_stroke.num_points == 0
+              && peek(&milton.canvas->working_layer->strokes)->num_points == 1
+              && peek(&milton.canvas->working_layer->strokes)->points[0] == stroke_start,
+              "picking must finish an existing stroke without adding picker samples");
+        platform.is_pointer_down = false;
+        frame({150, 150}, MiltonInputFlags_CLICKUP | MiltonInputFlags_END_STROKE, true);
+        before = count();
+        frame({}, 0, false);
+        milton.mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = true;
+        gui_anchor_picker_top_right(milton.gui, size);
+        ColorPicker* picker = &milton.gui->picker;
+        v2i empty_picker_point = {-1, -1};
+        Rect bounds = get_bounds_for_picker_and_colors(picker);
+        for ( i32 y = bounds.top; y < bounds.bottom && empty_picker_point.x < 0; ++y ) {
+            for ( i32 x = bounds.left; x < bounds.right; ++x ) {
+                v2i p = {x, y};
+                if ( !picker_hits_wheel(picker, v2i_to_v2f(p))
+                     && !picker_hits_triangle(picker, v2i_to_v2f(p))
+                     && !picker_hit_history_buttons(picker, milton.gui->scale, p) ) {
+                    empty_picker_point = p;
+                    break;
+                }
+            }
+        }
+        check(empty_picker_point.x >= 0, "picker contains a non-color area");
+        if ( empty_picker_point.x >= 0 ) {
+            platform.is_pointer_down = true;
+            frame(VEC2L(empty_picker_point), 0, true);
+            check(milton.gui->owns_user_input, "picker owns a contact begun in its empty area");
+            frame({10, 10}, 0, true);
+            platform.is_pointer_down = false;
+            frame({10, 10}, MiltonInputFlags_END_STROKE, true);
+            check(count() == before && !milton.gui->owns_user_input,
+                  "dragging from the picker onto the canvas must not draw");
+        }
+    }
+    if ( platform.cursor_eyedropper ) { SDL_FreeCursor(platform.cursor_eyedropper); }
+    gpu_free_strokes(r, milton.canvas);
+    gpu_release_data(r);
+    arena_free(&milton.root_arena);
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    fprintf(passed ? stdout : stderr, "Navigation drawing input: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
 test_merge_down()
 {
     const int size = 256;
@@ -203,7 +446,100 @@ test_merge_down()
         }
     }
     reset_working_stroke(&milton);
+    if ( r->canvas_worker ) {
+        draw(before);
+        v3f original = view->background_color;
+        v3f preview = {0.12f, 0.26f, 0.34f};
+        int generation = r->canvas_worker->requested_generation;
+        int builds = r->tile_builds, composites = r->tile_composites;
+        glBindFramebufferEXT(GL_FRAMEBUFFER, 0);
+        gpu_set_background_preview(r, true, original, preview);
+        gpu_render(r, 0, 0, size, size);
+        glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->helper_texture, 0);
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, after);
+        check(abs((int)after[0] - (int)(preview.r * 255)) <= 2
+              && abs((int)after[1] - (int)(preview.g * 255)) <= 2
+              && abs((int)after[2] - (int)(preview.b * 255)) <= 2,
+              "live preview recolors a flat background");
+        bool tested_artwork = false;
+        for ( size_t i = 0; i < bytes; i += 4 ) {
+            float dr = before[i] / 255.0f - original.r;
+            float dg = before[i + 1] / 255.0f - original.g;
+            float db = before[i + 2] / 255.0f - original.b;
+            if ( dr * dr + dg * dg + db * db > 0.04f ) {
+                tested_artwork = true;
+                check(abs((int)before[i] - (int)after[i]) <= 1
+                      && abs((int)before[i + 1] - (int)after[i + 1]) <= 1
+                      && abs((int)before[i + 2] - (int)after[i + 2]) <= 1,
+                      "live preview preserves distinctly colored artwork");
+                break;
+            }
+        }
+        check(tested_artwork, "live preview fixture contains distinct artwork");
+        preview = {0.4f, 0.5f, 0.6f};
+        gpu_set_background_preview(r, true, original, preview);
+        gpu_render(r, 0, 0, size, size);
+        glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->helper_texture, 0);
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, after);
+        check(abs((int)after[0] - (int)(preview.r * 255)) <= 2
+              && abs((int)after[1] - (int)(preview.g * 255)) <= 2
+              && abs((int)after[2] - (int)(preview.b * 255)) <= 2,
+              "live preview follows further changes");
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+        glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, after);
+        check(memcmp(before, after, bytes) == 0
+              && r->canvas_worker->requested_generation == generation
+              && r->tile_builds == builds && r->tile_composites == composites,
+              "live preview must not modify the canvas or request reconstruction");
+        gpu_set_background_preview(r, false, {}, {});
+        milton_commit_background_color(&milton, preview);
+        gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, milton.canvas->root_layer,
+                                    &milton.working_stroke, 0, 0, size, size, ClipFlags_TILE_SCENE);
+        gpu_render(r, 0, 0, size, size);
+        generation = r->canvas_worker->requested_generation;
+        u32 started = SDL_GetTicks();
+        while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+                && SDL_AtomicGet(&r->canvas_worker->status) >= 0 && SDL_GetTicks() - started < 10000 ) {
+            SDL_Delay(1);
+        }
+        bool done = SDL_AtomicGet(&r->canvas_worker->completed) == generation;
+        check(done, "accurate rendering completes after release");
+        if ( done ) {
+            gpu_render(r, 0, 0, size, size);
+            glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, before);
+            compare("accurate background after release", 2);
+        }
+    }
     gpu_stop_canvas_worker(r);
+    v3f old_background = view->background_color;
+    v3f new_background = {0.15f, 0.25f, 0.35f};
+    milton_commit_background_color(&milton, new_background);
+    check(milton_save(&milton) > 0, "save background history with merged layers");
+    gpu_free_strokes(r, milton.canvas);
+    milton_load(&milton);
+    milton_validate(&milton);
+    check(milton.canvas->history.count == 2
+          && milton.canvas->history[1].type == HistoryElement_BACKGROUND_COLOR
+          && milton.canvas->background_changes.count == 2
+          && milton.canvas->background_changes[1].before == old_background
+          && milton.canvas->background_changes[1].after == new_background,
+          "background history survives save/load even after a merge");
+    PlatformState history_platform = {};
+    milton.platform = &history_platform;
+    milton.flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
+    milton.mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = false;
+    MiltonInput history_input = {};
+    history_input.mode_to_set = MiltonMode::MODE_COUNT;
+    history_input.flags = MiltonInputFlags_UNDO | MiltonInputFlags_IMGUI_GRABBED_INPUT;
+    milton_update_and_render(&milton, &history_input);
+    check(view->background_color == old_background, "undo loaded background change");
+    history_input.flags = MiltonInputFlags_REDO | MiltonInputFlags_IMGUI_GRABBED_INPUT;
+    milton_update_and_render(&milton, &history_input);
+    check(view->background_color == new_background, "redo loaded background change");
     gpu_free_strokes(r, milton.canvas);
     canvas_worker_release_renderer(r);
     arena_free(&milton.root_arena);
@@ -616,6 +952,53 @@ test_tile_cache()
         check(memcmp(tiled, reference, bytes) == 0,
               "the first undo/redo frame must match the updated preview without old-image blending");
     }
+    v3f history_background = view->background_color;
+    v3f changed_background = {0.2f, 0.3f, 0.4f};
+    auto history_action = [&](int action) {
+        MiltonInput input = {};
+        input.flags = action | MiltonInputFlags_IMGUI_GRABBED_INPUT;
+        input.mode_to_set = MiltonMode::MODE_COUNT;
+        milton_update_and_render(&milton, &input);
+    };
+    milton_commit_background_color(&milton, changed_background);
+    i64 entries = milton.canvas->history.count;
+    milton_commit_background_color(&milton, changed_background);
+    check(milton.canvas->history.count == entries, "unchanged background creates no history");
+    history_action(MiltonInputFlags_UNDO);
+    check(view->background_color == history_background && upper->strokes.count == original_stroke_count,
+          "undo restores background without undoing a stroke");
+    history_action(MiltonInputFlags_UNDO);
+    check(upper->strokes.count == original_stroke_count - 1, "next undo restores stroke ordering");
+    history_action(MiltonInputFlags_REDO);
+    history_action(MiltonInputFlags_REDO);
+    check(upper->strokes.count == original_stroke_count && view->background_color == changed_background,
+          "stroke and background redo preserve ordering");
+    SelOp selection_op = {};
+    selection_op.kind = SelOp_DELETE;
+    selection_op.layer_id = upper->id;
+    selection_op.n = 1;
+    selection_op.items = (SelOpItem*)calloc(1, sizeof(SelOpItem));
+    selection_op.items[0].index = (i32)upper->strokes.count - 1;
+    selection_op.items[0].stroke = *peek(&upper->strokes);
+    list_remove(&milton, upper, selection_op.items, 1);
+    sel_push_op(&milton, selection_op);
+    history_action(MiltonInputFlags_UNDO);
+    history_action(MiltonInputFlags_UNDO);
+    check(upper->strokes.count == original_stroke_count && view->background_color == history_background,
+          "selection and background undo preserve ordering");
+    history_action(MiltonInputFlags_REDO);
+    history_action(MiltonInputFlags_REDO);
+    check(upper->strokes.count == original_stroke_count - 1 && view->background_color == changed_background,
+          "selection and background redo preserve ordering");
+    history_action(MiltonInputFlags_UNDO);
+    history_action(MiltonInputFlags_UNDO);
+    milton_commit_background_color(&milton, v3f{0.4f, 0.3f, 0.2f});
+    check(milton.canvas->redo_stack.count == 0 && milton.selection->redo.count == 0,
+          "a new background adjustment invalidates all redo");
+    history_action(MiltonInputFlags_UNDO);
+    check(view->background_color == history_background, "undo restores the color after branching");
+    reset(&milton.canvas->redo_stack);
+    reset(&milton.canvas->background_changes);
     pop(&milton.canvas->history);
     pop(&milton.canvas->history);
     milton.flags = saved_flags;

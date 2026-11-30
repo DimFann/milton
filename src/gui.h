@@ -118,6 +118,9 @@ struct MiltonGui
     i32 history;
 
     ColorPicker picker;
+    v3f pending_background_color;
+    i32 background_picker_source;
+    b32 background_picker_active;
 
     Exporter exporter;
 

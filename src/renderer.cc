@@ -217,6 +217,8 @@ struct RenderBackend
     CanvasView sampling_view;
 
     v3f background_color;
+    v3f preview_background_from, preview_background_to;
+    bool preview_background;
     i32 scale;  // zoom
 
     // See MAX_DEPTH_VALUE
@@ -931,6 +933,14 @@ gpu_update_background(RenderBackend* r, v3f background_color)
 }
 
 void
+gpu_set_background_preview(RenderBackend* r, bool active, v3f original, v3f preview)
+{
+    r->preview_background = active;
+    r->preview_background_from = original;
+    r->preview_background_to = preview;
+}
+
+void
 gpu_get_viewport_limits(RenderBackend* r, float* out_viewport_limits)
 {
     if ( out_viewport_limits ) {
@@ -1427,6 +1437,7 @@ gpu_clip_strokes_and_update(Arena* arena,
     r->tile_working = working_stroke;
     r->tile_view = *view;
     r->tile_view.scale = scale;
+    if ( r->preview_background && (flags & ClipFlags_TILE_SCENE) ) { return; }
     DArray<RenderElement>* clip_array = &r->clip_array;
 
     RenderElement layer_element = {};
@@ -2272,7 +2283,7 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
                         && !(r->flags & RenderBackendFlags_NAVIGATION_PREVIEW)
                         && gpu_hold_tile_display(r, SDL_GetTicks());
     if ( hold_display && r->canvas_worker ) { canvas_worker_cancel(r->canvas_worker); }
-    if ( !hold_display ) {
+    if ( !hold_display && !r->preview_background ) {
         bool tiled = r->canvas_worker ? canvas_worker_render(r)
                                      : gpu_render_tile_cache(r, view_x, view_y, view_width, view_height);
         if ( !tiled ) {
@@ -2312,11 +2323,18 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
     glDisable(GL_DEPTH_TEST);
 
     PUSH_GRAPHICS_GROUP("blit to helper texture");
+    glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
                               r->helper_texture, 0);
     glBindTexture(texture_target, r->canvas_texture);
 
+    if ( r->preview_background ) {
+        gl::set_uniform_i(r->texture_fill_program, "u_preview_background", 1);
+        gl::set_uniform_vec3(r->texture_fill_program, "u_background_from", 1, r->preview_background_from.d);
+        gl::set_uniform_vec3(r->texture_fill_program, "u_background_to", 1, r->preview_background_to.d);
+    }
     gpu_fill_with_texture(r);
+    if ( r->preview_background ) { gl::set_uniform_i(r->texture_fill_program, "u_preview_background", 0); }
 
     POP_GRAPHICS_GROUP();
 

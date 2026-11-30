@@ -17,6 +17,7 @@
 
 static constexpr i32 LEGACY_PICKER_HISTORY_COUNT = 5;
 static constexpr u32 PICKER_HISTORY_FOOTER_MAGIC = 0x31545348;  // "HST1"
+static constexpr u32 BACKGROUND_HISTORY_FOOTER_MAGIC = 0x31484742;  // "BGH1"
 
 static u64 g_bytes_written = 0;
 
@@ -486,13 +487,44 @@ milton_load(Milton* milton, b32 confirm_upgrade)
                 ok = false;
             }
         }
-
-        err = fclose(fd);
-        if ( err != 0 ) {
-            ok = false;
+        if ( milton_binary_version >= 12 ) {
+            u32 magic = 0;
+            i32 count = 0;
+            READ(&magic, sizeof(magic), 1, fd);
+            READ(&count, sizeof(count), 1, fd);
+            if ( magic != BACKGROUND_HISTORY_FOOTER_MAGIC || count < 0 || count > MAX_BACKGROUND_HISTORY ) {
+                milton_log("Invalid background color history footer.\n");
+                ok = false;
+                goto END;
+            }
+            reserve(&canvas->background_changes, count);
+            READ(canvas->background_changes.data, sizeof(BackgroundColorChange), (size_t)count, fd);
+            canvas->background_changes.count = count;
+            for ( i32 i = 0; i < count; ++i ) {
+                BackgroundColorChange& change = canvas->background_changes[i];
+                for ( int channel = 0; channel < 3; ++channel ) {
+                    if ( !(change.before.d[channel] >= 0 && change.before.d[channel] <= 1)
+                         || !(change.after.d[channel] >= 0 && change.after.d[channel] <= 1) ) {
+                        milton_log("Invalid background color history value.\n");
+                        ok = false;
+                        goto END;
+                    }
+                }
+            }
+            for ( i64 i = 0; i < canvas->history.count; ++i ) {
+                HistoryElement& entry = canvas->history[i];
+                if ( entry.type == HistoryElement_BACKGROUND_COLOR
+                     && (entry.layer_id < 0 || entry.layer_id >= count) ) {
+                    milton_log("Invalid background color history index.\n");
+                    ok = false;
+                    goto END;
+                }
+            }
         }
 
 END:
+        err = fclose(fd);
+        if ( err != 0 ) { ok = false; }
         // Finished loading
         if ( !ok ) {
             if ( !handled ) {
@@ -794,6 +826,19 @@ milton_save(Milton* milton)
                                     for ( i32 i = 0; i < LEGACY_PICKER_HISTORY_COUNT; ++i ) { extra = extra->next; }
                                     for ( ; wrote_history && extra; extra = extra->next ) {
                                         wrote_history = write_data(&extra->rgba, sizeof(v4f), 1, fd);
+                                    }
+                                    if ( wrote_history && milton_binary_version >= 12 ) {
+                                        u32 background_magic = BACKGROUND_HISTORY_FOOTER_MAGIC;
+                                        if ( milton->canvas->background_changes.count > MAX_BACKGROUND_HISTORY ) {
+                                            milton_log("Too many background color history entries to save.\n");
+                                            wrote_history = false;
+                                        } else {
+                                            i32 count = (i32)milton->canvas->background_changes.count;
+                                            wrote_history = write_data(&background_magic, sizeof(background_magic), 1, fd)
+                                                && write_data(&count, sizeof(count), 1, fd)
+                                                && write_data(milton->canvas->background_changes.data,
+                                                              sizeof(BackgroundColorChange), (size_t)count, fd);
+                                        }
                                     }
                                     could_write_milton_state = wrote_history;
                                   }

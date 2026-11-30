@@ -407,6 +407,15 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 {
     MiltonInput milton_input = {};
     milton_input.mode_to_set = MiltonMode::MODE_COUNT;
+    auto note_transform_input = [&]() {
+        if ( platform->is_space_down || platform->is_panning || platform->is_middle_button_down
+             || milton->current_mode == MiltonMode::TRANSFORM
+             || milton->current_mode == MiltonMode::DRAG_ZOOM
+             || milton->current_mode == MiltonMode::PEEK_OUT ) {
+            milton_input.flags |= MiltonInputFlags_TRANSFORM_INPUT;
+        }
+    };
+    note_transform_input();
 
     b32 pointer_up = false;
     b32 ink_stroke_ended = false;
@@ -480,6 +489,9 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 
                     b32 pen_alt_pick = bit_touch && !bit_touch_old && (keymod & KMOD_ALT)
                                        && !scrub_chord && current_mode_is_for_drawing(milton);
+                    if ( taking_pen_input ) {
+                        platform->is_pointer_down = true;
+                    }
                     if ( pen_alt_pick ) {
                         milton_input.mode_to_set = MiltonMode::EYEDROPPER;
                         if ( !ink_event && EasyTab->NumPackets > 0 ) {
@@ -488,10 +500,6 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                             platform->pointer = p;
                         }
                     } else if ( milton->current_mode != MiltonMode::EYEDROPPER ) {
-                        if ( taking_pen_input ) {
-                            platform->is_pointer_down = true;
-                        }
-
                         // Ink release can still carry in-contact samples from before lift-off.
                         bool append_packets = taking_pen_input ||
                             (ink_event && !bit_touch && bit_touch_old && platform->is_pointer_down && !scrub_chord);
@@ -512,7 +520,8 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     }
 
                     if ( !bit_touch && bit_touch_old ) {
-                        if ( milton->current_mode == MiltonMode::EYEDROPPER || milton->current_mode == MiltonMode::TRANSFORM ) {
+                        if ( milton->current_mode == MiltonMode::EYEDROPPER || milton_input.mode_to_set == MiltonMode::EYEDROPPER
+                             || milton->current_mode == MiltonMode::TRANSFORM ) {
                             milton_input.flags |= MiltonInputFlags_CLICKUP;
                         }
                         pointer_up = true;  // Wacom does not seem to send button-up messages after
@@ -568,6 +577,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                              && current_mode_is_for_drawing(milton) ) {
                             // Alt+LMB: eyedropper, sampled live until release.
                             platform->pointer = point;
+                            platform->is_pointer_down = true;
                             milton_input.mode_to_set = MiltonMode::EYEDROPPER;
                         }
                         else if ( !platform->is_panning && point.x >= 0 && point.y > 0 ) {
@@ -684,6 +694,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     platform->num_point_results = 0;
                     platform->num_pressure_results = 0;
                     platform->is_pointer_down = false;
+                    platform->imgui_pointer_captured = false;
                     break;
                 case SDL_WINDOWEVENT_RESIZED:
                 case SDL_WINDOWEVENT_SIZE_CHANGED: {
@@ -725,6 +736,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 #if defined(_MSC_VER)
 #pragma warning (pop)
 #endif
+        note_transform_input();
         if ( platform->should_quit || ink_stroke_ended ) {
             break;
         }
@@ -738,17 +750,30 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
     }  // ---- End of SDL event loop
 
     if ( pointer_up ) {
-        if ( !platform->is_panning && platform->is_pointer_down ) {
+        if ( !platform->is_panning && (platform->is_pointer_down || platform->imgui_pointer_captured) ) {
             milton_input.flags |= MiltonInputFlags_END_STROKE;
         }
         platform->is_pointer_down = false;
 
-        if ( !ink_stroke_ended ) {
+        if ( !ink_stroke_ended || platform->imgui_pointer_captured ) {
             platform->num_point_results = 0;
         }
+        platform->imgui_pointer_captured = false;
     }
 
     return milton_input;
+}
+
+static void
+suppress_imgui_pointer_input(PlatformState* platform, b32 capture, int* input_flags)
+{
+    if ( capture ) {
+        if ( platform->is_pointer_down ) { platform->imgui_pointer_captured = true; }
+        platform->num_point_results = 0;
+        platform->is_pointer_down = false;
+        *input_flags |= MiltonInputFlags_IMGUI_GRABBED_INPUT;
+    }
+    if ( platform->imgui_pointer_captured ) { platform->num_point_results = 0; }
 }
 
 // ---- milton_main
@@ -1251,11 +1276,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
         }
 
         // Clear our pointer input because we captured an ImGui widget!
-        if ( ImGui::GetIO().WantCaptureMouse ) {
-            platform.num_point_results = 0;
-            platform.is_pointer_down = false;
-            input_flags |= MiltonInputFlags_IMGUI_GRABBED_INPUT;
-        }
+        suppress_imgui_pointer_input(&platform, ImGui::GetIO().WantCaptureMouse, &input_flags);
 
 #if defined(_WIN32)
         {

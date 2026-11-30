@@ -62,8 +62,16 @@ enum HistoryElementType
 {
     HistoryElement_STROKE_ADD,
     HistoryElement_SELECTION_OP,  // layer_id is -1. Details live in the selection op stacks.
+    HistoryElement_BACKGROUND_COLOR,  // layer_id indexes background_changes.
     //HistoryElement_LAYER_DELETE,
 };
+
+struct BackgroundColorChange
+{
+    v3f before;
+    v3f after;
+};
+static constexpr i32 MAX_BACKGROUND_HISTORY = 1000000;
 
 struct HistoryElement
 {
@@ -90,6 +98,7 @@ struct CanvasState
 
     DArray<HistoryElement> history;
     DArray<HistoryElement> redo_stack;
+    DArray<BackgroundColorChange> background_changes;
     //Layer**         layer_graveyard;
     DArray<Stroke>         stroke_graveyard;
 
@@ -269,6 +278,8 @@ struct Milton
     PrimitiveFSM primitive_fsm;
 
     SmoothFilter* smooth_filter;
+    bool drawing_interaction_active;
+    bool drawing_interaction_contact;  // Block the rest of a navigation or eyedropper contact.
 
     RenderSettings render_settings;
     RenderBackend* renderer;
@@ -322,8 +333,8 @@ enum MiltonInputFlags
     MiltonInputFlags_END_STROKE          = 1 << 1,
     MiltonInputFlags_UNDO                = 1 << 2,
     MiltonInputFlags_REDO                = 1 << 3,
-                                        // 1 << 4 free to use
-                                        // 1 << 5 free to use
+    MiltonInputFlags_BACKGROUND_CHANGED  = 1 << 4,
+    MiltonInputFlags_TRANSFORM_INPUT     = 1 << 5,
                                         // 1 << 6 free
     MiltonInputFlags_PANNING             = 1 << 7,
     MiltonInputFlags_IMGUI_GRABBED_INPUT = 1 << 8,
@@ -407,6 +418,7 @@ void milton_new_layer_with_id(Milton* milton, i32 new_id);
 void milton_set_working_layer(Milton* milton, Layer* layer);
 void milton_delete_working_layer(Milton* milton);
 void milton_set_background_color(Milton* milton, v3f background_color);
+void milton_commit_background_color(Milton* milton, v3f background_color);
 
 // Set the center of the zoom
 void milton_set_zoom_at_point(Milton* milton, v2i zoom_center);

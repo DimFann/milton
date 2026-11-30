@@ -42,3 +42,11 @@ child composite to avoid low-alpha rounding changes, including in transparent
 exports. The paint-prefix cache is used when drawing on the combined result.
 Merging preserves vectors, not a raster snapshot, and should not be treated as a
 redraw-cost optimization.
+
+### Background color history (MLT minor version 12)
+
+After the `HST1` picker footer, version 12 stores a `BGH1` tag, an `int32`
+count, and that many pairs of RGB `float32` colors (before and after). Background
+history entries index these pairs using the existing history record's layer ID
+field. Undo history is saved; redo remains session-only as before. Older files
+have no background color history, and older versions cannot open version 12.
