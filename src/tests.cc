@@ -4189,6 +4189,26 @@ test_selection_mask_region()
             check(!selection.region && selection.armed && selection.redo.count == 0,
                   "redo replays the area edits");
         }
+        {
+            // Lasso outlines use the brush position filter, so pointer jitter is damped.
+            u32 saved_flags = milton.flags;
+            f32 saved_smoothing = settings.position_smoothing;
+            milton.flags |= MiltonStateFlags_BRUSH_SMOOTHING;
+            settings.position_smoothing = 0.5f;
+            for ( int i = 0; i < 24; ++i ) {
+                v2l p = {100 + i * 4, (i & 1) ? 106 : 100};
+                tick(true, &p);
+            }
+            i64 y0 = canvas_at(100, 100).y, raw_span = canvas_at(100, 106).y - y0, max_dev = 0;
+            for ( i64 i = 1; i < selection.lasso.count; ++i ) {
+                max_dev = max(max_dev, selection.lasso.data[i].y - y0);
+            }
+            check(selection.state == SelState_LASSO && selection.lasso.count > 3 && max_dev < raw_span * 3 / 4,
+                  "lasso points are smoothed like brush strokes");
+            tick(false, NULL, MiltonInputFlags_END_STROKE);
+            milton.flags = saved_flags;
+            settings.position_smoothing = saved_smoothing;
+        }
         selection_command(&milton, SelCmd_CANCEL);
         tick(false, NULL);
         check(!selection.armed, "Esc leaves the lasso");

@@ -341,12 +341,9 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
 
     if ( gui_begin_docked_panel("Bookmarks", pos, size, collapsed) ) {
         const ImGuiStyle& st = ImGui::GetStyle();
-        if ( ImGui::Button("+", ImVec2(ImGui::GetFrameHeight() * 1.5f, 0)) ) {
-            if ( milton_bookmark_add(milton) ) { input->flags |= (i32)MiltonInputFlags_BOOKMARKS_CHANGED; }
-        }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Bookmark the current view"); }
+        const f32 ui_scale = milton->gui->scale;
 
-        ImGui::BeginChild("bookmark_list", ImVec2(0, 0), false);
+        ImGui::BeginChild("bookmark_list", ImVec2(0, -(ImGui::GetFrameHeightWithSpacing() + ui_scale*4)), true);
         const f32 small_w = ImGui::CalcTextSize("s").x + st.FramePadding.x * 2 + 2;
         i64 delete_idx = -1;
         for ( i64 i = 0; i < bookmarks->count; ++i ) {
@@ -400,6 +397,14 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
             ImGui::PopID();
         }
         ImGui::EndChild();
+
+        // Bottom bar, aligned with the layers panel's buttons.
+        const f32 bw = ImGui::GetFrameHeight() * 1.5f;
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 2*bw - st.ItemSpacing.x - st.WindowPadding.x);
+        if ( ImGui::Button("+", ImVec2(bw, 0)) ) {
+            if ( milton_bookmark_add(milton) ) { input->flags |= (i32)MiltonInputFlags_BOOKMARKS_CHANGED; }
+        }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Bookmark the current view"); }
 
         if ( delete_idx >= 0 ) {
             milton_bookmark_delete(milton, delete_idx);
@@ -1313,15 +1318,18 @@ gui_presets_section(Milton* milton, f32 s)
         presets_save();
     }
 
-    const f32 remove_w = ImGui::CalcTextSize("-").x + ImGui::GetStyle().FramePadding.x * 2;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const f32 small_w = ImGui::CalcTextSize("s").x + st.FramePadding.x * 2 + 2;
+    const f32 buttons_w = 3 * (small_w + st.ItemSpacing.x);
     int to_remove = -1;
     for ( int i = 0; i < g_num_presets; ++i ) {
         BrushPreset* p = &g_presets[i];
         if ( p->kind != kind ) { continue; }
         ImGui::PushID(i);
+        const f32 w = max(ImGui::GetContentRegionAvailWidth() - buttons_w, small_w);
         if ( rename_idx == i ) {
             if ( rename_grace == 2 ) { ImGui::SetKeyboardFocusHere(); }
-            ImGui::PushItemWidth(ImGui::GetContentRegionAvailWidth() - remove_w - ImGui::GetStyle().ItemSpacing.x);
+            ImGui::PushItemWidth(w);
             bool done = ImGui::InputText("##rename", p->name, sizeof(p->name), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
             ImGui::PopItemWidth();
             if ( rename_grace > 0 ) { --rename_grace; }
@@ -1333,20 +1341,27 @@ gui_presets_section(Milton* milton, f32 s)
             }
         }
         else {
-            f32 w = ImGui::GetContentRegionAvailWidth() - remove_w - ImGui::GetStyle().ItemSpacing.x;
-            if ( ImGui::Selectable(p->name, false, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(w, 0)) ) {
-                if ( ImGui::IsMouseDoubleClicked(0) ) {
-                    rename_idx = i;
-                    rename_grace = 2;
-                }
-                else {
-                    preset_apply(milton, p);
-                    milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
-                }
+            if ( ImGui::Selectable(p->name, false, 0, ImVec2(w, 0)) ) {
+                preset_apply(milton, p);
+                milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
             }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Use %s", p->name); }
         }
         ImGui::SameLine();
-        if ( ImGui::SmallButton("-") ) { to_remove = i; }
+        if ( ImGui::Button("r", ImVec2(small_w, 0)) ) {
+            rename_idx = i;
+            rename_grace = 2;
+        }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
+        ImGui::SameLine();
+        if ( ImGui::Button("s", ImVec2(small_w, 0)) ) {
+            preset_capture(milton, p, kind);
+            presets_save();
+        }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current settings to this preset"); }
+        ImGui::SameLine();
+        if ( ImGui::Button("-", ImVec2(small_w, 0)) ) { to_remove = i; }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete"); }
         ImGui::PopID();
     }
     if ( to_remove >= 0 ) {

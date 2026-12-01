@@ -91,7 +91,8 @@ struct Selection
     b32         input_rejected;
 
     DArray<v2l> lasso;          // Canvas space
-    v2l         last_lasso_raster;
+    v2f         last_lasso_raster;  // Filtered raster position of the last lasso point.
+    SmoothFilter lasso_filter;      // Same position filter as brush strokes.
 
     // The marching-ants area. It clips new strokes and is the source for Ctrl+T and Delete.
     StrokeMask* region;         // Registered in CanvasState::masks, or one of 	emps during a transform.
@@ -3065,7 +3066,11 @@ selection_tick(Milton* milton, MiltonInput const* input)
                                   : (mods & KMOD_ALT) ? SelLasso_SUBTRACT : SelLasso_REPLACE;
                     reset(&s->lasso);
                     push(&s->lasso, c);
-                    s->last_lasso_raster = cur;
+                    s->last_lasso_raster = v2f{(f32)cur.x, (f32)cur.y};
+                    clear_smooth_filter(&s->lasso_filter, cur);
+                    if ( milton->flags & MiltonStateFlags_BRUSH_SMOOTHING ) {
+                        smooth_filter(&s->lasso_filter, cur, milton->settings->position_smoothing);
+                    }
                     s->state = SelState_LASSO;
                 }
                 else if ( s->active && s->xform_mode ) {
@@ -3096,12 +3101,17 @@ selection_tick(Milton* milton, MiltonInput const* input)
                 break;
             }
             for ( i32 i = 0; i < input->input_count; ++i ) {
-                v2l p = input->points[i];
-                double dx = canvas_coordinate_difference(p.x, s->last_lasso_raster.x);
-                double dy = canvas_coordinate_difference(p.y, s->last_lasso_raster.y);
+                v2l raw = input->points[i];
+                v2f p = (milton->flags & MiltonStateFlags_BRUSH_SMOOTHING)
+                        ? smooth_filter(&s->lasso_filter, raw, milton->settings->position_smoothing)
+                        : v2f{(f32)raw.x, (f32)raw.y};
+                f32 dx = p.x - s->last_lasso_raster.x;
+                f32 dy = p.y - s->last_lasso_raster.y;
                 if ( dx*dx + dy*dy >= 9 ) {
                     v2l point;
-                    if ( !try_raster_to_canvas_with_scale(milton->view, p, milton->view->scale, &point) ) {
+                    b32 smoothing = (milton->flags & MiltonStateFlags_BRUSH_SMOOTHING) != 0;
+                    if ( smoothing ? !try_raster_to_canvas_f(milton->view, p, &point)
+                         : !try_raster_to_canvas_with_scale(milton->view, raw, milton->view->scale, &point) ) {
                         sel_reject_input(milton, released);
                         rejected = true;
                         break;
