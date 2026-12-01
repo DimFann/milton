@@ -36,6 +36,7 @@ enum RenderElementFlags
     RenderElementFlags_PRESSURE_TO_OPACITY  = 1<<1,
     RenderElementFlags_DISTANCE_TO_OPACITY  = 1<<2,
     RenderElementFlags_ERASER               = 1<<3,
+    RenderElementFlags_PRESERVE_OPACITY     = 1<<4,
     RenderElementFlags_BLUR                 = 1<<5,
     RenderElementFlags_WORKING              = 1<<6,
     RenderElementFlags_ACTIVE_LAYER         = 1<<7,
@@ -1634,6 +1635,9 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             if (stroke->flags & StrokeFlag_BLUR) {
                 re->flags |= RenderElementFlags_BLUR;
             }
+            if ( (stroke->flags & StrokeFlag_PRESERVE_OPACITY) && !(stroke->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR)) ) {
+                re->flags |= RenderElementFlags_PRESERVE_OPACITY;
+            }
 
             mlt_assert(re->count > 1);
 
@@ -2131,7 +2135,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         int bottom = min(r->height - y, re->raster_bounds.bottom + padding);
         glScissor(left, r->height - bottom, max(0, right - left), max(0, bottom - top));
     };
-    auto render_opacity_stroke = [&](RenderElement* re) {
+    // Renders one stroke's premultiplied alpha (times color) into opacity_stroke_texture, without self-overlap.
+    auto render_opacity_stroke = [&](RenderElement* re, f32 master_alpha, v4f color) {
 #if defined(TESTING)
         ++r->opacity_stroke_runs;
 #endif
@@ -2147,7 +2152,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glBlendFunc(GL_ONE, GL_ONE);
         gl::set_uniform_i(r->stroke_info_program, "u_use_pressure", (re->flags & RenderElementFlags_PRESSURE_TO_OPACITY) != 0);
         gl::set_uniform_i(r->stroke_info_program, "u_use_distance", (re->flags & RenderElementFlags_DISTANCE_TO_OPACITY) != 0);
-        gl::set_uniform_f(r->stroke_info_program, "u_master_alpha", re->master_alpha);
+        gl::set_uniform_f(r->stroke_info_program, "u_master_alpha", master_alpha);
         gl::set_uniform_f(r->stroke_info_program, "u_opacity_min", re->min_opacity);
         gl::set_uniform_f(r->stroke_info_program, "u_hardness", re->hardness);
         stroke_pass(re, r->stroke_info_program);
@@ -2158,8 +2163,43 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glBlendEquation(GL_FUNC_ADD);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         RenderElement fill = *re;
-        fill.color = {1,1,1,1};
+        fill.color = color;
         stroke_pass(&fill, r->stroke_fill_program_pressure);
+    };
+    auto apply_preserve_opacity = [&](RenderElement* re, GLuint target) {
+        if ( !r->blur_brush_textures[0] ) {
+            for ( GLuint& texture : r->blur_brush_textures ) {
+                texture = gl::new_color_texture(r->width, r->height);
+            }
+        }
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        GLuint program = r->blur_brush_program;
+        gl::use_program(program);
+        gl::vertex_attrib_v2f(program, "a_position", r->vbo_screen_quad);
+        scissor_stroke(re, 2);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(texture_target, 0);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(texture_target, r->opacity_stroke_texture);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(texture_target, target);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->blur_brush_textures[0], 0);
+        gl::set_uniform_i(program, "u_pass", 3);
+        glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(texture_target, 0);
+        glActiveTexture(GL_TEXTURE0);
+        // The shader can't read the layer it writes, so the result is copied back over the stroke's bounds.
+        glBindTexture(texture_target, r->blur_brush_textures[0]);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, target, 0);
+        gpu_fill_with_texture(r);
+        glScissor(x, y, w, h);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     };
     auto apply_blur = [&](RenderElement* re, GLuint target) {
 #if defined(TESTING)
@@ -2488,12 +2528,17 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         else {
             if ( navigation_preview && (re->flags & RenderElementFlags_BLUR) ) { continue; }
             if ( re->count > 0 ) {
-                if ( re->flags & RenderElementFlags_BLUR ) {
+                if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_PRESERVE_OPACITY) ) {
                     if ( !r->opacity_stroke_texture ) {
                         r->opacity_stroke_texture = gl::new_color_texture(r->width, r->height);
                     }
-                    render_opacity_stroke(re);
-                    apply_blur(re, layer_texture);
+                    if ( re->flags & RenderElementFlags_BLUR ) {
+                        render_opacity_stroke(re, re->master_alpha, {1,1,1,1});
+                        apply_blur(re, layer_texture);
+                    } else {
+                        render_opacity_stroke(re, 1.0f, re->color);
+                        apply_preserve_opacity(re, layer_texture);
+                    }
                     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, layer_texture, 0);
                     continue;
                 }

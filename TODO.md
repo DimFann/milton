@@ -100,9 +100,8 @@ there is no canvas-format change or permanent flattening.
   stroke edits, undo/redo, and layer changes.
 - [x] Chronological pressure, eraser, legacy-stroke, and blur
   replay using the reference stroke renderer.
-- [x] Remove Preserve opacity rendering, per-color histories, brush options, and
-  shortcuts. Ignore its old stroke bit and retire its persisted settings/binding
-  slots without shifting other settings. Older artwork now uses ordinary paint.
+- [x] Replace per-color Preserve opacity histories with a single bounded
+  max-alpha composite pass, reusing the old stroke bit, setting, and binding slot.
 - [x] Reverse chronological filter-footprint expansion: dependent blur operations
   accumulate their required input padding rather than sharing a fixed halo.
 - [x] Cross-layer padded input assembly for erasers followed by blur, preserving

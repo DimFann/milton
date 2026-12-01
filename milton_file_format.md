@@ -13,8 +13,9 @@ The color history keeps five swatches in the main file body for older readers.
 Newer saves append an optional `HST1` footer (four-byte tag, followed by five
 RGBA `float32` swatches) for the additional colors.
 
-Stroke flag bit 5 formerly enabled Preserve opacity. It is now reserved and
-ignored: old flagged strokes render as ordinary paint. Bit 6 still denotes blur.
+Stroke flag bit 5 enables Preserve opacity: the stroke's colour blends over the
+layer normally, but the resulting alpha is capped at max(existing, stroke).
+Older files with this bit set use the same rendering. Bit 6 denotes blur.
 No stroke layout or file-format version change is required.
 
 ### Isolated layer merges (MLT minor version 11)

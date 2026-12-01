@@ -74,7 +74,7 @@ set_default_bindings(MiltonBindings* bs)
     binding(bs, Modifier_NONE, Binding::UNBOUND, Action_MODE_PRIMITIVE_RECTANGLE);
     binding(bs, Modifier_NONE, Binding::UNBOUND, Action_MODE_PRIMITIVE_GRID);
     binding(bs, Modifier_NONE, 'v', Action_FLIP_CANVAS_H);
-    bs->bindings[Action_RESERVED_PRESERVE_OPACITY] = {};
+    binding(bs, Modifier_NONE, 'a', Action_TOGGLE_PRESERVE_OPACITY);
     binding(bs, Modifier_NONE, 'f', Action_MODE_BLUR);
     binding(bs, Modifier_SHIFT, 'f', Action_MODE_FILL);
     binding(bs, Modifier_NONE, Binding::ESC, Action_RESET_ROTATION);
@@ -114,7 +114,10 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
     char* default_will_be_lost = "The default canvas will be cleared. Save it?";
 
     switch (a) {
-        case Action_RESERVED_PRESERVE_OPACITY: break;
+        case Action_TOGGLE_PRESERVE_OPACITY: {
+            milton->settings->preserve_opacity = !milton->settings->preserve_opacity;
+            milton_settings_save(milton->settings);
+        } break;
         case Action_DECREASE_BRUSH_SIZE: {
             milton_decrease_brush_size(milton);
         } break;

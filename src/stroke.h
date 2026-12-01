@@ -57,7 +57,7 @@ enum StrokeFlag
     StrokeFlag_ERASER               = (1<<2),
     StrokeFlag_RELATIVE_TO_CANVAS   = (1<<3),
     StrokeFlag_CUT                  = (1<<4),  // Working stroke only: a cutting eraser path. Never stored or rendered.
-    StrokeFlag_RESERVED_5           = (1<<5),  // Retired Preserve opacity bit; ignored in older artwork.
+    StrokeFlag_PRESERVE_OPACITY           = (1<<5),  // Layer opacity becomes max(existing, stroke); colors still mix normally.
     StrokeFlag_BLUR                 = (1<<6),
     StrokeFlag_FILL                 = (1<<7),  // Selection fill: a capsule covering its mask's outline.
 };

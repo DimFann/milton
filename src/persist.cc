@@ -1790,7 +1790,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     if ( fread(&struct_size, sizeof(struct_size), 1, fd) != 1 ) { return false; }
 
     // Historical binding-layout cutoffs must not grow with appended settings.
-    // RESERVED_PRESERVE_OPACITY, MODE_BLUR and MODE_FILL were added in that order as the last press actions.
+    // TOGGLE_PRESERVE_OPACITY, MODE_BLUR and MODE_FILL were added in that order as the last press actions.
     constexpr size_t pre_fill_max_size = offsetof(MiltonSettings, fill_opacity) - sizeof(Binding);
     constexpr size_t pre_blur_max_size = offsetof(MiltonSettings, navigation_cache_mb) - 2 * sizeof(Binding);
     constexpr size_t legacy_max_size = pre_blur_max_size - sizeof(Binding);
@@ -1817,7 +1817,10 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         }
 
         for ( int action = first_new; action < Action_COUNT; ++action ) {
-            if ( action == Action_RESERVED_PRESERVE_OPACITY ) { continue; }
+            if ( action == Action_TOGGLE_PRESERVE_OPACITY ) {
+                loaded.bindings.bindings[action] = {};  // Assigned below.
+                continue;
+            }
             i8 key = 'f';
             if ( action == Action_MODE_FILL ) {
                 // Fill always gets Shift+F; an older action on that chord loses it.
@@ -1833,7 +1836,6 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
             ModifierFlags mods = Modifier_NONE;
             bool in_use = loaded.rotate_key == key;
             for ( int i = Action_FIRST; i < first_new; ++i ) {
-                if ( i == Action_RESERVED_PRESERVE_OPACITY ) { continue; }
                 const Binding& existing = loaded.bindings.bindings[i];
                 in_use |= existing.bound_key == key && existing.modifiers == mods;
             }
@@ -1843,8 +1845,15 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         size_t n = min((size_t)struct_size, sizeof(loaded));
         if ( fread(&loaded, 1, n, fd) != n ) { return false; }
     }
-    loaded.bindings.bindings[Action_RESERVED_PRESERVE_OPACITY] = {};
-    loaded.reserved_preserve_opacity = 0;
+    // Settings saved while Preserve opacity was retired left its slot cleared; restore A when free.
+    if ( loaded.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY].action != Action_TOGGLE_PRESERVE_OPACITY ) {
+        bool in_use = loaded.rotate_key == 'a';
+        for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
+            const Binding& existing = loaded.bindings.bindings[i];
+            in_use |= i != Action_TOGGLE_PRESERVE_OPACITY && existing.bound_key == 'a' && existing.modifiers == Modifier_NONE;
+        }
+        binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : 'a', Action_TOGGLE_PRESERVE_OPACITY);
+    }
     *settings = loaded;
     return true;
 }

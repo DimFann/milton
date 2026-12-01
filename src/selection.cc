@@ -2910,6 +2910,7 @@ sel_fill(Milton* milton)
         st.pressures[i] = 1.0f;
     }
     st.flags = StrokeFlag_FILL;
+    if ( milton->settings->fill_preserve_opacity ) { st.flags |= StrokeFlag_PRESERVE_OPACITY; }
     st.mask = region;
     st.layer_id = layer->id;
     st.bounding_rect = bounding_box_for_stroke(&st);

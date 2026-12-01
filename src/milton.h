@@ -162,10 +162,11 @@ struct MiltonSettings
     u8    vsync_off;               // 1 = swap interval 0 (relies on the Max FPS cap).
     u8    max_fps;                 // Frame rate cap; 0 = monitor refresh rate.
     u8    auto_cleanup_erased;     // Drop strokes that an opaque eraser stroke fully covers (default off).
-    u8    reserved_preserve_opacity; // Retired settings byte; retain the serialized layout.
+    u8    preserve_opacity;
     i32   navigation_cache_mb;
     float default_zoom_level;      // Zoom readout value used by new documents and Reset Zoom.
     float fill_opacity;            // 0.01..1 opacity of selection fills.
+    u8    fill_preserve_opacity;   // Selection fills use Preserve opacity compositing.
 };
 #pragma pack(pop)
 

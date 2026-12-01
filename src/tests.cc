@@ -1219,47 +1219,57 @@ test_blur(bool benchmark = false)
         passed = passed && sample(20) == full
                  && (get(&layer->strokes, layer->strokes.count - 1)->flags & StrokeFlag_BLUR);
 
-        constexpr u32 retired_flag = 1u << 5;
-        size_t image_bytes = (size_t)size * size * 4;
-        u8* flagged_pixels = (u8*)mlt_calloc(image_bytes, 1, "Reserved stroke flag test");
-        u8* ordinary_pixels = (u8*)mlt_calloc(image_bytes, 1, "Reserved stroke flag test");
-        auto capture = [&](u8* pixels) {
+        // Preserve opacity caps layer alpha at max(existing, stroke); colors still mix normally.
+        gpu_free_strokes(r, milton.canvas);
+        gpu_release_data(r);
+        reset(&layer->strokes);
+        v2l left[] = {raster_to_canvas(view, v2l{40, 160}), raster_to_canvas(view, v2l{110, 160})};
+        v2l right[] = {raster_to_canvas(view, v2l{210, 160}), raster_to_canvas(view, v2l{280, 160})};
+        u8 rgba[4] = {};
+        auto read = [&](int x, int y) {
             gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, milton.canvas->root_layer,
                                         &milton.working_stroke, 0, 0, size, size);
             gpu_render_canvas(r, 0, 0, size, size, 0.0f);
             glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
-            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            glReadPixels(x, size - y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            return (int)rgba[3];
         };
-        gpu_free_strokes(r, milton.canvas);
-        gpu_release_data(r);
-        reset(&layer->strokes);
-        add(retired_flag, 0.5f, line, pressure);
-        add(retired_flag, 0.5f, line, pressure);
-        capture(flagged_pixels);
-        gpu_free_strokes(r, milton.canvas);
-        gpu_release_data(r);
-        reset(&layer->strokes);
+        auto close_to = [](int a, int b) { return abs(a - b) <= 2; };
+        add(0, 0.5f, left, pressure);
+        add(0, 0.5f, right, pressure);
+        int half = read(80, 160);
+        add(StrokeFlag_PRESERVE_OPACITY, 0.5f, line, pressure);
+        bool preserved = close_to(read(80, 160), half) && close_to(read(105, 160), half)
+                         && close_to(read(160, 160), half) && close_to(read(215, 160), half);
+        pop(&layer->strokes);
+        add(StrokeFlag_PRESERVE_OPACITY, 0.25f, line, pressure);
+        preserved = preserved && close_to(read(105, 160), half) && close_to(read(160, 160), 64);
+        pop(&layer->strokes);
+        add(StrokeFlag_PRESERVE_OPACITY, 0.8f, line, pressure);
+        preserved = preserved && close_to(read(105, 160), 204) && close_to(read(160, 160), 204);
+        pop(&layer->strokes);
         add(0, 0.5f, line, pressure);
-        add(0, 0.5f, line, pressure);
-        capture(ordinary_pixels);
-        passed = passed && memcmp(flagged_pixels, ordinary_pixels, image_bytes) == 0;
-
-        gpu_free_strokes(r, milton.canvas);
-        gpu_release_data(r);
+        preserved = preserved && read(105, 160) > half + 40;
+        pop(&layer->strokes);
+        // Red at 50% over the 50% blue-green stroke keeps 50% alpha with the normal over-blend color.
+        add(StrokeFlag_PRESERVE_OPACITY, 0.5f, line, pressure, v3f{1, 0, 0});
+        preserved = preserved && close_to(read(105, 160), half)
+                    && rgba[0] >= 92 && rgba[0] <= 100 && rgba[1] >= 18 && rgba[1] <= 25 && rgba[2] >= 28 && rgba[2] <= 36;
+        // A soft stroke retraced with the same settings keeps its feathered profile.
         reset(&layer->strokes);
-        add(retired_flag, 0.5f, line, pressure);
-        add(retired_flag, 0.5f, line, pressure);
-        milton.persist->mlt_file_path = TO_PATH_STR("TEST_reserved_stroke_flag.mlt");
+        add(StrokeFlag_DISTANCE_TO_OPACITY, 0.5f, line, pressure, v3f{0.25f, 0.5f, 0.75f}, 3.0f);
+        int soft_center = read(160, 160), soft_edge = read(160, 170);
+        add(StrokeFlag_DISTANCE_TO_OPACITY | StrokeFlag_PRESERVE_OPACITY, 0.5f, line, pressure, v3f{0.25f, 0.5f, 0.75f}, 3.0f);
+        preserved = preserved && soft_edge < soft_center && close_to(read(160, 160), soft_center) && close_to(read(160, 170), soft_edge);
+        milton.persist->mlt_file_path = TO_PATH_STR("TEST_preserve_opacity.mlt");
         milton_save(&milton);
         milton_load(&milton);
         layer = milton.canvas->working_layer;
         gpu_update_canvas(r, milton.canvas, view);
-        capture(flagged_pixels);
-        passed = passed && memcmp(flagged_pixels, ordinary_pixels, image_bytes) == 0
-                 && (get(&layer->strokes, 0)->flags & retired_flag);
-        mlt_free(flagged_pixels, "Reserved stroke flag test");
-        mlt_free(ordinary_pixels, "Reserved stroke flag test");
-
+        preserved = preserved && close_to(read(160, 170), soft_edge)
+                    && (get(&layer->strokes, 1)->flags & StrokeFlag_PRESERVE_OPACITY);
+        if ( !preserved ) { fprintf(stderr, "Preserve opacity rendering failed\n"); }
+        passed = passed && preserved;
         // A blur on an empty upper layer must not sample the paint below.
         int lower_edge = sample(20);
         milton_new_layer(&milton);
@@ -1269,7 +1279,7 @@ test_blur(bool benchmark = false)
         GLenum error = glGetError();
         passed = passed && error == GL_NO_ERROR;
         fprintf(passed ? stdout : stderr,
-                "Blur: base/half/full/repeated edge alpha %d/%d/%d/%d; replay, pressure, transparent red, layers, retired stroke flag: %s (GL 0x%x)\n",
+                "Blur: base/half/full/repeated edge alpha %d/%d/%d/%d; replay, pressure, transparent red, layers, preserve opacity: %s (GL 0x%x)\n",
                 outside, weak, full, repeated, passed ? "passed" : "FAILED", error);
         gpu_free_strokes(r, milton.canvas);
         gpu_release_data(r);
@@ -1719,20 +1729,20 @@ test_tool_pressure_persistence()
 }
 
 static bool
-test_retired_opacity_compatibility()
+test_preserve_opacity_settings()
 {
     MiltonSettings saved = {};
     settings_init(&saved);
     set_default_bindings(&saved.bindings);
-    saved.reserved_preserve_opacity = 1;
+    saved.preserve_opacity = 1;
     saved.position_smoothing = 0.73f;
     saved.pressure_smoothing = 0.61f;
     saved.navigation_cache_mb = 768;
     binding_with_release(&saved.bindings, Modifier_ALT, 'p', Action_PEEK_OUT, ActionRelease_PEEK_OUT);
-    binding(&saved.bindings, Modifier_CTRL, 'k', Action_RESERVED_PRESERVE_OPACITY);
+    binding(&saved.bindings, Modifier_CTRL, 'k', Action_TOGGLE_PRESERVE_OPACITY);
     binding(&saved.bindings, Modifier_NONE, 'g', Action_MODE_BLUR);
 
-    // missing: how many of the newest press actions (RESERVED, BLUR, FILL) the file predates.
+    // missing: how many of the newest press actions (PRESERVE_OPACITY, BLUR, FILL) the file predates.
     // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
     auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded, bool pre_nav = false) {
         FILE* file = tmpfile();
@@ -1765,31 +1775,38 @@ test_retired_opacity_compatibility()
 
     MiltonSettings loaded = {};
     bool passed = round_trip(saved, 3, &loaded);
-    const Binding& retired = loaded.bindings.bindings[Action_RESERVED_PRESERVE_OPACITY];
+    const Binding& preserve = loaded.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY];
     const Binding& release = loaded.bindings.bindings[ActionRelease_PEEK_OUT];
     const Binding& fill = loaded.bindings.bindings[Action_MODE_FILL];
-    passed = passed && retired.bound_key == Binding::UNBOUND
+    // Files predating the action gain the default A.
+    passed = passed && preserve.bound_key == 'a' && preserve.modifiers == Modifier_NONE
+             && preserve.action == Action_TOGGLE_PRESERVE_OPACITY
              && release.action == ActionRelease_PEEK_OUT && release.modifiers == Modifier_ALT
              && release.bound_key == 'p' && release.on_release
-             && loaded.reserved_preserve_opacity == 0
              && loaded.position_smoothing == saved.position_smoothing
              && loaded.pressure_smoothing == saved.pressure_smoothing
              && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT && fill.action == Action_MODE_FILL;
     binding(&saved.bindings, Modifier_NONE, 'a', Action_MODE_PEN);
-    passed = passed && round_trip(saved, 3, &loaded) && retired.bound_key == Binding::UNBOUND
+    passed = passed && round_trip(saved, 3, &loaded) && preserve.bound_key == Binding::UNBOUND
              && loaded.bindings.bindings[Action_MODE_PEN].bound_key == 'a';
-    binding(&saved.bindings, Modifier_CTRL, 'k', Action_RESERVED_PRESERVE_OPACITY);
-    passed = passed && round_trip(saved, 0, &loaded) && retired.bound_key == Binding::UNBOUND
-             && loaded.reserved_preserve_opacity == 0
+    passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == 'k' && preserve.modifiers == Modifier_CTRL
+             && loaded.preserve_opacity == 1
              && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g';
-    // A retired F shortcut must not reserve the default key for the newly added blur action.
-    binding(&saved.bindings, Modifier_NONE, 'f', Action_RESERVED_PRESERVE_OPACITY);
+    // Settings saved while the action was retired have a cleared slot; A returns only when free.
+    saved.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY] = {};
+    passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == Binding::UNBOUND
+             && preserve.action == Action_TOGGLE_PRESERVE_OPACITY;
+    binding(&saved.bindings, Modifier_NONE, 'b', Action_MODE_PEN);
+    passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == 'a' && preserve.modifiers == Modifier_NONE;
+    // An F shortcut on Preserve opacity in a pre-blur file keeps the key; blur starts unbound.
+    binding(&saved.bindings, Modifier_NONE, 'f', Action_TOGGLE_PRESERVE_OPACITY);
     passed = passed && round_trip(saved, 2, &loaded)
-             && retired.bound_key == Binding::UNBOUND
-             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'f'
+             && preserve.bound_key == 'f'
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == Binding::UNBOUND
              && release.action == ActionRelease_PEEK_OUT
-             && loaded.reserved_preserve_opacity == 0
+             && loaded.preserve_opacity == 1
              && loaded.position_smoothing == saved.position_smoothing;
+    binding(&saved.bindings, Modifier_NONE, 'p', Action_TOGGLE_PRESERVE_OPACITY);
     binding(&saved.bindings, Modifier_NONE, 'f', Action_MODE_PEN);
     passed = passed && round_trip(saved, 2, &loaded)
              && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == Binding::UNBOUND
@@ -1816,7 +1833,7 @@ test_retired_opacity_compatibility()
              && loaded.navigation_cache_mb == 512
              && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g'
              && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT
-             && retired.bound_key == Binding::UNBOUND && loaded.reserved_preserve_opacity == 0;
+             && preserve.bound_key == 'p' && loaded.preserve_opacity == 1;
     saved.navigation_cache_mb = 1536;
     saved.fill_opacity = 0.4f;
     passed = passed && round_trip(saved, 0, &loaded) && loaded.navigation_cache_mb == 1536
@@ -1824,11 +1841,10 @@ test_retired_opacity_compatibility()
     MiltonInput input = {};
     input.flags = MiltonInputFlags_SAVE_FILE;
     input.mode_to_set = MiltonMode::PEN;
-    binding_dispatch_action(Action_RESERVED_PRESERVE_OPACITY, &input, nullptr, {});
-    passed = passed && input.flags == MiltonInputFlags_SAVE_FILE && input.mode_to_set == MiltonMode::PEN;
+
     binding_dispatch_action(Action_MODE_BLUR, &input, nullptr, {});
     passed = passed && input.mode_to_set == MiltonMode::BLUR && mode_is_for_drawing(input.mode_to_set);
-    if ( !passed ) { fprintf(stderr, "Retired action/settings compatibility or neighboring blur/fill binding failed\n"); }
+    if ( !passed ) { fprintf(stderr, "Preserve opacity settings compatibility or neighboring blur/fill binding failed\n"); }
     return passed;
 }
 
@@ -4265,6 +4281,7 @@ test_selection_mask_region()
               "fill without an area only warns");
         gui.picker.data.hsv = {0, 1, 1};
         settings.fill_opacity = 0.5f;
+        settings.fill_preserve_opacity = 1;
         selection_command(&milton, SelCmd_ARM_LASSO);
         tick(false, NULL);
         drag(v2l{10, 10}, v2l{70, 25}, KMOD_NONE);
@@ -4277,7 +4294,7 @@ test_selection_mask_region()
               "the fill hotkey fills without changing the tool");
         tick(false, NULL);
         Stroke* filled = layer->strokes.count == 1 ? get(&layer->strokes, 0) : NULL;
-        check(filled && area && filled->flags == StrokeFlag_FILL && filled->mask == area && filled->num_points == 2
+        check(filled && area && filled->flags == (StrokeFlag_FILL | StrokeFlag_PRESERVE_OPACITY) && filled->mask == area && filled->num_points == 2
               && fabsf(filled->brush.color.r - 0.5f) < 1e-4f && filled->brush.color.g == 0
               && fabsf(filled->brush.color.a - 0.5f) < 1e-4f && filled->brush.hardness == k_max_hardness
               && covers(filled, area->bounds) && canvas.history.count == history_before_fill + 1
@@ -5660,8 +5677,8 @@ main(int argc, char** argv)
 #endif
         return test_tilt_stroke() && test_tool_pressure_persistence() ? 0 : 1;
     }
-    if ( argc == 2 && strcmp(argv[1], "--retired-opacity-compatibility") == 0 ) {
-        return test_retired_opacity_compatibility() ? 0 : 1;
+    if ( argc == 2 && strcmp(argv[1], "--preserve-opacity-settings") == 0 ) {
+        return test_preserve_opacity_settings() ? 0 : 1;
     }
 #if defined(_WIN32)
     if ( !test_windows_ink() ) { return 1; }

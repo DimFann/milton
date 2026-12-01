@@ -11,6 +11,12 @@ void main()
     if (u_pass == 2) {
         float strength = texture(u_mask, uv).a;
         out_color = mix(texture(u_canvas, uv), texture(u_blurred, uv), strength);
+    } else if (u_pass == 3) {
+        // Preserve opacity: the color of a normal over-blend at alpha max(layer, stroke).
+        vec4 dst = texture(u_canvas, uv);
+        vec4 src = texture(u_mask, uv);
+        vec4 over = src + dst * (1.0 - src.a);
+        out_color = over.a > 0.0 ? over * (max(dst.a, src.a) / over.a) : vec4(0.0);
     } else {
         // Cascaded binomial filters approximate a Gaussian without skipping
         // thin paint when zoom makes the blur radius larger than a few pixels.

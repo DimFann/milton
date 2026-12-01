@@ -1466,6 +1466,15 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             }
             if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(milton->settings); }
             ImGui::PopItemWidth();
+            bool fill_preserve = milton->settings->fill_preserve_opacity != 0;
+            if ( ImGui::Checkbox(loc(TXT_preserve_opacity), &fill_preserve) ) {
+                milton->settings->fill_preserve_opacity = fill_preserve ? 1 : 0;
+                milton_settings_save(milton->settings);
+            }
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Fill without exceeding the opacity already on the layer, "
+                                  "unless the fill is more opaque");
+            }
             window_height = (i32)ImGui::GetWindowSize().y;
             ImGui::End();
             ImGui::PopStyleVar(3);
@@ -1577,6 +1586,16 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             if ( milton->working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY ) {
                 f32* min_opacity = &milton->brushes[brush_enum].pressure_opacity_min;
                 ImGui::SliderFloat(loc(TXT_minimum), min_opacity, 0.0f, milton->brushes[brush_enum].alpha);
+            }
+            if ( milton->current_mode == MiltonMode::PEN ) {
+                bool preserve = milton->settings->preserve_opacity != 0;
+                if ( ImGui::Checkbox(loc(TXT_preserve_opacity), &preserve) ) {
+                    milton->settings->preserve_opacity = preserve;
+                    milton_settings_save(milton->settings);
+                }
+                if ( ImGui::IsItemHovered() ) {
+                    ImGui::SetTooltip("Overlaps don't build up past the more opaque paint on this layer.");
+                }
             }
             }
         }
@@ -2310,7 +2329,6 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
 
                 MiltonBindings* bs = &st->bindings;
                 for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
-                    if ( i == Action_RESERVED_PRESERVE_OPACITY ) { continue; }
                     if ( i == Action_DRAG_BRUSH_SIZE || i == Action_DRAG_ZOOM || i == Action_TRANSFORM || i == Action_SELECT_COMMIT ) {
                         continue;  // Fixed modifier gestures.
                     }
@@ -2510,7 +2528,6 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                 MiltonBindings* bs = &milton->settings->bindings;
 
                 for (sz i = Action_FIRST; i < Action_COUNT; ++i ) {
-                    if ( i == Action_RESERVED_PRESERVE_OPACITY ) { continue; }
                     Binding* b = bs->bindings + i;
 
                     char control_lbl[64] = {};

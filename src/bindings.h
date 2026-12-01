@@ -57,7 +57,7 @@ enum BindableAction
         Action_TOGGLE_DEBUG_WINDOW,
     #endif
 
-    Action_RESERVED_PRESERVE_OPACITY, // Retired; keep persisted binding indices stable.
+    Action_TOGGLE_PRESERVE_OPACITY,
     Action_MODE_BLUR,
     Action_MODE_FILL,
     Action_COUNT,
