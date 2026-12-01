@@ -14,6 +14,7 @@
 extern "C" {
 
 static FILE* g_win32_logfile;
+static HWND g_win32_window;
 static bool wintab_active = false;
 static void ink_init(HWND hwnd);
 static void ink_deinit();
@@ -52,6 +53,7 @@ platform_init(PlatformState* platform, SDL_SysWMinfo* sysinfo)
 
     // Handle the case where the window was too big for the screen.
     HWND hwnd = sysinfo->info.win.window;
+    g_win32_window = hwnd;
     // TODO: Fullscreen
     // if (!is_fullscreen) {
     {
@@ -93,6 +95,7 @@ platform_deinit(PlatformState* platform)
 {
     ink_deinit();
     EasyTab_Unload();
+    g_win32_window = NULL;
 }
 
 int
@@ -679,15 +682,27 @@ win32_set_OFN_filter(OPENFILENAMEW* ofn, FileKind kind)
 #pragma warning(pop)
 }
 
+static HWND
+win32_prepare_dialog()
+{
+    platform_cursor_show();
+    // A dialog opened on pen-down must not inherit SDL's mouse capture.
+    if ( g_win32_window && SDL_CaptureMouse(SDL_FALSE) != 0 ) {
+        milton_log("Could not release mouse capture before dialog: %s\n", SDL_GetError());
+    }
+    return g_win32_window;
+}
+
 PATH_CHAR*
 platform_save_dialog(FileKind kind)
 {
-    platform_cursor_show();
+    HWND owner = win32_prepare_dialog();
     PATH_CHAR* save_filename = (PATH_CHAR*)mlt_calloc(1, MAX_PATH*sizeof(PATH_CHAR), "Strings");
 
     OPENFILENAMEW ofn = {};
 
     ofn.lStructSize = sizeof(OPENFILENAME);
+    ofn.hwndOwner = owner;
     //ofn.hInstance;
     win32_set_OFN_filter(&ofn, kind);
     ofn.lpstrFile = save_filename;
@@ -722,12 +737,13 @@ platform_save_dialog(FileKind kind)
 PATH_CHAR*
 platform_open_dialog(FileKind kind)
 {
-    platform_cursor_show();
+    HWND owner = win32_prepare_dialog();
     OPENFILENAMEW ofn = {};
 
     PATH_CHAR* fname = (PATH_CHAR*)mlt_calloc(MAX_PATH, sizeof(PATH_CHAR), "Strings");
 
     ofn.lStructSize = sizeof(OPENFILENAME);
+    ofn.hwndOwner = owner;
     win32_set_OFN_filter(&ofn, kind);
     ofn.lpstrFile = fname;
     ofn.nMaxFile = MAX_PATH;
@@ -745,8 +761,8 @@ platform_open_dialog(FileKind kind)
 b32
 platform_dialog_yesno(char* info, char* title)
 {
-    platform_cursor_show();
-    i32 yes = MessageBoxA(NULL, //_In_opt_ HWND    hWnd,
+    HWND owner = win32_prepare_dialog();
+    i32 yes = MessageBoxA(owner, //_In_opt_ HWND    hWnd,
                           (LPCSTR)info, // _In_opt_ LPCTSTR lpText,
                           (LPCSTR)title,// _In_opt_ LPCTSTR lpCaption,
                           MB_YESNO//_In_     UINT    uType
@@ -757,8 +773,8 @@ platform_dialog_yesno(char* info, char* title)
 YesNoCancelAnswer
 platform_dialog_yesnocancel(char* info, char* title)
 {
-    platform_cursor_show();
-    i32 answer = MessageBoxA(NULL, //_In_opt_ HWND    hWnd,
+    HWND owner = win32_prepare_dialog();
+    i32 answer = MessageBoxA(owner, //_In_opt_ HWND    hWnd,
                              (LPCSTR)info, // _In_opt_ LPCTSTR lpText,
                              (LPCSTR)title,// _In_opt_ LPCTSTR lpCaption,
                              MB_YESNOCANCEL//_In_     UINT    uType
@@ -773,8 +789,8 @@ platform_dialog_yesnocancel(char* info, char* title)
 void
 platform_dialog(char* info, char* title)
 {
-    platform_cursor_show();
-    MessageBoxA( NULL, //_In_opt_ HWND    hWnd,
+    HWND owner = win32_prepare_dialog();
+    MessageBoxA( owner, //_In_opt_ HWND    hWnd,
                  (LPCSTR)info, // _In_opt_ LPCTSTR lpText,
                  (LPCSTR)title,// _In_opt_ LPCTSTR lpCaption,
                  MB_OK//_In_     UINT    uType

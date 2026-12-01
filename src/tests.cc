@@ -200,12 +200,43 @@ test_windows_ink()
     test_ink_message(hwnd, WM_POINTERUP, 191, 1, true);
     sdl_event_loop(&milton, &platform);
 
+    test_ink_message(hwnd, WM_POINTERDOWN, 200, 1, false);
+    input = sdl_event_loop(&milton, &platform);
+    captured_flags = input.flags;
+    suppress_imgui_pointer_input(&platform, true, &captured_flags);
+    platform.is_space_down = platform.is_middle_button_down = platform.is_right_button_down = true;
+    platform.is_panning = true;
+    ImGui::GetIO().MouseDown[0] = true;
+    ImGui::GetIO().KeysDown[SDL_SCANCODE_SPACE] = true;
+    ImGui::GetIO().KeyCtrl = true;
+    SDL_Event focus = {};
+    focus.type = SDL_WINDOWEVENT;
+    focus.window.windowID = platform.window_id;
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    passed = passed && SDL_PushEvent(&focus) == 1;
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && !platform.imgui_pointer_captured && !platform.is_pointer_down
+             && !platform.is_space_down && !platform.is_middle_button_down && !platform.is_right_button_down
+             && !platform.is_panning && !tablet.PenInProximity && !tablet.Buttons
+             && !ImGui::GetIO().MouseDown[0] && !ImGui::GetIO().KeysDown[SDL_SCANCODE_SPACE]
+             && !ImGui::GetIO().KeyCtrl && (input.flags & MiltonInputFlags_END_STROKE);
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    passed = passed && SDL_PushEvent(&focus) == 1;
+    test_ink_message(hwnd, WM_POINTERDOWN, 210, 1, false);
+    input = sdl_event_loop(&milton, &platform);
+    captured_flags = input.flags;
+    suppress_imgui_pointer_input(&platform, false, &captured_flags);
+    passed = passed && platform.num_point_results == 1 && platform.is_pointer_down
+             && !platform.imgui_pointer_captured && input.points[0].x == 210;
+    test_ink_message(hwnd, WM_POINTERUP, 211, 1, true);
+    sdl_event_loop(&milton, &platform);
+
     ink_deinit();
     EasyTab = NULL;
     ImGui::DestroyContext();
     SDL_Quit();
     if ( !passed ) {
-        fprintf(stderr, "Windows Ink regression: samples, pressure, or stroke boundaries lost\n");
+        fprintf(stderr, "Windows Ink regression: samples, pressure, stroke boundaries, or focus recovery failed\n");
     } else {
         puts("Windows Ink regression test passed");
     }
@@ -278,6 +309,24 @@ test_save_load()
             prev = swatch;
         }
     }
+    // A wheel shorter than the panel width stays centred while the swatches and hit area span the panel.
+    milton.gui->panel_width = 240;
+    milton.gui->picker_size = 120;
+    gui_anchor_picker_top_right(milton.gui, 1000);
+    {
+        const Rect panel = get_bounds_for_picker_and_colors(&picker);
+        const ColorButton* last = picker.color_buttons;
+        while ( last->next ) { last = last->next; }
+        layout_ok = layout_ok && picker.bounds.right - picker.bounds.left == 120
+                    && panel.left == 760 && panel.right == 1000 && picker.center.x == 880
+                    && picker.color_buttons->x < picker.bounds.left && last->x + last->w > picker.bounds.right
+                    && gui_point_hovers(milton.gui, v2i{765, picker.center.y});
+        milton.gui->picker_collapsed = true;
+        layout_ok = layout_ok && !gui_point_hovers(milton.gui, picker.center);
+        milton.gui->picker_collapsed = false;
+    }
+    milton.gui->picker_size = 0;
+    gui_anchor_picker_top_right(milton.gui, 1000);
     int index = 0;
     for ( auto* swatch = picker.color_buttons; swatch; swatch = swatch->next ) {
         swatch->rgba = v4f{0.25f, index++ / 10.0f, 0.75f, 1.0f};
@@ -396,6 +445,39 @@ test_background_picker_deferred()
         milton.gui->background_picker_source = source;
         flags = frame(ImVec2(0, 0), false, false);
         check(!(flags & MiltonInputFlags_FULL_REFRESH), "unchanged color must not trigger reconstruction");
+    }
+    const f32 scales[] = {0.5f, 0.75f, 1.0f, 1.5f, 2.0f};
+    for ( f32 scale : scales ) {
+        milton.gui->scale = scale;
+        io.FontGlobalScale = scale;
+        io.DisplaySize = ImVec2(max(400.0f, scale*600), max(320.0f, scale*500));
+        ImGuiWindow* popup = NULL;
+        for ( int frame = 0; frame < 4; ++frame ) {
+            io.MousePos = ImVec2(0, 0);
+            io.MouseDown[0] = false;
+            ImGui::NewFrame();
+            ImGui::Begin("##background-layout");
+            if ( frame == 0 ) { ImGui::OpenPopup("bg_picker"); }
+            gui_background_picker_popup(&milton);
+            if ( GImGui->OpenPopupStack.Size > 0 ) {
+                popup = GImGui->OpenPopupStack.back().Window;
+            }
+            ImGui::End();
+            ImGui::Render();
+        }
+        check(popup != NULL, "anchored picker must open");
+        if ( popup ) {
+            check(fabsf(popup->Pos.x - floorf(scale*74)) <= 1.0f,
+                  "picker must stay clear of the toolbar");
+            check(fabsf(popup->Pos.y + popup->Size.y - (io.DisplaySize.y - scale*6)) <= 1.0f,
+                  "picker must stay pinned to the bottom margin");
+            check(fabsf(popup->Size.x - scale*230) <= 1.0f,
+                  "picker must be no wider than Tool Options");
+            check(popup->Pos.y >= 0 && popup->Pos.x + popup->Size.x <= io.DisplaySize.x,
+                  "picker must fit entirely inside the canvas viewport");
+            check(popup->SizeContents.x <= popup->Size.x + 1.0f,
+                  "picker controls and hint must not overflow at small scales");
+        }
     }
     arena_free(&milton.root_arena);
     ImGui::DestroyContext();
@@ -3886,10 +3968,19 @@ test_deep_zoom_documents()
     milton_init(&restored, 320, 320, 1, NULL, MiltonInit_FOR_TEST);
     check(source.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
           && source.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH
-          && source.view->scale == (i64)MILTON_DEFAULT_SCALE * MLT_RESOLUTION_DEEP
+          && source.view->scale == milton_initial_scale(&source)
+          && fabs(milton_zoom_level(&source, source.view->scale) - 2.0) < 0.001
           && milton_min_scale(&source) == MINIMUM_SCALE
           && milton_max_scale(&source) == (i64)VIEW_SCALE_LIMIT * MLT_RESOLUTION_DEEP,
-          "new documents must use deep coordinates and limits");
+          "new documents must use deep coordinates, limits and the default zoom level setting");
+    source.settings->default_zoom_level = 5.0f;
+    milton_reset_canvas_and_set_default(&source);
+    check(fabs(milton_zoom_level(&source, source.view->scale) - 5.0) < 0.001,
+          "new documents must follow a changed default zoom level setting");
+    source.settings->default_zoom_level = 1000.0f;
+    check(milton_initial_scale(&source) == milton_max_scale(&source),
+          "default zoom levels beyond the limit must clamp to the farthest zoom");
+    source.settings->default_zoom_level = 2.0f;
 
     PATH_CHAR* path = TO_PATH_STR("TEST_deep_zoom_legacy.mlt");
     PATH_CHAR* backup = TO_PATH_STR("TEST_deep_zoom_legacy.pre-deep-zoom.mlt");
@@ -3920,6 +4011,13 @@ test_deep_zoom_documents()
         stroke.id = source.canvas->stroke_id_count++;
         stroke.bounding_rect = bounding_box_for_stroke(&stroke);
         layer::layer_push_stroke(source.canvas->working_layer, stroke);
+        ViewBookmark bookmark = {};
+        strcpy(bookmark.name, "Legacy spot");
+        bookmark.center = {30, -40};
+        bookmark.scale = 7;
+        bookmark.angle = 0.5f;
+        bookmark.flipped = 1;
+        push(&source.canvas->bookmarks, bookmark);
         source.flags &= ~MiltonStateFlags_LAST_SAVE_FAILED;
         milton_save(&source);
         return !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED);
@@ -3946,6 +4044,12 @@ test_deep_zoom_documents()
           && loaded->brush.radius == 10 * MILTON_DEFAULT_SCALE * deep
           && milton_max_scale(&restored) == (i64)VIEW_SCALE_LIMIT * MLT_RESOLUTION_DEEP,
           "legacy drawing must upgrade to deep coordinates");
+    check(restored.canvas->bookmarks.count == 1
+          && strcmp(restored.canvas->bookmarks[0].name, "Legacy spot") == 0
+          && restored.canvas->bookmarks[0].center == v2l{30 * deep, -40 * deep}
+          && restored.canvas->bookmarks[0].scale == 7 * deep
+          && restored.canvas->bookmarks[0].angle == 0.5f && restored.canvas->bookmarks[0].flipped == 1,
+          "view bookmarks must load and upgrade with the drawing");
     check(persist_path_exists(backup), "upgrade must back up the legacy file");
     milton_load(&restored, false);
     check(restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP && persist_files_equal(path, backup)
@@ -3956,7 +4060,9 @@ test_deep_zoom_documents()
     milton_load(&restored, false);
     loaded = get(&restored.canvas->working_layer->strokes, 0);
     check(restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
-          && loaded->points[1].x == 500 * deep,
+          && loaded->points[1].x == 500 * deep
+          && restored.canvas->bookmarks.count == 1
+          && restored.canvas->bookmarks[0].center == v2l{30 * deep, -40 * deep},
           "saved deep drawing must reload without another upgrade");
     persist_remove_file(backup);
 
@@ -4963,6 +5069,9 @@ main(int argc, char** argv)
         return test_eyedropper_preview() ? 0 : 1;
     }
 #if defined(_WIN32)
+    if ( argc == 2 && strcmp(argv[1], "--tablet-focus") == 0 ) {
+        return test_windows_ink() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--vram-stats") == 0 ) {
         return test_vram_stats() ? 0 : 1;
     }

@@ -74,6 +74,22 @@ struct BackgroundColorChange
 };
 static constexpr i32 MAX_BACKGROUND_HISTORY = 1000000;
 
+// A saved view. `center` is the canvas point at the middle of the screen, so a bookmark
+// restores the same framing regardless of the window size.
+#define VIEW_BOOKMARK_NAME_LEN 32
+static constexpr i32 MAX_VIEW_BOOKMARKS = 10000;
+#pragma pack(push, 1)
+struct ViewBookmark
+{
+    char name[VIEW_BOOKMARK_NAME_LEN];
+    v2l  center;
+    i64  scale;
+    f32  angle;
+    u8   flipped;
+    u8   reserved[3];
+};
+#pragma pack(pop)
+
 struct HistoryElement
 {
     int type;
@@ -100,6 +116,7 @@ struct CanvasState
     DArray<HistoryElement> history;
     DArray<HistoryElement> redo_stack;
     DArray<BackgroundColorChange> background_changes;
+    DArray<ViewBookmark>   bookmarks;
     //Layer**         layer_graveyard;
     DArray<Stroke>         stroke_graveyard;
 
@@ -145,6 +162,7 @@ struct MiltonSettings
     u8    auto_cleanup_erased;     // Drop strokes that an opaque eraser stroke fully covers (default off).
     u8    reserved_preserve_opacity; // Retired settings byte; retain the serialized layout.
     i32   navigation_cache_mb;
+    float default_zoom_level;      // Zoom readout value used by new documents and Reset Zoom.
 };
 #pragma pack(pop)
 
@@ -339,7 +357,7 @@ enum MiltonInputFlags
     MiltonInputFlags_REDO                = 1 << 3,
     MiltonInputFlags_BACKGROUND_CHANGED  = 1 << 4,
     MiltonInputFlags_TRANSFORM_INPUT     = 1 << 5,
-                                        // 1 << 6 free
+    MiltonInputFlags_BOOKMARKS_CHANGED   = 1 << 6,  // Autosave without un-pausing autosave.
     MiltonInputFlags_PANNING             = 1 << 7,
     MiltonInputFlags_IMGUI_GRABBED_INPUT = 1 << 8,
     MiltonInputFlags_SAVE_FILE           = 1 << 9,
@@ -404,6 +422,8 @@ void milton_set_gui_visibility(Milton* milton, b32 visible);
 i64     milton_coordinate_resolution(Milton const* milton);
 i64     milton_min_scale(Milton const* milton);
 i64     milton_default_scale(Milton const* milton);
+double  milton_zoom_level(Milton const* milton, i64 scale);
+i64     milton_initial_scale(Milton const* milton);
 i64     milton_max_scale(Milton const* milton);
 
 int     milton_get_brush_enum(Milton const* milton);
@@ -450,6 +470,15 @@ void drag_brush_size_stop(Milton* milton);
 
 void milton_flip_canvas_horizontal(Milton* milton);
 void milton_reset_rotation(Milton* milton);
+void milton_reset_zoom(Milton* milton);
+void milton_go_home(Milton* milton);
+b32  milton_find_nearest_stroke_point(Milton* milton, v2l centre, v2l* result,
+                                      i32* layer_id = NULL, i32* stroke_id = NULL);
+b32  milton_center_on_nearest_stroke(Milton* milton);
+b32  milton_bookmark_add(Milton* milton);
+b32  milton_bookmark_overwrite(Milton* milton, i64 index);
+void milton_bookmark_delete(Milton* milton, i64 index);
+b32  milton_bookmark_go(Milton* milton, i64 index);
 void drag_zoom_start(Milton* milton, v2i pointer);
 void drag_zoom_stop(Milton* milton);
 

@@ -18,6 +18,7 @@
 static constexpr i32 LEGACY_PICKER_HISTORY_COUNT = 5;
 static constexpr u32 PICKER_HISTORY_FOOTER_MAGIC = 0x31545348;  // "HST1"
 static constexpr u32 BACKGROUND_HISTORY_FOOTER_MAGIC = 0x31484742;  // "BGH1"
+static constexpr u32 VIEW_BOOKMARKS_FOOTER_MAGIC = 0x314B4D42;  // "BMK1"; optional, older builds ignore it.
 
 static u64 g_bytes_written = 0;
 
@@ -356,6 +357,12 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
             return LegacyResolution_OUT_OF_RANGE;
         }
     }
+    for ( i64 i = 0; i < canvas->bookmarks.count; ++i ) {
+        const ViewBookmark& bookmark = canvas->bookmarks[i];
+        if ( !legacy_resolution_fits(bookmark.center.x) || !legacy_resolution_fits(bookmark.center.y) ) {
+            return LegacyResolution_OUT_OF_RANGE;
+        }
+    }
     for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
         LegacyResolutionResult result = rescale_legacy_effects(layer->effects, false);
         if ( result != LegacyResolution_OK ) { return result; }
@@ -396,6 +403,15 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
     view->pan_center.x *= LEGACY_RESOLUTION_FACTOR;
     view->pan_center.y *= LEGACY_RESOLUTION_FACTOR;
     for ( int i = 0; i < brush_count; ++i ) { brushes[i].radius *= LEGACY_RESOLUTION_FACTOR; }
+    for ( i64 i = 0; i < canvas->bookmarks.count; ++i ) {
+        ViewBookmark& bookmark = canvas->bookmarks[i];
+        bookmark.center.x *= LEGACY_RESOLUTION_FACTOR;
+        bookmark.center.y *= LEGACY_RESOLUTION_FACTOR;
+        // Out-of-range scales are clamped when the bookmark is used.
+        if ( bookmark.scale > 0 && bookmark.scale <= INT64_MAX / LEGACY_RESOLUTION_FACTOR ) {
+            bookmark.scale *= LEGACY_RESOLUTION_FACTOR;
+        }
+    }
     for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
         rescale_legacy_effects(layer->effects, true);
         rescale_legacy_groups(layer->groups, true);
@@ -994,6 +1010,27 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     goto END;
                 }
             }
+
+            reset(&canvas->bookmarks);
+            u32 bookmark_magic = 0;
+            if ( fread(&bookmark_magic, 1, sizeof(bookmark_magic), fd) == sizeof(bookmark_magic)
+                 && bookmark_magic == VIEW_BOOKMARKS_FOOTER_MAGIC ) {
+                i32 bookmark_count = 0;
+                READ(&bookmark_count, sizeof(bookmark_count), 1, fd);
+                if ( bookmark_count < 0 || bookmark_count > MAX_VIEW_BOOKMARKS ) {
+                    milton_log("Invalid view bookmark footer.\n");
+                    ok = false;
+                    goto END;
+                }
+                reserve(&canvas->bookmarks, bookmark_count);
+                READ(canvas->bookmarks.data, sizeof(ViewBookmark), (size_t)bookmark_count, fd);
+                canvas->bookmarks.count = bookmark_count;
+                for ( i32 i = 0; i < bookmark_count; ++i ) {
+                    canvas->bookmarks[i].name[VIEW_BOOKMARK_NAME_LEN - 1] = 0;
+                }
+            } else if ( ferror(fd) ) {
+                ok = false;
+            }
         }
 
 END:
@@ -1337,6 +1374,15 @@ milton_save(Milton* milton)
                                                 && write_data(&count, sizeof(count), 1, fd)
                                                 && write_data(milton->canvas->background_changes.data,
                                                               sizeof(BackgroundColorChange), (size_t)count, fd);
+                                        }
+                                        i64 bookmark_count = milton->canvas->bookmarks.count;
+                                        if ( wrote_history && bookmark_count > 0 ) {
+                                            u32 bookmark_magic = VIEW_BOOKMARKS_FOOTER_MAGIC;
+                                            i32 n = (i32)min(bookmark_count, (i64)MAX_VIEW_BOOKMARKS);
+                                            wrote_history = write_data(&bookmark_magic, sizeof(bookmark_magic), 1, fd)
+                                                && write_data(&n, sizeof(n), 1, fd)
+                                                && write_data(milton->canvas->bookmarks.data,
+                                                              sizeof(ViewBookmark), (size_t)n, fd);
                                         }
                                     }
                                     could_write_milton_state = wrote_history;

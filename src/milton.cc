@@ -68,6 +68,27 @@ milton_max_scale(Milton const* milton)
     return (i64)VIEW_SCALE_LIMIT * milton_coordinate_resolution(milton);
 }
 
+// The zoom readout, relative to the default scale; see the main menu bar.
+double
+milton_zoom_level(Milton const* milton, i64 scale)
+{
+    return log2(1 + scale / (double)milton_default_scale(milton)) / log2(SCALE_FACTOR);
+}
+
+// Inverse of milton_zoom_level for the user's default zoom level setting.
+i64
+milton_initial_scale(Milton const* milton)
+{
+    double level = milton->settings ? milton->settings->default_zoom_level : 2.0;
+    if ( !(level > 0.0) ) { level = 2.0; }
+    double scale = (double)milton_default_scale(milton) * (pow((double)SCALE_FACTOR, level) - 1.0);
+    i64 lo = milton_min_scale(milton);
+    i64 hi = milton_max_scale(milton);
+    if ( !(scale >= (double)lo) ) { return lo; }
+    if ( scale >= (double)hi ) { return hi; }
+    return (i64)llround(scale);
+}
+
 int
 milton_get_brush_enum(Milton const* milton)
 {
@@ -949,6 +970,7 @@ settings_init(MiltonSettings* s)
     s->vsync_off = 0;
     s->lasso_whole = 0;
     s->navigation_cache_mb = 512;
+    s->default_zoom_level = 2.0f;
 }
 
 void
@@ -1085,7 +1107,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
 
     milton->view = arena_alloc_elem(&milton->root_arena, CanvasView);
 
-    init_view(milton->view, milton->settings->background_color, width, height, milton_default_scale(milton));
+    init_view(milton->view, milton->settings->background_color, width, height, milton_initial_scale(milton));
     gui_anchor_picker_top_right(milton->gui, width);
     if (init_graphics) { gpu_init(milton->renderer, milton->view, &milton->gui->picker); }
 
@@ -1249,6 +1271,7 @@ milton_reset_canvas(Milton* milton)
     release(&canvas->history);
     release(&canvas->redo_stack);
     release(&canvas->background_changes);
+    release(&canvas->bookmarks);
     release(&canvas->stroke_graveyard);
 
     size_t size = canvas->arena.min_block_size;
@@ -1272,7 +1295,7 @@ milton_reset_canvas_and_set_default(Milton* milton)
         milton->settings->background_color,
         milton->view->screen_size.x,
         milton->view->screen_size.y,
-        milton_default_scale(milton));
+        milton_initial_scale(milton));
     milton->view->background_color = milton->settings->background_color;
     gpu_update_background(milton->renderer, milton->view->background_color);
 
@@ -1851,6 +1874,186 @@ milton_reset_rotation(Milton* milton)
 }
 
 void
+milton_reset_zoom(Milton* milton)
+{
+    CanvasView* view = milton->view;
+    CanvasView previous = *view;
+    // Anchor at the screen centre first so the zoom keeps the centred canvas point in place.
+    if ( !milton_set_zoom_at_screen_center(milton) ) { return; }
+    view->scale = milton_initial_scale(milton);
+    if ( !milton_set_zoom_at_screen_center(milton) ) {
+        *view = previous;
+        gpu_update_canvas(milton->renderer, milton->canvas, view);
+        return;
+    }
+    milton_update_brushes(milton);
+    milton->render_settings.do_full_redraw = true;
+}
+
+void
+milton_go_home(Milton* milton)
+{
+    CanvasView* view = milton->view;
+    view->pan_center = {};
+    view->zoom_center = view->screen_size / 2;
+    view->scale = milton_initial_scale(milton);
+    view->angle = 0.0f;
+    view->flipped = 0;
+    milton_update_brushes(milton);
+    gpu_update_canvas(milton->renderer, milton->canvas, view);
+    milton->render_settings.do_full_redraw = true;
+}
+
+// Distance from c to the interval [lo, hi], without overflowing on distant coordinates.
+static double
+nearest_interval_distance(i64 lo, i64 hi, i64 c)
+{
+    if ( c < lo ) { return canvas_coordinate_difference(lo, c); }
+    if ( c > hi ) { return canvas_coordinate_difference(c, hi); }
+    return 0.0;
+}
+
+b32
+milton_find_nearest_stroke_point(Milton* milton, v2l centre, v2l* result, i32* layer_id, i32* stroke_id)
+{
+    double best = INFINITY;
+    for ( Layer* layer = milton->canvas->root_layer; layer; layer = layer->next ) {
+        if ( !(layer->flags & LayerFlags_VISIBLE) || !(layer->alpha > 0.0f) ) { continue; }
+        for ( i64 si = 0; si < layer->strokes.count; ++si ) {
+            Stroke* stroke = get(&layer->strokes, si);
+            if ( stroke->num_points <= 0 || !stroke->points
+                 || (stroke->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR))
+                 || !(stroke->brush.alpha > 0.0f) ) {
+                continue;
+            }
+            Rect b = stroke->bounding_rect;
+            double bx = nearest_interval_distance(b.left, b.right, centre.x);
+            double by = nearest_interval_distance(b.top, b.bottom, centre.y);
+            if ( bx * bx + by * by >= best ) { continue; }
+            for ( i32 i = 0; i < stroke->num_points; ++i ) {
+                v2l a = stroke->points[i];
+                v2l e = stroke->points[i + 1 < stroke->num_points ? i + 1 : i];
+                // Work relative to the centre so doubles keep full precision nearby.
+                double ax = canvas_coordinate_difference(a.x, centre.x);
+                double ay = canvas_coordinate_difference(a.y, centre.y);
+                double dx = canvas_coordinate_difference(e.x, a.x);
+                double dy = canvas_coordinate_difference(e.y, a.y);
+                double len2 = dx * dx + dy * dy;
+                double t = len2 > 0.0 ? clamp(-(ax * dx + ay * dy) / len2, 0.0, 1.0) : 0.0;
+                double px = ax + t * dx;
+                double py = ay + t * dy;
+                double d2 = px * px + py * py;
+                if ( d2 < best ) {
+                    best = d2;
+                    *result = {a.x + (i64)llround(t * dx), a.y + (i64)llround(t * dy)};
+                    if ( layer_id ) { *layer_id = layer->id; }
+                    if ( stroke_id ) { *stroke_id = stroke->id; }
+                }
+            }
+        }
+    }
+    return best < INFINITY;
+}
+
+b32
+milton_center_on_nearest_stroke(Milton* milton)
+{
+    CanvasView* view = milton->view;
+    v2i screen_centre = view->screen_size / 2;
+    v2l centre;
+    if ( !try_raster_to_canvas_with_scale(view, v2i_to_v2l(screen_centre), view->scale, &centre) ) {
+        return false;
+    }
+    v2l target;
+    i32 layer_id = 0, stroke_id = 0;
+    if ( !milton_find_nearest_stroke_point(milton, centre, &target, &layer_id, &stroke_id) ) { return false; }
+    view->pan_center = target;
+    view->zoom_center = screen_centre;
+    gpu_update_canvas(milton->renderer, milton->canvas, view);
+    milton->render_settings.do_full_redraw = true;
+    milton->gui->nearest_highlight_layer_id = layer_id;
+    milton->gui->nearest_highlight_stroke_id = stroke_id;
+    milton->gui->nearest_highlight_start_ms = max(SDL_GetTicks(), (u32)1);
+    return true;
+}
+
+static b32
+milton_bookmark_capture(Milton* milton, ViewBookmark* bookmark)
+{
+    CanvasView* view = milton->view;
+    v2l centre;
+    if ( !try_raster_to_canvas_with_scale(view, v2i_to_v2l(view->screen_size / 2), view->scale, &centre) ) {
+        milton_warn_navigation_limit(milton);
+        return false;
+    }
+    bookmark->center = centre;
+    bookmark->scale = view->scale;
+    bookmark->angle = view->angle;
+    bookmark->flipped = view->flipped ? 1 : 0;
+    return true;
+}
+
+b32
+milton_bookmark_add(Milton* milton)
+{
+    DArray<ViewBookmark>* bookmarks = &milton->canvas->bookmarks;
+    if ( bookmarks->count >= MAX_VIEW_BOOKMARKS ) { return false; }
+    ViewBookmark bookmark = {};
+    if ( !milton_bookmark_capture(milton, &bookmark) ) { return false; }
+    // Name it after the lowest number not already used by a "Bookmark N" entry.
+    for ( i64 n = bookmarks->count + 1; ; ++n ) {
+        snprintf(bookmark.name, VIEW_BOOKMARK_NAME_LEN, "Bookmark %lld", (long long)n);
+        bool used = false;
+        for ( i64 i = 0; !used && i < bookmarks->count; ++i ) {
+            used = strcmp((*bookmarks)[i].name, bookmark.name) == 0;
+        }
+        if ( !used ) { break; }
+    }
+    push(bookmarks, bookmark);
+    return true;
+}
+
+b32
+milton_bookmark_overwrite(Milton* milton, i64 index)
+{
+    DArray<ViewBookmark>* bookmarks = &milton->canvas->bookmarks;
+    if ( index < 0 || index >= bookmarks->count ) { return false; }
+    ViewBookmark captured = (*bookmarks)[index];
+    if ( !milton_bookmark_capture(milton, &captured) ) { return false; }
+    (*bookmarks)[index] = captured;
+    return true;
+}
+
+void
+milton_bookmark_delete(Milton* milton, i64 index)
+{
+    DArray<ViewBookmark>* bookmarks = &milton->canvas->bookmarks;
+    if ( index < 0 || index >= bookmarks->count ) { return; }
+    for ( i64 i = index; i + 1 < bookmarks->count; ++i ) {
+        (*bookmarks)[i] = (*bookmarks)[i + 1];
+    }
+    --bookmarks->count;
+}
+
+b32
+milton_bookmark_go(Milton* milton, i64 index)
+{
+    DArray<ViewBookmark>* bookmarks = &milton->canvas->bookmarks;
+    if ( index < 0 || index >= bookmarks->count ) { return false; }
+    const ViewBookmark& bookmark = (*bookmarks)[index];
+    CanvasView* view = milton->view;
+    view->pan_center = bookmark.center;
+    view->zoom_center = view->screen_size / 2;
+    view->scale = clamp(bookmark.scale, milton_min_scale(milton), milton_max_scale(milton));
+    view->angle = isfinite(bookmark.angle) ? bookmark.angle : 0.0f;
+    view->flipped = bookmark.flipped ? 1 : 0;
+    milton_update_brushes(milton);
+    gpu_update_canvas(milton->renderer, milton->canvas, view);
+    milton->render_settings.do_full_redraw = true;
+    return true;
+}
+
+void
 transform_start(Milton* milton, v2i pointer)
 {
     if (milton->current_mode != MiltonMode::TRANSFORM) {
@@ -2002,7 +2205,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             ((input->flags & MiltonInputFlags_END_STROKE)) ||
             ((input->flags & MiltonInputFlags_UNDO)) ||
             ((input->flags & MiltonInputFlags_REDO)) ||
-            ((input->flags & MiltonInputFlags_BACKGROUND_CHANGED));
+            ((input->flags & MiltonInputFlags_BACKGROUND_CHANGED)) ||
+            ((input->flags & MiltonInputFlags_BOOKMARKS_CHANGED));
 
     if ( input->flags & MiltonInputFlags_OPEN_FILE ) {
         milton_load(milton);
@@ -2191,7 +2395,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         gui_imgui_set_ungrabbed(milton->gui);
     }
 
-    if ( milton->gui->visible ) {
+    if ( gui_picker_shown(milton->gui) ) {
         render_flags |= RenderBackendFlags_GUI_VISIBLE;
     } else {
         render_flags &= ~RenderBackendFlags_GUI_VISIBLE;
@@ -2307,7 +2511,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             milton_update_brushes(milton);
             milton_leave_mode(milton);
         }
-        render_flags |= RenderBackendFlags_GUI_VISIBLE;
+        if ( !milton->gui->picker_collapsed ) { render_flags |= RenderBackendFlags_GUI_VISIBLE; }
     }
     else if (milton->current_mode == MiltonMode::PEEK_OUT) {
         peek_out_tick(milton, input);

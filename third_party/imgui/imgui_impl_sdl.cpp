@@ -84,6 +84,19 @@ bool ImGui_ImplSDL2_ProcessEvent(const SDL_Event* event)
     ImGuiIO& io = ImGui::GetIO();
     switch (event->type)
     {
+    case SDL_WINDOWEVENT:
+        {
+            if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST &&
+                (!g_Window || event->window.windowID == SDL_GetWindowID(g_Window)))
+            {
+                // Native dialogs can consume the release that ends a UI drag.
+                memset(g_MousePressed, 0, sizeof(g_MousePressed));
+                memset(io.MouseDown, 0, sizeof(io.MouseDown));
+                memset(io.KeysDown, 0, sizeof(io.KeysDown));
+                io.KeyShift = io.KeyCtrl = io.KeyAlt = io.KeySuper = false;
+            }
+            return false;
+        }
     case SDL_MOUSEWHEEL:
         {
             if (event->wheel.x > 0) io.MouseWheelH += 1;

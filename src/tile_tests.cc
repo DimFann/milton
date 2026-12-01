@@ -60,6 +60,105 @@ test_navigation_drawing()
         auto count = [&]() { return milton.canvas->working_layer->strokes.count; };
         frame({}, 0, false);
         frame({}, 0, false);
+        {
+            CanvasView saved_view = *milton.view;
+            v2l centre = raster_to_canvas(milton.view, v2i_to_v2l(milton.view->screen_size / 2));
+            milton.view->scale = saved_view.scale * 8;
+            gpu_update_canvas(r, milton.canvas, milton.view);
+            milton_reset_zoom(&milton);
+            v2l after = raster_to_canvas(milton.view, v2i_to_v2l(milton.view->screen_size / 2));
+            check(milton.view->scale == milton_initial_scale(&milton)
+                  && fabs(milton_zoom_level(&milton, milton.view->scale) - 2.0) < 0.001,
+                  "Reset Zoom must return to the default zoom level setting");
+            check(fabs(canvas_coordinate_difference(after.x, centre.x)) <= 2.0 * saved_view.scale
+                  && fabs(canvas_coordinate_difference(after.y, centre.y)) <= 2.0 * saved_view.scale,
+                  "Reset Zoom must keep the canvas point at the screen centre");
+            {
+                Layer* layer = milton.canvas->working_layer;
+                const i64 s = milton.view->scale;
+                v2l c = raster_to_canvas(milton.view, v2i_to_v2l(milton.view->screen_size / 2));
+                auto push_stroke = [&](v2l a, v2l b, u32 flags) {
+                    Stroke st = {};
+                    st.id = milton.canvas->stroke_id_count++;
+                    st.layer_id = layer->id;
+                    st.flags = flags;
+                    st.num_points = 2;
+                    st.points = arena_alloc_array(&milton.canvas->arena, 2, v2l);
+                    st.pressures = arena_alloc_array(&milton.canvas->arena, 2, f32);
+                    st.points[0] = a; st.points[1] = b;
+                    st.pressures[0] = st.pressures[1] = 1.0f;
+                    st.brush = default_brush();
+                    st.brush.radius = 4 * s;
+                    st.bounding_rect = bounding_box_for_stroke(&st);
+                    layer::layer_push_stroke(layer, st);
+                };
+                push_stroke({c.x + 10 * s, c.y - 5 * s}, {c.x + 10 * s, c.y + 5 * s}, StrokeFlag_ERASER);
+                push_stroke({c.x + 1000 * s, c.y}, {c.x + 1200 * s, c.y}, 0);
+                push_stroke({c.x + 100 * s, c.y - 50 * s}, {c.x + 100 * s, c.y + 50 * s}, 0);
+                i64 scale_before = milton.view->scale;
+                check(milton_center_on_nearest_stroke(&milton)
+                      && milton.view->pan_center == v2l{c.x + 100 * s, c.y}
+                      && milton.view->zoom_center == milton.view->screen_size / 2
+                      && milton.view->scale == scale_before,
+                      "Nearest must centre on the closest visible paint stroke and keep the zoom");
+                Stroke* highlighted = gui_nearest_highlight_stroke(&milton);
+                check(milton.gui->nearest_highlight_start_ms != 0 && highlighted
+                      && highlighted->points[0] == v2l{c.x + 100 * s, c.y - 50 * s},
+                      "Nearest must highlight the stroke it centred on");
+                layer->flags &= ~LayerFlags_VISIBLE;
+                v2l unused;
+                check(!milton_find_nearest_stroke_point(&milton, c, &unused),
+                      "Nearest must ignore strokes in hidden layers");
+                layer->flags |= LayerFlags_VISIBLE;
+                milton.view->angle = 1.0f;
+                milton.view->flipped = 1;
+                milton.view->scale = s * 4;
+                milton_go_home(&milton);
+                check(milton.view->pan_center == v2l{} && milton.view->angle == 0.0f && !milton.view->flipped
+                      && milton.view->scale == milton_initial_scale(&milton)
+                      && milton.view->zoom_center == milton.view->screen_size / 2,
+                      "Home must return to the origin at the default zoom without rotation");
+                gpu_free_strokes(r, milton.canvas);
+                reset(&layer->strokes);
+                gui_nearest_highlight(&milton, NULL);
+                check(milton.gui->nearest_highlight_start_ms == 0,
+                      "the Nearest highlight must end when its stroke is gone");
+
+                reset(&milton.canvas->bookmarks);
+                milton.view->pan_center = {c.x + 7 * s, c.y - 3 * s};
+                milton.view->zoom_center = milton.view->screen_size / 2;
+                milton.view->scale = s * 2;
+                milton.view->angle = 0.75f;
+                milton.view->flipped = 1;
+                check(milton_bookmark_add(&milton) && milton_bookmark_add(&milton)
+                      && milton.canvas->bookmarks.count == 2
+                      && strcmp(milton.canvas->bookmarks[0].name, "Bookmark 1") == 0
+                      && strcmp(milton.canvas->bookmarks[1].name, "Bookmark 2") == 0,
+                      "+ must save numbered bookmarks");
+                milton_go_home(&milton);
+                check(milton_bookmark_go(&milton, 0)
+                      && milton.view->pan_center == v2l{c.x + 7 * s, c.y - 3 * s}
+                      && milton.view->zoom_center == milton.view->screen_size / 2
+                      && milton.view->scale == s * 2 && milton.view->angle == 0.75f && milton.view->flipped,
+                      "a bookmark must restore its position, zoom and rotation");
+                milton_go_home(&milton);
+                check(milton_bookmark_overwrite(&milton, 1)
+                      && milton.canvas->bookmarks[1].center == v2l{}
+                      && milton.canvas->bookmarks[1].scale == milton_initial_scale(&milton)
+                      && strcmp(milton.canvas->bookmarks[1].name, "Bookmark 2") == 0,
+                      "s must overwrite the bookmark with the current view and keep its name");
+                milton_bookmark_delete(&milton, 0);
+                check(milton.canvas->bookmarks.count == 1
+                      && strcmp(milton.canvas->bookmarks[0].name, "Bookmark 2") == 0
+                      && milton_bookmark_add(&milton)
+                      && strcmp(milton.canvas->bookmarks[1].name, "Bookmark 3") == 0,
+                      "- must delete the bookmark and new names must not repeat existing ones");
+                reset(&milton.canvas->bookmarks);
+            }
+            *milton.view = saved_view;
+            milton_update_brushes(&milton);
+            gpu_update_canvas(r, milton.canvas, milton.view);
+        }
         milton.current_mode = MiltonMode::PEN;
         platform.is_pointer_down = true;
         frame({80, 80}, 0, true);
@@ -1062,6 +1161,57 @@ test_tile_cache()
     auto changed = [&](const char* label) {
         check(memcmp(before, tiled, bytes) != 0, label);
     };
+
+    // Keep the projected drawing identical while tile-local pans exceed signed 32-bit coordinates.
+    Layer* zoom_layer = milton.canvas->working_layer;
+    const v2l zoom_points[][2] = {{{40, 180}, {720, 230}}, {{60, 490}, {700, 530}}};
+    for ( int i = 0; i < 2; ++i ) {
+        add(zoom_layer, 0, {0, 0, 0}, 1, 12, zoom_points[i][0], zoom_points[i][1], 1, 1);
+        Stroke* stroke = get(&zoom_layer->strokes, i);
+        stroke->brush.shape = i == 0 ? BrushShape_ROUND : BrushShape_RECTANGLE;
+        stroke->brush.shape_aspect = 0.5f;
+        stroke->brush.shape_axis_x = 1;
+        stroke->brush.shape_axis_y = 0;
+        stroke->bounding_rect = bounding_box_for_stroke(stroke);
+    }
+    list_refresh_bounds(zoom_layer);
+    aligned("zoomed-out baseline");
+    memcpy(before, reference, bytes);
+    const i64 zoom_scales[] = {1LL << 20, 1LL << 23, 1LL << 24};
+    for ( i64 scale : zoom_scales ) {
+        for ( int translated = 0; translated < 2; ++translated ) {
+            gpu_clear_tile_cache(r);
+            gpu_free_strokes(r, milton.canvas);
+            view->scale = scale;
+            view->pan_center = translated ? v2l{((i64)1 << 48) + 4*scale, -((i64)1 << 48) - 6*scale}
+                                          : v2l{};
+            for ( int i = 0; i < 2; ++i ) {
+                Stroke* stroke = get(&zoom_layer->strokes, i);
+                for ( int j = 0; j < 2; ++j ) {
+                    stroke->points[j] = raster_to_canvas(view, zoom_points[i][j]);
+                }
+                stroke->brush.radius = 12 * scale;
+                stroke->bounding_rect = bounding_box_for_stroke(stroke);
+            }
+            list_refresh_bounds(zoom_layer);
+            gpu_update_canvas(r, milton.canvas, view);
+            char label[128];
+            snprintf(label, sizeof(label), "zoomed-out scale %lld, translated %d", (long long)scale, translated);
+            aligned(label);
+            int worst = 0;
+            for ( size_t i = 0; i < bytes; ++i ) {
+                worst = max(worst, abs((int)reference[i] - (int)before[i]));
+            }
+            check(worst <= 2, "zoomed-out direct rendering must preserve the baseline drawing");
+        }
+    }
+    gpu_clear_tile_cache(r);
+    gpu_free_strokes(r, milton.canvas);
+    reset(&zoom_layer->strokes);
+    list_refresh_bounds(zoom_layer);
+    view->scale = 1024;
+    view->pan_center = {};
+    gpu_update_canvas(r, milton.canvas, view);
 
     // At this view, tile boundaries fall at raster coordinates 128, 384, and 640.
     Layer* lower = milton.canvas->working_layer;

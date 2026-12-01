@@ -727,6 +727,26 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     } break;
                     break;
                 case SDL_WINDOWEVENT_FOCUS_GAINED:
+                    platform->force_next_frame = true;
+                    break;
+                case SDL_WINDOWEVENT_FOCUS_LOST:
+                    if ( platform->is_pointer_down || platform->imgui_pointer_captured ) {
+                        milton_input.flags |= MiltonInputFlags_END_STROKE | MiltonInputFlags_CLICKUP;
+                    }
+                    platform->num_point_results = 0;
+                    platform->num_pressure_results = 0;
+                    platform->is_pointer_down = false;
+                    platform->imgui_pointer_captured = false;
+                    platform->is_space_down = false;
+                    platform->is_middle_button_down = false;
+                    platform->is_right_button_down = false;
+                    platform->is_panning = false;
+                    platform->force_next_frame = true;
+                    if ( EasyTab ) {
+                        EasyTab->Buttons = 0;
+                        EasyTab->PenInProximity = EASYTAB_FALSE;
+                        EasyTab->NumPackets = 0;
+                    }
                     break;
                 default:
                     break;
@@ -1221,7 +1241,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                                             ? platform.cursor_eyedropper : platform.cursor_pick);
                         platform.is_pointer_down = false;
                     }
-                    else if ( milton->gui->visible
+                    else if ( gui_picker_shown(milton->gui)
                               && is_inside_rect_scalar(get_bounds_for_picker_and_colors(&milton->gui->picker), x,y) ) {
                         cursor_set_and_show(platform.cursor_default);
                     }

@@ -410,15 +410,15 @@ gpu_update_picker(RenderBackend* r, ColorPicker* picker)
             right, bottom,
             right, top,
         };
-        float ratio = (float)(rect.bottom-rect.top) / (float)(rect.right-rect.left);
-        ratio = (ratio*2)-1;
-        // normalized positions.
+        // Normalized positions: the wheel's square maps to [-1,1], the rest of the panel around it.
+        v2f tl = transform(v2f{(f32)rect.left, (f32)rect.top});
+        v2f br = transform(v2f{(f32)rect.right, (f32)rect.bottom});
         GLfloat norm[] =
         {
-            -1, -1,
-            -1, ratio,
-            1, ratio,
-            1, -1,
+            tl.x, tl.y,
+            tl.x, br.y,
+            br.x, br.y,
+            br.x, tl.y,
         };
 
         // Create buffers and upload
@@ -1002,10 +1002,11 @@ set_screen_size(RenderBackend* r, float* fscreen)
 }
 
 static
-v2i
+v2f
 relative_to_render_center(RenderBackend* r, v2l point)
 {
-    v2i result = VEC2I(point - r->render_center);
+    v2f result = {(f32)canvas_coordinate_difference(point.x, r->render_center.x),
+                  (f32)canvas_coordinate_difference(point.y, r->render_center.y)};
     return result;
 }
 
@@ -1063,7 +1064,7 @@ gpu_update_view(RenderBackend* r, CanvasView* view)
     for (sz i = 0; i < array_count(ps); ++i) {
         gl::set_uniform_mat2(ps[i], "u_rotation", matrix);
         gl::set_uniform_mat2(ps[i], "u_rotation_inverse", matrix_inverse);
-        gl::set_uniform_vec2i(ps[i], "u_pan_center", 1, relative_to_render_center(r, pan).d);
+        gl::set_uniform_vec2(ps[i], "u_pan_center", 1, relative_to_render_center(r, pan).d);
         gl::set_uniform_vec2i(ps[i], "u_zoom_center", 1, center.d);
     }
 

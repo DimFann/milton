@@ -8,7 +8,7 @@ uniform vec4 u_brush_color;
 // CanvasView elements:
 uniform mat2 u_rotation;
 uniform mat2 u_rotation_inverse;
-uniform ivec2 u_pan_center;
+uniform vec2  u_pan_center;
 uniform ivec2 u_zoom_center;
 uniform vec2  u_screen_size;
 uniform int   u_scale;

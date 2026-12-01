@@ -17,7 +17,10 @@ survives save and reload with identical vector data and pixels.
 - Zoom limits depend on the document: the minimum scale stays 4; the default
   and maximum scales are multiplied by the resolution. A deep document's
   closest zoom is therefore 256x closer than a legacy one's, while its farthest
-  zoom covers the same area as before.
+  zoom covers the same area as before. The zoom readout uses six decimal places
+  so it remains nonzero at the closest supported zoom. New documents and Reset
+  Zoom use the "Default zoom level" setting (readout value, default 2), which
+  is converted to a scale with `milton_initial_scale`.
 - Brush sizes are screen pixels (`radius = size * scale`) and stroke input is
   raster-space, so tools behave the same at equivalent zooms.
 - New documents are deep and are saved as version 14 with factor 256.
@@ -46,7 +49,8 @@ Implemented: deep zoom is enabled for new and upgraded documents.
 ## Existing groundwork
 
 64-bit points, radii and camera; double-precision CPU transforms; GPU
-rebasing near the camera with guarded long-segment clipping; checked raster
+rebasing near the camera with guarded long-segment clipping and floating-point
+shader pan offsets (no signed 32-bit narrowing at distant zooms); checked raster
 conversions for drawing, navigation, export and selection; 64-bit layer blur
 kernels; the checked two-phase converter; and the version-14 codec.
 

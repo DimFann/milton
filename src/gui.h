@@ -48,7 +48,9 @@ struct ColorPicker
 {
     v2i     center;  // In screen pixel coordinates.
     i32     bounds_radius_px;
-    Rect    bounds;
+    Rect    bounds;  // The wheel's square, which can be narrower than the docked panel.
+    i32     panel_left;   // Horizontal extent of the docked panel. Equal = the wheel bounds.
+    i32     panel_right;
     i32     controls_height;
     float   wheel_radius;
     float   wheel_half_width;
@@ -122,6 +124,11 @@ struct MiltonGui
     i32 background_picker_source;
     b32 background_picker_active;
 
+    // Brief path highlight of the stroke chosen by the Nearest button.
+    i32 nearest_highlight_layer_id;
+    i32 nearest_highlight_stroke_id;
+    u32 nearest_highlight_start_ms;  // 0 = no highlight.
+
     Exporter exporter;
 
     v2i preview_pos;  // If rendering brush preview, this is where to do it.
@@ -129,9 +136,14 @@ struct MiltonGui
 
     f32 scale;
 
-    // Right side panel: the color picker with the layers panel below it.
+    // Right side panel: the color picker, then the layers and bookmarks panels below it.
     f32 panel_width;      // Pixels. User resizable.
-    f32 layers_height;    // Pixels. 0 = fill the space under the picker.
+    f32 picker_size;      // Wheel diameter in pixels. 0 = the panel width.
+    f32 picker_max_size;  // Set by the layout so the panels below keep their minimum height. 0 = none.
+    f32 bookmarks_height; // Pixels. 0 = half the picker's height.
+    b32 picker_collapsed;
+    b32 layers_collapsed;
+    b32 bookmarks_collapsed;
     i32 panel_screen_w;   // Screen width the panel is anchored to.
 
     MiltonSettings* original_settings;
@@ -167,6 +179,8 @@ b32 exporter_input(Exporter* exporter, MiltonInput* input);  // True if exporter
 
 // Returns true if point is over a GUI element
 b32 gui_point_hovers(MiltonGui* gui, v2i point);
+// True when the color picker is drawn and accepts input (GUI visible, picker not collapsed).
+b32 gui_picker_shown(MiltonGui* gui);
 
 
 // Color Picker API

@@ -190,6 +190,11 @@ struct PlatformSettings
 
     // Window layout revision. Older layouts had the picker at the left.
     i32 layout_version;
+
+    // Right panel splits. Appended: older settings files load without them.
+    i32 picker_size;
+    i32 bookmarks_height;
+    i32 panel_collapsed;  // Bits: 1 picker, 2 layers, 4 bookmarks.
 };
 
 // Defined in platform_windows.cc
