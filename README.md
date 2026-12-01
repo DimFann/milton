@@ -22,7 +22,8 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Rectangular brushes.
 * Blur brush (F).
 * Selection:
-    * Arm with S and drag to outline an area; drawing is clipped to it.
+    * Arm with S and drag to outline an area; drawing is clipped to it. The tool stays active:
+      Shift+drag adds to the area, Alt+drag removes from it.
     * D to delete the strokes inside it
     * Ctrl+T to transform the strokes inside it
     * Ctrl+D to clear the selection.

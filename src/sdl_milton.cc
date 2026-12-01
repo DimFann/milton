@@ -488,7 +488,8 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                                            && !scrub_chord;
 
                     b32 pen_alt_pick = bit_touch && !bit_touch_old && (keymod & KMOD_ALT)
-                                       && !scrub_chord && current_mode_is_for_drawing(milton);
+                                       && !scrub_chord && current_mode_is_for_drawing(milton)
+                                       && !selection_lasso_armed(milton);
                     if ( taking_pen_input ) {
                         platform->is_pointer_down = true;
                     }
@@ -577,7 +578,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 
                         if ( !platform->is_panning && point.x >= 0 && point.y > 0
                              && event.button.button == SDL_BUTTON_LEFT && (keymod & KMOD_ALT)
-                             && current_mode_is_for_drawing(milton) ) {
+                             && current_mode_is_for_drawing(milton) && !selection_lasso_armed(milton) ) {
                             // Alt+LMB: eyedropper, sampled live until release.
                             platform->pointer = point;
                             platform->is_pointer_down = true;
@@ -1121,7 +1122,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                 pen_pick_latched = false;
             }
             else if ( alt_down && !pen_pick_latched && !brush_scrub_pen_chord(milton) && current_mode_is_for_drawing(milton)
-                      && milton->current_mode != MiltonMode::EYEDROPPER ) {
+                      && milton->current_mode != MiltonMode::EYEDROPPER && !selection_lasso_armed(milton) ) {
                 pen_pick_latched = true;
                 milton_input.mode_to_set = MiltonMode::EYEDROPPER;
             }
@@ -1236,7 +1237,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     }
                     else if ( milton->current_mode == MiltonMode::EYEDROPPER
                               || (current_mode_is_for_drawing(milton) && (SDL_GetModState() & KMOD_ALT)
-                                  && !platform.is_right_button_down) ) {
+                                  && !platform.is_right_button_down && !selection_lasso_armed(milton)) ) {
                         cursor_set_and_show(milton->current_mode == MiltonMode::EYEDROPPER && platform.cursor_eyedropper
                                             ? platform.cursor_eyedropper : platform.cursor_pick);
                         platform.is_pointer_down = false;
@@ -1350,8 +1351,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
             static v2l anchor = {};
             static int axis = 0;  // 0 undecided, 1 horizontal, 2 vertical
             b32 shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
-            b32 drawing_mode = milton->current_mode == MiltonMode::PEN || milton->current_mode == MiltonMode::ERASER
-                               || milton->current_mode == MiltonMode::BLUR;
+            b32 drawing_mode = (milton->current_mode == MiltonMode::PEN || milton->current_mode == MiltonMode::ERASER
+                                || milton->current_mode == MiltonMode::BLUR)
+                               && !selection_lasso_armed(milton);  // Shift adds to the lasso area instead.
             for ( i32 pi = 0; pi < platform.num_point_results; ++pi ) {
                 v2l p = milton_input.points[pi];
                 if ( !shift || !drawing_mode ) {

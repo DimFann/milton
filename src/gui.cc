@@ -1054,7 +1054,8 @@ gui_tools_window(MiltonInput* input, Milton* milton)
             if ( ImGui::IsItemHovered() ) {
                 char key[64];
                 hotkey_label(&milton->settings->bindings.bindings[Action_SELECT_LASSO], key, sizeof(key));
-                ImGui::SetTooltip("Select an area [%s]; drawing is clipped to it, Ctrl+T transforms its strokes", key);
+                ImGui::SetTooltip("Select an area [%s]; Shift+drag adds to it, Alt+drag removes from it. "
+                                  "Drawing is clipped to it, Ctrl+T transforms its strokes", key);
             }
         }
 

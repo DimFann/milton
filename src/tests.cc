@@ -3439,7 +3439,7 @@ test_selection_input_coordinates()
         tick(true, &polygon[0], 1);
         for ( int i = 1; i < 4; ++i ) { tick(true, &polygon[i], 1); }
         tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
-        check(!selection.active && selection.n == 0 && selection.region && !selection.armed
+        check(!selection.active && selection.n == 0 && selection.region && selection.armed
               && selection.state == SelState_IDLE && canvas.history.count == history,
               "a fresh lasso defines a selection area after rejected input");
         selection.pending = SelCmd_TRANSFORM;
@@ -3976,6 +3976,178 @@ test_selection_mask_region()
     push(&selection.lasso, v2l{2, 0});
     sel_set_region_from_lasso(&milton);
     check(!selection.region, "a degenerate outline clears the area");
+
+    // Shift adds to the area and Alt removes from it. Separate outlines are joined by bridges.
+    auto contains = [&](i64 x, i64 y) { return selection.region && sel_mask_contains(selection.region, v2l{x, y}); };
+    auto lasso_rect = [&](i64 x0, i64 y0, i64 x1, i64 y1, i32 op) {
+        reset(&selection.lasso);
+        push(&selection.lasso, v2l{x0, y0});
+        push(&selection.lasso, v2l{x1, y0});
+        push(&selection.lasso, v2l{x1, y1});
+        push(&selection.lasso, v2l{x0, y1});
+        sel_set_region_from_lasso(&milton, op);
+    };
+    lasso_rect(-10, -10, 10, 10, SelLasso_REPLACE);
+    lasso_rect(0, 0, 20, 20, SelLasso_ADD);
+    check(contains(-5, -5) && contains(15, 15) && contains(5, 5) && !contains(-5, 15) && !contains(15, -5)
+          && !contains(25, 25) && selection.region->count == 8
+          && !sel_polygon_bridges(selection.region->points, selection.region->count),
+          "adding an overlapping area unites both into one outline");
+    lasso_rect(40, 40, 50, 50, SelLasso_ADD);
+    u8* bridges = selection.region ? sel_polygon_bridges(selection.region->points, selection.region->count) : NULL;
+    check(contains(45, 45) && contains(-5, -5) && contains(15, 15) && !contains(30, 30) && !contains(15, 25)
+          && bridges != NULL,
+          "adding a separate area keeps both, joined by a bridge");
+    free(bridges);
+    lasso_rect(-5, -5, 5, 5, SelLasso_SUBTRACT);
+    check(!contains(0, 0) && contains(-8, -8) && contains(7, 7) && contains(15, 15) && contains(45, 45),
+          "removing an inner area leaves a hole");
+    lasso_rect(-20, -20, 30, 30, SelLasso_SUBTRACT);
+    check(contains(45, 45) && !contains(-8, -8) && !contains(15, 15), "removing an area can drop a whole outline");
+    StrokeMask* kept_region = selection.region;
+    reset(&selection.lasso);
+    push(&selection.lasso, v2l{0, 0});
+    sel_set_region_from_lasso(&milton, SelLasso_ADD);
+    check(selection.region == kept_region, "a click while adding keeps the area");
+    lasso_rect(0, 0, 100, 100, SelLasso_SUBTRACT);
+    check(!selection.region, "removing everything clears the area");
+    lasso_rect(0, 0, 10, 10, SelLasso_SUBTRACT);
+    check(!selection.region, "removing from no area selects nothing");
+    lasso_rect(0, 0, 10, 10, SelLasso_ADD);
+    check(contains(5, 5) && !contains(15, 5), "adding to no area starts a new one");
+    auto lasso_circle = [&](double cx, double cy, double r, int n, i32 op) {
+        reset(&selection.lasso);
+        for ( int i = 0; i < n; ++i ) {
+            double a = 2 * 3.14159265358979 * i / n;
+            push(&selection.lasso, v2l{(i64)floor(cx + r * cos(a) + 0.5), (i64)floor(cy + r * sin(a) + 0.5)});
+        }
+        sel_set_region_from_lasso(&milton, op);
+    };
+    lasso_circle(0, 0, 1000, 700, SelLasso_REPLACE);
+    lasso_circle(1200, 0, 1000, 650, SelLasso_ADD);
+    lasso_circle(600, 0, 300, 500, SelLasso_SUBTRACT);
+    lasso_circle(600, 0, 100, 300, SelLasso_ADD);
+    check(contains(-900, 0) && contains(2100, 0) && contains(600, 700) && !contains(600, 200) && !contains(850, 0)
+          && contains(600, 0) && !contains(600, 1000) && !contains(-1100, 0),
+          "curved outlines combine through repeated adds and removals");
+
+    // Strokes near the bridge between separate outlines are neither picked nor sliced.
+    lasso_rect(-10, -10, 10, 10, SelLasso_REPLACE);
+    lasso_rect(40, 40, 50, 50, SelLasso_ADD);
+    bridges = selection.region ? sel_polygon_bridges(selection.region->points, selection.region->count) : NULL;
+    i64 bridge = -1;
+    for ( i64 e = 0; bridges && e < selection.region->count && bridge < 0; ++e ) { if ( bridges[e] ) { bridge = e; } }
+    free(bridges);
+    check(bridge >= 0, "a separate area has a bridge edge");
+    if ( bridge >= 0 ) {
+        v2l b0 = selection.region->points[bridge];
+        v2l b1 = selection.region->points[(bridge + 1) % selection.region->count];
+        double bx = (double)(b1.x - b0.x), by = (double)(b1.y - b0.y);
+        double len = sqrt(bx * bx + by * by);
+        v2l mid = {(b0.x + b1.x) / 2, (b0.y + b1.y) / 2};
+        i64 nx = (i64)floor(-by / len * 3 + 0.5), ny = (i64)floor(bx / len * 3 + 0.5);
+        v2l across_pts[] = {{mid.x - nx, mid.y - ny}, {mid.x + nx, mid.y + ny}};
+        v2l inside_far_pts[] = {{44, 45}, {46, 45}};
+        reset(&layer->strokes);
+        stroke.mask = NULL;
+        stroke.brush.radius = 1;
+        stroke.points = across_pts;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        push(&layer->strokes, stroke);
+        stroke.points = inside_far_pts;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        push(&layer->strokes, stroke);
+        for ( int whole = 1; whole >= 0; --whole ) {
+            settings.lasso_whole = whole;
+            sel_pick_from_region(&milton);
+            check(selection.active && selection.n == 1 && layer->strokes.count == 2
+                  && get(&layer->strokes, selection.items[0].index)->points == inside_far_pts,
+                  whole ? "whole mode ignores strokes crossing the bridge" : "sliced mode does not cut along the bridge");
+            sel_deselect(&milton);
+        }
+    }
+
+    // The lasso stays armed after each outline, and modifiers only apply outside Ctrl+T.
+    {
+        CanvasView view = {};
+        view.scale = 1;
+        MiltonGui gui = {};
+        gui.scale = 0.01f;
+        PlatformState platform = {};
+        milton.view = &view;
+        milton.gui = &gui;
+        milton.platform = &platform;
+        milton.current_mode = MiltonMode::PEN;
+        auto tick = [&](bool down, const v2l* sample, int flags = 0) {
+            MiltonInput input = {};
+            input.input_count = sample ? 1 : 0;
+            input.flags = flags;
+            if ( sample ) {
+                input.points[0] = *sample;
+                platform.pointer = {(i32)sample->x, (i32)sample->y};
+            }
+            platform.is_pointer_down = down;
+            return selection_tick(&milton, &input);
+        };
+        auto drag = [&](v2l a, v2l b, SDL_Keymod mods) {
+            SDL_SetModState(mods);
+            v2l corners[] = {a, {b.x, a.y}, b, {a.x, b.y}};
+            for ( int i = 0; i < 4; ++i ) { tick(true, &corners[i]); }
+            tick(false, NULL, MiltonInputFlags_END_STROKE);
+            SDL_SetModState(KMOD_NONE);
+        };
+        auto canvas_at = [&](i64 x, i64 y) {
+            v2l c = {};
+            try_raster_to_canvas_with_scale(&view, v2l{x, y}, view.scale, &c);
+            return c;
+        };
+        auto raster_contains = [&](i64 x, i64 y) { return contains(canvas_at(x, y).x, canvas_at(x, y).y); };
+        settings.lasso_whole = true;
+        selection.region = selection.region_orig = NULL;
+        selection_command(&milton, SelCmd_ARM_LASSO);
+        tick(false, NULL);
+        drag(v2l{10, 10}, v2l{30, 30}, KMOD_NONE);
+        check(selection.armed && raster_contains(20, 20) && !raster_contains(35, 35),
+              "the lasso stays armed after an outline");
+        drag(v2l{20, 20}, v2l{40, 40}, KMOD_LSHIFT);
+        check(selection.armed && raster_contains(15, 15) && raster_contains(35, 35), "Shift+drag adds");
+        drag(v2l{22, 22}, v2l{28, 28}, KMOD_LALT);
+        check(selection.armed && !raster_contains(25, 25) && raster_contains(15, 15) && raster_contains(35, 35),
+              "Alt+drag removes");
+        drag(v2l{50, 50}, v2l{70, 70}, KMOD_NONE);
+        check(raster_contains(60, 60) && !raster_contains(15, 15), "a plain drag replaces the area");
+
+        v2l c = canvas_at(60, 60);
+        v2l target_pts[] = {{c.x - 1, c.y}, {c.x + 1, c.y}};
+        reset(&layer->strokes);
+        stroke.points = target_pts;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        push(&layer->strokes, stroke);
+        StrokeMask* before = selection.region;
+        selection_command(&milton, SelCmd_TRANSFORM);
+        tick(false, NULL);
+        check(selection.xform_mode && !selection.armed, "Ctrl+T suspends the lasso");
+        SDL_SetModState(KMOD_LSHIFT);
+        v2l grab = {60, 60}, moved_to = {64, 60};
+        tick(true, &grab);
+        check(selection.state == SelState_XFORM_DRAG, "Shift+drag during Ctrl+T transforms instead of adding");
+        tick(true, &moved_to);
+        tick(false, NULL, MiltonInputFlags_END_STROKE);
+        SDL_SetModState(KMOD_NONE);
+        check(selection.xform_mode && selection.region != before, "the transform moved the area");
+        selection_command(&milton, SelCmd_COMMIT);
+        tick(false, NULL);
+        check(!selection.xform_mode && selection.armed, "the lasso resumes after Ctrl+T");
+        selection_command(&milton, SelCmd_DESELECT);
+        tick(false, NULL);
+        check(!selection.region && selection.armed, "Ctrl+D clears the area but keeps the lasso");
+        selection_command(&milton, SelCmd_CANCEL);
+        tick(false, NULL);
+        check(!selection.armed, "Esc leaves the lasso");
+        milton.view = NULL;
+        milton.gui = NULL;
+        milton.platform = NULL;
+    }
 
     selection_reset(&milton);
     for ( i64 i = 0; i < canvas.masks.count; ++i ) { stroke_mask_free(canvas.masks[i]); }

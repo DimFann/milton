@@ -71,10 +71,19 @@ enum SelDrag
     SelDrag_SCALE,
 };
 
+enum SelLassoOp
+{
+    SelLasso_REPLACE,
+    SelLasso_ADD,
+    SelLasso_SUBTRACT,
+};
+
 struct Selection
 {
     SelectionCommand pending;
     b32         armed;
+    b32         resume_lasso;   // Re-arm the lasso when the Ctrl+T transform it was interrupted by ends.
+    i32         lasso_op;       // SelLassoOp captured when the lasso drag starts.
     SelState    state;
     b32         prev_down;
     b32         dirty;
@@ -87,6 +96,9 @@ struct Selection
     StrokeMask* region;         // Registered in CanvasState::masks, or one of 	emps during a transform.
     StrokeMask* region_orig;    // Region as of the last committed transform state.
     DArray<StrokeMask*> temps;  // Transformed masks owned by the selection until commit.
+    u64         bridges_serial; // Mask serial that bridges describes.
+    u8*         bridges;        // Per-edge flags for the region's outline bridges, or NULL.
+    const u8*   lasso_bridges;  // Bridge flags for s->lasso while picking from the region.
 
     b32         active;
     i32         layer_id;
@@ -149,7 +161,7 @@ selection_is_dragging(Milton* milton)
 b32
 selection_lasso_armed(Milton* milton)
 {
-    return milton->selection->armed;
+    return milton->selection && milton->selection->armed;
 }
 
 StrokeMask*
@@ -205,6 +217,7 @@ selection_disarm_lasso(Milton* milton)
     if ( s->armed && s->state == SelState_IDLE ) {
         s->armed = false;
     }
+    s->resume_lasso = false;
 }
 
 i32
@@ -336,6 +349,8 @@ sel_free_items(Milton* milton)
     s->items = NULL;
     s->n = 0;
     s->active = false;
+    if ( s->xform_mode && s->resume_lasso ) { s->armed = true; }
+    s->resume_lasso = false;
     s->xform_mode = false;
 }
 
@@ -1564,6 +1579,10 @@ selection_reset(Milton* milton)
     sel_clear_auto(&s->auto_redo);
     s->state = SelState_IDLE;
     s->armed = false;
+    s->resume_lasso = false;
+    free(s->bridges);
+    s->bridges = NULL;
+    s->bridges_serial = 0;
     s->input_rejected = false;
     s->overlay_precision_limited = false;
     s->pending = SelCmd_NONE;
@@ -1579,15 +1598,80 @@ selection_finish(Milton* milton)
     }
     s->state = SelState_IDLE;
     s->armed = false;
+    s->resume_lasso = false;
 }
 
 // ---- Lasso picking
+
+struct SelEdgeKey { v2l p, q; };
+
+static int
+sel_compare_v2l(v2l a, v2l b)
+{
+    if ( a.x != b.x ) { return a.x < b.x ? -1 : 1; }
+    if ( a.y != b.y ) { return a.y < b.y ? -1 : 1; }
+    return 0;
+}
+
+static int
+sel_compare_v2l_qsort(const void* l, const void* r)
+{
+    return sel_compare_v2l(*(const v2l*)l, *(const v2l*)r);
+}
+
+static int
+sel_compare_edge_keys(const void* l, const void* r)
+{
+    const SelEdgeKey* a = (const SelEdgeKey*)l;
+    const SelEdgeKey* b = (const SelEdgeKey*)r;
+    int c = sel_compare_v2l(a->p, b->p);
+    return c ? c : sel_compare_v2l(a->q, b->q);
+}
+
+// Combined areas join their separate outlines with bridge edges that are traversed once in each direction.
+// They cancel out of the even-odd fill, so outline drawing and edge tests skip them. NULL when there are none.
+static u8*
+sel_polygon_bridges(const v2l* points, i64 n)
+{
+    if ( n < 3 ) { return NULL; }
+    SelEdgeKey* keys = (SelEdgeKey*)malloc(sizeof(SelEdgeKey) * (size_t)n);
+    if ( !keys ) { milton_die_gracefully("Cannot allocate selection outline."); }
+    for ( i64 i = 0; i < n; ++i ) { keys[i] = SelEdgeKey{ points[i], points[(i + 1) % n] }; }
+    qsort(keys, (size_t)n, sizeof(SelEdgeKey), sel_compare_edge_keys);
+    u8* flags = NULL;
+    for ( i64 i = 0; i < n; ++i ) {
+        SelEdgeKey reverse = { points[(i + 1) % n], points[i] };
+        if ( reverse.p == reverse.q ) { continue; }
+        if ( bsearch(&reverse, keys, (size_t)n, sizeof(SelEdgeKey), sel_compare_edge_keys) ) {
+            if ( !flags ) {
+                flags = (u8*)calloc((size_t)n, 1);
+                if ( !flags ) { milton_die_gracefully("Cannot allocate selection outline."); }
+            }
+            flags[i] = 1;
+        }
+    }
+    free(keys);
+    return flags;
+}
+
+static const u8*
+sel_region_bridges(Selection* s, StrokeMask* mask)
+{
+    if ( !mask ) { return NULL; }
+    if ( s->bridges_serial != mask->serial ) {
+        free(s->bridges);
+        s->bridges = sel_polygon_bridges(mask->points, mask->count);
+        s->bridges_serial = mask->serial;
+    }
+    return s->bridges;
+}
 
 struct LassoGeometry
 {
     v2l origin;
     Rect bounds;
     double minx, miny, maxx, maxy;
+    const u8* bridges;  // Edges to ignore in boundary tests, or NULL.
 };
 
 static LassoGeometry
@@ -1724,6 +1808,7 @@ sel_lasso_footprint_side(Stroke* st, DArray<v2l>* poly, const LassoGeometry& g, 
         double loy = min(ay, by) - reach, hiy = max(ay, by) + reach;
         if ( hix < g.minx || lox > g.maxx || hiy < g.miny || loy > g.maxy ) { continue; }
         for ( i64 e = 0; e < poly->count; ++e ) {
+            if ( g.bridges && g.bridges[e] ) { continue; }
             v2l c = poly->data[e], d = poly->data[(e + 1) % poly->count];
             double cx = canvas_coordinate_difference(c.x, g.origin.x), cy = canvas_coordinate_difference(c.y, g.origin.y);
             double dx = canvas_coordinate_difference(d.x, g.origin.x), dy = canvas_coordinate_difference(d.y, g.origin.y);
@@ -1901,6 +1986,7 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
             ts[nts++] = 0.0;
             if ( seg_near ) {
                 for ( i64 e = 0; e < poly->count; ++e ) {
+                    if ( g.bridges && g.bridges[e] ) { continue; }
                     v2l c = poly->data[e];
                     v2l dd = poly->data[(e + 1) % poly->count];
                     double Cx = canvas_coordinate_difference(c.x, g.origin.x);
@@ -2051,6 +2137,7 @@ sel_pick_from_lasso(Milton* milton)
     if ( !l || !(l->flags & LayerFlags_VISIBLE) || s->lasso.count < 3 ) { return; }
 
     LassoGeometry g = sel_lasso_geometry(&s->lasso);
+    g.bridges = s->lasso_bridges;
     if ( !sel_lasso_precision_safe(l, &s->lasso, g) ) {
         s->toast_n = -2;
         s->toast_until = SDL_GetTicks() + 3000;
@@ -2099,6 +2186,7 @@ sel_pick_from_lasso(Milton* milton)
             double bx = canvas_coordinate_difference(b.x, g.origin.x);
             double by = canvas_coordinate_difference(b.y, g.origin.y);
             for ( i64 e = 0; e < s->lasso.count && !hit; ++e ) {
+                if ( g.bridges && g.bridges[e] ) { continue; }
                 v2l c = s->lasso.data[e];
                 v2l d = s->lasso.data[(e + 1) % s->lasso.count];
                 hit = segments_cross(ax, ay, bx, by,
@@ -2124,24 +2212,319 @@ sel_pick_from_lasso(Milton* milton)
     free(picked);
 }
 
-// Replace the marching-ants area with the finished lasso. A click without an outline clears it.
+// ---- Adding to and removing from the selection area
+
+struct SelBoolVert { double x, y; v2l exact; b32 crossing; };
+struct SelBoolSeg { i32 v0, v1; };
+struct SelBoolCross { i64 seg; double t; i32 v; };
+
+static int
+sel_compare_bool_cross(const void* l, const void* r)
+{
+    const SelBoolCross* a = (const SelBoolCross*)l;
+    const SelBoolCross* b = (const SelBoolCross*)r;
+    if ( a->seg != b->seg ) { return a->seg < b->seg ? -1 : 1; }
+    if ( a->t != b->t ) { return a->t < b->t ? -1 : 1; }
+    return 0;
+}
+
+// The outline's undirected edges, with coincident pairs cancelled as they are in the even-odd fill.
 static void
-sel_set_region_from_lasso(Milton* milton)
+sel_bool_edges(const v2l* points, i64 n, DArray<SelEdgeKey>* out)
+{
+    reset(out);
+    for ( i64 i = 0; i < n; ++i ) {
+        v2l p = points[i], q = points[(i + 1) % n];
+        if ( p == q ) { continue; }
+        if ( sel_compare_v2l(q, p) < 0 ) { v2l t = p; p = q; q = t; }
+        push(out, SelEdgeKey{ p, q });
+    }
+    if ( out->count == 0 ) { return; }
+    qsort(out->data, (size_t)out->count, sizeof(SelEdgeKey), sel_compare_edge_keys);
+    i64 kept = 0;
+    for ( i64 i = 0; i < out->count; ) {
+        i64 j = i;
+        while ( j < out->count && sel_compare_edge_keys(&out->data[i], &out->data[j]) == 0 ) { ++j; }
+        if ( (j - i) & 1 ) { out->data[kept++] = out->data[i]; }
+        i = j;
+    }
+    out->count = kept;
+}
+
+static double
+sel_bool_orient(const SelBoolVert& p, const SelBoolVert& q, const SelBoolVert& r)
+{
+    return (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+}
+
+static b32
+sel_bool_inside(const SelBoolVert* verts, const SelBoolSeg* segs, i64 n, double x, double y)
+{
+    b32 inside = false;
+    for ( i64 i = 0; i < n; ++i ) {
+        const SelBoolVert& p = verts[segs[i].v0];
+        const SelBoolVert& q = verts[segs[i].v1];
+        if ( (p.y > y) != (q.y > y) && x < p.x + (y - p.y) * (q.x - p.x) / (q.y - p.y) ) { inside = !inside; }
+    }
+    return inside;
+}
+
+// One attempt at combining edge sets ea (the area) and eb (the lasso, offset by a tiny perturbation so that
+// no vertex lies exactly on the other outline). Each lasso and area edge is split where they cross; a piece
+// is kept when it separates selected from unselected space. Returns 1 on success, 0 when rounding made the
+// arrangement inconsistent (retry with another perturbation) and -1 when the result is unrepresentable.
+static i32
+sel_bool_try(const SelEdgeKey* ea, i64 na, const SelEdgeKey* eb, i64 nb, v2l o, b32 subtract,
+             double ex, double ey, DArray<v2l>* out)
+{
+    DArray<SelBoolVert> verts = {};
+    SelBoolSeg* sa = (SelBoolSeg*)malloc(sizeof(SelBoolSeg) * (size_t)max(na, (i64)1));
+    SelBoolSeg* sb = (SelBoolSeg*)malloc(sizeof(SelBoolSeg) * (size_t)max(nb, (i64)1));
+    v2l* ends = (v2l*)malloc(sizeof(v2l) * (size_t)(2 * max(na, nb) + 1));
+    if ( !sa || !sb || !ends ) { milton_die_gracefully("Cannot allocate selection area."); }
+    auto add_vertices = [&](const SelEdgeKey* e, i64 n, double px, double py, SelBoolSeg* segs) {
+        for ( i64 i = 0; i < n; ++i ) { ends[2 * i] = e[i].p; ends[2 * i + 1] = e[i].q; }
+        qsort(ends, (size_t)(2 * n), sizeof(v2l), sel_compare_v2l_qsort);
+        i64 unique = 0;
+        for ( i64 i = 0; i < 2 * n; ++i ) {
+            if ( unique == 0 || !(ends[unique - 1] == ends[i]) ) { ends[unique++] = ends[i]; }
+        }
+        i32 base = (i32)verts.count;
+        for ( i64 i = 0; i < unique; ++i ) {
+            push(&verts, SelBoolVert{ canvas_coordinate_difference(ends[i].x, o.x) + px,
+                                      canvas_coordinate_difference(ends[i].y, o.y) + py, ends[i], false });
+        }
+        for ( i64 i = 0; i < n; ++i ) {
+            const v2l* p = (const v2l*)bsearch(&e[i].p, ends, (size_t)unique, sizeof(v2l), sel_compare_v2l_qsort);
+            const v2l* q = (const v2l*)bsearch(&e[i].q, ends, (size_t)unique, sizeof(v2l), sel_compare_v2l_qsort);
+            segs[i].v0 = base + (i32)(p - ends);
+            segs[i].v1 = base + (i32)(q - ends);
+        }
+    };
+    add_vertices(ea, na, 0, 0, sa);
+    i64 nva = verts.count;
+    add_vertices(eb, nb, ex, ey, sb);
+    i64 nv = verts.count;
+    free(ends);
+
+    DArray<SelBoolCross> xa = {}, xb = {};
+    for ( i64 i = 0; i < na; ++i ) {
+        SelBoolVert a0 = verts.data[sa[i].v0], a1 = verts.data[sa[i].v1];
+        double alx = min(a0.x, a1.x), ahx = max(a0.x, a1.x), aly = min(a0.y, a1.y), ahy = max(a0.y, a1.y);
+        for ( i64 j = 0; j < nb; ++j ) {
+            const SelBoolVert& b0 = verts.data[sb[j].v0];
+            const SelBoolVert& b1 = verts.data[sb[j].v1];
+            if ( max(b0.x, b1.x) < alx || min(b0.x, b1.x) > ahx || max(b0.y, b1.y) < aly || min(b0.y, b1.y) > ahy ) { continue; }
+            double d1 = sel_bool_orient(b0, b1, a0), d2 = sel_bool_orient(b0, b1, a1);
+            if ( (d1 > 0) == (d2 > 0) ) { continue; }
+            double d3 = sel_bool_orient(a0, a1, b0), d4 = sel_bool_orient(a0, a1, b1);
+            if ( (d3 > 0) == (d4 > 0) ) { continue; }
+            double ta = d1 / (d1 - d2), tb = d3 / (d3 - d4);
+            i32 id = (i32)verts.count;
+            push(&verts, SelBoolVert{ a0.x + (a1.x - a0.x) * ta, a0.y + (a1.y - a0.y) * ta, {}, true });
+            push(&xa, SelBoolCross{ i, ta, id });
+            push(&xb, SelBoolCross{ j, tb, id });
+        }
+    }
+    if ( xa.count > 0 ) {
+        qsort(xa.data, (size_t)xa.count, sizeof(SelBoolCross), sel_compare_bool_cross);
+        qsort(xb.data, (size_t)xb.count, sizeof(SelBoolCross), sel_compare_bool_cross);
+    }
+
+    // Whether each original vertex lies inside the other outline.
+    u8* in_other = (u8*)calloc((size_t)max(nv, (i64)1), 1);
+    if ( !in_other ) { milton_die_gracefully("Cannot allocate selection area."); }
+    double box[2][4] = { { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX }, { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX } };
+    for ( i64 v = 0; v < nv; ++v ) {
+        double* b = box[v < nva ? 0 : 1];
+        b[0] = min(b[0], verts.data[v].x); b[1] = min(b[1], verts.data[v].y);
+        b[2] = max(b[2], verts.data[v].x); b[3] = max(b[3], verts.data[v].y);
+    }
+    for ( i64 v = 0; v < nv; ++v ) {
+        const double* b = box[v < nva ? 1 : 0];
+        double x = verts.data[v].x, y = verts.data[v].y;
+        if ( x < b[0] || y < b[1] || x > b[2] || y > b[3] ) { continue; }
+        in_other[v] = v < nva ? (u8)sel_bool_inside(verts.data, sb, nb, x, y)
+                              : (u8)sel_bool_inside(verts.data, sa, na, x, y);
+    }
+
+    DArray<SelBoolSeg> kept = {};
+    // Walk each edge from its start, flipping inside/outside at every crossing. Disagreeing with the far
+    // end's own test means rounding broke the arrangement.
+    auto emit = [&](const SelBoolSeg* segs, i64 n, DArray<SelBoolCross>* xs, b32 from_lasso) -> b32 {
+        i64 k = 0;
+        for ( i64 i = 0; i < n; ++i ) {
+            i32 cur = segs[i].v0;
+            b32 in = in_other[cur];
+            auto keep = [&](i32 v0, i32 v1, b32 inside) {
+                b32 boundary = from_lasso && subtract ? inside : !inside;
+                if ( boundary ) { push(&kept, SelBoolSeg{ v0, v1 }); }
+            };
+            for ( ; k < xs->count && xs->data[k].seg == i; ++k ) {
+                keep(cur, xs->data[k].v, in);
+                cur = xs->data[k].v;
+                in = !in;
+            }
+            if ( in != (b32)in_other[segs[i].v1] ) { return false; }
+            keep(cur, segs[i].v1, in);
+        }
+        return true;
+    };
+    i32 result = emit(sa, na, &xa, false) && emit(sb, nb, &xb, true) ? 1 : 0;
+    free(in_other);
+    free(sa);
+    free(sb);
+    release(&xa);
+    release(&xb);
+
+    // Chain the kept edges into closed outlines. Every vertex has even degree when the arrangement is sound.
+    i64 nk = kept.count;
+    i64 nvt = verts.count;
+    i32* offsets = (i32*)calloc((size_t)(nvt + 1), sizeof(i32));
+    i32* adjacency = (i32*)malloc(sizeof(i32) * (size_t)max(2 * nk, (i64)1));
+    u8* used = (u8*)calloc((size_t)max(nk, (i64)1), 1);
+    if ( !offsets || !adjacency || !used ) { milton_die_gracefully("Cannot allocate selection area."); }
+    if ( result > 0 ) {
+        for ( i64 e = 0; e < nk; ++e ) { ++offsets[kept.data[e].v0 + 1]; ++offsets[kept.data[e].v1 + 1]; }
+        for ( i64 v = 0; v < nvt && result > 0; ++v ) {
+            if ( offsets[v + 1] & 1 ) { result = 0; }
+            offsets[v + 1] += offsets[v];
+        }
+    }
+    DArray<v2l> contours = {};
+    DArray<i64> starts = {};
+    if ( result > 0 ) {
+        i32* fill = (i32*)malloc(sizeof(i32) * (size_t)nvt);
+        if ( !fill ) { milton_die_gracefully("Cannot allocate selection area."); }
+        memcpy(fill, offsets, sizeof(i32) * (size_t)nvt);
+        for ( i64 e = 0; e < nk; ++e ) {
+            adjacency[fill[kept.data[e].v0]++] = (i32)e;
+            adjacency[fill[kept.data[e].v1]++] = (i32)e;
+        }
+        memcpy(fill, offsets, sizeof(i32) * (size_t)nvt);  // Reused as each vertex's next unvisited edge.
+        auto point_of = [&](i32 v, v2l* p) -> b32 {
+            const SelBoolVert& vert = verts.data[v];
+            if ( !vert.crossing ) { *p = vert.exact; return true; }
+            return sel_add_local_coordinate(o.x, vert.x, &p->x) && sel_add_local_coordinate(o.y, vert.y, &p->y);
+        };
+        for ( i64 e0 = 0; e0 < nk && result > 0; ++e0 ) {
+            if ( used[e0] ) { continue; }
+            used[e0] = 1;
+            i32 start = kept.data[e0].v0;
+            i32 cur = kept.data[e0].v1;
+            i64 first = contours.count;
+            v2l p;
+            if ( !point_of(start, &p) ) { result = -1; break; }
+            push(&contours, p);
+            while ( cur != start ) {
+                if ( !point_of(cur, &p) ) { result = -1; break; }
+                if ( !(contours.data[contours.count - 1] == p) ) { push(&contours, p); }
+                i32 next = -1;
+                while ( fill[cur] < offsets[cur + 1] ) {
+                    i32 e = adjacency[fill[cur]++];
+                    if ( !used[e] ) { next = e; break; }
+                }
+                if ( next < 0 ) { result = 0; break; }
+                used[next] = 1;
+                cur = kept.data[next].v0 == cur ? kept.data[next].v1 : kept.data[next].v0;
+            }
+            if ( result <= 0 ) { break; }
+            while ( contours.count - first > 1 && contours.data[contours.count - 1] == contours.data[first] ) { --contours.count; }
+            if ( contours.count - first < 3 ) { contours.count = first; continue; }
+            push(&starts, first);
+        }
+        free(fill);
+    }
+    free(offsets);
+    free(adjacency);
+    free(used);
+    release(&kept);
+    release(&verts);
+
+    // Join the outlines into one even-odd polygon: each extra outline hangs off the first one's start by a
+    // bridge traversed out and back.
+    reset(out);
+    if ( result > 0 ) {
+        for ( i64 c = 0; c < starts.count; ++c ) {
+            i64 begin = starts.data[c];
+            i64 end = c + 1 < starts.count ? starts.data[c + 1] : contours.count;
+            for ( i64 i = begin; i < end; ++i ) { push(out, contours.data[i]); }
+            if ( starts.count > 1 ) {
+                push(out, contours.data[begin]);
+                if ( c > 0 && c + 1 < starts.count ) { push(out, contours.data[0]); }
+            }
+        }
+        if ( out->count > (i64)(INT32_MAX / 2) ) { result = -1; }
+    }
+    release(&contours);
+    release(&starts);
+    return result;
+}
+
+// Replaces out with the union of the area and the lasso, or with the area minus the lasso. Both outlines use
+// the even-odd rule. An empty result means nothing remains selected. Fails when precision limits are exceeded.
+static b32
+sel_region_combine(const v2l* area, i64 na, const v2l* lasso, i64 nl, b32 subtract, DArray<v2l>* out)
+{
+    reset(out);
+    if ( na < 3 ) { return false; }
+    v2l o = area[0];
+    for ( i64 i = 0; i < na; ++i ) { if ( !sel_lasso_local_point_safe(area[i], o) ) { return false; } }
+    for ( i64 i = 0; i < nl; ++i ) { if ( !sel_lasso_local_point_safe(lasso[i], o) ) { return false; } }
+    DArray<SelEdgeKey> ea = {}, eb = {};
+    sel_bool_edges(area, na, &ea);
+    sel_bool_edges(lasso, nl, &eb);
+    static const double offsets[][2] = { { 0.0137, 0.0291 }, { -0.0213, 0.0119 }, { 0.0371, -0.0257 } };
+    i32 result = 0;
+    for ( i32 a = 0; a < 3 && result == 0; ++a ) {
+        result = sel_bool_try(ea.data, ea.count, eb.data, eb.count, o, subtract, offsets[a][0], offsets[a][1], out);
+    }
+    release(&ea);
+    release(&eb);
+    if ( result <= 0 ) { reset(out); }
+    return result > 0;
+}
+
+// Updates the marching-ants area from the finished lasso: replace it, or add or remove the outlined area.
+// A click without an outline clears the area when replacing and leaves it unchanged otherwise.
+static void
+sel_set_region_from_lasso(Milton* milton, i32 op = SelLasso_REPLACE)
 {
     Selection* s = milton->selection;
     sel_deselect(milton);
-    s->region = s->region_orig = NULL;
     s->dirty = true;
-    if ( s->lasso.count < 3 ) { return; }
     double area = 0;
-    v2l o = s->lasso.data[0];
-    for ( i64 i = 0; i < s->lasso.count; ++i ) {
-        v2l a = s->lasso.data[i], b = s->lasso.data[(i + 1) % s->lasso.count];
-        double ax = canvas_coordinate_difference(a.x, o.x), ay = canvas_coordinate_difference(a.y, o.y);
-        double bx = canvas_coordinate_difference(b.x, o.x), by = canvas_coordinate_difference(b.y, o.y);
-        area += ax * by - bx * ay;
+    if ( s->lasso.count >= 3 ) {
+        v2l o = s->lasso.data[0];
+        for ( i64 i = 0; i < s->lasso.count; ++i ) {
+            v2l a = s->lasso.data[i], b = s->lasso.data[(i + 1) % s->lasso.count];
+            double ax = canvas_coordinate_difference(a.x, o.x), ay = canvas_coordinate_difference(a.y, o.y);
+            double bx = canvas_coordinate_difference(b.x, o.x), by = canvas_coordinate_difference(b.y, o.y);
+            area += ax * by - bx * ay;
+        }
     }
-    if ( fabs(area) < 1.0 ) { return; }
+    b32 outlined = fabs(area) >= 1.0;
+    if ( op != SelLasso_REPLACE && (!outlined || !s->region) ) {
+        // Nothing to remove from, or an empty outline: only adding to no area acts like a new selection.
+        if ( !(op == SelLasso_ADD && outlined) ) { return; }
+    }
+    else if ( op != SelLasso_REPLACE ) {
+        DArray<v2l> combined = {};
+        if ( !sel_region_combine(s->region->points, s->region->count, s->lasso.data, s->lasso.count,
+                                 op == SelLasso_SUBTRACT, &combined) ) {
+            s->toast_n = -2;
+            s->toast_until = SDL_GetTicks() + 3000;
+            release(&combined);
+            return;
+        }
+        StrokeMask* mask = combined.count >= 3 ? stroke_mask_create(combined.data, (i32)combined.count) : NULL;
+        if ( mask ) { push(&milton->canvas->masks, mask); }
+        s->region = s->region_orig = mask;
+        release(&combined);
+        return;
+    }
+    s->region = s->region_orig = NULL;
+    if ( !outlined ) { return; }
     StrokeMask* mask = stroke_mask_create(s->lasso.data, (i32)s->lasso.count);
     push(&milton->canvas->masks, mask);
     s->region = s->region_orig = mask;
@@ -2156,7 +2539,9 @@ sel_pick_from_region(Milton* milton)
     if ( !region ) { return; }
     reset(&s->lasso);
     for ( i32 i = 0; i < region->count; ++i ) { push(&s->lasso, region->points[i]); }
+    s->lasso_bridges = sel_region_bridges(s, region);
     sel_pick_from_lasso(milton);
+    s->lasso_bridges = NULL;
     reset(&s->lasso);
     s->region = s->region_orig = region;
 }
@@ -2358,7 +2743,10 @@ selection_tick(Milton* milton, MiltonInput const* input)
     s->pending = SelCmd_NONE;
     switch ( cmd ) {
         case SelCmd_ARM_LASSO: {
-            if ( s->xform_mode ) { sel_deselect(milton); }
+            if ( s->xform_mode ) {
+                s->resume_lasso = false;
+                sel_deselect(milton);
+            }
             s->armed = !s->armed;
             s->state = SelState_IDLE;
         } break;
@@ -2367,9 +2755,9 @@ selection_tick(Milton* milton, MiltonInput const* input)
             if ( s->active ) { sel_do_delete(milton); }
         } break;
         case SelCmd_DESELECT: {
+            // Clearing the area keeps the lasso tool active.
             sel_deselect(milton);
             s->region = s->region_orig = NULL;
-            s->armed = false;
             s->state = SelState_IDLE;
             s->dirty = true;
         } break;
@@ -2381,6 +2769,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
                 sel_pick_from_region(milton);
                 if ( s->active ) {
                     s->xform_mode = true;
+                    s->resume_lasso = s->armed;
                     s->armed = false;
                 } else if ( s->toast_until == toast_before ) {
                     s->toast_n = -7;
@@ -2396,8 +2785,12 @@ selection_tick(Milton* milton, MiltonInput const* input)
             sel_cleanup_layer(milton, milton->canvas->working_layer);
         } break;
         case SelCmd_CANCEL: {
-            if ( s->xform_mode ) { sel_cancel_xform(milton); sel_free_items(milton); }
-            s->armed = false;
+            if ( s->xform_mode ) {
+                sel_cancel_xform(milton);
+                sel_free_items(milton);
+            } else {
+                s->armed = false;
+            }
             s->state = SelState_IDLE;
         } break;
         default: break;
@@ -2450,6 +2843,10 @@ selection_tick(Milton* milton, MiltonInput const* input)
                     break;
                 }
                 if ( s->armed ) {
+                    // Shift adds to the area and Alt removes from it; a plain drag replaces it.
+                    SDL_Keymod mods = SDL_GetModState();
+                    s->lasso_op = (mods & KMOD_SHIFT) ? SelLasso_ADD
+                                  : (mods & KMOD_ALT) ? SelLasso_SUBTRACT : SelLasso_REPLACE;
                     reset(&s->lasso);
                     push(&s->lasso, c);
                     s->last_lasso_raster = cur;
@@ -2499,9 +2896,8 @@ selection_tick(Milton* milton, MiltonInput const* input)
             }
             if ( rejected ) { break; }
             if ( released ) {
-                sel_set_region_from_lasso(milton);
+                sel_set_region_from_lasso(milton, s->lasso_op);
                 reset(&s->lasso);
-                s->armed = false;
                 s->state = SelState_IDLE;
             }
         } break;
@@ -2724,7 +3120,7 @@ sel_overlay_masked_path(ImDrawList* dl, CanvasView* view, Stroke* st, i64 stride
 
 // Marching ants: a dark outline with light dashes that crawl along it over time.
 static void
-sel_overlay_ants(ImDrawList* dl, CanvasView* view, StrokeMask* mask, f32 ui, b32* limited)
+sel_overlay_ants(ImDrawList* dl, CanvasView* view, StrokeMask* mask, const u8* bridges, f32 ui, b32* limited)
 {
     const f32 dash = 4.0f * ui;
     const f32 period = 2.0f * dash;
@@ -2732,16 +3128,15 @@ sel_overlay_ants(ImDrawList* dl, CanvasView* view, StrokeMask* mask, f32 ui, b32
     f32 phase = fmodf((f32)(SDL_GetTicks() / 80) * ui, period);
     i64 stride = max((i64)1, (i64)mask->count / 4000);
     f32 travelled = 0;
-    for ( i64 i = 0; i < mask->count; i += stride ) {
-        i64 j = i + stride < mask->count ? i + stride : 0;
+    auto segment = [&](i64 i, i64 j) {
         ImVec2 p, q;
         SelOverlayClip clip = sel_overlay_clip_canvas(view, mask->points[i], mask->points[j], width + 2.0, &p, &q);
-        if ( clip == SelOverlay_UNREPRESENTABLE ) { *limited = true; continue; }
-        if ( clip != SelOverlay_VISIBLE ) { continue; }
+        if ( clip == SelOverlay_UNREPRESENTABLE ) { *limited = true; return; }
+        if ( clip != SelOverlay_VISIBLE ) { return; }
         dl->AddLine(p, q, IM_COL32(0, 0, 0, 255), width);
         f32 dx = q.x - p.x, dy = q.y - p.y;
         f32 len = sqrtf(dx * dx + dy * dy);
-        if ( !(len > 0.0f) ) { continue; }
+        if ( !(len > 0.0f) ) { return; }
         for ( f32 t = 0; t < len; ) {
             f32 pos = fmodf(travelled + t + phase, period);
             f32 end = min(len, t + (pos < dash ? dash - pos : period - pos));
@@ -2753,6 +3148,17 @@ sel_overlay_ants(ImDrawList* dl, CanvasView* view, StrokeMask* mask, f32 ui, b32
             t = max(end, t + 0.01f);
         }
         travelled = fmodf(travelled + len, period);
+    };
+    // Thin long outlines by joining up to stride edges, but never across a bridge between outlines.
+    i64 start = 0;
+    for ( i64 e = 0; e < mask->count; ++e ) {
+        if ( bridges && bridges[e] ) {
+            if ( e > start ) { segment(start, e); }
+            start = e + 1;
+        } else if ( e + 1 - start >= stride || e + 1 == mask->count ) {
+            segment(start, (e + 1) % mask->count);
+            start = e + 1;
+        }
     }
 }
 
@@ -2850,11 +3256,12 @@ selection_draw_overlay(Milton* milton)
     }
 
     if ( s->armed && s->state == SelState_IDLE ) {
-        dl->AddText(ImVec2(ui * 12, ui * 8), light, "Select: drag to outline an area (Esc to cancel)");
+        dl->AddText(ImVec2(ui * 12, ui * 8), light,
+                    "Select: drag to outline an area, Shift adds, Alt removes (Esc to exit)");
     }
 
-    if ( s->region && s->state != SelState_LASSO ) {
-        sel_overlay_ants(dl, view, s->region, ui, &overlay_limited);
+    if ( s->region && (s->state != SelState_LASSO || s->lasso_op != SelLasso_REPLACE) ) {
+        sel_overlay_ants(dl, view, s->region, sel_region_bridges(s, s->region), ui, &overlay_limited);
         if ( milton->platform ) { milton->platform->wake_after_ms = 80; }
     }
 
