@@ -49,6 +49,8 @@ void        selection_clear_redo(Milton* milton);
 void        selection_reset(Milton* milton);
 // Apply any pending free transform and drop the selection (before undo/redo).
 void        selection_finish(Milton* milton);
+// Apply any pending free transform before undo/redo, keeping the area and an active lasso.
+void        selection_prepare_history(Milton* milton);
 
 void        selection_draw_overlay(Milton* milton);
 void        selection_warn_stroke_input(Milton* milton, b32 invalid_grid);

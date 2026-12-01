@@ -2276,7 +2276,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
     { // Undo / Redo
         if ( (input->flags & (MiltonInputFlags_UNDO | MiltonInputFlags_REDO)) ) {
-            selection_finish(milton);
+            selection_prepare_history(milton);
         }
         if ( (input->flags & MiltonInputFlags_UNDO) ) {
             // Grab undo elements. They might be from deleted layers, so discard dead results.
@@ -2286,8 +2286,10 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     if ( selection_undo_op(milton) ) {
                         push(&milton->canvas->redo_stack, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
+                        break;
                     }
-                    break;
+                    // Selection details are not saved, so entries loaded from a file are dead.
+                    continue;
                 }
                 if ( h.type == HistoryElement_BACKGROUND_COLOR ) {
                     if ( h.layer_id >= 0 && h.layer_id < milton->canvas->background_changes.count ) {

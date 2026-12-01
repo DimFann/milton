@@ -9,6 +9,7 @@ enum SelOpKind
     SelOp_DELETE,
     SelOp_TRANSFORM,
     SelOp_CUT,
+    SelOp_REGION,  // Only the marching-ants area changed: old_region -> new_region.
 };
 
 struct SelItem
@@ -45,7 +46,7 @@ struct SelOp
     SelOpItem*  items;      // Ascending by index
     i32         n2;         // CUT only: the pieces that replace items
     SelOpItem*  items2;     // Ascending by index in the cut layer
-    StrokeMask* old_region; // TRANSFORM only
+    StrokeMask* old_region; // TRANSFORM and REGION only
     StrokeMask* new_region;
 };
 
@@ -372,6 +373,19 @@ sel_push_op(Milton* milton, SelOp op)
     push(&milton->canvas->history, h);
     clear_stroke_redo(milton);
     s->dirty = true;
+}
+
+// Records a change of the marching-ants area so Ctrl+Z restores the previous one.
+static void
+sel_push_region_op(Milton* milton, StrokeMask* old_region)
+{
+    Selection* s = milton->selection;
+    if ( s->region == old_region ) { return; }
+    SelOp op = {};
+    op.kind = SelOp_REGION;
+    op.layer_id = -1;
+    op.old_region = old_region;
+    sel_push_op(milton, op);
 }
 
 // ---- Snapshot and transform
@@ -1578,7 +1592,9 @@ selection_undo_op(Milton* milton)
     if ( s->undo.count == 0 ) { return false; }
     SelOp op = pop(&s->undo);
     Layer* l = layer::get_by_id(milton->canvas->root_layer, op.layer_id);
-    if ( l ) {
+    if ( op.kind == SelOp_REGION ) {
+        s->region = s->region_orig = op.old_region;
+    } else if ( l ) {
         if ( op.kind == SelOp_DELETE ) {
             list_insert(l, op.items, op.n);
         } else if ( op.kind == SelOp_CUT ) {
@@ -1600,7 +1616,9 @@ selection_redo_op(Milton* milton)
     if ( s->redo.count == 0 ) { return false; }
     SelOp op = pop(&s->redo);
     Layer* l = layer::get_by_id(milton->canvas->root_layer, op.layer_id);
-    if ( l ) {
+    if ( op.kind == SelOp_REGION ) {
+        s->region = s->region_orig = op.new_region;
+    } else if ( l ) {
         if ( op.kind == SelOp_DELETE ) {
             list_remove(milton, l, op.items, op.n);
         } else if ( op.kind == SelOp_CUT ) {
@@ -1667,6 +1685,16 @@ selection_finish(Milton* milton)
     s->state = SelState_IDLE;
     s->armed = false;
     s->resume_lasso = false;
+}
+
+void
+selection_prepare_history(Milton* milton)
+{
+    Selection* s = milton->selection;
+    if ( s->active ) { sel_deselect(milton); }
+    // An unfinished lasso is dropped, but the lasso tool stays active.
+    reset(&s->lasso);
+    s->state = SelState_IDLE;
 }
 
 // ---- Lasso picking
@@ -2570,10 +2598,9 @@ sel_region_combine(const v2l* area, i64 na, const v2l* lasso, i64 nl, b32 subtra
 // Updates the marching-ants area from the finished lasso: replace it, or add or remove the outlined area.
 // A click without an outline clears the area when replacing and leaves it unchanged otherwise.
 static void
-sel_set_region_from_lasso(Milton* milton, i32 op = SelLasso_REPLACE)
+sel_replace_region_from_lasso(Milton* milton, i32 op)
 {
     Selection* s = milton->selection;
-    sel_deselect(milton);
     s->dirty = true;
     double area = 0;
     if ( s->lasso.count >= 3 ) {
@@ -2610,6 +2637,16 @@ sel_set_region_from_lasso(Milton* milton, i32 op = SelLasso_REPLACE)
     StrokeMask* mask = stroke_mask_create(s->lasso.data, (i32)s->lasso.count);
     push(&milton->canvas->masks, mask);
     s->region = s->region_orig = mask;
+}
+
+static void
+sel_set_region_from_lasso(Milton* milton, i32 op = SelLasso_REPLACE)
+{
+    Selection* s = milton->selection;
+    sel_deselect(milton);
+    StrokeMask* before = s->region;
+    sel_replace_region_from_lasso(milton, op);
+    sel_push_region_op(milton, before);
 }
 
 // Select the working layer's strokes inside the region, honoring the whole/split setting.
@@ -2913,7 +2950,9 @@ selection_tick(Milton* milton, MiltonInput const* input)
         case SelCmd_DESELECT: {
             // Clearing the area keeps the lasso tool active.
             sel_deselect(milton);
+            StrokeMask* before = s->region;
             s->region = s->region_orig = NULL;
+            sel_push_region_op(milton, before);
             s->state = SelState_IDLE;
             s->dirty = true;
         } break;

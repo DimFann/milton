@@ -3466,8 +3466,9 @@ test_selection_input_coordinates()
         for ( int i = 1; i < 4; ++i ) { tick(true, &polygon[i], 1); }
         tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
         check(!selection.active && selection.n == 0 && selection.region && selection.armed
-              && selection.state == SelState_IDLE && canvas.history.count == history,
+              && selection.state == SelState_IDLE && canvas.history.count == history + 1,
               "a fresh lasso defines a selection area after rejected input");
+        ++history;  // The new area is one undoable step.
         selection.pending = SelCmd_TRANSFORM;
         tick(false, NULL, 0);
         check(selection.active && selection.n == 1 && selection.xform_mode && canvas.history.count == history,
@@ -4170,6 +4171,24 @@ test_selection_mask_region()
         selection_command(&milton, SelCmd_DESELECT);
         tick(false, NULL);
         check(!selection.region && selection.armed, "Ctrl+D clears the area but keeps the lasso");
+        {
+            // Area edits are undoable steps, and undo keeps the lasso active.
+            selection_prepare_history(&milton);
+            check(selection_undo_op(&milton) && selection.region && raster_contains(62, 60) && selection.armed,
+                  "undo after Ctrl+D restores the area");
+            check(selection_undo_op(&milton) && selection.region == before,
+                  "undoing the transform restores the area it moved");
+            check(selection_undo_op(&milton) && raster_contains(15, 15) && raster_contains(35, 35)
+                  && !raster_contains(25, 25) && !raster_contains(60, 60),
+                  "undo reverts a replacing outline");
+            check(selection_undo_op(&milton) && raster_contains(25, 25), "undo reverts a removal");
+            check(selection_undo_op(&milton) && raster_contains(20, 20) && !raster_contains(35, 35),
+                  "undo reverts an addition");
+            check(selection_undo_op(&milton) && !selection.region, "undo reverts the first outline");
+            for ( int i = 0; i < 6; ++i ) { selection_redo_op(&milton); }
+            check(!selection.region && selection.armed && selection.redo.count == 0,
+                  "redo replays the area edits");
+        }
         selection_command(&milton, SelCmd_CANCEL);
         tick(false, NULL);
         check(!selection.armed, "Esc leaves the lasso");
@@ -4217,9 +4236,9 @@ test_selection_mask_region()
             return true;
         };
         reset(&layer->strokes);
-        reset(&canvas.history);
         selection_command(&milton, SelCmd_DESELECT);
         tick(false, NULL);
+        reset(&canvas.history);
         selection_command(&milton, SelCmd_FILL);
         tick(false, NULL);
         check(layer->strokes.count == 0 && selection.toast_n == -9 && canvas.history.count == 0,
@@ -4230,6 +4249,7 @@ test_selection_mask_region()
         tick(false, NULL);
         drag(v2l{10, 10}, v2l{70, 25}, KMOD_NONE);
         StrokeMask* area = selection.region;
+        i64 history_before_fill = canvas.history.count;
         MiltonInput hotkey = {};
         hotkey.mode_to_set = MiltonMode::MODE_COUNT;
         binding_dispatch_action(Action_MODE_FILL, &hotkey, &milton, {});
@@ -4240,8 +4260,8 @@ test_selection_mask_region()
         check(filled && area && filled->flags == StrokeFlag_FILL && filled->mask == area && filled->num_points == 2
               && fabsf(filled->brush.color.r - 0.5f) < 1e-4f && filled->brush.color.g == 0
               && fabsf(filled->brush.color.a - 0.5f) < 1e-4f && filled->brush.hardness == k_max_hardness
-              && covers(filled, area->bounds) && canvas.history.count == 1
-              && canvas.history[0].type == HistoryElement_STROKE_ADD && selection.region == area && selection.armed,
+              && covers(filled, area->bounds) && canvas.history.count == history_before_fill + 1
+              && peek(&canvas.history)->type == HistoryElement_STROKE_ADD && selection.region == area && selection.armed,
               "fill adds one clipped stroke covering the area and keeps the area");
         settings.lasso_whole = false;
         selection_command(&milton, SelCmd_TRANSFORM);
