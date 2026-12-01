@@ -902,7 +902,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     if (stroke_count > 0) {
                         u32 pressure_flag = milton->working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY;
                         milton->working_stroke.flags = (layer->strokes[ stroke_count - 1]->flags
-                                                       & ~StrokeFlag_PRESSURE_TO_OPACITY) | pressure_flag;
+                                                       & ~(StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_FILL)) | pressure_flag;
                     }
                 }
             }
@@ -1790,11 +1790,15 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     if ( fread(&struct_size, sizeof(struct_size), 1, fd) != 1 ) { return false; }
 
     // Historical binding-layout cutoffs must not grow with appended settings.
-    constexpr size_t pre_blur_max_size = offsetof(MiltonSettings, navigation_cache_mb) - sizeof(Binding);
+    // RESERVED_PRESERVE_OPACITY, MODE_BLUR and MODE_FILL were added in that order as the last press actions.
+    constexpr size_t pre_fill_max_size = offsetof(MiltonSettings, fill_opacity) - sizeof(Binding);
+    constexpr size_t pre_blur_max_size = offsetof(MiltonSettings, navigation_cache_mb) - 2 * sizeof(Binding);
     constexpr size_t legacy_max_size = pre_blur_max_size - sizeof(Binding);
     constexpr size_t bindings_end = offsetof(MiltonSettings, pressure_smoothing);
-    const int missing = struct_size <= legacy_max_size ? 2 : struct_size <= pre_blur_max_size ? 1 : 0;
-    const BindableAction first_new = missing == 2 ? Action_RESERVED_PRESERVE_OPACITY : Action_MODE_BLUR;
+    const int missing = struct_size <= legacy_max_size ? 3
+                        : struct_size <= pre_blur_max_size ? 2
+                        : struct_size <= pre_fill_max_size ? 1 : 0;
+    const BindableAction first_new = (BindableAction)(Action_COUNT - missing);
     const size_t new_binding_offset = offsetof(MiltonSettings, bindings) + first_new * sizeof(Binding);
     if ( struct_size < bindings_end - missing * sizeof(Binding) ) { return false; }
 
@@ -1812,16 +1816,28 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
             if ( release.action == i - missing ) { release.action = (BindableAction)i; }
         }
 
-        for ( int action = first_new; action <= Action_MODE_BLUR; ++action ) {
+        for ( int action = first_new; action < Action_COUNT; ++action ) {
             if ( action == Action_RESERVED_PRESERVE_OPACITY ) { continue; }
             i8 key = 'f';
+            if ( action == Action_MODE_FILL ) {
+                // Fill always gets Shift+F; an older action on that chord loses it.
+                for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
+                    Binding& existing = loaded.bindings.bindings[i];
+                    if ( i != Action_MODE_FILL && existing.bound_key == key && existing.modifiers == Modifier_SHIFT ) {
+                        existing.bound_key = Binding::UNBOUND;
+                    }
+                }
+                binding(&loaded.bindings, Modifier_SHIFT, key, Action_MODE_FILL);
+                continue;
+            }
+            ModifierFlags mods = Modifier_NONE;
             bool in_use = loaded.rotate_key == key;
             for ( int i = Action_FIRST; i < first_new; ++i ) {
                 if ( i == Action_RESERVED_PRESERVE_OPACITY ) { continue; }
                 const Binding& existing = loaded.bindings.bindings[i];
-                in_use |= existing.bound_key == key && existing.modifiers == Modifier_NONE;
+                in_use |= existing.bound_key == key && existing.modifiers == mods;
             }
-            binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : key, (BindableAction)action);
+            binding(&loaded.bindings, mods, in_use ? (i8)Binding::UNBOUND : key, (BindableAction)action);
         }
     } else {
         size_t n = min((size_t)struct_size, sizeof(loaded));

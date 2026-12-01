@@ -162,6 +162,7 @@ init_localization()
         EN(TXT_Action_SELECT_COMMIT, "Apply free transform");
         EN(TXT_Action_RESERVED_PRESERVE_OPACITY, "");
         EN(TXT_Action_MODE_BLUR, "Blur brush");
+        EN(TXT_Action_MODE_FILL, "Fill selection");
     #if MILTON_ENABLE_PROFILING
         EN(TXT_Action_TOGGLE_DEBUG_WINDOW, "Toggle debug window");
     #endif

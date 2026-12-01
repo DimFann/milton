@@ -59,6 +59,7 @@ enum StrokeFlag
     StrokeFlag_CUT                  = (1<<4),  // Working stroke only: a cutting eraser path. Never stored or rendered.
     StrokeFlag_RESERVED_5           = (1<<5),  // Retired Preserve opacity bit; ignored in older artwork.
     StrokeFlag_BLUR                 = (1<<6),
+    StrokeFlag_FILL                 = (1<<7),  // Selection fill: a capsule covering its mask's outline.
 };
 
 // Immutable canvas-space selection polygon that clips a stroke's pixels (even-odd fill).

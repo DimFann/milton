@@ -152,6 +152,7 @@ enum Texts
 
     TXT_Action_RESERVED_PRESERVE_OPACITY,
     TXT_Action_MODE_BLUR,
+    TXT_Action_MODE_FILL,
     TXT_Count,
 };
 

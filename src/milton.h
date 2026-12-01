@@ -43,6 +43,7 @@ enum class MiltonMode
     DRAG_ZOOM,
     TRANSFORM,  // Scale and rotate
     BLUR,
+    FILL,       // Fill the selection area. Canvas input does nothing.
 
     MODE_COUNT,
 };
@@ -164,6 +165,7 @@ struct MiltonSettings
     u8    reserved_preserve_opacity; // Retired settings byte; retain the serialized layout.
     i32   navigation_cache_mb;
     float default_zoom_level;      // Zoom readout value used by new documents and Reset Zoom.
+    float fill_opacity;            // 0.01..1 opacity of selection fills.
 };
 #pragma pack(pop)
 

@@ -1732,7 +1732,9 @@ test_retired_opacity_compatibility()
     binding(&saved.bindings, Modifier_CTRL, 'k', Action_RESERVED_PRESERVE_OPACITY);
     binding(&saved.bindings, Modifier_NONE, 'g', Action_MODE_BLUR);
 
-    auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded, bool legacy_tail = false) {
+    // missing: how many of the newest press actions (RESERVED, BLUR, FILL) the file predates.
+    // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
+    auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded, bool pre_nav = false) {
         FILE* file = tmpfile();
         if ( !file ) { return false; }
         bool ok = false;
@@ -1741,15 +1743,18 @@ test_retired_opacity_compatibility()
             for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
                 fixture.bindings.bindings[i].action = (BindableAction)(i - missing);
             }
-            const int first = missing == 2 ? Action_RESERVED_PRESERVE_OPACITY : Action_MODE_BLUR;
+            const int first = Action_COUNT - missing;
             const size_t offset = offsetof(MiltonSettings, bindings) + first * sizeof(Binding);
-            const u16 size = (u16)(offsetof(MiltonSettings, navigation_cache_mb) - missing * sizeof(Binding));
+            const size_t end = missing == 1 ? (pre_nav ? offsetof(MiltonSettings, navigation_cache_mb)
+                                                       : offsetof(MiltonSettings, fill_opacity))
+                                            : offsetof(MiltonSettings, navigation_cache_mb);
+            const u16 size = (u16)(end - missing * sizeof(Binding));
             const auto* bytes = reinterpret_cast<const u8*>(&fixture);
             ok = fwrite(&size, sizeof(size), 1, file) == 1
                  && fwrite(bytes, 1, offset, file) == offset
                  && fwrite(bytes + offset + missing * sizeof(Binding), 1, size - offset, file) == size - offset;
         } else {
-            const u16 size = legacy_tail ? (u16)offsetof(MiltonSettings, navigation_cache_mb) : sizeof(source);
+            const u16 size = sizeof(source);
             ok = fwrite(&size, sizeof(size), 1, file) == 1 && fwrite(&source, size, 1, file) == 1;
         }
         rewind(file);
@@ -1759,17 +1764,19 @@ test_retired_opacity_compatibility()
     };
 
     MiltonSettings loaded = {};
-    bool passed = round_trip(saved, 2, &loaded);
+    bool passed = round_trip(saved, 3, &loaded);
     const Binding& retired = loaded.bindings.bindings[Action_RESERVED_PRESERVE_OPACITY];
     const Binding& release = loaded.bindings.bindings[ActionRelease_PEEK_OUT];
+    const Binding& fill = loaded.bindings.bindings[Action_MODE_FILL];
     passed = passed && retired.bound_key == Binding::UNBOUND
              && release.action == ActionRelease_PEEK_OUT && release.modifiers == Modifier_ALT
              && release.bound_key == 'p' && release.on_release
              && loaded.reserved_preserve_opacity == 0
              && loaded.position_smoothing == saved.position_smoothing
-             && loaded.pressure_smoothing == saved.pressure_smoothing;
+             && loaded.pressure_smoothing == saved.pressure_smoothing
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT && fill.action == Action_MODE_FILL;
     binding(&saved.bindings, Modifier_NONE, 'a', Action_MODE_PEN);
-    passed = passed && round_trip(saved, 2, &loaded) && retired.bound_key == Binding::UNBOUND
+    passed = passed && round_trip(saved, 3, &loaded) && retired.bound_key == Binding::UNBOUND
              && loaded.bindings.bindings[Action_MODE_PEN].bound_key == 'a';
     binding(&saved.bindings, Modifier_CTRL, 'k', Action_RESERVED_PRESERVE_OPACITY);
     passed = passed && round_trip(saved, 0, &loaded) && retired.bound_key == Binding::UNBOUND
@@ -1777,24 +1784,43 @@ test_retired_opacity_compatibility()
              && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g';
     // A retired F shortcut must not reserve the default key for the newly added blur action.
     binding(&saved.bindings, Modifier_NONE, 'f', Action_RESERVED_PRESERVE_OPACITY);
-    passed = passed && round_trip(saved, 1, &loaded)
+    passed = passed && round_trip(saved, 2, &loaded)
              && retired.bound_key == Binding::UNBOUND
              && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'f'
              && release.action == ActionRelease_PEEK_OUT
              && loaded.reserved_preserve_opacity == 0
              && loaded.position_smoothing == saved.position_smoothing;
     binding(&saved.bindings, Modifier_NONE, 'f', Action_MODE_PEN);
-    passed = passed && round_trip(saved, 1, &loaded)
-             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == Binding::UNBOUND;
+    passed = passed && round_trip(saved, 2, &loaded)
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == Binding::UNBOUND
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT;
     passed = passed && round_trip(saved, 0, &loaded)
              && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g';
+    // Files from before the fill tool keep their settings and gain Shift+F, taking it from any older action.
+    saved.default_zoom_level = 3.5f;
     settings_init(&loaded);
-    passed = passed && round_trip(saved, 0, &loaded, true)
+    loaded.fill_opacity = 0.25f;
+    passed = passed && round_trip(saved, 1, &loaded)
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g'
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT
+             && release.action == ActionRelease_PEEK_OUT && release.bound_key == 'p'
+             && loaded.navigation_cache_mb == 768 && loaded.default_zoom_level == 3.5f
+             && loaded.fill_opacity == 0.25f;
+    binding(&saved.bindings, Modifier_SHIFT, 'f', Action_MODE_ERASER);
+    passed = passed && round_trip(saved, 1, &loaded)
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT
+             && loaded.bindings.bindings[Action_MODE_ERASER].bound_key == Binding::UNBOUND;
+    binding(&saved.bindings, Modifier_NONE, 'e', Action_MODE_ERASER);
+    settings_init(&loaded);
+    passed = passed && round_trip(saved, 1, &loaded, true)
              && loaded.navigation_cache_mb == 512
              && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g'
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT
              && retired.bound_key == Binding::UNBOUND && loaded.reserved_preserve_opacity == 0;
     saved.navigation_cache_mb = 1536;
-    passed = passed && round_trip(saved, 0, &loaded) && loaded.navigation_cache_mb == 1536;
+    saved.fill_opacity = 0.4f;
+    passed = passed && round_trip(saved, 0, &loaded) && loaded.navigation_cache_mb == 1536
+             && loaded.fill_opacity == 0.4f;
     MiltonInput input = {};
     input.flags = MiltonInputFlags_SAVE_FILE;
     input.mode_to_set = MiltonMode::PEN;
@@ -1802,7 +1828,7 @@ test_retired_opacity_compatibility()
     passed = passed && input.flags == MiltonInputFlags_SAVE_FILE && input.mode_to_set == MiltonMode::PEN;
     binding_dispatch_action(Action_MODE_BLUR, &input, nullptr, {});
     passed = passed && input.mode_to_set == MiltonMode::BLUR && mode_is_for_drawing(input.mode_to_set);
-    if ( !passed ) { fprintf(stderr, "Retired action/settings compatibility or neighboring blur binding failed\n"); }
+    if ( !passed ) { fprintf(stderr, "Retired action/settings compatibility or neighboring blur/fill binding failed\n"); }
     return passed;
 }
 
@@ -4173,6 +4199,64 @@ test_selection_mask_region()
               "Ctrl+drag on an empty area does not paint or lasso");
         tick(false, NULL, MiltonInputFlags_END_STROKE);
         SDL_SetModState(KMOD_NONE);
+        selection_command(&milton, SelCmd_CANCEL);
+        tick(false, NULL);
+
+        // Fill paints one hard stroke in the picker colour, clipped by the area, that follows Ctrl+T.
+        auto covers = [](const Stroke* st, Rect b) {
+            v2l a = st->points[0], e = st->points[1];
+            double dx = (double)(e.x - a.x), dy = (double)(e.y - a.y), len2 = dx * dx + dy * dy;
+            v2l corners[] = {{b.left, b.top}, {b.right, b.top}, {b.left, b.bottom}, {b.right, b.bottom}};
+            for ( v2l c : corners ) {
+                double px = (double)(c.x - a.x), py = (double)(c.y - a.y);
+                double t = len2 > 0 ? (px * dx + py * dy) / len2 : 0.0;
+                t = t < 0 ? 0 : t > 1 ? 1 : t;
+                double ox = px - t * dx, oy = py - t * dy;
+                if ( sqrt(ox * ox + oy * oy) > (double)st->brush.radius - 2 ) { return false; }
+            }
+            return true;
+        };
+        reset(&layer->strokes);
+        reset(&canvas.history);
+        selection_command(&milton, SelCmd_DESELECT);
+        tick(false, NULL);
+        selection_command(&milton, SelCmd_FILL);
+        tick(false, NULL);
+        check(layer->strokes.count == 0 && selection.toast_n == -9 && canvas.history.count == 0,
+              "fill without an area only warns");
+        gui.picker.data.hsv = {0, 1, 1};
+        settings.fill_opacity = 0.5f;
+        selection_command(&milton, SelCmd_ARM_LASSO);
+        tick(false, NULL);
+        drag(v2l{10, 10}, v2l{70, 25}, KMOD_NONE);
+        StrokeMask* area = selection.region;
+        MiltonInput hotkey = {};
+        hotkey.mode_to_set = MiltonMode::MODE_COUNT;
+        binding_dispatch_action(Action_MODE_FILL, &hotkey, &milton, {});
+        check(hotkey.mode_to_set == MiltonMode::MODE_COUNT && selection.pending == SelCmd_FILL,
+              "the fill hotkey fills without changing the tool");
+        tick(false, NULL);
+        Stroke* filled = layer->strokes.count == 1 ? get(&layer->strokes, 0) : NULL;
+        check(filled && area && filled->flags == StrokeFlag_FILL && filled->mask == area && filled->num_points == 2
+              && fabsf(filled->brush.color.r - 0.5f) < 1e-4f && filled->brush.color.g == 0
+              && fabsf(filled->brush.color.a - 0.5f) < 1e-4f && filled->brush.hardness == k_max_hardness
+              && covers(filled, area->bounds) && canvas.history.count == 1
+              && canvas.history[0].type == HistoryElement_STROKE_ADD && selection.region == area && selection.armed,
+              "fill adds one clipped stroke covering the area and keeps the area");
+        settings.lasso_whole = false;
+        selection_command(&milton, SelCmd_TRANSFORM);
+        tick(false, NULL);
+        check(selection.xform_mode && selection.n == 1 && layer->strokes.count == 1,
+              "sliced Ctrl+T picks a fill whole instead of cutting it");
+        selection.sy *= 3;
+        selection.theta += 0.5;
+        check(sel_apply(&milton), "apply fill transform");
+        filled = get(&layer->strokes, 0);
+        check(filled->mask == selection.region && covers(filled, selection.region->bounds),
+              "a transformed fill still covers its transformed area");
+        selection_command(&milton, SelCmd_COMMIT);
+        tick(false, NULL);
+        settings.lasso_whole = true;
         selection_command(&milton, SelCmd_CANCEL);
         tick(false, NULL);
         milton.view = NULL;

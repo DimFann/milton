@@ -59,6 +59,7 @@ enum BindableAction
 
     Action_RESERVED_PRESERVE_OPACITY, // Retired; keep persisted binding indices stable.
     Action_MODE_BLUR,
+    Action_MODE_FILL,
     Action_COUNT,
 
     // Press-and-release actions.

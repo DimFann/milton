@@ -542,6 +542,48 @@ sel_transformed_mask(Selection* s, StrokeMask* mask, double cs, double sn,
     return result;
 }
 
+// A selection fill is a round hard capsule along the long axis of its mask's bounds, wide enough to cover
+// the whole rectangle; the mask clips it to the area. Transforms regenerate it from the moved mask.
+static b32
+sel_fill_geometry(Milton* milton, Rect b, v2l* points, i64* radius)
+{
+    double w = canvas_coordinate_difference(b.right, b.left);
+    double h = canvas_coordinate_difference(b.bottom, b.top);
+    if ( !(w >= 0 && h >= 0) ) { return false; }
+    double half = min(w, h) * 0.5;
+    // The margin keeps the antialiased capsule rim and float precision away from the clip edge.
+    double r = ceil(half + half * 0.25 + 4.0);
+    i64 limit = milton->persist && milton->persist->mlt_binary_version < MLT_VERSION_WIDE_BRUSH
+                ? (i64)INT32_MAX : ((i64)1 << 62);
+    if ( !(r <= (double)limit) ) { return false; }
+    i64 mid;
+    if ( w >= h ) {
+        if ( !canvas_add_integral_offset(b.top, floor(h * 0.5), &mid) ) { return false; }
+        points[0] = {b.left, mid};
+        points[1] = {b.right, mid};
+    } else {
+        if ( !canvas_add_integral_offset(b.left, floor(w * 0.5), &mid) ) { return false; }
+        points[0] = {mid, b.top};
+        points[1] = {mid, b.bottom};
+    }
+    for ( i32 i = 0; i < 2; ++i ) {
+        i64 t;
+        if ( !canvas_add_integral_offset(points[i].x, -r, &t) || !canvas_add_integral_offset(points[i].x, r, &t)
+             || !canvas_add_integral_offset(points[i].y, -r, &t) || !canvas_add_integral_offset(points[i].y, r, &t) ) {
+            return false;
+        }
+    }
+    *radius = (i64)r;
+    return true;
+}
+
+static StrokeMask*
+sel_mask_root(StrokeMask* mask)
+{
+    while ( mask && mask->parent ) { mask = mask->parent; }
+    return mask;
+}
+
 static b32
 sel_apply(Milton* milton)
 {
@@ -591,15 +633,37 @@ sel_apply(Milton* milton)
         s->toast_until = SDL_GetTicks() + 3000;
         return false;
     }
+    auto new_mask_for = [&](StrokeMask* orig) {
+        for ( i64 m = 0; m < mask_from.count; ++m ) {
+            if ( mask_from.data[m] == orig ) { return mask_to.data[m]; }
+        }
+        return orig;
+    };
+    // Scaling a capsule cannot follow a non-uniform transform, so fills are rebuilt around their moved mask.
+    auto fill_geometry = [&](SelItem* it, v2l* points, i64* radius) {
+        StrokeMask* root = sel_mask_root(new_mask_for(it->orig_mask));
+        return root && !root->inverted && sel_fill_geometry(milton, root->bounds, points, radius);
+    };
+    for ( i32 i = 0; i < s->n && !identity; ++i ) {
+        SelItem* it = &s->items[i];
+        Stroke* st = get(&l->strokes, it->index);
+        v2l points[2];
+        i64 radius;
+        if ( (st->flags & StrokeFlag_FILL) && st->num_points == 2 && !fill_geometry(it, points, &radius) ) {
+            for ( i64 m = 0; m < mask_to.count; ++m ) { stroke_mask_free(mask_to.data[m]); }
+            release(&mask_from);
+            release(&mask_to);
+            s->toast_n = -1;
+            s->toast_until = SDL_GetTicks() + 3000;
+            return false;
+        }
+    }
     s->region = region;
 
     for ( i32 i = 0; i < s->n; ++i ) {
         SelItem* it = &s->items[i];
         Stroke* st = get(&l->strokes, it->index);
-        st->mask = it->orig_mask;
-        for ( i64 m = 0; m < mask_from.count; ++m ) {
-            if ( mask_from.data[m] == it->orig_mask ) { st->mask = mask_to.data[m]; }
-        }
+        st->mask = new_mask_for(it->orig_mask);
         for ( i32 p = 0; p < it->num_points; ++p ) {
             if ( identity ) {
                 st->points[p] = it->orig_pts[p];
@@ -617,6 +681,9 @@ sel_apply(Milton* milton)
             }
         }
         sel_transformed_radius(it->orig_radius, rs, &st->brush.radius);
+        if ( !identity && (st->flags & StrokeFlag_FILL) && st->num_points == 2 ) {
+            fill_geometry(it, st->points, &st->brush.radius);
+        }
 
         if ( identity ) {
             st->brush.shape_axis_x = it->orig_ax;
@@ -1263,7 +1330,8 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
         Rect sb = st->bounding_rect;
         if ( st->brush.shape == BrushShape_RECTANGLE ) { sb = rect_enlarge(sb, (i64)ceil((double)st->brush.radius * 0.5)); }
         b32 overlaps = !(sb.right < cb.left || sb.left > cb.right || sb.bottom < cb.top || sb.top > cb.bottom);
-        if ( si < limit && overlaps && (cut_erasers || !(st->flags & StrokeFlag_ERASER)) && st->num_points > 0 ) {
+        if ( si < limit && overlaps && (cut_erasers || !(st->flags & StrokeFlag_ERASER))
+             && !(st->flags & StrokeFlag_FILL) && st->num_points > 0 ) {
             auto break_piece = [&]() {
                 if ( cur.n == 0 ) { return; }
                 if ( n_pieces == cap_pieces ) {
@@ -2167,7 +2235,9 @@ sel_pick_from_lasso(Milton* milton)
         i32 side = sel_mask_side(st->mask, s->region);
         if ( side < 0 ) { continue; }
         b32 hit = side > 0;
-        for ( i32 p = 0; p < st->num_points && !hit; ++p ) {
+        // A fill's capsule extends past what it paints, so its area outline is tested instead.
+        const b32 fill = (st->flags & StrokeFlag_FILL) != 0;
+        for ( i32 p = 0; p < st->num_points && !hit && !fill; ++p ) {
             v2l point = st->points[p];
             if ( point.x < g.bounds.left || point.x > g.bounds.right
                  || point.y < g.bounds.top || point.y > g.bounds.bottom ) { continue; }
@@ -2175,7 +2245,7 @@ sel_pick_from_lasso(Milton* milton)
             double y = canvas_coordinate_difference(point.y, g.origin.y);
             hit = point_in_poly(&s->lasso, g.origin, x, y);
         }
-        for ( i32 p = 0; p + 1 < st->num_points && !hit; ++p ) {
+        for ( i32 p = 0; p + 1 < st->num_points && !hit && !fill; ++p ) {
             v2l a = st->points[p], b = st->points[p + 1];
             if ( max(a.x, b.x) < g.bounds.left || min(a.x, b.x) > g.bounds.right
                  || max(a.y, b.y) < g.bounds.top || min(a.y, b.y) > g.bounds.bottom ) {
@@ -2194,6 +2264,18 @@ sel_pick_from_lasso(Milton* milton)
                                      canvas_coordinate_difference(c.y, g.origin.y),
                                      canvas_coordinate_difference(d.x, g.origin.x),
                                      canvas_coordinate_difference(d.y, g.origin.y));
+            }
+        }
+        if ( fill && !hit ) {
+            StrokeMask* root = sel_mask_root(st->mask);
+            for ( i32 p = 0; root && p < root->count && !hit; ++p ) {
+                v2l point = root->points[p];
+                hit = point_in_poly(&s->lasso, g.origin, canvas_coordinate_difference(point.x, g.origin.x),
+                                    canvas_coordinate_difference(point.y, g.origin.y))
+                      && sel_mask_contains(st->mask, point);
+            }
+            for ( i64 e = 0; e < s->lasso.count && !hit; ++e ) {
+                hit = sel_mask_contains(st->mask, s->lasso.data[e]);
             }
         }
         if ( hit ) { picked[npicked++] = (i32)si; }
@@ -2747,6 +2829,63 @@ sel_enter_transform(Milton* milton)
     }
 }
 
+// Paint the area with a hard round stroke in the current colour, clipped by the area itself.
+static void
+sel_fill(Milton* milton)
+{
+    Selection* s = milton->selection;
+    sel_deselect(milton);
+    StrokeMask* region = s->region;
+    Layer* layer = milton->canvas->working_layer;
+    i32 toast = 0;
+    v2l points[2];
+    i64 radius = 0;
+    if ( !region ) { toast = -9; }
+    else if ( !layer || !(layer->flags & LayerFlags_VISIBLE) ) { toast = -10; }
+    else if ( !sel_fill_geometry(milton, region->bounds, points, &radius) ) { toast = -8; }
+    if ( toast ) {
+        s->toast_n = toast;
+        s->toast_until = SDL_GetTicks() + 3000;
+        return;
+    }
+
+    CanvasState* canvas = milton->canvas;
+    float opacity = milton->settings->fill_opacity;
+    if ( !(opacity >= 0.01f) ) { opacity = 0.01f; }
+    if ( opacity > 1.0f ) { opacity = 1.0f; }
+
+    Stroke st = {};
+    st.brush.radius = radius;
+    st.brush.alpha = opacity;
+    st.brush.color = to_premultiplied(gui_get_picker_rgb(milton->gui), opacity);
+    st.brush.pressure_opacity_min = 1.0f;
+    st.brush.hardness = k_max_hardness;
+    st.brush.shape = BrushShape_ROUND;
+    st.brush.pressure_size_min = 1.0f;
+    st.brush.shape_aspect = 1.0f;
+    st.brush.shape_axis_x = 1.0f;
+    st.num_points = 2;
+    st.points = arena_alloc_array(&canvas->arena, 2, v2l);
+    st.pressures = arena_alloc_array(&canvas->arena, 2, f32);
+    for ( i32 i = 0; i < 2; ++i ) {
+        st.points[i] = points[i];
+        st.pressures[i] = 1.0f;
+    }
+    st.flags = StrokeFlag_FILL;
+    st.mask = region;
+    st.layer_id = layer->id;
+    st.bounding_rect = bounding_box_for_stroke(&st);
+    st.id = canvas->stroke_id_count++;
+    layer::layer_push_stroke(layer, st);
+
+    if ( gui_mark_color_used(milton->gui) && milton->renderer ) { gpu_update_picker(milton->renderer, &milton->gui->picker); }
+    HistoryElement h = { HistoryElement_STROKE_ADD, layer->id };
+    push(&canvas->history, h);
+    clear_stroke_redo(milton);
+    s->dirty = true;
+    milton->render_settings.do_full_redraw = true;
+}
+
 // ---- Per-frame tick
 
 b32
@@ -2791,6 +2930,9 @@ selection_tick(Milton* milton, MiltonInput const* input)
         case SelCmd_CLEANUP: {
             sel_deselect(milton);
             sel_cleanup_layer(milton, milton->canvas->working_layer);
+        } break;
+        case SelCmd_FILL: {
+            sel_fill(milton);
         } break;
         case SelCmd_CANCEL: {
             if ( s->xform_mode ) {
@@ -3251,7 +3393,13 @@ selection_draw_overlay(Milton* milton)
         }
         if ( s->toast_until && (i32)(s->toast_until - SDL_GetTicks()) > 0 ) {
             char msg[64];
-            if ( s->toast_n == -7 ) {
+            if ( s->toast_n == -10 ) {
+                snprintf(msg, sizeof(msg), "Cannot fill a hidden layer");
+            } else if ( s->toast_n == -9 ) {
+                snprintf(msg, sizeof(msg), "Fill needs an active selection");
+            } else if ( s->toast_n == -8 ) {
+                snprintf(msg, sizeof(msg), "Fill exceeds canvas limits");
+            } else if ( s->toast_n == -7 ) {
                 snprintf(msg, sizeof(msg), "No strokes in the selection");
             } else if ( s->toast_n == -6 ) {
                 snprintf(msg, sizeof(msg), "Selection cancelled: coordinate or precision limit");

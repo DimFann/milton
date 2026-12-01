@@ -329,7 +329,7 @@ get_gui_visibility_index(Milton* milton)
     size_t idx = Milton::GuiVisibleCategory_OTHER;
     // Rotating with Alt is a temporary mode; it keeps the drawing UI.
     if (current_mode_is_for_drawing(milton) || milton->current_mode == MiltonMode::TRANSFORM
-        || milton->current_mode == MiltonMode::EYEDROPPER) {
+        || milton->current_mode == MiltonMode::EYEDROPPER || milton->current_mode == MiltonMode::FILL) {
         idx = Milton::GuiVisibleCategory_DRAWING;
     }
     else if (milton->current_mode == MiltonMode::EXPORTING) {
@@ -971,6 +971,7 @@ settings_init(MiltonSettings* s)
     s->lasso_whole = 0;
     s->navigation_cache_mb = 512;
     s->default_zoom_level = 2.0f;
+    s->fill_opacity = 1.0f;
 }
 
 void
@@ -2461,14 +2462,16 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             milton->working_stroke.flags &= ~StrokeFlag_DISTANCE_TO_OPACITY;
         }
     }
-    if ( current_mode_is_for_drawing(milton) && !drawing_blocked && !sel_consumed &&
+    // The Fill tool takes no canvas input, but its colour comes from the picker.
+    const b32 fill_mode = milton->current_mode == MiltonMode::FILL;
+    if ( (current_mode_is_for_drawing(milton) || fill_mode) && !drawing_blocked && !sel_consumed &&
         (input->input_count > 0 || end_stroke) ) {
         if ( !is_user_drawing(milton)
              && gui_consume_input(milton->gui, input) ) {
             milton_update_brushes(milton);
             gpu_update_picker(milton->renderer, &milton->gui->picker);
         }
-        else if ( !milton->gui->owns_user_input
+        else if ( !fill_mode && !milton->gui->owns_user_input
                   && (milton->canvas->working_layer->flags & LayerFlags_VISIBLE) ) {
             if ( milton->current_mode == MiltonMode::PRIMITIVE_LINE ) {
                 milton_primitive_line_input(milton, input, end_stroke);
@@ -2601,7 +2604,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
     MiltonMode current_mode = milton->current_mode;
     if ( input->mode_to_set == MiltonMode::PEN || input->mode_to_set == MiltonMode::ERASER
-         || input->mode_to_set == MiltonMode::BLUR
+         || input->mode_to_set == MiltonMode::BLUR || input->mode_to_set == MiltonMode::FILL
          || mode_is_for_primitives(input->mode_to_set) ) {
         selection_disarm_lasso(milton);
     }
@@ -2631,7 +2634,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         }
         // Change the current mode if it's different from the mode to set
         else {
-            if ( mode_is_for_drawing(input->mode_to_set) ) {
+            if ( mode_is_for_drawing(input->mode_to_set) || input->mode_to_set == MiltonMode::FILL ) {
                 milton_update_brushes(milton);
 
                 // There is no way of leaving a drawing mode to some previous

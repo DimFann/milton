@@ -1023,6 +1023,7 @@ gui_tools_window(MiltonInput* input, Milton* milton)
             { TXT_switch_to_primitive_line,      Action_MODE_PRIMITIVE_LINE,      MiltonMode::PRIMITIVE_LINE,      "Line"   },
             { TXT_switch_to_primitive_rectangle, Action_MODE_PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_RECTANGLE, "Rect"   },
             { TXT_switch_to_primitive_grid,      Action_MODE_PRIMITIVE_GRID,      MiltonMode::PRIMITIVE_GRID,      "Grid"   },
+            { TXT_Action_MODE_FILL,              Action_MODE_FILL,                MiltonMode::FILL,                "Fill"   },
         };
         const f32 w = ImGui::GetContentRegionAvailWidth();
         for ( const Tool& t : tools ) {
@@ -1359,7 +1360,7 @@ gui_presets_section(Milton* milton, f32 s)
 i32
 gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, PlatformSettings* prefs, b32 reset_gui)
 {
-    if ( !current_mode_is_for_drawing(milton) ) {
+    if ( !current_mode_is_for_drawing(milton) && milton->current_mode != MiltonMode::FILL ) {
         return 0;
     }
     MiltonGui* gui = milton->gui;
@@ -1387,6 +1388,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         case MiltonMode::PRIMITIVE_LINE:      title = "Tool Options (Line)";   break;
         case MiltonMode::PRIMITIVE_RECTANGLE: title = "Tool Options (Rect)";   break;
         case MiltonMode::PRIMITIVE_GRID:      title = "Tool Options (Grid)";   break;
+        case MiltonMode::FILL:                title = "Tool Options (Fill)";   break;
         default: break;
     }
     if ( selection_lasso_armed(milton) ) { title = "Tool Options (Lasso)"; }
@@ -1416,6 +1418,39 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             bool whole = milton->settings->lasso_whole != 0;
             if ( ImGui::Checkbox("Select whole strokes", &whole) ) { milton->settings->lasso_whole = whole ? 1 : 0; milton_settings_save(milton->settings); }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Transform entire strokes instead of cutting them at the selection boundary"); }
+            window_height = (i32)ImGui::GetWindowSize().y;
+            ImGui::End();
+            ImGui::PopStyleVar(3);
+            return window_height;
+        }
+        if ( milton->current_mode == MiltonMode::FILL ) {
+            const bool has_selection = selection_region(milton) != NULL;
+            const Binding* fill_key = &milton->settings->bindings.bindings[Action_MODE_FILL];
+            char key[64];
+            hotkey_label(fill_key, key, sizeof(key));
+            ImGui::Text("Hotkey: %s", fill_key->bound_key == Binding::UNBOUND ? "Unbound" : key);
+            if ( !has_selection ) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
+                ImGui::TextWrapped("Fill can only be used when there is an active selection. "
+                                   "Select an area with the Lasso first.");
+                ImGui::PopStyleColor();
+            }
+            if ( !has_selection ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
+            if ( ImGui::Button("Fill", ImVec2(ImGui::GetContentRegionAvailWidth(), s*24)) && has_selection ) {
+                selection_command(milton, SelCmd_FILL);
+            }
+            if ( !has_selection ) { ImGui::PopStyleVar(); }
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip(has_selection ? "Fill the selection with the current colour"
+                                                : "Needs an active selection");
+            }
+            ImGui::PushItemWidth(s*110);
+            float opacity = milton->settings->fill_opacity * 100.0f;
+            if ( ImGui::SliderFloat("Fill opacity", &opacity, 1, 100, "%.0f%%") ) {
+                milton->settings->fill_opacity = min(max(opacity / 100.0f, 0.01f), 1.0f);
+            }
+            if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(milton->settings); }
+            ImGui::PopItemWidth();
             window_height = (i32)ImGui::GetWindowSize().y;
             ImGui::End();
             ImGui::PopStyleVar(3);
