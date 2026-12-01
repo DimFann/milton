@@ -4106,6 +4106,9 @@ test_selection_mask_region()
         selection.region = selection.region_orig = NULL;
         selection_command(&milton, SelCmd_ARM_LASSO);
         tick(false, NULL);
+        selection_command(&milton, SelCmd_ARM_LASSO);
+        tick(false, NULL);
+        check(selection.armed, "the lasso hotkey only activates the lasso");
         drag(v2l{10, 10}, v2l{30, 30}, KMOD_NONE);
         check(selection.armed && raster_contains(20, 20) && !raster_contains(35, 35),
               "the lasso stays armed after an outline");
@@ -4144,6 +4147,34 @@ test_selection_mask_region()
         selection_command(&milton, SelCmd_CANCEL);
         tick(false, NULL);
         check(!selection.armed, "Esc leaves the lasso");
+
+        // Ctrl+drag on an area behaves like Ctrl+T followed by a gizmo drag.
+        selection_command(&milton, SelCmd_ARM_LASSO);
+        tick(false, NULL);
+        drag(v2l{50, 50}, v2l{70, 70}, KMOD_NONE);
+        before = selection.region;
+        SDL_SetModState(KMOD_LCTRL);
+        tick(true, &grab);
+        check(selection.xform_mode && selection.state == SelState_XFORM_DRAG && !selection.armed,
+              "Ctrl+drag starts a transform drag");
+        tick(true, &moved_to);
+        tick(false, NULL, MiltonInputFlags_END_STROKE);
+        SDL_SetModState(KMOD_NONE);
+        check(selection.xform_mode && selection.region != before, "Ctrl+drag moved the area");
+        selection_command(&milton, SelCmd_COMMIT);
+        tick(false, NULL);
+        check(!selection.xform_mode && selection.armed, "the lasso resumes after a Ctrl+drag transform");
+        drag(v2l{100, 100}, v2l{120, 120}, KMOD_NONE);
+        SDL_SetModState(KMOD_LCTRL);
+        v2l empty_grab = {110, 110};
+        b32 consumed = tick(true, &empty_grab);
+        consumed = consumed && tick(true, &empty_grab);
+        check(consumed && !selection.xform_mode && selection.state == SelState_IDLE,
+              "Ctrl+drag on an empty area does not paint or lasso");
+        tick(false, NULL, MiltonInputFlags_END_STROKE);
+        SDL_SetModState(KMOD_NONE);
+        selection_command(&milton, SelCmd_CANCEL);
+        tick(false, NULL);
         milton.view = NULL;
         milton.gui = NULL;
         milton.platform = NULL;

@@ -11,7 +11,7 @@ struct StrokeMask;
 enum SelectionCommand
 {
     SelCmd_NONE,
-    SelCmd_ARM_LASSO,       // Toggle drawing a new selection area
+    SelCmd_ARM_LASSO,       // Activate drawing a new selection area
     SelCmd_DELETE,
     SelCmd_DESELECT,
     SelCmd_TRANSFORM,       // Free-transform the strokes in the area, or apply the transform

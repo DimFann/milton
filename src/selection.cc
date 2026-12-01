@@ -2730,6 +2730,23 @@ sel_reject_input(Milton* milton, b32 released)
     milton_log("Selection input cancelled: canvas coordinate or precision limit exceeded.\n");
 }
 
+// Picks the strokes under the area and shows the transform gizmo, as Ctrl+T does.
+static void
+sel_enter_transform(Milton* milton)
+{
+    Selection* s = milton->selection;
+    u32 toast_before = s->toast_until;
+    sel_pick_from_region(milton);
+    if ( s->active ) {
+        s->xform_mode = true;
+        s->resume_lasso = s->armed;
+        s->armed = false;
+    } else if ( s->toast_until == toast_before ) {
+        s->toast_n = -7;
+        s->toast_until = SDL_GetTicks() + 3000;
+    }
+}
+
 // ---- Per-frame tick
 
 b32
@@ -2747,7 +2764,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
                 s->resume_lasso = false;
                 sel_deselect(milton);
             }
-            s->armed = !s->armed;
+            s->armed = true;
             s->state = SelState_IDLE;
         } break;
         case SelCmd_DELETE: {
@@ -2765,16 +2782,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
             if ( s->xform_mode ) {
                 sel_deselect(milton);
             } else if ( s->region ) {
-                u32 toast_before = s->toast_until;
-                sel_pick_from_region(milton);
-                if ( s->active ) {
-                    s->xform_mode = true;
-                    s->resume_lasso = s->armed;
-                    s->armed = false;
-                } else if ( s->toast_until == toast_before ) {
-                    s->toast_n = -7;
-                    s->toast_until = SDL_GetTicks() + 3000;
-                }
+                sel_enter_transform(milton);
             }
         } break;
         case SelCmd_COMMIT: {
@@ -2829,10 +2837,37 @@ selection_tick(Milton* milton, MiltonInput const* input)
                   || milton->current_mode == MiltonMode::EXPORTING
                   || milton->current_mode == MiltonMode::PEEK_OUT;
 
+    // Ctrl+drag on an area starts a Ctrl+T transform and drags its gizmo right away.
+    SDL_Keymod press_mods = SDL_GetModState();
+    b32 ctrl_transform = !s->xform_mode && !s->active && s->region
+                         && (press_mods & KMOD_CTRL) && !(press_mods & KMOD_ALT);
+
     b32 rejected = false;
     switch ( s->state ) {
         case SelState_IDLE: {
-            if ( pressed && !blocked && (s->armed || s->active) ) {
+            if ( pressed && !blocked && ctrl_transform ) {
+                v2l c;
+                if ( !sel_input_coordinates_valid(milton, input, cur, false, &c) ) {
+                    sel_reject_input(milton, released);
+                    rejected = true;
+                    break;
+                }
+                sel_enter_transform(milton);
+                if ( !s->xform_mode ) {
+                    // Nothing to transform: swallow the drag instead of painting.
+                    s->input_rejected = !released;
+                    rejected = true;
+                    break;
+                }
+                if ( !sel_input_coordinates_valid(milton, input, cur, true, &c)
+                     || !sel_begin_drag(milton, cur, c) ) {
+                    sel_reject_input(milton, released);
+                    rejected = true;
+                    break;
+                }
+                s->state = SelState_XFORM_DRAG;
+            }
+            else if ( pressed && !blocked && (s->armed || s->active) ) {
                 v2l c;
                 if ( !sel_input_coordinates_valid(milton, input, cur, false, &c)
                      || (!s->armed
@@ -3255,11 +3290,6 @@ selection_draw_overlay(Milton* milton)
         dl->AddText(ImVec2(p0.x + ui * 12, p0.y + ui * 5), IM_COL32(255, 255, 255, 255), msg);
     }
 
-    if ( s->armed && s->state == SelState_IDLE ) {
-        dl->AddText(ImVec2(ui * 12, ui * 8), light,
-                    "Select: drag to outline an area, Shift adds, Alt removes (Esc to exit)");
-    }
-
     if ( s->region && (s->state != SelState_LASSO || s->lasso_op != SelLasso_REPLACE) ) {
         sel_overlay_ants(dl, view, s->region, sel_region_bridges(s, s->region), ui, &overlay_limited);
         if ( milton->platform ) { milton->platform->wake_after_ms = 80; }
@@ -3357,8 +3387,6 @@ selection_draw_overlay(Milton* milton)
             dl->AddRectFilled(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), light);
             dl->AddRect(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), dark, 0.0f, ImDrawCornerFlags_All, ui * 1.5f);
         }
-        dl->AddText(ImVec2(ui * 12, ui * 8), light,
-                    "Free transform: drag handles to scale (Shift = uniform), drag outside to rotate, Enter = apply, Esc = cancel");
     }
     sel_overlay_set_limited(milton, overlay_limited);
 }

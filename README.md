@@ -25,7 +25,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
     * Arm with S and drag to outline an area; drawing is clipped to it. The tool stays active:
       Shift+drag adds to the area, Alt+drag removes from it.
     * D to delete the strokes inside it
-    * Ctrl+T to transform the strokes inside it
+    * Ctrl+T (or Ctrl+drag) to transform the strokes inside it
     * Ctrl+D to clear the selection.
     * Extremely large spans may be rejected with a precision warning.
 * Common art program shortcuts:
