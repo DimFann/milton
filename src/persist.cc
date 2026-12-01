@@ -19,6 +19,9 @@ static constexpr i32 LEGACY_PICKER_HISTORY_COUNT = 5;
 static constexpr u32 PICKER_HISTORY_FOOTER_MAGIC = 0x31545348;  // "HST1"
 static constexpr u32 BACKGROUND_HISTORY_FOOTER_MAGIC = 0x31484742;  // "BGH1"
 static constexpr u32 VIEW_BOOKMARKS_FOOTER_MAGIC = 0x314B4D42;  // "BMK1"; optional, older builds ignore it.
+static constexpr u32 STROKE_MASKS_FOOTER_MAGIC = 0x314B534D;    // "MSK1"; optional, selection clip regions of strokes.
+static constexpr u32 STROKE_MASK_CHAINS_FOOTER_MAGIC = 0x324B534D;  // "MSK2"; MSK1 plus parent index and flags.
+static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
 
 static u64 g_bytes_written = 0;
 
@@ -363,6 +366,14 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
             return LegacyResolution_OUT_OF_RANGE;
         }
     }
+    for ( i64 i = 0; i < canvas->masks.count; ++i ) {
+        const StrokeMask* mask = canvas->masks[i];
+        for ( i32 p = 0; p < mask->count; ++p ) {
+            if ( !legacy_resolution_fits(mask->points[p].x) || !legacy_resolution_fits(mask->points[p].y) ) {
+                return LegacyResolution_OUT_OF_RANGE;
+            }
+        }
+    }
     for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
         LegacyResolutionResult result = rescale_legacy_effects(layer->effects, false);
         if ( result != LegacyResolution_OK ) { return result; }
@@ -411,6 +422,18 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
         if ( bookmark.scale > 0 && bookmark.scale <= INT64_MAX / LEGACY_RESOLUTION_FACTOR ) {
             bookmark.scale *= LEGACY_RESOLUTION_FACTOR;
         }
+    }
+    for ( i64 i = 0; i < canvas->masks.count; ++i ) {
+        // Masks are only shared by freshly loaded strokes here, so rescaling in place is safe.
+        StrokeMask* mask = canvas->masks[i];
+        for ( i32 p = 0; p < mask->count; ++p ) {
+            mask->points[p].x *= LEGACY_RESOLUTION_FACTOR;
+            mask->points[p].y *= LEGACY_RESOLUTION_FACTOR;
+        }
+        mask->bounds.left *= LEGACY_RESOLUTION_FACTOR;
+        mask->bounds.right *= LEGACY_RESOLUTION_FACTOR;
+        mask->bounds.top *= LEGACY_RESOLUTION_FACTOR;
+        mask->bounds.bottom *= LEGACY_RESOLUTION_FACTOR;
     }
     for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
         rescale_legacy_effects(layer->effects, true);
@@ -565,6 +588,60 @@ upgrade_loaded_legacy_resolution(Milton* milton, b32 interactive)
     milton->persist->coordinate_resolution = MLT_RESOLUTION_DEEP;
     milton->persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH;
     milton_log("Upgraded canvas to deep zoom resolution.\n");
+}
+
+static bool
+read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
+{
+    i32 mask_count = 0;
+    if ( !fread_checked(&mask_count, sizeof(mask_count), 1, fd) || mask_count <= 0 || mask_count > (1 << 20) ) {
+        return false;
+    }
+    i64 first = canvas->masks.count;
+    for ( i32 m = 0; m < mask_count; ++m ) {
+        i32 count = 0;
+        i32 parent = -1;
+        u32 flags = 0;
+        if ( !fread_checked(&count, sizeof(count), 1, fd) || count < 3 || count > MAX_STROKE_MASK_POINTS ) {
+            return false;
+        }
+        if ( chained && (!fread_checked(&parent, sizeof(parent), 1, fd) || !fread_checked(&flags, sizeof(flags), 1, fd)
+                         || parent < -1 || parent >= m || (flags & ~1u)) ) {
+            return false;
+        }
+        StrokeMask* parent_mask = parent >= 0 ? canvas->masks[first + parent] : NULL;
+        if ( parent_mask && parent_mask->depth >= STROKE_MASK_MAX_DEPTH ) { return false; }
+        v2l* points = (v2l*)mlt_calloc((size_t)count, sizeof(v2l), "Persist");
+        if ( !points ) { return false; }
+        bool read = fread_checked(points, sizeof(v2l), (size_t)count, fd);
+        StrokeMask* mask = read ? stroke_mask_create(points, count) : NULL;
+        mlt_free(points, "Persist");
+        if ( !mask ) { return false; }
+        mask->inverted = (flags & 1u) != 0;
+        mask->parent = parent_mask;
+        mask->depth = parent_mask ? parent_mask->depth + 1 : 1;
+        push(&canvas->masks, mask);
+    }
+    i64 entry_count = 0;
+    if ( !fread_checked(&entry_count, sizeof(entry_count), 1, fd) || entry_count < 0 ) { return false; }
+    Layer* layer = NULL;
+    for ( i64 e = 0; e < entry_count; ++e ) {
+        i32 layer_id = 0;
+        i64 stroke_index = 0;
+        i32 mask_index = 0;
+        if ( !fread_checked(&layer_id, sizeof(layer_id), 1, fd)
+             || !fread_checked(&stroke_index, sizeof(stroke_index), 1, fd)
+             || !fread_checked(&mask_index, sizeof(mask_index), 1, fd)
+             || mask_index < 0 || mask_index >= mask_count ) {
+            return false;
+        }
+        if ( !layer || layer->id != layer_id ) {
+            for ( layer = canvas->root_layer; layer && layer->id != layer_id; layer = layer->next ) {}
+        }
+        if ( !layer || stroke_index < 0 || stroke_index >= layer->strokes.count ) { return false; }
+        get(&layer->strokes, stroke_index)->mask = canvas->masks[first + mask_index];
+    }
+    return true;
 }
 
 void
@@ -1012,9 +1089,9 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
 
             reset(&canvas->bookmarks);
-            u32 bookmark_magic = 0;
-            if ( fread(&bookmark_magic, 1, sizeof(bookmark_magic), fd) == sizeof(bookmark_magic)
-                 && bookmark_magic == VIEW_BOOKMARKS_FOOTER_MAGIC ) {
+            u32 footer_magic = 0;
+            while ( ok && fread(&footer_magic, 1, sizeof(footer_magic), fd) == sizeof(footer_magic) ) {
+              if ( footer_magic == VIEW_BOOKMARKS_FOOTER_MAGIC ) {
                 i32 bookmark_count = 0;
                 READ(&bookmark_count, sizeof(bookmark_count), 1, fd);
                 if ( bookmark_count < 0 || bookmark_count > MAX_VIEW_BOOKMARKS ) {
@@ -1028,7 +1105,18 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 for ( i32 i = 0; i < bookmark_count; ++i ) {
                     canvas->bookmarks[i].name[VIEW_BOOKMARK_NAME_LEN - 1] = 0;
                 }
-            } else if ( ferror(fd) ) {
+              } else if ( footer_magic == STROKE_MASKS_FOOTER_MAGIC || footer_magic == STROKE_MASK_CHAINS_FOOTER_MAGIC ) {
+                ok = read_stroke_masks_footer(canvas, fd, footer_magic == STROKE_MASK_CHAINS_FOOTER_MAGIC);
+                if ( !ok ) {
+                    milton_log("Invalid stroke mask footer.\n");
+                    goto END;
+                }
+              } else {
+                milton_log("Ignoring unknown file footer 0x%08x.\n", footer_magic);
+                break;
+              }
+            }
+            if ( ferror(fd) ) {
                 ok = false;
             }
         }
@@ -1109,6 +1197,73 @@ write_layer_groups(LayerGroup* groups, i32 parent_id, FILE* fd)
         if ( !write_layer_groups(group->children, group->id, fd) ) { return false; }
     }
     return true;
+}
+
+static void
+stroke_masks_add_unique(DArray<StrokeMask*>* unique, StrokeMask* mask)
+{
+    for ( i64 u = 0; u < unique->count; ++u ) { if ( (*unique)[u] == mask ) { return; } }
+    // Parents come first so the reader can resolve them by index.
+    if ( mask->parent ) { stroke_masks_add_unique(unique, mask->parent); }
+    push(unique, mask);
+}
+
+static i32
+stroke_masks_index(DArray<StrokeMask*>* unique, StrokeMask* mask)
+{
+    i32 index = 0;
+    while ( (*unique)[index] != mask ) { ++index; }
+    return index;
+}
+
+// MSK2: unique masks (point count, parent index or -1, flags (1 = inverted), points),
+// then (layer id, stroke index, mask index) per masked stroke.
+static bool
+write_stroke_masks_footer(CanvasState* canvas, FILE* fd)
+{
+    DArray<StrokeMask*> unique = {};
+    i64 entry_count = 0;
+    for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
+        StrokeMask* last = NULL;
+        for ( i64 i = 0; i < layer->strokes.count; ++i ) {
+            StrokeMask* mask = get(&layer->strokes, i)->mask;
+            if ( !mask ) { continue; }
+            ++entry_count;
+            if ( mask == last ) { continue; }
+            last = mask;
+            stroke_masks_add_unique(&unique, mask);
+        }
+    }
+    bool ok = true;
+    if ( entry_count > 0 ) {
+        u32 magic = STROKE_MASK_CHAINS_FOOTER_MAGIC;
+        i32 mask_count = (i32)unique.count;
+        ok = write_data(&magic, sizeof(magic), 1, fd) && write_data(&mask_count, sizeof(mask_count), 1, fd);
+        for ( i64 u = 0; ok && u < unique.count; ++u ) {
+            StrokeMask* mask = unique[u];
+            i32 parent = mask->parent ? stroke_masks_index(&unique, mask->parent) : -1;
+            u32 flags = mask->inverted ? 1u : 0u;
+            ok = write_data(&mask->count, sizeof(i32), 1, fd)
+                && write_data(&parent, sizeof(parent), 1, fd)
+                && write_data(&flags, sizeof(flags), 1, fd)
+                && write_data(mask->points, sizeof(v2l), (size_t)mask->count, fd);
+        }
+        ok = ok && write_data(&entry_count, sizeof(entry_count), 1, fd);
+        for ( Layer* layer = canvas->root_layer; ok && layer; layer = layer->next ) {
+            StrokeMask* last = NULL;
+            i32 index = 0;
+            for ( i64 i = 0; ok && i < layer->strokes.count; ++i ) {
+                StrokeMask* mask = get(&layer->strokes, i)->mask;
+                if ( !mask ) { continue; }
+                if ( mask != last ) { index = stroke_masks_index(&unique, mask); last = mask; }
+                ok = write_data(&layer->id, sizeof(layer->id), 1, fd)
+                    && write_data(&i, sizeof(i), 1, fd)
+                    && write_data(&index, sizeof(index), 1, fd);
+            }
+        }
+    }
+    release(&unique);
+    return ok;
 }
 
 void
@@ -1383,6 +1538,9 @@ milton_save(Milton* milton)
                                                 && write_data(&n, sizeof(n), 1, fd)
                                                 && write_data(milton->canvas->bookmarks.data,
                                                               sizeof(ViewBookmark), (size_t)n, fd);
+                                        }
+                                        if ( wrote_history ) {
+                                            wrote_history = write_stroke_masks_footer(milton->canvas, fd);
                                         }
                                     }
                                     could_write_milton_state = wrote_history;

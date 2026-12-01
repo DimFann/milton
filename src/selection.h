@@ -1,18 +1,20 @@
-// Lasso selection of whole strokes on the working layer, with delete, translate and free transform.
+// Marching-ants selection area that clips new strokes. Ctrl+T picks the working layer's strokes inside it
+// (whole or split at the edge) for free transform; Delete removes them.
 // All edits are recorded as history elements of type HistoryElement_SELECTION_OP.
 
 #pragma once
 
 struct Milton;
 struct MiltonInput;
+struct StrokeMask;
 
 enum SelectionCommand
 {
     SelCmd_NONE,
-    SelCmd_ARM_LASSO,       // Toggle lasso mode
+    SelCmd_ARM_LASSO,       // Toggle drawing a new selection area
     SelCmd_DELETE,
     SelCmd_DESELECT,
-    SelCmd_TRANSFORM,       // Toggle the free-transform box
+    SelCmd_TRANSFORM,       // Free-transform the strokes in the area, or apply the transform
     SelCmd_COMMIT,          // Enter: apply the free transform
     SelCmd_CANCEL,          // Esc: revert the free transform
     SelCmd_CLEANUP,         // Remove strokes on the current layer that opaque erasers fully cover
@@ -30,6 +32,8 @@ b32         selection_is_dragging(Milton* milton);
 // Returns true if the selection consumed this frame's pointer input.
 b32         selection_tick(Milton* milton, MiltonInput const* input);
 b32         selection_lasso_armed(Milton* milton);
+// Clip region for strokes started now, or NULL. Owned by the canvas.
+StrokeMask* selection_region(Milton* milton);
 void        selection_disarm_lasso(Milton* milton);  // Called when another tool is activated
 // Cursor the selection wants at the pointer: 0 = none (normal tool cursor), 1 = lasso, 2 = regular arrow.
 i32         selection_cursor(Milton* milton);

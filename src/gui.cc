@@ -1054,7 +1054,7 @@ gui_tools_window(MiltonInput* input, Milton* milton)
             if ( ImGui::IsItemHovered() ) {
                 char key[64];
                 hotkey_label(&milton->settings->bindings.bindings[Action_SELECT_LASSO], key, sizeof(key));
-                ImGui::SetTooltip("Lasso select [%s]", key);
+                ImGui::SetTooltip("Select an area [%s]; drawing is clipped to it, Ctrl+T transforms its strokes", key);
             }
         }
 
@@ -1414,7 +1414,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         if ( selection_lasso_armed(milton) ) {
             bool whole = milton->settings->lasso_whole != 0;
             if ( ImGui::Checkbox("Select whole strokes", &whole) ) { milton->settings->lasso_whole = whole ? 1 : 0; milton_settings_save(milton->settings); }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Select entire strokes instead of cutting them at the lasso boundary"); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Transform entire strokes instead of cutting them at the selection boundary"); }
             window_height = (i32)ImGui::GetWindowSize().y;
             ImGui::End();
             ImGui::PopStyleVar(3);

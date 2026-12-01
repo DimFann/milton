@@ -228,7 +228,7 @@ opt_in_view(CanvasView* view, OptBounds b)
 static double
 opt_eraser_lower(Stroke* candidate, Stroke* eraser, double scale)
 {
-    if ( !(eraser->flags & StrokeFlag_ERASER)
+    if ( !(eraser->flags & StrokeFlag_ERASER) || eraser->mask
          || (eraser->flags & (StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
          || eraser->brush.shape != BrushShape_ROUND || eraser->num_points <= 0 ) { return 0.0; }
     if ( !sel_stroke_covered_by(candidate, eraser, 2.0 * scale) ) { return 0.0; }
@@ -254,7 +254,7 @@ opt_discard_piece(Milton* milton, OptLayer* target, i64 index, Stroke* candidate
         Stroke* s = n->stroke;
         if ( opt_eraser_lower(candidate, s, scale) == 1.0 ) { return true; }
         if ( !(s->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
-             && s->brush.shape == BrushShape_ROUND && s->brush.color.a >= 1.0f
+             && !s->mask && s->brush.shape == BrushShape_ROUND && s->brush.color.a >= 1.0f
              && sel_stroke_covered_by(candidate, s, 2.0 * scale) ) { return true; }
     }
 

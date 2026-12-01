@@ -87,6 +87,11 @@
     X(void,     glPixelStorei,            GLenum pname, GLint param)\
     X(void,     glReadPixels,             GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels)\
     X(void,     glScissor,                GLint x, GLint y, GLsizei width, GLsizei height) \
+    X(void,     glStencilMask,            GLuint mask) \
+    X(void,     glClearStencil,           GLint s) \
+    X(void,     glColorMask,              GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha) \
+    X(void,     glStencilFunc,            GLenum func, GLint ref, GLuint mask) \
+    X(void,     glStencilOp,              GLenum sfail, GLenum dpfail, GLenum dppass) \
     X(void,     glUniformMatrix4fv,       GLint location, GLsizei count, GLboolean transpose, const GLfloat* value) \
     X(void,     glVertexAttribPointer,    GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, GLvoid *pointer) \
     X(void,     glViewport,               GLint x, GLint y, GLsizei width, GLsizei height)\

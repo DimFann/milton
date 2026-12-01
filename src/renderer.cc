@@ -64,6 +64,13 @@ struct RenderElement
     double  precision_uncut_max_distance;
     Rect    raster_bounds;
     i32     group_id;
+    GLuint  vbo_mask;     // Triangle fans of the stroke's clip chain, relative to render_center.
+    i32     masked;       // Non-zero: pixels are limited by the clip chain.
+    i32     mask_hidden;  // The clip chain excludes the whole stroke.
+    i32     mask_levels;  // Fans in vbo_mask; level k uses stencil bit k.
+    i32     mask_ref;     // Stencil bits that must be set (non-inverted levels); the others must be clear.
+    i32     mask_first[STROKE_MASK_MAX_DEPTH];
+    i32     mask_count[STROKE_MASK_MAX_DEPTH];
 
     union {
         struct {  // For when element is a stroke.
@@ -1224,6 +1231,94 @@ gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
     return false;
 }
 
+// Clips a mask polygon to the window [lo, hi] (relative to render_center). Returns the vertex count; *out is malloc'd.
+static i64
+gpu_clip_mask_polygon(RenderBackend* r, const StrokeMask* mask, double lo_x, double hi_x, double lo_y, double hi_y,
+                      double** out_points)
+{
+    i64 n = mask->count;
+    double* in = (double*)malloc((size_t)n * 2 * sizeof(double));
+    if ( !in ) { milton_die_gracefully("Cannot allocate mask geometry."); }
+    for ( i64 i = 0; i < n; ++i ) {
+        in[2*i] = canvas_coordinate_difference(mask->points[i].x, r->render_center.x);
+        in[2*i + 1] = canvas_coordinate_difference(mask->points[i].y, r->render_center.y);
+    }
+    // Sutherland-Hodgman against a convex window preserves the even-odd fill inside the window.
+    for ( int edge = 0; edge < 4 && n > 0; ++edge ) {
+        int axis = edge / 2;
+        double bound = edge == 0 ? lo_x : edge == 1 ? hi_x : edge == 2 ? lo_y : hi_y;
+        double sign = (edge % 2 == 0) ? 1.0 : -1.0;
+        double* out = (double*)malloc((size_t)n * 4 * sizeof(double));  // At most two outputs per input.
+        if ( !out ) { milton_die_gracefully("Cannot allocate mask geometry."); }
+        i64 m = 0;
+        for ( i64 i = 0; i < n; ++i ) {
+            double* a = &in[2*i];
+            double* b = &in[2*((i + 1) % n)];
+            double da = (a[axis] - bound) * sign;
+            double db = (b[axis] - bound) * sign;
+            if ( da >= 0 ) { out[2*m] = a[0]; out[2*m + 1] = a[1]; ++m; }
+            if ( (da >= 0) != (db >= 0) ) {
+                double t = da / (da - db);
+                out[2*m] = a[0] + (b[0] - a[0]) * t;
+                out[2*m + 1] = a[1] + (b[1] - a[1]) * t;
+                ++m;
+            }
+        }
+        free(in);
+        in = out;
+        n = m;
+    }
+    *out_points = in;
+    return n;
+}
+
+static void
+gpu_cook_stroke_mask(RenderBackend* r, Stroke* stroke, RenderElement* re, GLenum hint)
+{
+    StrokeMask* mask = stroke->mask;
+    re->masked = mask != NULL;
+    re->mask_hidden = false;
+    re->mask_levels = 0;
+    re->mask_ref = 0;
+    if ( !mask ) {
+        if ( re->vbo_mask ) { glDeleteBuffers(1, &re->vbo_mask); re->vbo_mask = 0; }
+        return;
+    }
+    // Clip to the stroke footprint (and the precise view window) so the f32 fans stay accurate.
+    double pad = 2.0 * (double)stroke->brush.radius + (double)max(r->scale, 1);
+    double lo_x = canvas_coordinate_difference(stroke->bounding_rect.left, r->render_center.x) - pad;
+    double hi_x = canvas_coordinate_difference(stroke->bounding_rect.right, r->render_center.x) + pad;
+    double lo_y = canvas_coordinate_difference(stroke->bounding_rect.top, r->render_center.y) - pad;
+    double hi_y = canvas_coordinate_difference(stroke->bounding_rect.bottom, r->render_center.y) + pad;
+    if ( r->precision_view_extent ) {
+        double limit = (double)r->precision_view_extent + pad;
+        lo_x = max(lo_x, -limit); hi_x = min(hi_x, limit);
+        lo_y = max(lo_y, -limit); hi_y = min(hi_y, limit);
+    }
+    DArray<v3f> fan = {};
+    for ( StrokeMask* level = mask; level && !re->mask_hidden; level = level->parent ) {
+        double* points = NULL;
+        i64 n = gpu_clip_mask_polygon(r, level, lo_x, hi_x, lo_y, hi_y, &points);
+        if ( n < 3 ) {
+            // The window misses the polygon: an inverted level passes everything, a normal one nothing.
+            if ( !level->inverted ) { re->mask_hidden = true; }
+        } else if ( re->mask_levels < STROKE_MASK_MAX_DEPTH ) {
+            i32 k = re->mask_levels++;
+            re->mask_first[k] = (i32)fan.count;
+            re->mask_count[k] = (i32)n;
+            if ( !level->inverted ) { re->mask_ref |= 1 << k; }
+            for ( i64 i = 0; i < n; ++i ) { push(&fan, v3f{ (f32)points[2*i], (f32)points[2*i + 1], 0.0f }); }
+        }
+        free(points);
+    }
+    if ( !re->mask_hidden && fan.count ) {
+        if ( !re->vbo_mask ) { glGenBuffers(1, &re->vbo_mask); }
+        glBindBuffer(GL_ARRAY_BUFFER, re->vbo_mask);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(fan.count * sizeof(v3f)), fan.data, hint);
+    }
+    release(&fan);
+}
+
 void
 gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt cook_option)
 {
@@ -1505,6 +1600,7 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
                 re->vbo_debug = vbo_debug;
             #endif
             re->count = (i64)(indices_i);
+            gpu_cook_stroke_mask(r, stroke, re, hint);
             re->padding_scale = padding_scale;
             re->precision_clip_extent = precision_clip_extent;
             re->precision_tested_extent = r->precision_view_extent;
@@ -1573,6 +1669,7 @@ gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* r, bool content_chan
             glDeleteBuffers(1, &re->vbo_pointa);
             glDeleteBuffers(1, &re->vbo_pointb);
             glDeleteBuffers(1, &re->indices);
+            if ( re->vbo_mask ) { glDeleteBuffers(1, &re->vbo_mask); }
 
             *re = {};
         }
@@ -1975,6 +2072,36 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     DArray<RenderElement>* clip_array = &r->clip_array;
 
     auto stroke_pass = [r](RenderElement* re, GLuint program) {
+        if ( re->masked ) {
+            if ( re->mask_hidden ) { return; }
+            // Even-odd fill of each clip level into its own stencil bit, then draw only where all levels pass.
+            GLuint bits = (1u << re->mask_levels) - 1u;
+            GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
+            glEnable(GL_STENCIL_TEST);
+            glStencilMask(0xFF);
+            glClearStencil(0);
+            glClear(GL_STENCIL_BUFFER_BIT);
+            if ( re->mask_levels ) {
+                glDisable(GL_DEPTH_TEST);
+                glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                glStencilFunc(GL_ALWAYS, 0, 0xFF);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+                GLuint mask_program = r->stroke_clear_program;
+                gl::use_program(mask_program);
+                // Arrays left enabled by stroke programs are shorter than the fans; disable them all.
+                for ( GLuint loc = 0; loc < 8; ++loc ) { glDisableVertexAttribArray(loc); }
+                gl::vertex_attrib_v3f(mask_program, "a_position", re->vbo_mask);
+                for ( i32 k = 0; k < re->mask_levels; ++k ) {
+                    glStencilMask(1u << k);
+                    glDrawArrays(GL_TRIANGLE_FAN, re->mask_first[k], re->mask_count[k]);
+                }
+                glStencilMask(0xFF);
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                if ( depth_test ) { glEnable(GL_DEPTH_TEST); }
+            }
+            glStencilFunc(GL_EQUAL, re->mask_ref, bits);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        }
         gl::use_program(program);
         gl::set_uniform_vec4(program, "u_brush_color", 1, re->color.d);
         gl::set_uniform_f(program, "u_radius", (f32)re->radius);
@@ -1994,6 +2121,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         gl::vertex_attrib_v3f(program, "a_position", re->vbo_stroke);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, re->indices);
         glDrawElements(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0);
+        if ( re->masked ) { glDisable(GL_STENCIL_TEST); }
     };
 
     auto scissor_stroke = [&](RenderElement* re, int padding) {

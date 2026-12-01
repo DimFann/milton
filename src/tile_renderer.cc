@@ -16,6 +16,7 @@ struct TileStrokeKey
     u32 flags;
     i32 group_id;
     u64 revision;
+    u64 mask;
     i64 position;
 };
 
@@ -105,6 +106,7 @@ tile_stroke_key(Stroke* stroke, i64 position)
     key.flags = stroke->flags;
     key.group_id = stroke->group_id;
     key.revision = stroke->content_revision;
+    key.mask = stroke->mask ? stroke->mask->serial : 0;
     key.position = position;
     return key;
 }
@@ -114,7 +116,7 @@ tile_key_equal(const TileStrokeKey& a, const TileStrokeKey& b)
 {
     return a.stroke == b.stroke && a.id == b.id && a.points == b.points && a.flags == b.flags
         && a.group_id == b.group_id
-        && a.revision == b.revision && a.position == b.position
+        && a.revision == b.revision && a.mask == b.mask && a.position == b.position
         && brush_equal(a.brush, b.brush)
         && memcmp(&a.bounds, &b.bounds, sizeof(a.bounds)) == 0;
 }

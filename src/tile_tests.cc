@@ -1213,6 +1213,43 @@ test_tile_cache()
     view->pan_center = {};
     gpu_update_canvas(r, milton.canvas, view);
 
+    const u32 sliced_flags[] = {0, StrokeFlag_PRESSURE_TO_OPACITY, StrokeFlag_DISTANCE_TO_OPACITY};
+    for ( u32 sliced_flag : sliced_flags ) {
+        // Sliced Ctrl+T moves only the part of a stroke inside the area and leaves a hole behind.
+        Selection* selection = milton.selection;
+        b32 whole = milton.settings->lasso_whole;
+        milton.settings->lasso_whole = false;
+        add(zoom_layer, sliced_flag, {0, 0, 0}, 1, 10, {100, 300}, {600, 300}, 1, 1);
+        list_refresh_bounds(zoom_layer);
+        reset(&selection->lasso);
+        const v2l corners[] = {{300, 200}, {450, 200}, {450, 400}, {300, 400}};
+        for ( v2l corner : corners ) { push(&selection->lasso, raster_to_canvas(view, corner)); }
+        sel_set_region_from_lasso(&milton);
+        sel_pick_from_region(&milton);
+        check(zoom_layer->strokes.count == 2 && selection->n == 1, "sliced pick splits the crossing stroke");
+        selection->xform_mode = true;
+        selection->cy += 150.0 * (double)view->scale;
+        check(sel_apply(&milton), "sliced move applies");
+        auto painted = [&](int x, int y) {
+            const u8* p = &tiled[((size_t)(size - 1 - y) * size + x) * 4];
+            return p[3] > 200 && p[0] < 80;
+        };
+        if ( draw_tiles("sliced selection move") ) {
+            check(painted(200, 300) && painted(520, 300), "the outside part stays");
+            check(!painted(375, 300), "the moved part leaves a hole");
+            check(painted(375, 450), "the inside part moves");
+            check(!painted(200, 450) && !painted(520, 450), "the moved copy is clipped to the moved area");
+        }
+        sel_deselect(&milton);
+        selection->xform_mode = false;
+        selection->region = selection->region_orig = NULL;
+        milton.settings->lasso_whole = whole;
+        gpu_clear_tile_cache(r);
+        gpu_free_strokes(r, milton.canvas);
+        reset(&zoom_layer->strokes);
+        list_refresh_bounds(zoom_layer);
+    }
+
     // At this view, tile boundaries fall at raster coordinates 128, 384, and 640.
     Layer* lower = milton.canvas->working_layer;
     add(lower, 0, {0.1f, 0.35f, 0.9f}, 0.85f, 34, {175, 340}, {585, 410}, 1, 1);

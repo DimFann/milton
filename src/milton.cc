@@ -1033,6 +1033,7 @@ reset_working_stroke(Milton* milton)
     milton->working_stroke.group_id = 0;
     milton->working_stroke.num_points = 0;
     milton->working_stroke.angles = NULL;
+    milton->working_stroke.mask = NULL;
     gpu_reset_stroke(milton->renderer, milton->working_stroke.render_handle);
     milton->working_stroke.bounding_rect = rect_without_size();
 }
@@ -1272,6 +1273,8 @@ milton_reset_canvas(Milton* milton)
     release(&canvas->redo_stack);
     release(&canvas->background_changes);
     release(&canvas->bookmarks);
+    for ( i64 i = 0; i < canvas->masks.count; ++i ) { stroke_mask_free(canvas->masks.data[i]); }
+    release(&canvas->masks);
     release(&canvas->stroke_graveyard);
 
     size_t size = canvas->arena.min_block_size;
@@ -2419,6 +2422,10 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     } else {
         milton->working_stroke.flags &= ~StrokeFlag_CUT;
     }
+    if ( milton->working_stroke.num_points == 0 ) {
+        // New strokes are clipped to the marching-ants area; cutting erasers act on geometry instead.
+        milton->working_stroke.mask = (milton->working_stroke.flags & StrokeFlag_CUT) ? NULL : selection_region(milton);
+    }
     if (milton->current_mode == MiltonMode::ERASER || milton->current_mode == MiltonMode::BLUR) {
         bool eraser = milton->current_mode == MiltonMode::ERASER;
         if ( eraser ) { milton->working_stroke.flags |= StrokeFlag_ERASER; }
@@ -2918,4 +2925,65 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( gpu_tile_cache_pending(milton->renderer) ) { milton->platform->force_next_frame = true; }
 
     ARENA_VALIDATE(&milton->root_arena);
+}
+
+static SDL_atomic_t g_stroke_mask_serial;
+
+StrokeMask*
+stroke_mask_create(const v2l* points, i32 count)
+{
+    if ( !points || count < 3 ) { return NULL; }
+    StrokeMask* mask = (StrokeMask*)calloc(1, sizeof(StrokeMask));
+    v2l* copy = (v2l*)calloc((size_t)count, sizeof(v2l));
+    if ( !mask || !copy ) { milton_die_gracefully("Cannot allocate selection mask."); }
+    memcpy(copy, points, (size_t)count * sizeof(v2l));
+    mask->serial = (u64)SDL_AtomicAdd(&g_stroke_mask_serial, 1) + 1;
+    mask->shape = mask->serial;
+    mask->depth = 1;
+    mask->count = count;
+    mask->points = copy;
+    mask->bounds = rect_without_size();
+    for ( i32 i = 0; i < count; ++i ) {
+        mask->bounds.left = min(mask->bounds.left, copy[i].x);
+        mask->bounds.right = max(mask->bounds.right, copy[i].x);
+        mask->bounds.top = min(mask->bounds.top, copy[i].y);
+        mask->bounds.bottom = max(mask->bounds.bottom, copy[i].y);
+    }
+    return mask;
+}
+
+StrokeMask*
+stroke_mask_chain(const StrokeMask* shape, b32 inverted, StrokeMask* parent)
+{
+    if ( !shape || (parent && parent->depth >= STROKE_MASK_MAX_DEPTH) ) { return NULL; }
+    StrokeMask* mask = stroke_mask_create(shape->points, shape->count);
+    mask->shape = shape->shape;
+    mask->inverted = inverted;
+    mask->parent = parent;
+    mask->depth = parent ? parent->depth + 1 : 1;
+    return mask;
+}
+
+StrokeMask*
+stroke_mask_copy(const StrokeMask* mask)
+{
+    if ( !mask ) { return NULL; }
+    StrokeMask* copy = stroke_mask_create(mask->points, mask->count);
+    copy->serial = mask->serial;
+    copy->shape = mask->shape;
+    copy->inverted = mask->inverted;
+    copy->depth = mask->depth;
+    copy->parent = stroke_mask_copy(mask->parent);
+    copy->owns_parent = copy->parent != NULL;
+    return copy;
+}
+
+void
+stroke_mask_free(StrokeMask* mask)
+{
+    if ( mask ) {
+        if ( mask->owns_parent ) { stroke_mask_free(mask->parent); }
+        free(mask->points);
+        free(mask);
+    }
 }

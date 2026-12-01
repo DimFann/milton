@@ -61,6 +61,29 @@ enum StrokeFlag
     StrokeFlag_BLUR                 = (1<<6),
 };
 
+// Immutable canvas-space selection polygon that clips a stroke's pixels (even-odd fill).
+// A pixel passes when it is inside the polygon (outside when inverted) and passes the parent chain.
+enum { STROKE_MASK_MAX_DEPTH = 8 };  // One stencil bit per chain level.
+
+struct StrokeMask
+{
+    u64         serial;  // Unique for the process lifetime; identifies the mask chain in render caches.
+    u64         shape;   // Masks with equal shape have identical polygons (e.g. a region and its inverse).
+    i32         count;
+    Rect        bounds;
+    v2l*        points;
+    b32         inverted;
+    i32         depth;   // Levels in the chain, including this one.
+    StrokeMask* parent;
+    b32         owns_parent;  // Only set on standalone copies made for other threads.
+};
+
+StrokeMask* stroke_mask_create(const v2l* points, i32 count);
+// Same polygon as shape, optionally inverted, intersected with parent. NULL if the chain would be too deep.
+StrokeMask* stroke_mask_chain(const StrokeMask* shape, b32 inverted, StrokeMask* parent);
+StrokeMask* stroke_mask_copy(const StrokeMask* mask);  // Deep copy of the whole chain.
+void        stroke_mask_free(StrokeMask* mask);
+
 struct Stroke
 {
     i32             id;
@@ -75,6 +98,7 @@ struct Stroke
     Rect            bounding_rect;
     RenderHandle    render_handle;
     u64             content_revision;  // Runtime only; independent of GPU geometry eviction.
+    StrokeMask*     mask;  // Optional clip region, owned by CanvasState::masks.
 
     u32 flags; // StrokeFlag
 

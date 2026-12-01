@@ -1,4 +1,4 @@
-// Lasso selection of whole strokes on the working layer. See selection.h.
+// Marching-ants selection area, free transform of the strokes inside it, and erased-stroke cleanup. See selection.h.
 
 #include "selection.h"
 #include "milton.h"
@@ -19,6 +19,7 @@ struct SelItem
     f32*    orig_angles;
     i64     orig_radius;
     f32     orig_ax, orig_ay;
+    StrokeMask* orig_mask;
 };
 
 struct SelOpItem
@@ -31,6 +32,8 @@ struct SelOpItem
     f32*    new_angles;
     i64     old_radius, new_radius;
     f32     old_ax, old_ay, new_ax, new_ay;
+    StrokeMask* old_mask;
+    StrokeMask* new_mask;
     Stroke  stroke;         // DELETE only
 };
 
@@ -42,6 +45,8 @@ struct SelOp
     SelOpItem*  items;      // Ascending by index
     i32         n2;         // CUT only: the pieces that replace items
     SelOpItem*  items2;     // Ascending by index in the cut layer
+    StrokeMask* old_region; // TRANSFORM only
+    StrokeMask* new_region;
 };
 
 // An erased-stroke cleanup tied to the eraser stroke that caused it, so it undoes together with it.
@@ -77,6 +82,11 @@ struct Selection
 
     DArray<v2l> lasso;          // Canvas space
     v2l         last_lasso_raster;
+
+    // The marching-ants area. It clips new strokes and is the source for Ctrl+T and Delete.
+    StrokeMask* region;         // Registered in CanvasState::masks, or one of 	emps during a transform.
+    StrokeMask* region_orig;    // Region as of the last committed transform state.
+    DArray<StrokeMask*> temps;  // Transformed masks owned by the selection until commit.
 
     b32         active;
     i32         layer_id;
@@ -140,6 +150,14 @@ b32
 selection_lasso_armed(Milton* milton)
 {
     return milton->selection->armed;
+}
+
+StrokeMask*
+selection_region(Milton* milton)
+{
+    Selection* s = milton->selection;
+    // While transforming, the preview region is a temporary mask, so use the committed one.
+    return s->xform_mode ? s->region_orig : s->region;
 }
 
 void
@@ -296,8 +314,20 @@ sel_op_free(SelOp* op)
 }
 
 static void
-sel_free_items(Selection* s)
+sel_adopt_temps(Milton* milton)
 {
+    Selection* s = milton->selection;
+    for ( i64 i = 0; i < s->temps.count; ++i ) { push(&milton->canvas->masks, s->temps.data[i]); }
+    reset(&s->temps);
+}
+
+static void
+sel_free_items(Milton* milton)
+{
+    Selection* s = milton->selection;
+    // Strokes may still reference transformed masks, so the canvas takes ownership of them.
+    sel_adopt_temps(milton);
+    s->region_orig = s->region;
     for ( i32 i = 0; i < s->n; ++i ) {
         free(s->items[i].orig_pts);
         free(s->items[i].orig_angles);
@@ -331,6 +361,46 @@ sel_push_op(Milton* milton, SelOp op)
 
 // ---- Snapshot and transform
 
+// Whether p passes every level of the clip chain (the pixels a masked stroke can paint).
+static b32
+sel_mask_contains(StrokeMask* mask, v2l p)
+{
+    for ( StrokeMask* level = mask; level; level = level->parent ) {
+        b32 inside = false;
+        Rect b = level->bounds;
+        if ( level->count >= 3 && p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom ) {
+            v2l o = level->points[0];
+            double x = canvas_coordinate_difference(p.x, o.x), y = canvas_coordinate_difference(p.y, o.y);
+            for ( i32 i = 0, j = level->count - 1; i < level->count; j = i++ ) {
+                double xi = canvas_coordinate_difference(level->points[i].x, o.x);
+                double yi = canvas_coordinate_difference(level->points[i].y, o.y);
+                double xj = canvas_coordinate_difference(level->points[j].x, o.x);
+                double yj = canvas_coordinate_difference(level->points[j].y, o.y);
+                if ( ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) ) { inside = !inside; }
+            }
+        }
+        if ( inside == level->inverted ) { return false; }
+    }
+    return true;
+}
+
+// The part of a stroke's bounds its clip chain can show.
+static Rect
+sel_masked_bounds(Stroke* st)
+{
+    Rect r = st->bounding_rect;
+    for ( StrokeMask* level = st->mask; level; level = level->parent ) {
+        if ( level->inverted ) { continue; }
+        // Paint is clipped exactly at the polygon.
+        r.left = max(r.left, level->bounds.left);
+        r.right = min(r.right, level->bounds.right);
+        r.top = max(r.top, level->bounds.top);
+        r.bottom = min(r.bottom, level->bounds.bottom);
+    }
+    if ( r.left > r.right || r.top > r.bottom ) { return st->bounding_rect; }
+    return r;
+}
+
 // Take the current strokes as the new original and reset the box around them.
 static void
 sel_snapshot(Milton* milton)
@@ -362,11 +432,13 @@ sel_snapshot(Milton* milton)
         it->orig_radius = st->brush.radius;
         it->orig_ax = st->brush.shape_axis_x;
         it->orig_ay = st->brush.shape_axis_y;
+        it->orig_mask = st->mask;
 
-        minx = min(minx, canvas_coordinate_difference(st->bounding_rect.left, s->origin.x));
-        miny = min(miny, canvas_coordinate_difference(st->bounding_rect.top, s->origin.y));
-        maxx = max(maxx, canvas_coordinate_difference(st->bounding_rect.right, s->origin.x));
-        maxy = max(maxy, canvas_coordinate_difference(st->bounding_rect.bottom, s->origin.y));
+        Rect visible = sel_masked_bounds(st);
+        minx = min(minx, canvas_coordinate_difference(visible.left, s->origin.x));
+        miny = min(miny, canvas_coordinate_difference(visible.top, s->origin.y));
+        maxx = max(maxx, canvas_coordinate_difference(visible.right, s->origin.x));
+        maxy = max(maxy, canvas_coordinate_difference(visible.bottom, s->origin.y));
     }
     s->c0x = (minx + maxx) * 0.5;
     s->c0y = (miny + maxy) * 0.5;
@@ -374,6 +446,7 @@ sel_snapshot(Milton* milton)
     s->h0y = max((maxy - miny) * 0.5, 1.0);
     s->cx = s->c0x; s->cy = s->c0y;
     s->theta = 0; s->sx = 1; s->sy = 1;
+    s->region_orig = s->region;
 }
 
 static b32
@@ -423,6 +496,37 @@ sel_transformed_radius(i64 original, double rs, i64* radius)
     return true;
 }
 
+static StrokeMask*
+sel_transformed_mask(Selection* s, StrokeMask* mask, double cs, double sn,
+                     DArray<StrokeMask*>* from, DArray<StrokeMask*>* to, b32* ok)
+{
+    if ( !mask || !*ok ) { return mask; }
+    for ( i64 i = 0; i < from->count; ++i ) {
+        if ( from->data[i] == mask ) { return to->data[i]; }
+    }
+    StrokeMask* parent = sel_transformed_mask(s, mask->parent, cs, sn, from, to, ok);
+    if ( !*ok ) { return NULL; }
+    v2l* points = (v2l*)malloc(sizeof(v2l) * (size_t)mask->count);
+    if ( !points ) { milton_die_gracefully("Cannot allocate selection mask."); }
+    for ( i32 p = 0; p < mask->count && *ok; ++p ) {
+        *ok = sel_transformed_point(s, mask->points[p], cs, sn, &points[p]);
+    }
+    StrokeMask* result = *ok ? stroke_mask_create(points, mask->count) : NULL;
+    free(points);
+    if ( result ) {
+        result->inverted = mask->inverted;
+        result->parent = parent;
+        result->depth = mask->depth;
+        // Keep masks cut from the same polygon (e.g. the region and its inverse) recognizable after the move.
+        for ( i64 i = 0; i < from->count; ++i ) {
+            if ( from->data[i]->shape == mask->shape ) { result->shape = to->data[i]->shape; break; }
+        }
+        push(from, mask);
+        push(to, result);
+    }
+    return result;
+}
+
 static b32
 sel_apply(Milton* milton)
 {
@@ -454,9 +558,33 @@ sel_apply(Milton* milton)
         }
     }
 
+    DArray<StrokeMask*> mask_from = {};
+    DArray<StrokeMask*> mask_to = {};
+    b32 masks_ok = true;
+    StrokeMask* region = s->region_orig;
+    if ( !identity ) {
+        region = sel_transformed_mask(s, s->region_orig, cs, sn, &mask_from, &mask_to, &masks_ok);
+        for ( i32 i = 0; i < s->n && masks_ok; ++i ) {
+            sel_transformed_mask(s, s->items[i].orig_mask, cs, sn, &mask_from, &mask_to, &masks_ok);
+        }
+    }
+    if ( !masks_ok ) {
+        for ( i64 i = 0; i < mask_to.count; ++i ) { stroke_mask_free(mask_to.data[i]); }
+        release(&mask_from);
+        release(&mask_to);
+        s->toast_n = -1;
+        s->toast_until = SDL_GetTicks() + 3000;
+        return false;
+    }
+    s->region = region;
+
     for ( i32 i = 0; i < s->n; ++i ) {
         SelItem* it = &s->items[i];
         Stroke* st = get(&l->strokes, it->index);
+        st->mask = it->orig_mask;
+        for ( i64 m = 0; m < mask_from.count; ++m ) {
+            if ( mask_from.data[m] == it->orig_mask ) { st->mask = mask_to.data[m]; }
+        }
         for ( i32 p = 0; p < it->num_points; ++p ) {
             if ( identity ) {
                 st->points[p] = it->orig_pts[p];
@@ -492,6 +620,11 @@ sel_apply(Milton* milton)
         st->bounding_rect = bounding_box_for_stroke(st);
         gpu_free_strokes(st, 1, milton->renderer);
     }
+    // No stroke references the previous preview masks any more.
+    for ( i64 i = 0; i < s->temps.count; ++i ) { stroke_mask_free(s->temps.data[i]); }
+    release(&s->temps);
+    s->temps = mask_to;
+    release(&mask_from);
     list_refresh_bounds(l);
     milton->render_settings.do_full_redraw = true;
     return true;
@@ -531,7 +664,12 @@ sel_commit_xform(Milton* milton)
         oi->new_radius = st->brush.radius;
         oi->old_ax = it->orig_ax; oi->old_ay = it->orig_ay;
         oi->new_ax = st->brush.shape_axis_x; oi->new_ay = st->brush.shape_axis_y;
+        oi->old_mask = it->orig_mask;
+        oi->new_mask = st->mask;
     }
+    op.old_region = s->region_orig;
+    op.new_region = s->region;
+    sel_adopt_temps(milton);
     sel_push_op(milton, op);
     sel_snapshot(milton);
 }
@@ -549,7 +687,7 @@ static void
 sel_deselect(Milton* milton)
 {
     sel_commit_xform(milton);
-    sel_free_items(milton->selection);
+    sel_free_items(milton);
 }
 
 static void
@@ -558,7 +696,7 @@ sel_do_delete(Milton* milton)
     Selection* s = milton->selection;
     sel_commit_xform(milton);
     Layer* l = sel_layer(milton);
-    if ( !l || s->n == 0 ) { sel_free_items(s); return; }
+    if ( !l || s->n == 0 ) { sel_free_items(milton); return; }
 
     SelOp op = {};
     op.kind = SelOp_DELETE;
@@ -570,7 +708,7 @@ sel_do_delete(Milton* milton)
     }
     list_remove(milton, l, op.items, op.n);
     sel_push_op(milton, op);
-    sel_free_items(s);
+    sel_free_items(milton);
     milton->render_settings.do_full_redraw = true;
 }
 
@@ -610,6 +748,7 @@ static b32
 sel_eraser_is_opaque(Stroke* e)
 {
     return (e->flags & StrokeFlag_ERASER)
+        && !e->mask
         && !(e->flags & (StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
         && e->brush.alpha >= 0.999f
         && e->brush.shape == BrushShape_ROUND
@@ -1340,10 +1479,13 @@ sel_op_apply_transform(Milton* milton, SelOp* op, b32 use_new)
         st->brush.radius = use_new ? oi->new_radius : oi->old_radius;
         st->brush.shape_axis_x = use_new ? oi->new_ax : oi->old_ax;
         st->brush.shape_axis_y = use_new ? oi->new_ay : oi->old_ay;
+        st->mask = use_new ? oi->new_mask : oi->old_mask;
         st->bounding_rect = bounding_box_for_stroke(st);
         gpu_free_strokes(st, 1, milton->renderer);
     }
     list_refresh_bounds(l);
+    Selection* s = milton->selection;
+    if ( !s->active ) { s->region = s->region_orig = use_new ? op->new_region : op->old_region; }
 }
 
 b32
@@ -1413,7 +1555,9 @@ selection_reset(Milton* milton)
 {
     Selection* s = milton->selection;
     if ( !s ) { return; }
-    sel_free_items(s);
+    sel_free_items(milton);
+    s->region = s->region_orig = NULL;
+    release(&s->temps);
     sel_clear_stack(&s->undo);
     sel_clear_stack(&s->redo);
     sel_clear_auto(&s->auto_undo);
@@ -1550,8 +1694,57 @@ segments_cross(double ax, double ay, double bx, double by,
     return ((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0));
 }
 
+// +1 when the stroke's pixels are already clipped inside region, -1 when clipped outside it, 0 when unknown.
+static i32
+sel_mask_side(StrokeMask* mask, StrokeMask* region)
+{
+    if ( !region ) { return 0; }
+    for ( ; mask; mask = mask->parent ) {
+        if ( mask->shape == region->shape ) { return mask->inverted ? -1 : 1; }
+    }
+    return 0;
+}
+
+// +1 when the stroke's whole footprint (brush reach plus margin) is inside the polygon, -1 when it is
+// entirely outside, 0 when it touches the edge.
+static i32
+sel_lasso_footprint_side(Stroke* st, DArray<v2l>* poly, const LassoGeometry& g, double margin)
+{
+    double reach = margin;
+    for ( i32 i = 0; i < st->num_points; ++i ) { reach = max(reach, sel_radius_at(st, i, true) + margin); }
+    double px = canvas_coordinate_difference(st->points[0].x, g.origin.x);
+    double py = canvas_coordinate_difference(st->points[0].y, g.origin.y);
+    b32 inside = point_in_poly(poly, g.origin, px, py);
+    i32 nseg = st->num_points > 1 ? st->num_points - 1 : 1;
+    for ( i32 i = 0; i < nseg; ++i ) {
+        v2l pa = st->points[i], pb = st->points[st->num_points > 1 ? i + 1 : i];
+        double ax = canvas_coordinate_difference(pa.x, g.origin.x), ay = canvas_coordinate_difference(pa.y, g.origin.y);
+        double bx = canvas_coordinate_difference(pb.x, g.origin.x), by = canvas_coordinate_difference(pb.y, g.origin.y);
+        double lox = min(ax, bx) - reach, hix = max(ax, bx) + reach;
+        double loy = min(ay, by) - reach, hiy = max(ay, by) + reach;
+        if ( hix < g.minx || lox > g.maxx || hiy < g.miny || loy > g.maxy ) { continue; }
+        for ( i64 e = 0; e < poly->count; ++e ) {
+            v2l c = poly->data[e], d = poly->data[(e + 1) % poly->count];
+            double cx = canvas_coordinate_difference(c.x, g.origin.x), cy = canvas_coordinate_difference(c.y, g.origin.y);
+            double dx = canvas_coordinate_difference(d.x, g.origin.x), dy = canvas_coordinate_difference(d.y, g.origin.y);
+            if ( max(cx, dx) < lox || min(cx, dx) > hix || max(cy, dy) < loy || min(cy, dy) > hiy ) { continue; }
+            if ( segments_cross(ax, ay, bx, by, cx, cy, dx, dy)
+                 || sel_dist_to_seg(ax, ay, cx, cy, dx, dy) < reach
+                 || sel_dist_to_seg(bx, by, cx, cy, dx, dy) < reach
+                 || sel_dist_to_seg(cx, cy, ax, ay, bx, by) < reach
+                 || sel_dist_to_seg(dx, dy, ax, ay, bx, by) < reach ) {
+                return 0;
+            }
+        }
+    }
+    // No part of the centerline comes within reach of the edge, so the whole stroke is on one side.
+    return inside ? 1 : -1;
+}
+
 // Splits every stroke of the layer at the lasso boundary and returns the new indices of the pieces inside.
-// The split is recorded as one undoable CUT op. Caller frees the result.
+// With a selection region, a stroke whose footprint crosses the edge becomes two copies clipped exactly to
+// the inside and the outside of the region. Without one, or when a clip chain is too deep, the centerline is
+// split instead. The split is recorded as one undoable CUT op. Caller frees the result.
 static i32*
 sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
 {
@@ -1560,6 +1753,37 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
     i64 count = l->strokes.count;
     i32* picked = (i32*)malloc(sizeof(i32) * (size_t)(count > 0 ? count : 1));
     i32 npicked = 0, cap_picked = (i32)(count > 0 ? count : 1);
+    // Antialiasing reaches about a pixel beyond the brush radius.
+    double margin = 2.0 * (double)max(milton->view ? milton->view->scale : (i64)1, (i64)1);
+    struct ChainKey { StrokeMask* parent; b32 inverted; StrokeMask* mask; };
+    DArray<ChainKey> chains = {};
+    auto chained = [&](StrokeMask* parent, b32 inverted) -> StrokeMask* {
+        if ( !parent && !inverted ) { return s->region; }
+        for ( i64 c = 0; c < chains.count; ++c ) {
+            if ( chains.data[c].parent == parent && chains.data[c].inverted == inverted ) { return chains.data[c].mask; }
+        }
+        StrokeMask* mask = stroke_mask_chain(s->region, inverted, parent);
+        if ( mask ) {
+            push(&milton->canvas->masks, mask);
+            push(&chains, ChainKey{ parent, inverted, mask });
+        }
+        return mask;
+    };
+    auto copy_stroke = [&](Stroke* st, StrokeMask* mask) -> Stroke {
+        Stroke copy = *st;
+        copy.points = arena_alloc_array(&milton->canvas->arena, st->num_points, v2l);
+        copy.pressures = arena_alloc_array(&milton->canvas->arena, st->num_points, f32);
+        memcpy(copy.points, st->points, sizeof(v2l) * (size_t)st->num_points);
+        memcpy(copy.pressures, st->pressures, sizeof(f32) * (size_t)st->num_points);
+        if ( st->angles ) {
+            copy.angles = arena_alloc_array(&milton->canvas->arena, st->num_points, f32);
+            memcpy(copy.angles, st->angles, sizeof(f32) * (size_t)st->num_points);
+        }
+        copy.mask = mask;
+        copy.render_handle = 0;
+        copy.id = milton->canvas->stroke_id_count++;
+        return copy;
+    };
 
     SelOpItem* old_items = NULL; i32 n_old = 0, cap_old = 0;
     SelOpItem* new_items = NULL; i32 n_new = 0, cap_new = 0;
@@ -1574,8 +1798,50 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
         Stroke* st = get(&l->strokes, si);
         n_pieces = 0;
         cur.n = 0;
-        b32 in_bounds = st->num_points > 0 && sel_lasso_near_bounds(st->bounding_rect, g.bounds);
+        // Pad by the antialiasing margin and a rectangle tip's corners, which the bounding box omits.
+        if ( st->num_points <= 0 ) { ++new_index; continue; }
+        const Brush& bb = st->brush;
+        double tip = bb.shape == BrushShape_RECTANGLE ? sqrt(1.0 + (double)bb.shape_aspect * (double)bb.shape_aspect) : 1.0;
+        i64 pad = (i64)ceil(margin + (double)bb.radius * (tip - 1.0)) + 1;
+        b32 in_bounds = sel_lasso_near_bounds(rect_enlarge(st->bounding_rect, pad), g.bounds);
         if ( !in_bounds ) { ++new_index; continue; }
+        i32 side = sel_mask_side(st->mask, s->region);
+        if ( side == 0 ) { side = sel_lasso_footprint_side(st, poly, g, margin); }
+        if ( side != 0 ) {
+            if ( side > 0 ) {
+                if ( npicked == cap_picked ) { cap_picked *= 2; picked = (i32*)realloc(picked, sizeof(i32) * (size_t)cap_picked); }
+                picked[npicked++] = (i32)new_index;
+            }
+            ++new_index;
+            continue;
+        }
+        StrokeMask* inside_mask = s->region ? chained(st->mask, false) : NULL;
+        StrokeMask* outside_mask = s->region ? chained(st->mask, true) : NULL;
+        if ( inside_mask && outside_mask ) {
+            if ( n_old == cap_old ) {
+                cap_old = cap_old ? cap_old * 2 : 16;
+                old_items = (SelOpItem*)realloc(old_items, sizeof(SelOpItem) * (size_t)cap_old);
+            }
+            old_items[n_old] = {};
+            old_items[n_old].index = (i32)si;
+            ++n_old;
+            for ( i32 half = 0; half < 2; ++half ) {
+                if ( n_new == cap_new ) {
+                    cap_new = cap_new ? cap_new * 2 : 16;
+                    new_items = (SelOpItem*)realloc(new_items, sizeof(SelOpItem) * (size_t)cap_new);
+                }
+                new_items[n_new] = {};
+                new_items[n_new].index = (i32)new_index;
+                new_items[n_new].stroke = copy_stroke(st, half ? inside_mask : outside_mask);
+                ++n_new;
+                if ( half ) {
+                    if ( npicked == cap_picked ) { cap_picked *= 2; picked = (i32*)realloc(picked, sizeof(i32) * (size_t)cap_picked); }
+                    picked[npicked++] = (i32)new_index;
+                }
+                ++new_index;
+            }
+            continue;
+        }
 
         b32 cur_in = false;
         b32 touched = false;
@@ -1746,6 +2012,7 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
     free(pieces);
     free(piece_in);
     free(ts);
+    release(&chains);
 
     if ( invalid ) {
         milton->canvas->stroke_id_count = original_stroke_id_count;
@@ -1810,7 +2077,9 @@ sel_pick_from_lasso(Milton* milton)
         if ( !sel_lasso_near_bounds(st->bounding_rect, g.bounds) ) {
             continue;
         }
-        b32 hit = false;
+        i32 side = sel_mask_side(st->mask, s->region);
+        if ( side < 0 ) { continue; }
+        b32 hit = side > 0;
         for ( i32 p = 0; p < st->num_points && !hit; ++p ) {
             v2l point = st->points[p];
             if ( point.x < g.bounds.left || point.x > g.bounds.right
@@ -1853,6 +2122,43 @@ sel_pick_from_lasso(Milton* milton)
         sel_snapshot(milton);
     }
     free(picked);
+}
+
+// Replace the marching-ants area with the finished lasso. A click without an outline clears it.
+static void
+sel_set_region_from_lasso(Milton* milton)
+{
+    Selection* s = milton->selection;
+    sel_deselect(milton);
+    s->region = s->region_orig = NULL;
+    s->dirty = true;
+    if ( s->lasso.count < 3 ) { return; }
+    double area = 0;
+    v2l o = s->lasso.data[0];
+    for ( i64 i = 0; i < s->lasso.count; ++i ) {
+        v2l a = s->lasso.data[i], b = s->lasso.data[(i + 1) % s->lasso.count];
+        double ax = canvas_coordinate_difference(a.x, o.x), ay = canvas_coordinate_difference(a.y, o.y);
+        double bx = canvas_coordinate_difference(b.x, o.x), by = canvas_coordinate_difference(b.y, o.y);
+        area += ax * by - bx * ay;
+    }
+    if ( fabs(area) < 1.0 ) { return; }
+    StrokeMask* mask = stroke_mask_create(s->lasso.data, (i32)s->lasso.count);
+    push(&milton->canvas->masks, mask);
+    s->region = s->region_orig = mask;
+}
+
+// Select the working layer's strokes inside the region, honoring the whole/split setting.
+static void
+sel_pick_from_region(Milton* milton)
+{
+    Selection* s = milton->selection;
+    StrokeMask* region = s->region;
+    if ( !region ) { return; }
+    reset(&s->lasso);
+    for ( i32 i = 0; i < region->count; ++i ) { push(&s->lasso, region->points[i]); }
+    sel_pick_from_lasso(milton);
+    reset(&s->lasso);
+    s->region = s->region_orig = region;
 }
 
 // ---- Free transform handles
@@ -2052,33 +2358,45 @@ selection_tick(Milton* milton, MiltonInput const* input)
     s->pending = SelCmd_NONE;
     switch ( cmd ) {
         case SelCmd_ARM_LASSO: {
-            if ( s->xform_mode ) { sel_commit_xform(milton); s->xform_mode = false; }
+            if ( s->xform_mode ) { sel_deselect(milton); }
             s->armed = !s->armed;
             s->state = SelState_IDLE;
         } break;
         case SelCmd_DELETE: {
+            if ( !s->active ) { sel_pick_from_region(milton); }
             if ( s->active ) { sel_do_delete(milton); }
         } break;
         case SelCmd_DESELECT: {
             sel_deselect(milton);
+            s->region = s->region_orig = NULL;
             s->armed = false;
             s->state = SelState_IDLE;
+            s->dirty = true;
         } break;
         case SelCmd_TRANSFORM: {
-            if ( s->active ) {
-                if ( s->xform_mode ) { sel_commit_xform(milton); }
-                s->xform_mode = !s->xform_mode;
+            if ( s->xform_mode ) {
+                sel_deselect(milton);
+            } else if ( s->region ) {
+                u32 toast_before = s->toast_until;
+                sel_pick_from_region(milton);
+                if ( s->active ) {
+                    s->xform_mode = true;
+                    s->armed = false;
+                } else if ( s->toast_until == toast_before ) {
+                    s->toast_n = -7;
+                    s->toast_until = SDL_GetTicks() + 3000;
+                }
             }
         } break;
         case SelCmd_COMMIT: {
-            if ( s->xform_mode ) { sel_commit_xform(milton); s->xform_mode = false; }
+            if ( s->xform_mode ) { sel_deselect(milton); }
         } break;
         case SelCmd_CLEANUP: {
             sel_deselect(milton);
             sel_cleanup_layer(milton, milton->canvas->working_layer);
         } break;
         case SelCmd_CANCEL: {
-            if ( s->xform_mode ) { sel_cancel_xform(milton); s->xform_mode = false; }
+            if ( s->xform_mode ) { sel_cancel_xform(milton); sel_free_items(milton); }
             s->armed = false;
             s->state = SelState_IDLE;
         } break;
@@ -2086,7 +2404,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
     }
 
     if ( s->active && !sel_layer(milton) ) {
-        sel_free_items(s);
+        sel_free_items(milton);
         s->state = SelState_IDLE;
     }
 
@@ -2181,7 +2499,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
             }
             if ( rejected ) { break; }
             if ( released ) {
-                sel_pick_from_lasso(milton);
+                sel_set_region_from_lasso(milton);
                 reset(&s->lasso);
                 s->armed = false;
                 s->state = SelState_IDLE;
@@ -2357,6 +2675,87 @@ sel_overlay_path(ImDrawList* dl, CanvasView* view, const v2l* points, i64 count,
     }
 }
 
+// Highlights only the part of a stroke's centerline that its clip chain lets through.
+static void
+sel_overlay_masked_path(ImDrawList* dl, CanvasView* view, Stroke* st, i64 stride,
+                        ImU32 color, f32 width, b32* limited)
+{
+    i64 count = st->num_points;
+    if ( count <= 0 ) { return; }
+    auto lerp = [](v2l a, v2l b, double t) {
+        return v2l{ a.x + (i64)floor(canvas_coordinate_difference(b.x, a.x) * t + 0.5),
+                    a.y + (i64)floor(canvas_coordinate_difference(b.y, a.y) * t + 0.5) };
+    };
+    auto draw = [&](v2l a, v2l b) {
+        ImVec2 p, q;
+        SelOverlayClip result = sel_overlay_clip_canvas(view, a, b, width * 2.0 + 8.0, &p, &q);
+        if ( result == SelOverlay_UNREPRESENTABLE ) { *limited = true; }
+        else if ( result == SelOverlay_VISIBLE ) { dl->AddLine(p, q, color, width); }
+    };
+    v2l prev = st->points[0];
+    b32 prev_in = sel_mask_contains(st->mask, prev);
+    if ( count == 1 ) {
+        SelOverlayPoint p;
+        if ( prev_in && sel_overlay_project_canvas(view, prev, &p) ) {
+            dl->AddCircle({(f32)p.x, (f32)p.y}, width * 8.0f / 3.0f, color, 12, width);
+        }
+        return;
+    }
+    for ( i64 i = stride; ; i += stride ) {
+        if ( i >= count ) { i = count - 1; }
+        v2l cur = st->points[i];
+        b32 cur_in = sel_mask_contains(st->mask, cur);
+        if ( prev_in && cur_in ) {
+            draw(prev, cur);
+        } else if ( prev_in != cur_in ) {
+            // Find the crossing by bisection and draw the inside part.
+            double lo = 0, hi = 1;
+            for ( int step = 0; step < 16; ++step ) {
+                double mid = (lo + hi) * 0.5;
+                if ( sel_mask_contains(st->mask, lerp(prev, cur, mid)) == prev_in ) { lo = mid; } else { hi = mid; }
+            }
+            if ( prev_in ) { draw(prev, lerp(prev, cur, lo)); } else { draw(lerp(prev, cur, hi), cur); }
+        }
+        prev = cur;
+        prev_in = cur_in;
+        if ( i == count - 1 ) { break; }
+    }
+}
+
+// Marching ants: a dark outline with light dashes that crawl along it over time.
+static void
+sel_overlay_ants(ImDrawList* dl, CanvasView* view, StrokeMask* mask, f32 ui, b32* limited)
+{
+    const f32 dash = 4.0f * ui;
+    const f32 period = 2.0f * dash;
+    const f32 width = max(1.0f, ui);
+    f32 phase = fmodf((f32)(SDL_GetTicks() / 80) * ui, period);
+    i64 stride = max((i64)1, (i64)mask->count / 4000);
+    f32 travelled = 0;
+    for ( i64 i = 0; i < mask->count; i += stride ) {
+        i64 j = i + stride < mask->count ? i + stride : 0;
+        ImVec2 p, q;
+        SelOverlayClip clip = sel_overlay_clip_canvas(view, mask->points[i], mask->points[j], width + 2.0, &p, &q);
+        if ( clip == SelOverlay_UNREPRESENTABLE ) { *limited = true; continue; }
+        if ( clip != SelOverlay_VISIBLE ) { continue; }
+        dl->AddLine(p, q, IM_COL32(0, 0, 0, 255), width);
+        f32 dx = q.x - p.x, dy = q.y - p.y;
+        f32 len = sqrtf(dx * dx + dy * dy);
+        if ( !(len > 0.0f) ) { continue; }
+        for ( f32 t = 0; t < len; ) {
+            f32 pos = fmodf(travelled + t + phase, period);
+            f32 end = min(len, t + (pos < dash ? dash - pos : period - pos));
+            if ( pos < dash ) {
+                dl->AddLine(ImVec2(p.x + dx * t / len, p.y + dy * t / len),
+                            ImVec2(p.x + dx * end / len, p.y + dy * end / len),
+                            IM_COL32(255, 255, 255, 255), width);
+            }
+            t = max(end, t + 0.01f);
+        }
+        travelled = fmodf(travelled + len, period);
+    }
+}
+
 void
 selection_draw_overlay(Milton* milton)
 {
@@ -2411,7 +2810,9 @@ selection_draw_overlay(Milton* milton)
         }
         if ( s->toast_until && (i32)(s->toast_until - SDL_GetTicks()) > 0 ) {
             char msg[64];
-            if ( s->toast_n == -6 ) {
+            if ( s->toast_n == -7 ) {
+                snprintf(msg, sizeof(msg), "No strokes in the selection");
+            } else if ( s->toast_n == -6 ) {
                 snprintf(msg, sizeof(msg), "Selection cancelled: coordinate or precision limit");
             } else if ( s->toast_n == -5 ) {
                 snprintf(msg, sizeof(msg), "Navigation stopped: canvas coordinate limit");
@@ -2449,7 +2850,12 @@ selection_draw_overlay(Milton* milton)
     }
 
     if ( s->armed && s->state == SelState_IDLE ) {
-        dl->AddText(ImVec2(ui * 12, ui * 8), light, "Lasso select: drag around strokes (Esc to cancel)");
+        dl->AddText(ImVec2(ui * 12, ui * 8), light, "Select: drag to outline an area (Esc to cancel)");
+    }
+
+    if ( s->region && s->state != SelState_LASSO ) {
+        sel_overlay_ants(dl, view, s->region, ui, &overlay_limited);
+        if ( milton->platform ) { milton->platform->wake_after_ms = 80; }
     }
 
     if ( s->state == SelState_LASSO && s->lasso.count > 1 ) {
@@ -2474,13 +2880,21 @@ selection_draw_overlay(Milton* milton)
         // Keep the total drawn vertex count bounded however large the selection is.
         i64 total_points = 0;
         for ( i32 i = 0; i < s->n; ++i ) {
-            total_points += get(&l->strokes, s->items[i].index)->num_points;
+            Stroke* st = get(&l->strokes, s->items[i].index);
+            // Clipped highlights test every sampled point against the mask polygons.
+            i64 edges = 0;
+            for ( StrokeMask* level = st->mask; level; level = level->parent ) { edges += level->count; }
+            total_points += st->num_points * max((i64)1, edges / 16);
         }
         const i64 budget = 60000;
         i32 min_stride = (i32)max((i64)1, total_points / budget);
         for ( i32 i = 0; i < s->n; ++i ) {
             Stroke* st = get(&l->strokes, s->items[i].index);
             i32 stride = max(min_stride, max(1, st->num_points / 1500));
+            if ( st->mask ) {
+                sel_overlay_masked_path(dl, view, st, stride, accent, ui * 1.5f, &overlay_limited);
+                continue;
+            }
             sel_overlay_path(dl, view, st->points, st->num_points, stride, false,
                              accent, ui * 1.5f, 0, 0, ui * 4, &overlay_limited);
         }

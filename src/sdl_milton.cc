@@ -1452,8 +1452,12 @@ milton_main(bool is_fullscreen, char* file_to_open)
         #endif
         // IMGUI events might update until the frame after they are created.
         if ( !platform.force_next_frame ) {
-            if ( milton->settings->show_perf_stats ) {
-                SDL_WaitEventTimeout(NULL, 1000);  // Wake up to refresh the stats readout.
+            i32 wake_ms = platform.wake_after_ms;
+            if ( milton->settings->show_perf_stats && (!wake_ms || wake_ms > 1000) ) {
+                wake_ms = 1000;  // Wake up to refresh the stats readout.
+            }
+            if ( wake_ms > 0 ) {
+                SDL_WaitEventTimeout(NULL, wake_ms);
             } else {
                 SDL_WaitEvent(NULL);
             }
@@ -1461,6 +1465,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
         else {
             platform.force_next_frame = false;
         }
+        platform.wake_after_ms = 0;
     }
 
     gui_save_tool_state(milton);

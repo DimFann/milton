@@ -21,11 +21,11 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Variable hardness for brush and eraser + other brush options & tilt support.
 * Rectangular brushes.
 * Blur brush (F).
-* Lasso functions:
-    * Arm with S
-    * D to delete selected strokes
-    * Ctrl+T to transform selected strokes
-    * Ctrl+D to de-select the selected strokes.
+* Selection:
+    * Arm with S and drag to outline an area; drawing is clipped to it.
+    * D to delete the strokes inside it
+    * Ctrl+T to transform the strokes inside it
+    * Ctrl+D to clear the selection.
     * Extremely large spans may be rejected with a precision warning.
 * Common art program shortcuts:
     * Hold W and drag to rotate, can be rebound.

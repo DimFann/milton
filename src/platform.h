@@ -70,6 +70,7 @@ struct PlatformState
     b32 stopped_panning;
 
     b32 force_next_frame;  // Used for IMGUI, since some operations take 1+ frames.
+    i32 wake_after_ms;     // Non-zero: redraw after this long even without input. Cleared every frame.
 
     // SDL Cursors
     SDL_Cursor* cursor_default;

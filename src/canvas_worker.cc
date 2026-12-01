@@ -292,6 +292,7 @@ canvas_snapshot_stroke_release(CanvasSnapshotStroke* stroke)
         free(stroke->data.points);
         free(stroke->data.pressures);
         free(stroke->data.angles);
+        stroke_mask_free(stroke->data.mask);
 #if STROKE_DEBUG_VIZ
         free(stroke->data.debug_flags);
 #endif
@@ -352,6 +353,7 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
         if ( !copy->data.angles ) { milton_die_gracefully("Cannot allocate canvas angle snapshot."); }
         memcpy(copy->data.angles, stroke->angles, count * sizeof(f32));
     }
+    copy->data.mask = stroke_mask_copy(stroke->mask);
 #if STROKE_DEBUG_VIZ
     copy->data.debug_flags = (int*)calloc(count, sizeof(int));
     if ( !copy->data.debug_flags ) { milton_die_gracefully("Cannot allocate stroke debug snapshot."); }

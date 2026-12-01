@@ -3439,9 +3439,14 @@ test_selection_input_coordinates()
         tick(true, &polygon[0], 1);
         for ( int i = 1; i < 4; ++i ) { tick(true, &polygon[i], 1); }
         tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
-        check(selection.active && selection.n == 1 && !selection.armed
+        check(!selection.active && selection.n == 0 && selection.region && !selection.armed
               && selection.state == SelState_IDLE && canvas.history.count == history,
-              "a fresh lasso selects normally after rejected input");
+              "a fresh lasso defines a selection area after rejected input");
+        selection.pending = SelCmd_TRANSFORM;
+        tick(false, NULL, 0);
+        check(selection.active && selection.n == 1 && selection.xform_mode && canvas.history.count == history,
+              "Ctrl+T picks the strokes inside the selection area");
+        selection.xform_mode = false;
         view.pan_center.x = origin - outward * ((i64)1 << 41);
         v2l distant = {};
         check(!tick(true, &distant, 1) && !selection.input_rejected && selection.active
@@ -3712,7 +3717,7 @@ test_lasso_precision()
                   && fabsf(middle->angles[middle->num_points - 1] - 0.6f) < 0.0001f,
                   "split points, pressure and tilt must be interpolated precisely");
         }
-        sel_free_items(&selection);
+        sel_free_items(&milton);
         check(selection_undo_op(&milton) && layer->strokes.count == 3
               && get(&layer->strokes, 0)->points[0] == line[0]
               && selection_redo_op(&milton) && layer->strokes.count == 5,
@@ -3811,6 +3816,178 @@ test_lasso_precision()
           "split rounding must preserve half-away-from-zero semantics");
     fprintf(passed ? stdout : stderr, "Large-coordinate lasso selection and splitting: %s\n",
             passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_selection_mask_region()
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Selection mask FAILED: %s\n", message); passed = false; }
+    };
+    CanvasState canvas = {};
+    canvas.arena = arena_init(1024 * 1024);
+    Layer* layer = (Layer*)calloc(1, sizeof(Layer));
+    if ( !layer ) { milton_die_gracefully("Cannot allocate selection mask test layer."); }
+    layer->id = 1;
+    layer->flags = LayerFlags_VISIBLE;
+    strokelist_init_bucket(&layer->strokes.root);
+    canvas.root_layer = canvas.working_layer = layer;
+    Selection selection = {};
+    MiltonSettings settings = {};
+    settings.lasso_whole = true;
+    Milton milton = {};
+    milton.canvas = &canvas;
+    milton.selection = &selection;
+    milton.settings = &settings;
+
+    v2l inside_pts[] = {{-2, 0}, {2, 0}};
+    v2l outside_pts[] = {{100, 100}, {104, 100}};
+    f32 pressures[] = {1, 1};
+    Stroke stroke = {};
+    stroke.brush = default_brush();
+    stroke.brush.radius = 1;
+    stroke.pressures = pressures;
+    stroke.num_points = 2;
+    stroke.points = inside_pts;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    stroke.points = outside_pts;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+
+    push(&selection.lasso, v2l{-10, -10});
+    push(&selection.lasso, v2l{10, -10});
+    push(&selection.lasso, v2l{10, 10});
+    push(&selection.lasso, v2l{-10, 10});
+    sel_set_region_from_lasso(&milton);
+    StrokeMask* region = selection.region;
+    check(region && region->count == 4 && selection_region(&milton) == region && !selection.active
+          && canvas.masks.count == 1 && layer->strokes.count == 2,
+          "a lasso defines a registered mask area without selecting strokes");
+
+    // A stroke drawn while the area exists is clipped by it.
+    get(&layer->strokes, 0)->mask = selection_region(&milton);
+
+    sel_pick_from_region(&milton);
+    check(selection.active && selection.n == 1 && selection.items[0].index == 0 && selection.region == region,
+          "transform picks only the strokes inside the area");
+    selection.xform_mode = true;
+    check(selection_region(&milton) == region, "new strokes use the untransformed area during a transform");
+    selection.cx += 50;
+    check(sel_apply(&milton), "apply transform");
+    Stroke* moved = get(&layer->strokes, 0);
+    check(selection.region && selection.region != region && selection.region->points[0] == v2l{40, -10}
+          && moved->points[0] == v2l{48, 0} && moved->mask == selection.region
+          && get(&layer->strokes, 1)->points[0] == outside_pts[0],
+          "the area and the masks of transformed strokes move with them");
+    StrokeMask* moved_region = selection.region;
+    sel_deselect(&milton);
+    selection.xform_mode = false;
+    check(!selection.active && selection.region == moved_region && selection.region_orig == moved_region
+          && canvas.masks.count == 2,
+          "committing keeps the moved area and registers its mask");
+    check(selection_undo_op(&milton) && get(&layer->strokes, 0)->points[0] == v2l{-2, 0}
+          && get(&layer->strokes, 0)->mask == region && selection.region == region,
+          "undo restores the stroke mask and the area");
+    check(selection_redo_op(&milton) && get(&layer->strokes, 0)->mask == moved_region
+          && selection.region == moved_region,
+          "redo reapplies the moved mask and area");
+
+    // Sliced mode cuts pixels exactly at the area's edge, including strokes that only reach it with their radius.
+    settings.lasso_whole = false;
+    sel_deselect(&milton);
+    selection_clear_redo(&milton);
+    reset(&layer->strokes);
+    v2l crossing_pts[] = {{-20, 0}, {20, 0}};
+    v2l near_edge_pts[] = {{8, 5}, {8, -5}};
+    v2l deep_pts[] = {{-1, -1}, {1, 1}};
+    v2l clipped_pts[] = {{-20, 6}, {20, 6}};
+    v2l other_area[] = {{-30, -30}, {30, -30}, {0, 30}};
+    StrokeMask* other = stroke_mask_create(other_area, 3);
+    push(&canvas.masks, other);
+    stroke.mask = NULL;
+    stroke.brush.radius = 1;
+    stroke.points = crossing_pts;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    stroke.brush.radius = 3;
+    stroke.points = near_edge_pts;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    stroke.brush.radius = 1;
+    stroke.points = deep_pts;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    stroke.points = clipped_pts;
+    stroke.mask = other;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    push(&layer->strokes, stroke);
+    stroke.mask = NULL;
+    reset(&selection.lasso);
+    push(&selection.lasso, v2l{-10, -10});
+    push(&selection.lasso, v2l{10, -10});
+    push(&selection.lasso, v2l{10, 10});
+    push(&selection.lasso, v2l{-10, 10});
+    sel_set_region_from_lasso(&milton);
+    StrokeMask* slice = selection.region;
+    sel_pick_from_region(&milton);
+    auto stroke_at = [&](i64 i) { return get(&layer->strokes, i); };
+    check(slice && layer->strokes.count == 7 && selection.n == 4
+          && selection.items[0].index == 1 && selection.items[1].index == 3
+          && selection.items[2].index == 4 && selection.items[3].index == 6,
+          "edge-touching strokes become an inside and an outside copy; only the inside copies are picked");
+    check(stroke_at(1)->mask == slice && stroke_at(3)->mask == slice && !stroke_at(4)->mask
+          && stroke_at(0)->mask && stroke_at(0)->mask == stroke_at(2)->mask && stroke_at(0)->mask->inverted
+          && stroke_at(0)->mask->shape == slice->shape && !stroke_at(0)->mask->parent
+          && stroke_at(1)->points[0] == crossing_pts[0] && stroke_at(0)->points[0] == crossing_pts[0],
+          "copies keep the whole stroke and are clipped to the inside or the inverted area");
+    check(stroke_at(6)->mask && stroke_at(6)->mask->parent == other && !stroke_at(6)->mask->inverted
+          && stroke_at(6)->mask->depth == 2 && stroke_at(5)->mask->parent == other && stroke_at(5)->mask->inverted,
+          "an already clipped stroke is clipped by both its old mask and the area");
+    check(selection.h0x <= 10 && selection.h0y <= 10,
+          "the transform box covers only the visible, clipped part of sliced strokes");
+    check(!sel_mask_contains(stroke_at(0)->mask, v2l{0, 0}) && sel_mask_contains(stroke_at(0)->mask, v2l{15, 0})
+          && sel_mask_contains(stroke_at(1)->mask, v2l{0, 0}) && !sel_mask_contains(stroke_at(1)->mask, v2l{15, 0}),
+          "the clipped highlight follows the inside and outside of the area");
+    selection.xform_mode = true;
+    selection.cx += 50;
+    check(sel_apply(&milton), "apply sliced transform");
+    check(stroke_at(1)->points[0] == v2l{30, 0} && stroke_at(0)->points[0] == crossing_pts[0]
+          && stroke_at(2)->points[0] == near_edge_pts[0] && stroke_at(1)->mask == selection.region
+          && stroke_at(6)->mask->shape == selection.region->shape && stroke_at(6)->mask->parent != other
+          && stroke_at(6)->mask->parent->points[0] == v2l{20, -30} && stroke_at(5)->mask->parent == other,
+          "inside copies and their clips move; outside copies stay");
+    sel_deselect(&milton);
+    selection.xform_mode = false;
+    i64 ops = selection.undo.count;
+    sel_pick_from_region(&milton);
+    check(layer->strokes.count == 7 && selection.n == 4 && selection.undo.count == ops,
+          "strokes already clipped by the moved area are not sliced again");
+    sel_deselect(&milton);
+    check(selection_undo_op(&milton) && selection_undo_op(&milton) && layer->strokes.count == 4
+          && stroke_at(0)->points[0] == crossing_pts[0] && !stroke_at(0)->mask && stroke_at(3)->mask == other,
+          "undo restores the unsliced strokes");
+
+    reset(&selection.lasso);
+    push(&selection.lasso, v2l{0, 0});
+    push(&selection.lasso, v2l{1, 0});
+    push(&selection.lasso, v2l{2, 0});
+    sel_set_region_from_lasso(&milton);
+    check(!selection.region, "a degenerate outline clears the area");
+
+    selection_reset(&milton);
+    for ( i64 i = 0; i < canvas.masks.count; ++i ) { stroke_mask_free(canvas.masks[i]); }
+    release(&canvas.masks);
+    release(&selection.lasso);
+    release(&selection.undo);
+    release(&selection.redo);
+    release(&canvas.history);
+    release(&canvas.redo_stack);
+    arena_free(&canvas.arena);
+    free(layer);
+    fprintf(passed ? stdout : stderr, "Selection mask area, transform and undo: %s\n", passed ? "passed" : "FAILED");
     return passed;
 }
 
@@ -4010,6 +4187,14 @@ test_deep_zoom_documents()
         stroke.layer_id = source.canvas->working_layer->id;
         stroke.id = source.canvas->stroke_id_count++;
         stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        v2l mask_points[] = {{-50, -50}, {50, -50}, {0, 50}};
+        v2l outer_points[] = {{-60, -60}, {60, -60}, {60, 60}, {-60, 60}};
+        StrokeMask* outer = stroke_mask_create(outer_points, 4);
+        push(&source.canvas->masks, outer);
+        StrokeMask* triangle = stroke_mask_create(mask_points, 3);
+        stroke.mask = stroke_mask_chain(triangle, true, outer);
+        stroke_mask_free(triangle);
+        push(&source.canvas->masks, stroke.mask);
         layer::layer_push_stroke(source.canvas->working_layer, stroke);
         ViewBookmark bookmark = {};
         strcpy(bookmark.name, "Legacy spot");
@@ -4050,6 +4235,12 @@ test_deep_zoom_documents()
           && restored.canvas->bookmarks[0].scale == 7 * deep
           && restored.canvas->bookmarks[0].angle == 0.5f && restored.canvas->bookmarks[0].flipped == 1,
           "view bookmarks must load and upgrade with the drawing");
+    check(loaded && loaded->mask && loaded->mask->count == 3
+          && loaded->mask->points[2] == v2l{0, 50 * deep} && loaded->mask->bounds.left == -50 * deep
+          && loaded->mask->inverted && loaded->mask->depth == 2 && loaded->mask->parent
+          && !loaded->mask->parent->inverted && loaded->mask->parent->points[0] == v2l{-60 * deep, -60 * deep}
+          && restored.canvas->masks.count == 2,
+          "stroke selection mask chains must load and upgrade with the drawing");
     check(persist_path_exists(backup), "upgrade must back up the legacy file");
     milton_load(&restored, false);
     check(restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP && persist_files_equal(path, backup)
@@ -4062,7 +4253,10 @@ test_deep_zoom_documents()
     check(restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
           && loaded->points[1].x == 500 * deep
           && restored.canvas->bookmarks.count == 1
-          && restored.canvas->bookmarks[0].center == v2l{30 * deep, -40 * deep},
+          && restored.canvas->bookmarks[0].center == v2l{30 * deep, -40 * deep}
+          && loaded->mask && loaded->mask->points[0] == v2l{-50 * deep, -50 * deep}
+          && loaded->mask->inverted && loaded->mask->parent
+          && loaded->mask->parent->points[2] == v2l{60 * deep, 60 * deep},
           "saved deep drawing must reload without another upgrade");
     persist_remove_file(backup);
 
@@ -4456,6 +4650,51 @@ test_optimize()
     pixel(size / 2, size / 2, large_pixel);
     check(large_pixel[0] > 240 && large_pixel[3] > 240,
           "large visible strokes are not culled by bounding-box area overflow");
+    reset_canvas();
+
+    view->scale = 256;
+    view->zoom_center = {size / 2, size / 2};
+    view->pan_center = {0, 0};
+    add(milton.canvas->working_layer, 0, {1, 0, 0}, 1, 4, {10, size / 2}, {size - 10, size / 2});
+    add(milton.canvas->working_layer, 0, {1, 0, 0}, 1, 4, {size * 3 / 4, size / 4}, {size - 10, size / 4});
+    v2l mask_corners[] = {raster_to_canvas(view, {0, size / 2 - 20}), raster_to_canvas(view, {size / 2, size / 2 - 20}),
+                          raster_to_canvas(view, {size / 2, size / 2 + 20}), raster_to_canvas(view, {0, size / 2 + 20})};
+    StrokeMask* clip = stroke_mask_create(mask_corners, 4);
+    push(&milton.canvas->masks, clip);
+    get(&milton.canvas->working_layer->strokes, 0)->mask = clip;
+    get(&milton.canvas->working_layer->strokes, 1)->mask = clip;
+    render();
+    u8 masked_in[4] = {}, masked_out[4] = {}, masked_away[4] = {};
+    pixel(size / 4, size / 2, masked_in);
+    pixel(size * 3 / 4, size / 2, masked_out);
+    pixel(size * 7 / 8, size / 4, masked_away);
+    check(masked_in[0] > 240 && masked_in[3] > 240 && masked_out[3] == 0 && masked_away[3] == 0,
+          "selection masks clip strokes at their edge and hide strokes drawn outside them");
+    // Inverted and nested clips, as produced when slicing at a selection edge.
+    v2l band_corners[] = {raster_to_canvas(view, {size * 3 / 16, 0}), raster_to_canvas(view, {size * 5 / 16, 0}),
+                          raster_to_canvas(view, {size * 5 / 16, size}), raster_to_canvas(view, {size * 3 / 16, size})};
+    StrokeMask* band = stroke_mask_create(band_corners, 4);
+    push(&milton.canvas->masks, band);
+    StrokeMask* outside_band = stroke_mask_chain(band, true, NULL);
+    push(&milton.canvas->masks, outside_band);
+    StrokeMask* chains[3] = {stroke_mask_chain(clip, true, NULL), stroke_mask_chain(clip, false, band),
+                             stroke_mask_chain(clip, false, outside_band)};
+    // Expected visibility at x = size/16 (in clip, off band), size/4 (in clip and band), 3/4 (off clip).
+    const b32 expected[3][3] = {{false, false, true}, {false, true, false}, {true, false, false}};
+    const int sample_x[3] = {size / 16, size / 4, size * 3 / 4};
+    for ( int c = 0; c < 3; ++c ) {
+        push(&milton.canvas->masks, chains[c]);
+        Stroke* line = get(&milton.canvas->working_layer->strokes, 0);
+        line->mask = chains[c];
+        gpu_free_strokes(line, 1, renderer);
+        render();
+        for ( int p = 0; p < 3; ++p ) {
+            u8 sample[4] = {};
+            pixel(sample_x[p], size / 2, sample);
+            check(expected[c][p] ? (sample[0] > 240 && sample[3] > 240) : sample[3] == 0,
+                  "inverted and chained selection masks clip strokes to the intersection of their levels");
+        }
+    }
     reset_canvas();
 
     view->scale = 65536;
@@ -5019,7 +5258,7 @@ main(int argc, char** argv)
         return test_selection_wide_transform() ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--lasso-precision") == 0 ) {
-        return test_lasso_precision() ? 0 : 1;
+        return test_lasso_precision() && test_selection_mask_region() ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--legacy-resolution-migration") == 0 ) {
         return test_legacy_resolution_migration() && test_deep_zoom_documents() ? 0 : 1;
