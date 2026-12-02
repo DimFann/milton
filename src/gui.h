@@ -121,6 +121,10 @@ struct MiltonGui
     i32 history;
 
     ColorPicker picker;
+    // Shift+Alt picker drawn at the cursor. Shares its colour with `picker`; has no history buttons.
+    ColorPicker hud;
+    b32 hud_visible;
+    b32 hud_owns_input;  // A press began while the HUD was up; swallow it until release.
     v3f pending_background_color;
     i32 background_picker_source;
     b32 background_picker_active;
@@ -189,6 +193,9 @@ b32 exporter_input(Exporter* exporter, MiltonInput* input);  // True if exporter
 b32 gui_point_hovers(MiltonGui* gui, v2i point);
 // True when the color picker is drawn and accepts input (GUI visible, picker not collapsed).
 b32 gui_picker_shown(MiltonGui* gui);
+// Shows the Shift+Alt picker centred on `point`, kept inside the screen.
+void gui_hud_picker_open(MiltonGui* gui, v2i point, v2i screen_size);
+void gui_hud_picker_close(MiltonGui* gui);
 
 
 // Color Picker API

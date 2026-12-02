@@ -450,9 +450,12 @@ gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapse
     ImGui::SetNextWindowSize(size);
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
     if ( size.y <= title_h ) { flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse; }
+    // Docked panels sit flush against each other. ImGui pads rounded windows below their title bar,
+    // which would make a title-only panel overlap the next one.
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     const bool open = ImGui::Begin(title, NULL, flags);
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
 
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     const ImRect bar = window->TitleBarRect();
@@ -3097,7 +3100,40 @@ gui_picker_shown(MiltonGui* gui)
 b32
 gui_point_hovers(MiltonGui* gui, v2i point)
 {
+    if ( gui->hud_visible ) { return true; }  // The HUD takes all pointer input while it is up.
     return gui_picker_shown(gui) && is_inside_rect(get_bounds_for_picker_and_colors(&gui->picker), point);
+}
+
+void
+gui_hud_picker_open(MiltonGui* gui, v2i point, v2i screen_size)
+{
+    i32 r = min((i32)(gui->scale * 110), min(screen_size.w, screen_size.h) / 2);
+    if ( r < 8 ) { return; }
+    ColorPicker* hud = &gui->hud;
+    hud->bounds_radius_px = r;
+    hud->wheel_half_width = r * 0.15f;
+    hud->wheel_radius = r - r*0.0625f - hud->wheel_half_width;
+    // Always centred on the cursor; near an edge the off-screen part is simply clipped.
+    hud->center = point;
+    hud->bounds = Rect{};
+    hud->bounds.left = hud->center.x - r;
+    hud->bounds.right = hud->center.x + r;
+    hud->bounds.top = hud->center.y - r;
+    hud->bounds.bottom = hud->center.y + r;
+    hud->panel_left = hud->panel_right = 0;
+    hud->color_buttons = NULL;
+    hud->flags = ColorPickerFlags_NOTHING;
+    hud->fixed_triangle = gui->picker.fixed_triangle;
+    hud->data.hsv = gui->picker.data.hsv;
+    picker_update_points(hud, hud->data.hsv.h * kPi / 180.0f);
+    gui->hud_visible = true;
+}
+
+void
+gui_hud_picker_close(MiltonGui* gui)
+{
+    gui->hud_visible = false;
+    gui->hud.flags = ColorPickerFlags_NOTHING;
 }
 
 void
@@ -3392,6 +3428,16 @@ gui_consume_input(MiltonGui* gui, MiltonInput const* input)
 {
     b32 accepts = false;
     v2i point = VEC2I(input->points[0]);
+    if ( gui->hud_visible || gui->hud_owns_input ) {
+        gui->hud_owns_input = true;
+        gui->owns_user_input = true;
+        if ( gui->hud_visible && input->input_count > 0
+             && picker_update(&gui->hud, VEC2I(input->points[input->input_count - 1])) == ColorPickResult_CHANGE_COLOR ) {
+            gui->picker.data.hsv = gui->hud.data.hsv;
+            picker_update_points(&gui->picker, gui->picker.data.hsv.h * kPi / 180.0f);
+        }
+        return true;
+    }
     if ( gui_picker_shown(gui) ) {
         accepts = gui_point_hovers(gui, point);
         if ( !picker_is_active(&gui->picker) &&
@@ -3421,7 +3467,7 @@ gui_background_picker_press(MiltonGui* gui, v2i point, b32 can_open)
 {
     // Runs at event time: a quick click's points can be dropped before gui_consume_input sees them.
     ImGuiContext& g = *GImGui;
-    if ( !gui || !gui_picker_shown(gui) || !gui_point_hovers(gui, point) ) { return false; }
+    if ( !gui || gui->hud_visible || !gui_picker_shown(gui) || !gui_point_hovers(gui, point) ) { return false; }
     if ( g.OpenPopupStack.Size > 0 ) {
         // ImGui would otherwise spend the whole press closing the popup.
         const ImGuiPopupRef& top = g.OpenPopupStack.back();
@@ -3570,8 +3616,10 @@ void
 gui_deactivate(MiltonGui* gui)
 {
     picker_deactivate(&gui->picker);
+    picker_deactivate(&gui->hud);
 
     // Reset transient values
     gui->owns_user_input = false;
+    gui->hud_owns_input = false;
     gui->did_hit_button = false;
 }

@@ -2607,7 +2607,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             milton_update_brushes(milton);
             milton_leave_mode(milton);
         }
-        if ( !milton->gui->picker_collapsed ) { render_flags |= RenderBackendFlags_GUI_VISIBLE; }
     }
     else if (milton->current_mode == MiltonMode::PEEK_OUT) {
         peek_out_tick(milton, input);
@@ -2884,6 +2883,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     SDL_CondSignal(milton->save_cond);
     SDL_UnlockMutex(milton->save_mutex);
 #endif
+
+    gpu_update_hud_picker(milton->renderer, milton->gui->hud_visible ? &milton->gui->hud : NULL);
 
     // Update render resources after loading
     if (milton->flags & MiltonStateFlags_JUST_SAVED) {

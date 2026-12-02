@@ -181,6 +181,13 @@ get_current_keyboard_layout()
     return layout;
 }
 
+// True while the Shift+Alt picker is up or still owns the current press.
+static b32
+hud_picker_active(Milton* milton)
+{
+    return milton->gui && (milton->gui->hud_visible || milton->gui->hud_owns_input);
+}
+
 // True when Ctrl+Alt is held and the settings allow the pen-drag brush scrub.
 static b32
 brush_scrub_pen_chord(Milton* milton)
@@ -489,7 +496,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                                            && !scrub_chord;
 
                     b32 pen_alt_pick = bit_touch && !bit_touch_old && (keymod & KMOD_ALT)
-                                       && !scrub_chord && current_mode_is_for_drawing(milton)
+                                       && !scrub_chord && !hud_picker_active(milton) && current_mode_is_for_drawing(milton)
                                        && !selection_lasso_armed(milton);
                     if ( taking_pen_input ) {
                         if ( !bit_touch_old ) {
@@ -594,6 +601,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 
                         if ( !platform->is_panning && point.x >= 0 && point.y > 0
                              && event.button.button == SDL_BUTTON_LEFT && (keymod & KMOD_ALT)
+                             && !hud_picker_active(milton)
                              && current_mode_is_for_drawing(milton) && !selection_lasso_armed(milton) ) {
                             // Alt+LMB: eyedropper, sampled live until release.
                             platform->pointer = point;
@@ -1127,6 +1135,30 @@ milton_main(bool is_fullscreen, char* file_to_open)
             }
         }
 
+        // Shift+Alt shows a translucent picker centered on the cursor for as long as the chord is held.
+        {
+            SDL_Keymod mods = SDL_GetModState();
+            b32 shift = (mods & KMOD_SHIFT) != 0;
+            b32 alt = (mods & KMOD_ALT) != 0;
+            b32 ctrl = (mods & KMOD_CTRL) != 0;
+#if defined(_WIN32)
+            alt = alt || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+            ctrl = ctrl || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+#endif
+            b32 want_hud = shift && alt && !ctrl && !ImGui::GetIO().WantCaptureKeyboard;
+            if ( want_hud && !milton->gui->hud_visible && !platform.is_pointer_down
+                 && milton->working_stroke.num_points == 0 && !milton->gui->owns_user_input
+                 && (current_mode_is_for_drawing(milton) || milton->current_mode == MiltonMode::FILL)
+                 && !selection_lasso_armed(milton) ) {
+                gui_hud_picker_open(milton->gui, platform.pointer, milton->view->screen_size);
+                platform.force_next_frame = true;
+            }
+            else if ( !want_hud && milton->gui->hud_visible ) {
+                gui_hud_picker_close(milton->gui);
+                platform.force_next_frame = true;
+            }
+        }
+
         // Alt + pen tip down starts the eyedropper (level-triggered so it doesn't depend on seeing the touch edge).
         {
             static b32 pen_pick_latched = false;
@@ -1142,7 +1174,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
             else if ( brush_scrub_pen_chord(milton) ) {
                 platform.pen_scrub_hold = true;
             }
-            else if ( alt_down && !pen_pick_latched && !platform.pen_scrub_hold && current_mode_is_for_drawing(milton)
+            else if ( alt_down && !pen_pick_latched && !platform.pen_scrub_hold && !hud_picker_active(milton)
+                      && current_mode_is_for_drawing(milton)
                       && milton->current_mode != MiltonMode::EYEDROPPER && !selection_lasso_armed(milton) ) {
                 pen_pick_latched = true;
                 milton_input.mode_to_set = MiltonMode::EYEDROPPER;
@@ -1280,6 +1313,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
                         }
                         #undef PAD
                     #endif
+                    else if ( milton->gui->hud_visible ) {
+                        cursor_set_and_show(platform.cursor_default);
+                    }
                     else if ( ImGui::GetIO().WantCaptureMouse ) {
                         cursor_set_and_show(platform.cursor_default);
                     }
@@ -1349,6 +1385,12 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame(window);
+        if ( milton->gui->hud_visible ) {
+            // The Shift+Alt picker takes every click; keep ImGui from hovering or grabbing under it.
+            ImGuiIO& io = ImGui::GetIO();
+            io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
+            for ( bool& down : io.MouseDown ) { down = false; }
+        }
         ImGui::NewFrame();
 
         // Avoid the case where we stop changing the brush size when we hover over GUI elements.
@@ -1410,7 +1452,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
             b32 shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
             b32 drawing_mode = (milton->current_mode == MiltonMode::PEN || milton->current_mode == MiltonMode::ERASER
                                 || milton->current_mode == MiltonMode::BLUR)
-                               && !selection_lasso_armed(milton);  // Shift adds to the lasso area instead.
+                               && !selection_lasso_armed(milton)  // Shift adds to the lasso area instead.
+                               && !hud_picker_active(milton);
             for ( i32 pi = 0; pi < platform.num_point_results; ++pi ) {
                 v2l p = milton_input.points[pi];
                 if ( !shift || !drawing_mode ) {
@@ -1484,6 +1527,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
             PUSH_GRAPHICS_GROUP("ImGui");
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             POP_GRAPHICS_GROUP();
+            gpu_render_hud_picker(milton->renderer);
         }
         PROFILE_GRAPH_END(GL);
         PROFILE_GRAPH_BEGIN(system);

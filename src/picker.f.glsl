@@ -25,6 +25,9 @@ uniform vec2 u_screen_size;
 uniform float u_wheel_radius;
 uniform float u_wheel_half_width;
 
+// > 0: draw as a translucent overlay with this opacity (Shift+Alt picker). 0: the docked picker.
+uniform float u_hud_alpha;
+
 in vec2 v_norm;
 
 
@@ -191,8 +194,10 @@ main()
 
     // Chosen colour at the bottom right, canvas background colour at the bottom left; both clear
     // of the wheel (outer edge at 0.9375) and inside the picker's bounds. Keep in sync with gui.cc.
-    color = swatch(color, vec2(0.80, 0.80), u_color, px);
-    color = swatch(color, vec2(-0.80, 0.80), u_canvas_color, px);
+    if ( u_hud_alpha <= 0.0 ) {
+        color = swatch(color, vec2(0.80, 0.80), u_color, px);
+        color = swatch(color, vec2(-0.80, 0.80), u_canvas_color, px);
+    }
 
     // Selected point in the triangle: an inverted ring.
     {
@@ -201,6 +206,7 @@ main()
         const float girth = 0.01;
         float ring = coverage(girth - abs(d - point_radius), px);
         color.rgb = mix(color.rgb, vec3(1.0) - color.rgb, ring);
+        color.a = max(color.a, ring);
     }
 
     // Hue indicator: a white-and-black ring on the wheel at the selected hue.
@@ -213,6 +219,12 @@ main()
         vec3 ring = mix(vec3(1.0), vec3(0.0), coverage(hr - 0.02 - dh, px));
         ring = mix(ring, base, coverage(hr - 0.04 - dh, px));
         color.rgb = mix(base, ring, coverage(hr - dh, px));
+        color.a = max(color.a, coverage(hr - dh, px));
+    }
+
+    // HUD mode: the background is transparent, so `color` is already premultiplied.
+    if ( u_hud_alpha > 0.0 ) {
+        color *= u_hud_alpha;
     }
 
     out_color = color;

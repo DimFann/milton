@@ -63,6 +63,10 @@ void gpu_update_brush_outline(RenderBackend* renderer, i32 cx, i32 cy, i32 radiu
 
 void gpu_resize(RenderBackend* renderer, CanvasView* view);
 void gpu_update_picker(RenderBackend* renderer, ColorPicker* picker);
+// Uploads the Shift+Alt picker, or hides it when `picker` is NULL.
+void gpu_update_hud_picker(RenderBackend* renderer, ColorPicker* picker);
+// Draws the Shift+Alt picker over everything else, including ImGui, in the bound framebuffer.
+void gpu_render_hud_picker(RenderBackend* renderer);
 void gpu_update_scale(RenderBackend* renderer, i32 scale);
 void gpu_update_export_rect(RenderBackend* renderer, Exporter* exporter);
 void gpu_update_background(RenderBackend* renderer, v3f background_color);

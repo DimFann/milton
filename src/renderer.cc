@@ -196,6 +196,7 @@ struct RenderBackend
 
     GLuint quad_program;
     GLuint picker_program;
+    GLuint hud_picker_program;
     GLuint layer_blend_program;
     GLuint outline_program;
     GLuint exporter_program;
@@ -215,6 +216,9 @@ struct RenderBackend
     // Handles for color picker.
     GLuint vbo_picker;
     GLuint vbo_picker_norm;
+    GLuint vbo_hud_picker;
+    GLuint vbo_hud_picker_norm;
+    bool hud_picker_visible;
 
     // Handles for brush outline.
     GLuint vbo_outline;
@@ -383,11 +387,12 @@ gpu_allocate_render_backend(Arena* arena)
     return p;
 }
 
-// Send Color Picker data to OpenGL.
-void
-gpu_update_picker(RenderBackend* r, ColorPicker* picker)
+// Send Color Picker data to OpenGL. The HUD variant has a transparent background, no swatches and
+// no history row.
+static void
+gpu_upload_picker(RenderBackend* r, GLuint program, GLuint vbo, GLuint vbo_norm, ColorPicker* picker, bool hud)
 {
-    gl::use_program(r->picker_program);
+    gl::use_program(program);
     // Transform to [-1,1]
     v2f a = picker->data.a;
     v2f b = picker->data.b;
@@ -401,40 +406,48 @@ gpu_update_picker(RenderBackend* r, ColorPicker* picker)
     a = transform(a);
     b = transform(b);
     c = transform(c);
-    gl::set_uniform_vec2(r->picker_program, "u_pointa", 1, a.d);
-    gl::set_uniform_vec2(r->picker_program, "u_pointb", 1, b.d);
-    gl::set_uniform_vec2(r->picker_program, "u_pointc", 1, c.d);
-    gl::set_uniform_f(r->picker_program, "u_angle", picker->data.hsv.h);
-    gl::set_uniform_f(r->picker_program, "u_wheel_radius", picker->wheel_radius / picker->bounds_radius_px);
-    gl::set_uniform_f(r->picker_program, "u_wheel_half_width", picker->wheel_half_width / picker->bounds_radius_px);
+    gl::set_uniform_vec2(program, "u_pointa", 1, a.d);
+    gl::set_uniform_vec2(program, "u_pointb", 1, b.d);
+    gl::set_uniform_vec2(program, "u_pointc", 1, c.d);
+    gl::set_uniform_f(program, "u_angle", picker->data.hsv.h);
+    gl::set_uniform_f(program, "u_wheel_radius", picker->wheel_radius / picker->bounds_radius_px);
+    gl::set_uniform_f(program, "u_wheel_half_width", picker->wheel_half_width / picker->bounds_radius_px);
 
     v3f hsv = picker->data.hsv;
-    gl::set_uniform_vec3(r->picker_program, "u_color", 1, hsv_to_rgb(hsv).d);
-    gl::set_uniform_vec4(r->picker_program, "u_bg_color", 1, picker->bg_color.d);
-    gl::set_uniform_vec3(r->picker_program, "u_canvas_color", 1, picker->canvas_color.d);
+    v4f bg = hud ? v4f{} : picker->bg_color;
+    gl::set_uniform_vec3(program, "u_color", 1, hsv_to_rgb(hsv).d);
+    gl::set_uniform_vec4(program, "u_bg_color", 1, bg.d);
+    gl::set_uniform_vec3(program, "u_canvas_color", 1, picker->canvas_color.d);
+    gl::set_uniform_f(program, "u_hud_alpha", hud ? 0.8f : 0.0f);
 
     // Point within triangle
     {
         v2f point = lerp(picker->data.b, lerp(picker->data.a, picker->data.c, hsv.s), hsv.v);
         // Move to [-1,1]^2
         point = transform(point);
-        gl::set_uniform_vec2(r->picker_program, "u_triangle_point", 1, point.d);
+        gl::set_uniform_vec2(program, "u_triangle_point", 1, point.d);
     }
-    v4f colors[PICKER_HISTORY_COUNT] = {};
-    ColorButton* button = picker->color_buttons;
-    v2f history_start = transform(v2f{(f32)button->x, (f32)button->y});
-    v4f history_layout = {history_start.x, history_start.y, 2.0f * button->w / w,
-                         2.0f * (button->next->x - button->x) / w};
-    gl::set_uniform_vec4(r->picker_program, "u_history_layout", 1, history_layout.d);
-    gl::set_uniform_f(r->picker_program, "u_history_border", 2.0f / w);
-    for ( int i = 0; i < PICKER_HISTORY_COUNT; ++i, button = button->next ) {
-        colors[i] = button->rgba;
+    if ( hud ) {
+        v4f no_history = {};
+        gl::set_uniform_vec4(program, "u_history_layout", 1, no_history.d);
     }
-    gl::set_uniform_vec4(r->picker_program, "u_colors", PICKER_HISTORY_COUNT, colors[0].d);
+    else {
+        v4f colors[PICKER_HISTORY_COUNT] = {};
+        ColorButton* button = picker->color_buttons;
+        v2f history_start = transform(v2f{(f32)button->x, (f32)button->y});
+        v4f history_layout = {history_start.x, history_start.y, 2.0f * button->w / w,
+                             2.0f * (button->next->x - button->x) / w};
+        gl::set_uniform_vec4(program, "u_history_layout", 1, history_layout.d);
+        gl::set_uniform_f(program, "u_history_border", 2.0f / w);
+        for ( int i = 0; i < PICKER_HISTORY_COUNT; ++i, button = button->next ) {
+            colors[i] = button->rgba;
+        }
+        gl::set_uniform_vec4(program, "u_colors", PICKER_HISTORY_COUNT, colors[0].d);
+    }
 
     // Update VBO for picker
     {
-        Rect rect = get_bounds_for_picker_and_colors(picker);
+        Rect rect = hud ? bounds : get_bounds_for_picker_and_colors(picker);
         // convert to clip space
         v2i screen_size = {r->width, r->height};
         float top = (float)rect.top / screen_size.h;
@@ -468,14 +481,67 @@ gpu_update_picker(RenderBackend* r, ColorPicker* picker)
         };
 
         // Create buffers and upload
-        glBindBuffer(GL_ARRAY_BUFFER, r->vbo_picker);
-        DEBUG_gl_mark_buffer(r->vbo_picker);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        DEBUG_gl_mark_buffer(vbo);
         glBufferData(GL_ARRAY_BUFFER, array_count(data)*sizeof(*data), data, GL_STATIC_DRAW);
 
-        glBindBuffer(GL_ARRAY_BUFFER, r->vbo_picker_norm);
-        DEBUG_gl_mark_buffer(r->vbo_picker_norm);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo_norm);
+        DEBUG_gl_mark_buffer(vbo_norm);
         glBufferData(GL_ARRAY_BUFFER, array_count(norm)*sizeof(*norm), norm, GL_STATIC_DRAW);
     }
+}
+
+void
+gpu_update_picker(RenderBackend* r, ColorPicker* picker)
+{
+    gpu_upload_picker(r, r->picker_program, r->vbo_picker, r->vbo_picker_norm, picker, false);
+}
+
+void
+gpu_update_hud_picker(RenderBackend* r, ColorPicker* picker)
+{
+    r->hud_picker_visible = picker != NULL;
+    if ( !picker ) { return; }
+    if ( r->vbo_hud_picker == 0 ) {
+        glGenBuffers(1, &r->vbo_hud_picker);
+        glGenBuffers(1, &r->vbo_hud_picker_norm);
+    }
+    gpu_upload_picker(r, r->hud_picker_program, r->vbo_hud_picker, r->vbo_hud_picker_norm, picker, true);
+}
+
+static void
+gpu_draw_picker_quad(GLuint program, GLuint vbo, GLuint vbo_norm)
+{
+    gl::use_program(program);
+    GLint loc = glGetAttribLocation(program, "a_position");
+    if ( loc < 0 ) { return; }
+    DEBUG_gl_validate_buffer(vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glVertexAttribPointer((GLuint)loc, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray((GLuint)loc);
+    GLint loc_norm = glGetAttribLocation(program, "a_norm");
+    if ( loc_norm >= 0 ) {
+        DEBUG_gl_validate_buffer(vbo_norm);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo_norm);
+        glVertexAttribPointer((GLuint)loc_norm, 2, GL_FLOAT, GL_FALSE, 0, 0);
+        glEnableVertexAttribArray((GLuint)loc_norm);
+    }
+    glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+}
+
+void
+gpu_render_hud_picker(RenderBackend* r)
+{
+    if ( !r->hud_picker_visible ) { return; }
+    PUSH_GRAPHICS_GROUP("hud picker");
+    glViewport(0, 0, r->width, r->height);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);  // The shader outputs premultiplied alpha.
+    gpu_draw_picker_quad(r->hud_picker_program, r->vbo_hud_picker, r->vbo_hud_picker_norm);
+    glDisable(GL_BLEND);
+    gl::use_program(0);
+    POP_GRAPHICS_GROUP();
 }
 
 void
@@ -736,6 +802,13 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
         objs[1] = gl::compile_shader(g_picker_f, GL_FRAGMENT_SHADER);
         gl::link_program(r->picker_program, objs, array_count(objs));
         gl::set_uniform_i(r->picker_program, "u_canvas", 0);
+
+        // The HUD gets its own shader objects because release deletes each program's attached shaders.
+        r->hud_picker_program = glCreateProgram();
+        GLuint hud_objs[2] = {};
+        hud_objs[0] = gl::compile_shader(g_picker_v, GL_VERTEX_SHADER);
+        hud_objs[1] = gl::compile_shader(g_picker_f, GL_FRAGMENT_SHADER);
+        gl::link_program(r->hud_picker_program, hud_objs, array_count(hud_objs));
     }
     {  // Layer blend program
         r->layer_blend_program = glCreateProgram();
@@ -1044,6 +1117,7 @@ set_screen_size(RenderBackend* r, float* fscreen)
         r->texture_fill_program,
         r->exporter_program,
         r->picker_program,
+        r->hud_picker_program,
         r->postproc_program,
         r->blur_program,
         r->blur_brush_program,
@@ -2824,30 +2898,7 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
     // Render color picker
     // TODO: Only render if view rect intersects picker rect
     if ( r->flags & RenderBackendFlags_GUI_VISIBLE ) {
-        // Render picker
-        gl::use_program(r->picker_program);
-        GLint loc = glGetAttribLocation(r->picker_program, "a_position");
-
-        if ( loc >= 0 ) {
-            DEBUG_gl_validate_buffer(r->vbo_picker);
-            glBindBuffer(GL_ARRAY_BUFFER, r->vbo_picker);
-            glVertexAttribPointer(/*attrib location*/(GLuint)loc,
-                                  /*size*/2, GL_FLOAT, /*normalize*/GL_FALSE,
-                                  /*stride*/0, /*ptr*/0);
-            glEnableVertexAttribArray((GLuint)loc);
-            GLint loc_norm = glGetAttribLocation(r->picker_program, "a_norm");
-
-            if ( loc_norm >= 0 ) {
-                DEBUG_gl_validate_buffer(r->vbo_picker_norm);
-                glBindBuffer(GL_ARRAY_BUFFER, r->vbo_picker_norm);
-                glVertexAttribPointer(/*attrib location*/(GLuint)loc_norm,
-                                      /*size*/2, GL_FLOAT, /*normalize*/GL_FALSE,
-                                      /*stride*/0, /*ptr*/0);
-                glEnableVertexAttribArray((GLuint)loc_norm);
-
-            }
-            glDrawArrays(GL_TRIANGLE_FAN,0,4);
-        }
+        gpu_draw_picker_quad(r->picker_program, r->vbo_picker, r->vbo_picker_norm);
     }
 
     // Do post-processing on painting and on GUI elements. Draw to backbuffer

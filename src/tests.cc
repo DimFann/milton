@@ -615,6 +615,41 @@ test_picker_slider_input()
 }
 
 static bool
+test_hud_picker()
+{
+    MiltonGui gui = {};
+    gui.scale = 1.0f;
+    gui.picker.data.hsv = {0.0f, 1.0f, 1.0f};
+    v2i screen = {800, 600};
+
+    // The HUD stays centred on the cursor, even near a corner.
+    gui_hud_picker_open(&gui, v2i{5, 5}, screen);
+    bool passed = gui.hud_visible && gui.hud.center.x == 5 && gui.hud.center.y == 5;
+
+    gui_hud_picker_open(&gui, v2i{400, 300}, screen);
+    passed = passed && gui_point_hovers(&gui, v2i{0, 0}) && gui.hud.data.hsv.s == 1.0f;
+
+    // Dragging on the top of the wheel picks hue 90 and writes it through to the main picker.
+    MiltonInput input = {};
+    input.input_count = 1;
+    input.points[0] = v2l{400, 300 - (i64)gui.hud.wheel_radius};
+    passed = passed && gui_consume_input(&gui, &input) && gui.owns_user_input;
+    passed = passed && fabsf(gui.picker.data.hsv.h - 90.0f) < 1.0f && gui.picker.data.hsv.s == 1.0f;
+
+    // Releasing the chord mid-drag still swallows the rest of the stroke without changing colour.
+    gui_hud_picker_close(&gui);
+    input.points[0] = v2l{400 + (i64)gui.hud.wheel_radius, 300};
+    passed = passed && !gui_point_hovers(&gui, v2i{0, 0}) && gui_consume_input(&gui, &input);
+    passed = passed && fabsf(gui.picker.data.hsv.h - 90.0f) < 1.0f;
+    gui_deactivate(&gui);
+    passed = passed && !gui.hud_owns_input && !gui.owns_user_input;
+    if ( !passed ) {
+        fprintf(stderr, "Shift+Alt HUD picker did not place, pick, or release correctly\n");
+    }
+    return passed;
+}
+
+static bool
 test_eyedropper_preview()
 {
     if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
@@ -5862,5 +5897,6 @@ main(int argc, char** argv)
     if ( !test_windows_ink() ) { return 1; }
 #endif
     if ( !test_picker_slider_input() ) { return 1; }
+    if ( !test_hud_picker() ) { return 1; }
     return test_save_load() ? 0 : 1;
 }

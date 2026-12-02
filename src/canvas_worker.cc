@@ -671,7 +671,8 @@ canvas_worker_release_renderer(RenderBackend* r)
                          r->blur_brush_textures[0], r->blur_brush_textures[1]};
     glDeleteTextures(array_count(textures), textures);
     GLuint buffers[] = {r->vbo_screen_quad, r->vbo_screen_uv, r->vbo_picker, r->vbo_picker_norm,
-                        r->vbo_outline, r->vbo_outline_sizes, r->vbo_exporter, r->exporter_indices};
+                        r->vbo_outline, r->vbo_outline_sizes, r->vbo_exporter, r->exporter_indices,
+                        r->vbo_hud_picker, r->vbo_hud_picker_norm};
     for ( GLuint buffer : buffers ) { if ( buffer ) { DEBUG_gl_unmark_buffer(buffer); } }
     glDeleteBuffers(array_count(buffers), buffers);
     glDeleteFramebuffersEXT(1, &r->fbo);
@@ -679,7 +680,7 @@ canvas_worker_release_renderer(RenderBackend* r)
     GLuint programs[] = {r->stroke_program, r->stroke_eraser_program, r->stroke_clear_program,
         r->stroke_info_program, r->stroke_fill_program_pressure, r->stroke_fill_program_distance,
         r->stroke_fill_program_pressure_distance, r->quad_program, r->picker_program,
-        r->layer_blend_program, r->outline_program, r->exporter_program, r->texture_fill_program,
+                r->hud_picker_program, r->layer_blend_program, r->outline_program, r->exporter_program, r->texture_fill_program,
         r->postproc_program, r->blur_program, r->blur_brush_program
 #if MILTON_DEBUG
         , r->simple_program
