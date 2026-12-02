@@ -55,6 +55,7 @@ struct PlatformState
     b32 is_right_button_down;
     b32 imgui_pointer_captured;  // A captured contact stays off the canvas until release.
     b32 pen_scrub_hold;          // Pen contact used for Ctrl+Alt brush resize; ignored until the tip lifts.
+    b32 mouse_scrub_hold;        // LMB used for Ctrl+Alt resize stays inert until release.
 
     b32 is_panning;
     b32 was_panning;

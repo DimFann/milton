@@ -42,6 +42,7 @@ enum GuiIcon
     GuiIcon_ADD, GuiIcon_BLUR, GuiIcon_BRUSH, GuiIcon_ERASE, GuiIcon_FILL, GuiIcon_GRID, GuiIcon_LASSO,
     GuiIcon_LINE, GuiIcon_RECT, GuiIcon_RENAME, GuiIcon_SAVE, GuiIcon_TRASH, GuiIcon_WRENCH,
     GuiIcon_MERGE_DOWN, GuiIcon_EYE_OPEN, GuiIcon_EYE_CLOSED,
+    GuiIcon_FLIP, GuiIcon_HOME, GuiIcon_NEAREST, GuiIcon_RESET_ROTATION, GuiIcon_RESET_ZOOM,
 
     GuiIcon_COUNT
 };
@@ -112,6 +113,11 @@ gui_load_icons()
     ICON(GuiIcon_MERGE_DOWN, mergedown);
     ICON(GuiIcon_EYE_OPEN, eye_open);
     ICON(GuiIcon_EYE_CLOSED, eye_closed);
+    ICON(GuiIcon_FLIP, flip);
+    ICON(GuiIcon_HOME, home);
+    ICON(GuiIcon_NEAREST, nearest);
+    ICON(GuiIcon_RESET_ROTATION, reset_rotation);
+    ICON(GuiIcon_RESET_ZOOM, reset_zoom);
 #undef ICON
 }
 
@@ -2099,27 +2105,30 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     if ( !milton_set_zoom_at_screen_center(milton) ) { view->angle = previous_angle; }
                 }
                 ImGui::PopItemWidth();
-                if ( ImGui::Button("Reset Rotation") ) {
+                if ( gui_small_icon_button("reset_rotation", GuiIcon_RESET_ROTATION, "R") ) {
                     milton_reset_rotation(milton);
                 }
-                if ( ImGui::Button("Reset Zoom") ) {
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset Rotation"); }
+                if ( gui_small_icon_button("reset_zoom", GuiIcon_RESET_ZOOM, "Z") ) {
                     milton_reset_zoom(milton);
                 }
-                if ( ImGui::Button("Home") ) {
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset Zoom"); }
+                if ( gui_small_icon_button("home", GuiIcon_HOME, "H") ) {
                     milton_go_home(milton);
                 }
                 if ( ImGui::IsItemHovered() ) {
                     ImGui::SetTooltip("Canvas origin, default zoom level and no rotation.");
                 }
-                if ( ImGui::Button("Nearest") ) {
+                if ( gui_small_icon_button("nearest", GuiIcon_NEAREST, "N") ) {
                     milton_center_on_nearest_stroke(milton);
                 }
                 if ( ImGui::IsItemHovered() ) {
                     ImGui::SetTooltip("Centre on the nearest stroke in a visible layer, keeping the zoom.");
                 }
-                if ( ImGui::Button("Flip") ) {
+                if ( gui_small_icon_button("flip", GuiIcon_FLIP, "F") ) {
                     milton_flip_canvas_horizontal(milton);
                 }
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Flip horizontally"); }
             }
             ImGui::EndMainMenuBar();
         }
@@ -2652,7 +2661,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     if ( ImGui::Checkbox("Rotate color triangle with hue", &rotates) ) {
                         milton->settings->picker_triangle_rotates = rotates ? 1 : 0;
                     }
-                    const char* scrub_items[] = { "Alt + RMB hover scrub", "Ctrl + Alt + pen tip drag", "Both" };
+                    const char* scrub_items[] = { "Alt + RMB hover scrub", "Ctrl + Alt + LMB / pen tip drag", "Both" };
                     int scrub = milton->settings->brush_scrub_trigger;
                     if ( scrub < 0 || scrub > 2 ) { scrub = 2; }
                     if ( ImGui::Combo("Brush size scrub", &scrub, scrub_items, 3) ) {

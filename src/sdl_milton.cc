@@ -188,7 +188,7 @@ hud_picker_active(Milton* milton)
     return milton->gui && (milton->gui->hud_visible || milton->gui->hud_owns_input);
 }
 
-// True when Ctrl+Alt is held and the settings allow the pen-drag brush scrub.
+// True when Ctrl+Alt is held and the settings allow the mouse/pen drag brush scrub.
 static b32
 brush_scrub_pen_chord(Milton* milton)
 {
@@ -583,6 +583,22 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                      /*|| event.button.button == SDL_BUTTON_RIGHT*/ ) {
 
                     if ( event.button.button == SDL_BUTTON_LEFT ) {
+                        if ( brush_scrub_pen_chord(milton) && !hud_picker_active(milton)
+                             && !ImGui::GetIO().WantCaptureMouse && current_mode_is_for_drawing(milton)
+                             && !selection_lasso_armed(milton) ) {
+                            platform->mouse_scrub_hold = true;
+                            platform->is_pointer_down = false;
+                            platform->pointer = { event.button.x, event.button.y };
+                            platform_point_to_pixel_i(platform, &platform->pointer);
+                            drag_brush_size_start(milton, platform->pointer);
+                            if ( milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
+                                // Keep the press origin even if motion is queued in the same frame.
+                                milton->drag_brush->start_point = platform->pointer;
+                                milton->drag_brush->outline_point = platform->pointer;
+                                milton->drag_brush->by_distance = milton->settings->brush_resize_by_distance != 0;
+                            }
+                            break;
+                        }
                         v2i press = { event.button.x, event.button.y };
                         platform_point_to_pixel_i(platform, &press);
                         if ( gui_background_picker_press(milton->gui, press, !(keymod & KMOD_ALT)) ) {
@@ -627,6 +643,10 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
             } break;
             case SDL_MOUSEBUTTONUP: {
                 if ( event.button.windowID != platform->window_id ) {
+                    break;
+                }
+                if ( event.button.button == SDL_BUTTON_LEFT && platform->mouse_scrub_hold ) {
+                    platform->mouse_scrub_hold = false;
                     break;
                 }
                 if ( event.button.button == SDL_BUTTON_RIGHT ) {
@@ -765,6 +785,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     platform->is_space_down = false;
                     platform->is_middle_button_down = false;
                     platform->is_right_button_down = false;
+                    platform->mouse_scrub_hold = false;
                     platform->is_panning = false;
                     platform->force_next_frame = true;
                     if ( EasyTab ) {
@@ -1183,7 +1204,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
         }
 
         // Alt+RMB hold + horizontal scrub resizes the brush. Takes priority over Alt's transform mode.
-        // Ctrl+Alt + pen drag does the same. The pen can't be warped back like the mouse, so a short
+        // Ctrl+Alt + LMB or pen drag does the same. The pen can't be warped back like the mouse, so a short
         // contact dropout is bridged and a re-touch during the same Ctrl+Alt hold keeps the outline in place.
         {
             static b32 pen_scrub_session = false;
@@ -1214,14 +1235,15 @@ milton_main(bool is_fullscreen, char* file_to_open)
                 }
             }
             b32 rmb_scrub = trigger != 1 && (SDL_GetModState() & KMOD_ALT) && platform.is_right_button_down;
-            b32 want_scrub = rmb_scrub || pen_scrub;
+            b32 mouse_scrub = chord && platform.mouse_scrub_hold;
+            b32 want_scrub = rmb_scrub || pen_scrub || mouse_scrub;
             if ( want_scrub && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE ) {
                 drag_brush_size_start(milton, platform.pointer);
                 if ( !rmb_scrub && milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
                     milton->drag_brush->by_distance = milton->settings->brush_resize_by_distance != 0;
-                    if ( pen_scrub_session ) {
+                    if ( pen_scrub && pen_scrub_session ) {
                         milton->drag_brush->outline_point = pen_scrub_anchor;
-                    } else {
+                    } else if ( pen_scrub ) {
                         pen_scrub_session = true;
                         pen_scrub_anchor = milton->drag_brush->outline_point;
                     }
