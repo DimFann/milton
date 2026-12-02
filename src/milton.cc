@@ -1081,7 +1081,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
     milton->flight_video = arena_alloc_elem(&milton->root_arena, FlightVideoExport);
     milton->flight_path->duration = 10.0;
     milton->flight_path->pixels_per_second = 40.0f;
-    milton->flight_path->selected_keyframe = -1;
+    milton_flight_path_clear_selection(milton);
     milton->flight_path->snap_to_keyframes = false;
 
     milton->persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH;
@@ -2300,6 +2300,90 @@ milton_flight_path_apply(Milton* milton, const FlightPathKeyframe& keyframe)
     milton->render_settings.do_full_redraw = true;
 }
 
+void
+milton_flight_path_clear_selection(Milton* milton)
+{
+    FlightPath* path = milton->flight_path;
+    memset(path->selected_frames, 0, sizeof(path->selected_frames));
+    path->selected_count = 0;
+    path->selected_keyframe = -1;
+}
+
+void
+milton_flight_path_select(Milton* milton, i64 index, b32 additive, b32 toggle)
+{
+    FlightPath* path = milton->flight_path;
+    DArray<FlightPathKeyframe>* keyframes = &milton->canvas->flight_path;
+    if ( index < 0 || index >= keyframes->count ) {
+        if ( !additive ) { milton_flight_path_clear_selection(milton); }
+        return;
+    }
+    if ( !additive ) { milton_flight_path_clear_selection(milton); }
+    if ( toggle && path->selected_frames[index] ) {
+        path->selected_frames[index] = 0;
+        --path->selected_count;
+        if ( path->selected_keyframe == index ) {
+            path->selected_keyframe = -1;
+            for ( i64 i = 0; i < keyframes->count; ++i ) {
+                if ( path->selected_frames[i] ) { path->selected_keyframe = (i32)i; break; }
+            }
+        }
+        return;
+    }
+    if ( !path->selected_frames[index] ) {
+        path->selected_frames[index] = 1;
+        ++path->selected_count;
+    }
+    path->selected_keyframe = (i32)index;
+}
+
+b32
+milton_flight_path_is_selected(Milton const* milton, i64 index)
+{
+    const FlightPath* path = milton->flight_path;
+    return index >= 0 && index < milton->canvas->flight_path.count
+           && path->selected_frames[index] != 0;
+}
+
+double
+milton_flight_path_move_selection(Milton* milton, i64 anchor, double delta, b32 ripple)
+{
+    FlightPath* path = milton->flight_path;
+    DArray<FlightPathKeyframe>* keyframes = &milton->canvas->flight_path;
+    if ( anchor < 0 || anchor >= keyframes->count ) { return 0.0; }
+    double min_delta = -(*keyframes)[anchor].time;
+    double max_delta = INFINITY;
+    if ( ripple ) {
+        if ( anchor > 0 ) {
+            min_delta = max(min_delta, (*keyframes)[anchor - 1].time + 0.01 - (*keyframes)[anchor].time);
+        }
+    } else {
+        min_delta = -INFINITY;
+        max_delta = INFINITY;
+        for ( i64 i = 0; i < keyframes->count; ++i ) {
+            if ( !path->selected_frames[i] ) { continue; }
+            min_delta = max(min_delta, -(*keyframes)[i].time);
+            if ( i > 0 && !path->selected_frames[i - 1] ) {
+                min_delta = max(min_delta, (*keyframes)[i - 1].time + 0.01 - (*keyframes)[i].time);
+            }
+            if ( i + 1 < keyframes->count && !path->selected_frames[i + 1] ) {
+                max_delta = min(max_delta, (*keyframes)[i + 1].time - 0.01 - (*keyframes)[i].time);
+            }
+        }
+    }
+    const double applied = clamp(delta, min_delta, max_delta);
+    if ( ripple ) {
+        for ( i64 i = anchor; i < keyframes->count; ++i ) { (*keyframes)[i].time += applied; }
+    } else {
+        for ( i64 i = 0; i < keyframes->count; ++i ) {
+            if ( path->selected_frames[i] ) { (*keyframes)[i].time += applied; }
+        }
+    }
+    path->duration = max(path->duration, (*keyframes)[keyframes->count - 1].time);
+    path->playhead = (*keyframes)[anchor].time;
+    return applied;
+}
+
 b32
 milton_flight_path_add_keyframe(Milton* milton)
 {
@@ -2326,7 +2410,7 @@ milton_flight_path_add_keyframe(Milton* milton)
     i64 insert = 0;
     while ( insert < keyframes->count && (*keyframes)[insert].time < keyframe.time - 0.001 ) { ++insert; }
     if ( insert < keyframes->count && fabs((*keyframes)[insert].time - keyframe.time) <= 0.001 ) {
-        path->selected_keyframe = (i32)insert;
+        milton_flight_path_select(milton, insert, false, false);
         path->playhead = (*keyframes)[insert].time;
         path->playing = false;
         return true;
@@ -2334,7 +2418,7 @@ milton_flight_path_add_keyframe(Milton* milton)
         push(keyframes, keyframe);
         for ( i64 i = keyframes->count - 1; i > insert; --i ) { (*keyframes)[i] = (*keyframes)[i - 1]; }
         (*keyframes)[insert] = keyframe;
-        path->selected_keyframe = (i32)insert;
+        milton_flight_path_select(milton, insert, false, false);
     }
 
     path->playing = false;
@@ -2362,7 +2446,7 @@ milton_flight_path_update_keyframe(Milton* milton, i64 index)
     keyframe.angle = view->angle;
     keyframe.flipped = view->flipped != 0;
     milton->flight_path->playing = false;
-    milton->flight_path->selected_keyframe = (i32)index;
+    milton_flight_path_select(milton, index, false, false);
     milton->flight_path->playhead = keyframe.time;
     return true;
 }
@@ -2375,7 +2459,7 @@ milton_flight_path_delete_keyframe(Milton* milton, i64 index)
     for ( i64 i = index; i + 1 < keyframes->count; ++i ) { (*keyframes)[i] = (*keyframes)[i + 1]; }
     --keyframes->count;
     milton->flight_path->playing = false;
-    milton->flight_path->selected_keyframe = -1;
+    milton_flight_path_clear_selection(milton);
 }
 
 void
@@ -2385,7 +2469,7 @@ milton_flight_path_delete_all(Milton* milton)
     FlightPath* path = milton->flight_path;
     path->playing = false;
     path->playhead = 0.0;
-    path->selected_keyframe = -1;
+    milton_flight_path_clear_selection(milton);
     path->last_preview_ms = 0;
     path->preview_frame_pending = false;
 }
@@ -2421,7 +2505,7 @@ milton_flight_path_play(Milton* milton, b32 loop)
     }
     if ( path->playhead >= playback_end ) { path->playhead = 0.0; }
     path->loop = loop != 0;
-    path->selected_keyframe = -1;
+    milton_flight_path_clear_selection(milton);
     path->playing = true;
     path->last_tick_ms = SDL_GetTicks();
     path->last_preview_ms = 0;

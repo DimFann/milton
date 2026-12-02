@@ -482,13 +482,30 @@ test_flight_path()
     milton_flight_path_stop(&milton);
     check(flight_path_playback_end(&milton) == 4.0,
           "uses the final keyframe as the playback endpoint");
+    milton_flight_path_clear_selection(&milton);
+    milton_flight_path_select(&milton, 1, false, false);
+    milton_flight_path_select(&milton, 3, true, false);
+    milton_flight_path_move_selection(&milton, 1, 0.5, false);
+    check(fabs(canvas.flight_path[0].time - 0.0) < 0.001
+          && fabs(canvas.flight_path[1].time - 2.5) < 0.001
+          && fabs(canvas.flight_path[2].time - 3.0) < 0.001
+          && fabs(canvas.flight_path[3].time - 4.5) < 0.001,
+          "moves multiple selected keyframes together");
+    milton_flight_path_clear_selection(&milton);
+    milton_flight_path_select(&milton, 1, false, false);
+    milton_flight_path_move_selection(&milton, 1, 1.0, true);
+    check(fabs(canvas.flight_path[0].time - 0.0) < 0.001
+          && fabs(canvas.flight_path[1].time - 3.5) < 0.001
+          && fabs(canvas.flight_path[2].time - 4.0) < 0.001
+          && fabs(canvas.flight_path[3].time - 5.5) < 0.001,
+          "shift-drag ripples every keyframe after the dragged keyframe");
     canvas.flight_path[1].flythrough = 1;
     view.pan_center = {700, -300};
     view.scale = 900;
     view.angle = 0.75f;
     view.flipped = 1;
     check(milton_flight_path_update_keyframe(&milton, 1)
-          && canvas.flight_path[1].time == 2.0
+          && canvas.flight_path[1].time == 3.5
           && canvas.flight_path[1].center == v2l{700, -300}
           && canvas.flight_path[1].scale == 900
           && canvas.flight_path[1].angle == 0.75f

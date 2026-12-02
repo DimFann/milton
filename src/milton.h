@@ -118,6 +118,8 @@ struct FlightPath
     u32 last_preview_ms;
     b32 preview_frame_pending;
     i32 selected_keyframe;
+    i32 selected_count;
+    u8  selected_frames[MAX_FLIGHT_PATH_KEYFRAMES];
 };
 
 enum FlightVideoResolution
@@ -517,6 +519,10 @@ void milton_reset_canvas_and_set_default(Milton* milton);
 b32 milton_flight_path_add_keyframe(Milton* milton);
 b32 milton_flight_path_update_keyframe(Milton* milton, i64 index);
 void milton_flight_path_delete_keyframe(Milton* milton, i64 index);
+void milton_flight_path_clear_selection(Milton* milton);
+void milton_flight_path_select(Milton* milton, i64 index, b32 additive, b32 toggle);
+b32  milton_flight_path_is_selected(Milton const* milton, i64 index);
+double milton_flight_path_move_selection(Milton* milton, i64 anchor, double delta, b32 ripple);
 void milton_flight_path_delete_all(Milton* milton);
 void milton_flight_path_seek(Milton* milton, double time);
 void milton_flight_path_play(Milton* milton, b32 loop);

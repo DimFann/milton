@@ -733,8 +733,7 @@ gui_flight_path_window(Milton* milton)
 
     DArray<FlightPathKeyframe>* keyframes = &milton->canvas->flight_path;
     const bool had_keyframes = keyframes->count > 0;
-    bool has_selected_keyframe = path->selected_keyframe >= 0
-                              && path->selected_keyframe < keyframes->count;
+    bool has_selected_keyframe = path->selected_count > 0;
     ImGui::TextDisabled("Keyframes");
     if ( ImGui::Button("Add") ) { milton_flight_path_add_keyframe(milton); }
     ImGui::SameLine();
@@ -745,7 +744,14 @@ gui_flight_path_window(Milton* milton)
     }
     ImGui::SameLine();
     if ( ImGui::Button("Delete") && has_selected_keyframe ) {
-        milton_flight_path_delete_keyframe(milton, path->selected_keyframe);
+        u8 selected[MAX_FLIGHT_PATH_KEYFRAMES] = {};
+        memcpy(selected, path->selected_frames, (size_t)min(keyframes->count,
+                                                            (i64)MAX_FLIGHT_PATH_KEYFRAMES));
+        for ( i64 i = keyframes->count - 1; i >= 0; --i ) {
+            if ( selected[i] ) {
+                milton_flight_path_delete_keyframe(milton, i);
+            }
+        }
         has_selected_keyframe = false;
     }
     ImGui::SameLine();
@@ -803,7 +809,7 @@ gui_flight_path_window(Milton* milton)
     ImGui::InvisibleButton("##flight_ruler_scrub", ImVec2(timeline_width, ruler_h));
     if ( ImGui::IsItemActive() && ImGui::IsMouseDown(0) ) {
         milton_flight_path_stop(milton);
-        path->selected_keyframe = -1;
+        milton_flight_path_clear_selection(milton);
         const double scrub_time = max(0.0, (ImGui::GetIO().MousePos.x - origin.x) / path->pixels_per_second);
         milton_flight_path_seek(milton, min(scrub_time, path->duration));
     }
@@ -814,6 +820,8 @@ gui_flight_path_window(Milton* milton)
     ImGui::InvisibleButton("##flight_key_lane", ImVec2(timeline_width, lane_h));
     const bool lane_hovered = ImGui::IsItemHovered();
     static i64 dragging_keyframe = -1;
+    static bool box_selecting = false;
+    static ImVec2 box_start = {};
     i64 hovered_keyframe = -1;
     const f32 key_radius = ui_scale * 9;
     const f32 selection_radius = max(key_radius + ui_scale * 4, ui_scale * 14);
@@ -827,16 +835,27 @@ gui_flight_path_window(Milton* milton)
     }
     if ( ImGui::IsItemClicked(0) ) {
         milton_flight_path_stop(milton);
-        path->selected_keyframe = hovered_keyframe >= 0 ? (i32)hovered_keyframe : -1;
-        dragging_keyframe = hovered_keyframe;
         if ( hovered_keyframe >= 0 ) {
+            dragging_keyframe = hovered_keyframe;
+            box_selecting = false;
+            const bool ctrl = ImGui::GetIO().KeyCtrl;
+            if ( ctrl ) {
+                milton_flight_path_select(milton, hovered_keyframe, true, true);
+            } else if ( !milton_flight_path_is_selected(milton, hovered_keyframe) ) {
+                milton_flight_path_select(milton, hovered_keyframe, false, false);
+            }
             path->playhead = (*keyframes)[hovered_keyframe].time;
             if ( path->snap_to_keyframes ) { milton_flight_path_seek(milton, path->playhead); }
+        } else {
+            dragging_keyframe = -1;
+            box_selecting = true;
+            box_start = ImGui::GetIO().MousePos;
+            milton_flight_path_clear_selection(milton);
         }
     }
     if ( ImGui::IsItemClicked(1) && hovered_keyframe >= 0 ) {
         milton_flight_path_stop(milton);
-        path->selected_keyframe = (i32)hovered_keyframe;
+        milton_flight_path_select(milton, hovered_keyframe, false, false);
         path->playhead = (*keyframes)[hovered_keyframe].time;
         FlightPathKeyframe& keyframe = (*keyframes)[hovered_keyframe];
         const int frame_type = keyframe.scene ? 2 : keyframe.flythrough ? 1 : 0;
@@ -847,19 +866,27 @@ gui_flight_path_window(Milton* milton)
     }
     if ( dragging_keyframe >= 0 && dragging_keyframe < keyframes->count
          && ImGui::IsItemActive() && ImGui::IsMouseDragging(0) ) {
-        FlightPathKeyframe& keyframe = (*keyframes)[dragging_keyframe];
-        const double min_time = dragging_keyframe > 0
-                              ? (*keyframes)[dragging_keyframe - 1].time + 0.01 : 0.0;
-        const double max_time = dragging_keyframe + 1 < keyframes->count
-                              ? (*keyframes)[dragging_keyframe + 1].time - 0.01 : 3600.0;
-        keyframe.time = clamp(keyframe.time
-                              + (double)ImGui::GetIO().MouseDelta.x / path->pixels_per_second,
-                              min_time, max_time);
-        path->duration = max(path->duration, keyframe.time);
-        path->playhead = keyframe.time;
+        const double drag_delta = (double)ImGui::GetIO().MouseDelta.x / path->pixels_per_second;
+        milton_flight_path_move_selection(milton, dragging_keyframe, drag_delta,
+                                          ImGui::GetIO().KeyShift);
         if ( path->snap_to_keyframes ) { milton_flight_path_seek(milton, path->playhead); }
     }
-    if ( !ImGui::IsMouseDown(0) ) { dragging_keyframe = -1; }
+    if ( box_selecting && ImGui::IsItemActive() && ImGui::IsMouseDown(0) ) {
+        const ImVec2 box_end = ImGui::GetIO().MousePos;
+        const f32 left = min(box_start.x, box_end.x);
+        const f32 right = max(box_start.x, box_end.x);
+        milton_flight_path_clear_selection(milton);
+        for ( i64 i = 0; i < keyframes->count; ++i ) {
+            const f32 x = origin.x + (f32)(*keyframes)[i].time * path->pixels_per_second;
+            if ( x >= left && x <= right ) {
+                milton_flight_path_select(milton, i, true, false);
+            }
+        }
+    }
+    if ( !ImGui::IsMouseDown(0) ) {
+        dragging_keyframe = -1;
+        box_selecting = false;
+    }
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const bool light = milton->settings->light_theme != 0;
@@ -914,10 +941,18 @@ gui_flight_path_window(Milton* milton)
             draw->AddCircleFilled(ImVec2(x, key_y), key_radius, type_color, 12);
             draw->AddCircle(ImVec2(x, key_y), key_radius, line, 12);
         }
-        if ( path->selected_keyframe == i ) {
+        if ( milton_flight_path_is_selected(milton, i) ) {
             draw->AddCircle(ImVec2(x, key_y), key_radius + ui_scale * 3,
                             IM_COL32(255, 215, 80, 255), 16, ui_scale * 2);
         }
+    }
+    if ( box_selecting ) {
+        const ImVec2 box_end = ImGui::GetIO().MousePos;
+        const ImVec2 box_min = ImVec2(min(box_start.x, box_end.x), origin.y + ruler_h);
+        const ImVec2 box_max = ImVec2(max(box_start.x, box_end.x), origin.y + ruler_h + lane_h);
+        ImDrawList* draw_list = ImGui::GetWindowDrawList();
+        draw_list->AddRectFilled(box_min, box_max, IM_COL32(80, 145, 235, 35));
+        draw_list->AddRect(box_min, box_max, IM_COL32(100, 175, 255, 220));
     }
 
     const f32 play_x = origin.x + (f32)path->playhead * path->pixels_per_second;
@@ -936,7 +971,7 @@ gui_flight_path_window(Milton* milton)
     ImGui::SameLine();
     if ( ImGui::Button("Rewind") ) {
         milton_flight_path_stop(milton);
-        path->selected_keyframe = -1;
+        milton_flight_path_clear_selection(milton);
         milton_flight_path_seek(milton, 0.0);
     }
     ImGui::SameLine();
