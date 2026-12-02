@@ -203,9 +203,10 @@ perspective_select_snap_point(const v2l* controls, i32 control_count, v2l origin
     if ( sqrt(mx*mx + my*my) < minimum_motion ) { return -1; }
 
     i32 result = -1;
-    double alignments[2] = {-1.0, -1.0};
-    b32 direction_matches[2] = {false, false};
-    v2l decision_controls[2] = {controls[0], controls[1]};
+    double alignments[3] = {-1.0, -1.0, -1.0};
+    b32 direction_matches[3] = {false, false, false};
+    v2l decision_controls[3] = {};
+    for ( i32 i = 0; i < control_count; ++i ) { decision_controls[i] = controls[i]; }
     v2l decision_origin = origin;
     v2l decision_point = point;
     if ( view ) {
@@ -226,7 +227,7 @@ perspective_select_snap_point(const v2l* controls, i32 control_count, v2l origin
     const double dmy = canvas_coordinate_difference(decision_point.y, decision_origin.y);
     double horizon_x = canvas_coordinate_difference(decision_controls[1].x, decision_controls[0].x);
     double horizon_y = canvas_coordinate_difference(decision_controls[1].y, decision_controls[0].y);
-    double horizon_length = control_count == 2 ? sqrt(horizon_x*horizon_x + horizon_y*horizon_y) : 0.0;
+    double horizon_length = control_count >= 2 ? sqrt(horizon_x*horizon_x + horizon_y*horizon_y) : 0.0;
     if ( horizon_length > 0.0 ) {
         horizon_x /= horizon_length;
         horizon_y /= horizon_length;
@@ -254,7 +255,7 @@ perspective_select_snap_point(const v2l* controls, i32 control_count, v2l origin
         if ( !(sqrt(rx*rx + ry*ry) > 0.0) ) { continue; }
         const double alignment = perspective_motion_alignment(controls[i], origin, point);
         alignments[i] = alignment;
-        if ( control_count == 2 && horizon_length > 0.0 ) {
+        if ( control_count >= 2 && i < 2 && horizon_length > 0.0 ) {
             const double toward_horizontal = rx*horizon_x + ry*horizon_y;
             double toward_vertical = rx*normal_x + ry*normal_y;
             if ( (motion_horizontal < 0.0 && toward_horizontal > 0.0)
@@ -270,7 +271,7 @@ perspective_select_snap_point(const v2l* controls, i32 control_count, v2l origin
             result = i;
         }
     }
-    if ( control_count == 2 && result >= 0 ) {
+    if ( control_count >= 2 && result >= 0 && result < 2 ) {
         const i32 other = result == 0 ? 1 : 0;
         const double angular_tie = 0.08
             + 0.30 * clamp((double)upward_bias, 0.0, 1.0);

@@ -729,7 +729,8 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         gui->perspective_snap_pending = perspective->enabled && perspective->snap
                                      && perspective->initialized
                                      && (perspective->mode == PerspectiveMode_1_POINT
-                                         || perspective->mode == PerspectiveMode_2_POINT)
+                                         || perspective->mode == PerspectiveMode_2_POINT
+                                         || perspective->mode == PerspectiveMode_3_POINT)
                                      && (perspective->snap_all_tools
                                          || milton->current_mode == MiltonMode::PEN)
                                      && !input->shift_down && !input->ctrl_down;
@@ -784,13 +785,15 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                 const double movement = sqrt(mx*mx + my*my);
                 const i32 sample_distances[] = {32, 64, 128, 256};
                 i32 sample_index = clamp(perspective->snap_sample_index, 0, 3);
-                const double decision_pixels = perspective->mode == PerspectiveMode_2_POINT
+                const double decision_pixels = (perspective->mode == PerspectiveMode_2_POINT
+                                                || perspective->mode == PerspectiveMode_3_POINT)
                                                ? sample_distances[sample_index] * milton->gui->scale
                                                : 4.0 * milton->gui->scale;
                 const double minimum_motion = (double)milton->view->scale * decision_pixels;
                 if ( movement >= minimum_motion ) {
                     gui->perspective_snap_pending = false;
-                    i32 point_count = perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
+                    i32 point_count = perspective->mode == PerspectiveMode_3_POINT ? 3
+                                      : perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
                     i32 snap_point = perspective_select_snap_point(perspective->points, point_count,
                                                                    gui->perspective_snap_origin,
                                                                    canvas_point, minimum_motion,
@@ -802,7 +805,8 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                         : 0.0;
                     v2f vertical_axis = {};
                     const bool can_snap_vertical = perspective->snap_vertical
-                        && perspective->mode == PerspectiveMode_2_POINT
+                        && (perspective->mode == PerspectiveMode_2_POINT
+                            || perspective->mode == PerspectiveMode_3_POINT)
                         && perspective_horizon_normal(perspective->points[0],
                                                       perspective->points[1], &vertical_axis);
                     if ( can_snap_vertical
@@ -2800,13 +2804,15 @@ milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool*
     MiltonGui* gui = milton->gui;
     if ( !perspective->enabled || !perspective->initialized
          || (perspective->mode != PerspectiveMode_1_POINT
-             && perspective->mode != PerspectiveMode_2_POINT)
+             && perspective->mode != PerspectiveMode_2_POINT
+             && perspective->mode != PerspectiveMode_3_POINT)
          || gui_point_hovers(gui, milton->platform->pointer) ) {
         gui->perspective_dragging = -1;
         return false;
     }
 
-    const i32 point_count = perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
+    const i32 point_count = perspective->mode == PerspectiveMode_3_POINT ? 3
+                            : perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
     if ( gui->perspective_dragging < 0 ) {
         if ( !input->ctrl_down || !milton->platform->is_pointer_down
              || input->input_count == 0 ) {
@@ -2853,10 +2859,12 @@ milton_perspective_control_hovered(Milton* milton, v2i point)
     PerspectiveState* perspective = &milton->canvas->perspective;
     if ( !perspective->enabled || !perspective->initialized
          || (perspective->mode != PerspectiveMode_1_POINT
-             && perspective->mode != PerspectiveMode_2_POINT) ) {
+             && perspective->mode != PerspectiveMode_2_POINT
+             && perspective->mode != PerspectiveMode_3_POINT) ) {
         return false;
     }
-    const i32 point_count = perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
+    const i32 point_count = perspective->mode == PerspectiveMode_3_POINT ? 3
+                            : perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
     const double radius = max(12.0f, milton->gui->scale * 12.0f);
     for ( i32 i = 0; i < point_count; ++i ) {
         v2l raster = {};

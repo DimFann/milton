@@ -211,7 +211,7 @@ struct PerspectiveState
     b32 snap;
     i32 mode;
     b32 initialized;
-    v2l points[2];
+    v2l points[3];
     i32 initialized_mode;
     b32 axis_horizon_lock;
     b32 snap_all_tools;

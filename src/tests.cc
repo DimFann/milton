@@ -2094,7 +2094,7 @@ test_tool_pressure_persistence()
         true,
         PerspectiveMode_2_POINT,
         true,
-        {{-543210, 987654}, {765432, -123456}},
+        {{-543210, 987654}, {765432, -123456}, {-111222, 333444}},
         PerspectiveMode_2_POINT,
         true,
         true,
@@ -2143,7 +2143,8 @@ test_tool_pressure_persistence()
                  && restored.canvas->perspective.upward_bias == 0.5f
                  && restored.canvas->perspective.snap_sample_index == 2
                  && restored.canvas->perspective.points[0] == v2l{-543210, 987654}
-                 && restored.canvas->perspective.points[1] == v2l{765432, -123456};
+                 && restored.canvas->perspective.points[1] == v2l{765432, -123456}
+                 && restored.canvas->perspective.points[2] == v2l{-111222, 333444};
         Stroke* loaded = get(&restored.canvas->working_layer->strokes, 0);
         passed = passed && loaded->angles && loaded->angles[0] == -0.5f && loaded->angles[1] == 1.2f
                  && loaded->brush.radius == stroke.brush.radius && loaded->brush.shape == BrushShape_RECTANGLE

@@ -31,6 +31,7 @@ static constexpr u32 PERSPECTIVE_V4_FOOTER_MAGIC = 0x34534E50;  // "PNS4"; adds 
 static constexpr u32 PERSPECTIVE_V5_FOOTER_MAGIC = 0x35534E50;  // "PNS5"; adds vertical guide snap.
 static constexpr u32 PERSPECTIVE_V6_FOOTER_MAGIC = 0x36534E50;  // "PNS6"; adds 2-point upward bias.
 static constexpr u32 PERSPECTIVE_V7_FOOTER_MAGIC = 0x37534E50;  // "PNS7"; adds guide sample distance.
+static constexpr u32 PERSPECTIVE_V8_FOOTER_MAGIC = 0x38534E50;  // "PNS8"; adds third control point.
 static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
 
 #pragma pack(push, 1)
@@ -99,6 +100,23 @@ struct PersistPerspectiveV6
     b32 snap_all_tools;
     b32 snap_vertical;
     float upward_bias;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+struct PersistPerspectiveV7
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[2];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+    b32 snap_vertical;
+    float upward_bias;
+    i32 snap_sample_index;
 };
 #pragma pack(pop)
 
@@ -1334,7 +1352,8 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                           || footer_magic == PERSPECTIVE_V4_FOOTER_MAGIC
                           || footer_magic == PERSPECTIVE_V5_FOOTER_MAGIC
                           || footer_magic == PERSPECTIVE_V6_FOOTER_MAGIC
-                          || footer_magic == PERSPECTIVE_V7_FOOTER_MAGIC ) {
+                          || footer_magic == PERSPECTIVE_V7_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V8_FOOTER_MAGIC ) {
                 PerspectiveState state = {};
                 if ( footer_magic == PERSPECTIVE_FOOTER_MAGIC ) {
                     PersistPerspectiveV1 saved = {};
@@ -1406,6 +1425,21 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                         state.snap_all_tools = saved.snap_all_tools;
                         state.snap_vertical = saved.snap_vertical;
                         state.upward_bias = saved.upward_bias;
+                    } else if ( footer_magic == PERSPECTIVE_V7_FOOTER_MAGIC ) {
+                        PersistPerspectiveV7 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        state.enabled = saved.enabled;
+                        state.snap = saved.snap;
+                        state.mode = saved.mode;
+                        state.initialized = saved.initialized;
+                        state.points[0] = saved.points[0];
+                        state.points[1] = saved.points[1];
+                        state.initialized_mode = saved.initialized_mode;
+                        state.axis_horizon_lock = saved.axis_horizon_lock;
+                        state.snap_all_tools = saved.snap_all_tools;
+                        state.snap_vertical = saved.snap_vertical;
+                        state.upward_bias = saved.upward_bias;
+                        state.snap_sample_index = saved.snap_sample_index;
                     } else {
                         READ(&state, sizeof(state), 1, fd);
                     }
@@ -1428,6 +1462,13 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 }
                 if ( footer_magic < PERSPECTIVE_V6_FOOTER_MAGIC ) {
                     state.upward_bias = 0.5f;
+                }
+                if ( footer_magic < PERSPECTIVE_V7_FOOTER_MAGIC ) {
+                    state.snap_sample_index = 1;
+                }
+                if ( footer_magic < PERSPECTIVE_V8_FOOTER_MAGIC
+                     && state.mode == PerspectiveMode_3_POINT ) {
+                    state.initialized = false;
                 }
                 canvas->perspective = state;
               } else {
@@ -1886,7 +1927,7 @@ milton_save(Milton* milton)
                                             }
                                         }
                                         if ( wrote_history ) {
-                                            u32 perspective_magic = PERSPECTIVE_V7_FOOTER_MAGIC;
+                                            u32 perspective_magic = PERSPECTIVE_V8_FOOTER_MAGIC;
                                             wrote_history = write_data(&perspective_magic,
                                                                        sizeof(perspective_magic), 1, fd)
                                                 && write_data(&milton->canvas->perspective,

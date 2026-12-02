@@ -730,20 +730,28 @@ gui_perspective_ensure_initialized(Milton* milton)
 
     CanvasView flat_view = *milton->view;
     flat_view.angle = 0.0f;
-    v2l points[2] = {};
+    v2l points[3] = {};
     v2l screen_a = v2i_to_v2l(milton->view->screen_size / 2);
     v2l screen_b = screen_a;
-    if ( perspective->mode == PerspectiveMode_2_POINT ) {
+    v2l screen_c = screen_a;
+    if ( perspective->mode == PerspectiveMode_2_POINT
+         || perspective->mode == PerspectiveMode_3_POINT ) {
         screen_a.x = milton->view->screen_size.w / 4;
         screen_b.x = (milton->view->screen_size.w * 3) / 4;
+        screen_c.y = (milton->view->screen_size.h * 3) / 4;
     }
+    const bool need_third = perspective->mode == PerspectiveMode_3_POINT;
     if ( try_raster_to_canvas_with_scale(&flat_view, screen_a, flat_view.scale, &points[0])
-         && try_raster_to_canvas_with_scale(&flat_view, screen_b, flat_view.scale, &points[1]) ) {
+         && try_raster_to_canvas_with_scale(&flat_view, screen_b, flat_view.scale, &points[1])
+         && (!need_third
+             || try_raster_to_canvas_with_scale(&flat_view, screen_c, flat_view.scale, &points[2])) ) {
         perspective->points[0] = points[0];
         perspective->points[1] = points[1];
+        perspective->points[2] = points[2];
         perspective->initialized = true;
         perspective->initialized_mode = perspective->mode;
-        if ( perspective->mode == PerspectiveMode_2_POINT ) {
+        if ( perspective->mode == PerspectiveMode_2_POINT
+             || perspective->mode == PerspectiveMode_3_POINT ) {
             perspective->axis_horizon_lock = false;
             perspective->snap = false;
             perspective->snap_all_tools = false;
@@ -783,7 +791,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
         if ( ImGui::IsItemHovered() ) {
-            ImGui::SetTooltip("Choose the perspective construction. 1- and 2-point modes are implemented.");
+            ImGui::SetTooltip("Choose the perspective construction. 1-, 2-, and 3-point modes are implemented.");
         }
         ImGui::PopItemWidth();
 
@@ -826,7 +834,8 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
                 ImGui::SetTooltip("Allow snapping to the line perpendicular to the horizon through the stroke start.");
             }
         }
-        if ( perspective->mode == PerspectiveMode_2_POINT ) {
+        if ( perspective->mode == PerspectiveMode_2_POINT
+             || perspective->mode == PerspectiveMode_3_POINT ) {
             ImGui::Spacing();
             ImGui::Text("Guide Sample");
             const i32 sample_distances[] = {32, 64, 128, 256};
@@ -871,14 +880,16 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
     PerspectiveState* perspective = &milton->canvas->perspective;
     if ( !perspective->enabled
          || (perspective->mode != PerspectiveMode_1_POINT
-             && perspective->mode != PerspectiveMode_2_POINT) ) {
+             && perspective->mode != PerspectiveMode_2_POINT
+             && perspective->mode != PerspectiveMode_3_POINT) ) {
         return;
     }
     gui_perspective_ensure_initialized(milton);
     if ( !perspective->initialized || !platform ) { return; }
 
-    const i32 point_count = perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
-    v2l raster_points[2] = {};
+    const i32 point_count = perspective->mode == PerspectiveMode_3_POINT ? 3
+                            : perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
+    v2l raster_points[3] = {};
     for ( i32 i = 0; i < point_count; ++i ) {
         if ( !try_canvas_to_raster_with_scale(milton->view, perspective->points[i],
                                              milton->view->scale, &raster_points[i]) ) {
@@ -927,7 +938,7 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
         draw->AddLine(control, endpoint, IM_COL32(0, 0, 0, 90), ui * 2.0f);
         draw->AddLine(control, endpoint, IM_COL32(255, 255, 255, 95), ui);
     }
-    if ( point_count == 2 ) {
+    if ( point_count >= 2 ) {
         const ImVec2 a = ImVec2((f32)raster_points[0].x, (f32)raster_points[0].y);
         const ImVec2 b = ImVec2((f32)raster_points[1].x, (f32)raster_points[1].y);
         const f32 dx = b.x - a.x;
@@ -970,9 +981,10 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
             }
         }
     }
-    const ImU32 colors[2] = {
+    const ImU32 colors[3] = {
         IM_COL32(120, 220, 255, 235),
         IM_COL32(255, 155, 90, 235),
+        IM_COL32(140, 225, 120, 235),
     };
     for ( i32 i = 0; i < point_count; ++i ) {
         const v2l& raster = raster_points[i];
