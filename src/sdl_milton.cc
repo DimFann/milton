@@ -1218,6 +1218,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
             if ( want_scrub && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE ) {
                 drag_brush_size_start(milton, platform.pointer);
                 if ( !rmb_scrub && milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
+                    milton->drag_brush->by_distance = milton->settings->brush_resize_by_distance != 0;
                     if ( pen_scrub_session ) {
                         milton->drag_brush->outline_point = pen_scrub_anchor;
                     } else {

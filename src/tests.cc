@@ -931,6 +931,24 @@ test_input_priority()
 }
 
 static bool
+test_brush_resize_by_distance()
+{
+    MiltonDragBrush drag = {};
+    drag.outline_point = v2i{100, 100};
+    i32 radius = 7;
+    // A tap that never moves keeps the size; any drag, even a short one, sizes the diameter to the
+    // screen distance in any direction, including after coming back near the start.
+    bool passed = !drag_brush_distance_radius(&drag, v2i{100, 100}, &radius) && radius == 7;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{103, 100}, &radius) && radius == 2;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{100, 110}, &radius) && radius == 5;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{70, 60}, &radius) && radius == 25;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{101, 100}, &radius) && radius == 1;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{2000, 100}, &radius) && radius == MILTON_MAX_BRUSH_SIZE;
+    if ( !passed ) { fprintf(stderr, "Ctrl+Alt distance brush resize did not size correctly\n"); }
+    return passed;
+}
+
+static bool
 test_brush_resize_priority()
 {
     Milton milton = {};
@@ -5898,5 +5916,6 @@ main(int argc, char** argv)
 #endif
     if ( !test_picker_slider_input() ) { return 1; }
     if ( !test_hud_picker() ) { return 1; }
+    if ( !test_brush_resize_by_distance() ) { return 1; }
     return test_save_load() ? 0 : 1;
 }

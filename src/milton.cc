@@ -975,6 +975,7 @@ settings_init(MiltonSettings* s)
     s->fill_preserve_opacity = 0;
     s->blur_continuous = 0;
     s->blur_continuous_rate = 4.0f;
+    s->brush_resize_by_distance = 1;
 }
 
 void
@@ -1838,6 +1839,8 @@ drag_brush_size_start(Milton* milton, v2i pointer)
         milton->drag_brush->start_point = platform_cursor_get_position(milton->platform);
         milton->drag_brush->outline_point = milton->drag_brush->start_point;
         milton->drag_brush->start_size = size;
+        milton->drag_brush->by_distance = false;
+        milton->drag_brush->distance_engaged = false;
         milton_enter_mode(milton, MiltonMode::DRAG_BRUSH_SIZE);
     }
 }
@@ -1846,16 +1849,41 @@ void
 drag_brush_size_stop(Milton* milton)
 {
     if (milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE) {
-        v2i point = milton->drag_brush->start_point;
-        platform_cursor_set_position(milton->platform, point);
+        // A distance drag ends where the user dragged to; only the scrub returns the cursor.
+        if ( !milton->drag_brush->by_distance ) {
+            platform_cursor_set_position(milton->platform, milton->drag_brush->start_point);
+        }
         milton_leave_mode(milton);
     }
+}
+
+// Distance resize (Paint Tool SAI style): the brush diameter in screen pixels is the distance from
+// where the resize began, so the canvas size follows the zoom. Only a tap that never leaves the
+// start point keeps the current size; any movement sizes the brush by its distance.
+static b32
+drag_brush_distance_radius(MiltonDragBrush* drag, v2i cursor, i32* radius)
+{
+    const f32 dx = (f32)(cursor.x - drag->outline_point.x);
+    const f32 dy = (f32)(cursor.y - drag->outline_point.y);
+    const f32 distance = sqrtf(dx*dx + dy*dy);
+    if ( !drag->distance_engaged && distance <= 0.0f ) { return false; }
+    drag->distance_engaged = true;
+    *radius = clamp((i32)(distance * 0.5f + 0.5f), 1, MILTON_MAX_BRUSH_SIZE);
+    return true;
 }
 
 static void
 drag_brush_size_tick(Milton* milton, MiltonInput const* input)
 {
     MiltonDragBrush* drag = milton->drag_brush;
+    if ( drag->by_distance ) {
+        i32 radius = 0;
+        if ( drag_brush_distance_radius(drag, platform_cursor_get_position(milton->platform), &radius) ) {
+            milton_set_brush_size_for_enum(milton, radius, drag->brush_idx);
+            milton_update_brushes(milton);
+        }
+        return;
+    }
     f32 drag_factor = milton->settings->brush_scrub_speed;
     i64 mouse_x = platform_cursor_get_position(milton->platform).x;
 
@@ -2761,8 +2789,36 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         }
 
         v2i brush_point = milton->platform->pointer;
+        BrushOutlineEnum outline_fill = BrushOutline_NO_FILL;
+        v4f outline_color = {};
         if ( milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
-            brush_point = milton->drag_brush->outline_point;
+            MiltonDragBrush* drag = milton->drag_brush;
+            brush_point = drag->outline_point;
+            if ( drag->by_distance && drag->distance_engaged && radius > 0 ) {
+                // SAI-style guide: a circle whose diameter spans the start point and the cursor,
+                // filled with a preview of the brush at its new size.
+                const v2i cursor = platform_cursor_get_position(milton->platform);
+                brush_point = v2i{ (drag->outline_point.x + cursor.x) / 2, (drag->outline_point.y + cursor.y) / 2 };
+                outline_fill = BrushOutline_FILL;
+                outline_color.rgb = milton->view->background_color;
+                outline_color.a = 1;
+                if ( drag->brush_idx == BrushEnum_PEN ) {
+                    outline_color = to_premultiplied(hsv_to_rgb(milton->gui->picker.data.hsv),
+                                                     milton_get_brush_alpha(milton));
+                }
+                if ( ImGui::GetCurrentContext() ) {
+                    const f32 dx = (f32)(cursor.x - drag->outline_point.x), dy = (f32)(cursor.y - drag->outline_point.y);
+                    const ImVec2 a = ImVec2((f32)drag->outline_point.x, (f32)drag->outline_point.y);
+                    const ImVec2 b = ImVec2((f32)cursor.x, (f32)cursor.y);
+                    const ImVec2 mid = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+                    const f32 thickness = max(1.0f, milton->gui->scale);
+                    ImDrawList* dl = ImGui::GetOverlayDrawList();
+                    dl->AddCircle(mid, 0.5f * sqrtf(dx*dx + dy*dy), IM_COL32(0, 0, 0, 150), 64, thickness + 2);
+                    dl->AddCircle(mid, 0.5f * sqrtf(dx*dx + dy*dy), IM_COL32(255, 255, 255, 230), 64, thickness);
+                    dl->AddLine(a, b, IM_COL32(255, 255, 255, 140), thickness);
+                    dl->AddCircleFilled(a, 2.5f * thickness, IM_COL32(255, 255, 255, 230), 12);
+                }
+            }
         }
 
         i32 outline_shape = 0; f32 outline_aspect = 1.0f; f32 outline_angle = 0.0f;
@@ -2775,7 +2831,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 #endif
         gpu_update_brush_outline(milton->renderer,
                                 brush_point.x, brush_point.y,
-                                radius, BrushOutline_NO_FILL, {},
+                                radius, outline_fill, outline_color,
                                 outline_shape, outline_aspect, outline_angle);
     }
 

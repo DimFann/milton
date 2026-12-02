@@ -32,7 +32,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Common art program shortcuts:
     * Hold W and drag to rotate, can be rebound.
     * Hold Ctrl+Space and drag to zoom.
-    * Hold Alt+RMB + scrub to resize brush, alternatively Ctrl+Alt+Drag (PaintToolSai).
+    * Hold Alt+RMB + scrub to resize brush, alternatively Ctrl+Alt+Drag (PaintToolSai style: the drag distance sets the brush width; can be switched off in Settings).
     * Hold Alt for eyedropper, shows color preview.
     * Press V to flip canvas horizontally.
     * Hold Shift to lock cursor movement on X or Y axis.

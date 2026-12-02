@@ -170,6 +170,7 @@ struct MiltonSettings
     u8    fill_preserve_opacity;   // Selection fills use Preserve opacity compositing.
     u8    blur_continuous;         // Blur keeps building up where the tip lingers.
     float blur_continuous_rate;    // Extra blur applications per second while lingering.
+    u8    brush_resize_by_distance; // Ctrl+Alt drag: brush diameter = screen distance from the start point (SAI style).
 };
 #pragma pack(pop)
 
@@ -230,6 +231,8 @@ struct MiltonDragBrush
     i32 brush_idx;
     v2i start_point;    // Size reference and cursor restore point.
     v2i outline_point;  // Where the outline is drawn; a pen scrub keeps it across re-touches.
+    b32 by_distance;    // Size follows the distance dragged from outline_point instead of the x offset.
+    b32 distance_engaged;
 };
 
 struct MiltonDragZoom

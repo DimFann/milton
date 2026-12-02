@@ -2658,6 +2658,14 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     if ( ImGui::Combo("Brush size scrub", &scrub, scrub_items, 3) ) {
                         milton->settings->brush_scrub_trigger = (u8)scrub;
                     }
+                    bool by_distance = milton->settings->brush_resize_by_distance != 0;
+                    if ( ImGui::Checkbox("Ctrl + Alt resize by drag distance", &by_distance) ) {
+                        milton->settings->brush_resize_by_distance = by_distance ? 1 : 0;
+                    }
+                    if ( ImGui::IsItemHovered() ) {
+                        ImGui::SetTooltip("Like Paint Tool SAI: the brush becomes as wide on screen as the distance\n"
+                                          "dragged from where the resize started. Off: drag sideways to grow or shrink.");
+                    }
                     bool show_stats = milton->settings->show_perf_stats != 0;
                     if ( ImGui::Checkbox("Show performance stats", &show_stats) ) {
                         milton->settings->show_perf_stats = show_stats ? 1 : 0;
