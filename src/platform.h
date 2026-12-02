@@ -161,6 +161,9 @@ enum FileKind
 {
     FileKind_IMAGE,
     FileKind_MILTON_CANVAS,
+    FileKind_VIDEO_AVI,
+    FileKind_VIDEO_MP4,
+    FileKind_VIDEO_WEBM,
 
     FileKind_COUNT,
 };
@@ -210,6 +213,10 @@ PATH_CHAR*   platform_save_dialog(FileKind kind);
 
 void    platform_dialog(char* info, char* title);
 b32     platform_dialog_yesno(char* info, char* title);
+b32     platform_ffmpeg_verify(const char* executable_path, char* version, size_t version_size);
+void*   platform_process_start(const char* command);
+b32     platform_process_poll(void* process, b32* finished, int* exit_code);
+void    platform_process_stop(void* process);
 
 // NOTE: These constants end with an underscore in order to prevent issues on
 // macOS where the Objective-C headers define macros `YES` and `NO` as part of

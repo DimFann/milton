@@ -21,6 +21,9 @@ static constexpr u32 BACKGROUND_HISTORY_FOOTER_MAGIC = 0x31484742;  // "BGH1"
 static constexpr u32 VIEW_BOOKMARKS_FOOTER_MAGIC = 0x314B4D42;  // "BMK1"; optional, older builds ignore it.
 static constexpr u32 STROKE_MASKS_FOOTER_MAGIC = 0x314B534D;    // "MSK1"; optional, selection clip regions of strokes.
 static constexpr u32 STROKE_MASK_CHAINS_FOOTER_MAGIC = 0x324B534D;  // "MSK2"; MSK1 plus parent index and flags.
+static constexpr u32 FLIGHT_PATH_FOOTER_MAGIC = 0x31504C46;     // "FLP1"; pause-only keyframes.
+static constexpr u32 FLIGHT_PATH_V2_FOOTER_MAGIC = 0x32504C46;  // "FLP2"; adds flythrough mode.
+static constexpr u32 FLIGHT_PATH_V3_FOOTER_MAGIC = 0x33504C46;  // "FLP3"; adds scene snaps.
 static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
 
 static u64 g_bytes_written = 0;
@@ -122,6 +125,67 @@ restore_brush_v14(const PersistBrushV14& saved)
     brush.shape_axis_y = saved.shape_axis_y;
     brush.tilt_angle = saved.tilt_angle;
     return brush;
+}
+
+#pragma pack(push, 1)
+struct PersistFlightPathKeyframeV1
+{
+    double time;
+    v2l center;
+    i64 scale;
+    f32 angle;
+    b32 flipped;
+};
+
+struct PersistFlightPathKeyframeV2
+{
+    double time;
+    v2l center;
+    i64 scale;
+    f32 angle;
+    b32 flipped;
+    b32 flythrough;
+};
+
+struct PersistFlightPathKeyframeV3
+{
+    double time;
+    v2l center;
+    i64 scale;
+    f32 angle;
+    b32 flipped;
+    b32 flythrough;
+    b32 scene;
+};
+#pragma pack(pop)
+static_assert(sizeof(PersistFlightPathKeyframeV1) == 40, "Unexpected flight path v1 layout");
+static_assert(sizeof(PersistFlightPathKeyframeV2) == 44, "Unexpected flight path v2 layout");
+static_assert(sizeof(PersistFlightPathKeyframeV3) == 48, "Unexpected flight path v3 layout");
+
+static PersistFlightPathKeyframeV3
+persist_flight_path_keyframe(const FlightPathKeyframe& keyframe)
+{
+    return {keyframe.time, keyframe.center, keyframe.scale, keyframe.angle,
+            keyframe.flipped, keyframe.flythrough, keyframe.scene};
+}
+
+static FlightPathKeyframe
+restore_flight_path_keyframe(const PersistFlightPathKeyframeV3& saved)
+{
+    return {saved.time, saved.center, saved.scale, saved.angle,
+            saved.flipped, saved.flythrough, saved.scene};
+}
+
+static FlightPathKeyframe
+restore_flight_path_keyframe(const PersistFlightPathKeyframeV2& saved)
+{
+    return {saved.time, saved.center, saved.scale, saved.angle, saved.flipped, saved.flythrough, false};
+}
+
+static FlightPathKeyframe
+restore_flight_path_keyframe(const PersistFlightPathKeyframeV1& saved)
+{
+    return {saved.time, saved.center, saved.scale, saved.angle, saved.flipped, false, false};
 }
 
 static bool
@@ -366,6 +430,12 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
             return LegacyResolution_OUT_OF_RANGE;
         }
     }
+    for ( i64 i = 0; i < canvas->flight_path.count; ++i ) {
+        const FlightPathKeyframe& keyframe = canvas->flight_path[i];
+        if ( !legacy_resolution_fits(keyframe.center.x) || !legacy_resolution_fits(keyframe.center.y) ) {
+            return LegacyResolution_OUT_OF_RANGE;
+        }
+    }
     for ( i64 i = 0; i < canvas->masks.count; ++i ) {
         const StrokeMask* mask = canvas->masks[i];
         for ( i32 p = 0; p < mask->count; ++p ) {
@@ -421,6 +491,14 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
         // Out-of-range scales are clamped when the bookmark is used.
         if ( bookmark.scale > 0 && bookmark.scale <= INT64_MAX / LEGACY_RESOLUTION_FACTOR ) {
             bookmark.scale *= LEGACY_RESOLUTION_FACTOR;
+        }
+    }
+    for ( i64 i = 0; i < canvas->flight_path.count; ++i ) {
+        FlightPathKeyframe& keyframe = canvas->flight_path[i];
+        keyframe.center.x *= LEGACY_RESOLUTION_FACTOR;
+        keyframe.center.y *= LEGACY_RESOLUTION_FACTOR;
+        if ( keyframe.scale > 0 && keyframe.scale <= INT64_MAX / LEGACY_RESOLUTION_FACTOR ) {
+            keyframe.scale *= LEGACY_RESOLUTION_FACTOR;
         }
     }
     for ( i64 i = 0; i < canvas->masks.count; ++i ) {
@@ -1111,6 +1189,57 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     milton_log("Invalid stroke mask footer.\n");
                     goto END;
                 }
+              } else if ( footer_magic == FLIGHT_PATH_FOOTER_MAGIC
+                          || footer_magic == FLIGHT_PATH_V2_FOOTER_MAGIC
+                          || footer_magic == FLIGHT_PATH_V3_FOOTER_MAGIC ) {
+                i32 keyframe_count = 0;
+                double duration = 0.0;
+                b32 loop = false;
+                READ(&keyframe_count, sizeof(keyframe_count), 1, fd);
+                READ(&duration, sizeof(duration), 1, fd);
+                READ(&loop, sizeof(loop), 1, fd);
+                if ( keyframe_count < 0 || keyframe_count > MAX_FLIGHT_PATH_KEYFRAMES
+                     || !(duration >= 0.0 && duration <= 3600.0) || (loop != 0 && loop != 1) ) {
+                    milton_log("Invalid flight path footer.\n");
+                    ok = false;
+                    goto END;
+                }
+                reserve(&canvas->flight_path, keyframe_count);
+                reset(&canvas->flight_path);
+                double previous_time = -1.0;
+                for ( i32 i = 0; ok && i < keyframe_count; ++i ) {
+                    FlightPathKeyframe keyframe = {};
+                    if ( footer_magic == FLIGHT_PATH_V3_FOOTER_MAGIC ) {
+                        PersistFlightPathKeyframeV3 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        keyframe = restore_flight_path_keyframe(saved);
+                    } else if ( footer_magic == FLIGHT_PATH_V2_FOOTER_MAGIC ) {
+                        PersistFlightPathKeyframeV2 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        keyframe = restore_flight_path_keyframe(saved);
+                    } else {
+                        PersistFlightPathKeyframeV1 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        keyframe = restore_flight_path_keyframe(saved);
+                    }
+                    if ( !isfinite(keyframe.time) || keyframe.time < 0.0 || keyframe.time > 3600.0
+                         || keyframe.time < previous_time || keyframe.scale <= 0
+                         || !isfinite(keyframe.angle) || (keyframe.flipped != 0 && keyframe.flipped != 1)
+                         || (keyframe.flythrough != 0 && keyframe.flythrough != 1)
+                         || (keyframe.scene != 0 && keyframe.scene != 1)
+                         || (keyframe.flythrough && keyframe.scene) ) {
+                        milton_log("Invalid flight path keyframe.\n");
+                        ok = false;
+                        goto END;
+                    }
+                    previous_time = keyframe.time;
+                    push(&canvas->flight_path, keyframe);
+                }
+                milton->flight_path->duration = max(duration, 0.1);
+                milton->flight_path->loop = loop;
+                milton->flight_path->playhead = 0.0;
+                milton->flight_path->playing = false;
+                milton->flight_path->selected_keyframe = -1;
               } else {
                 milton_log("Ignoring unknown file footer 0x%08x.\n", footer_magic);
                 break;
@@ -1542,6 +1671,30 @@ milton_save(Milton* milton)
                                         if ( wrote_history ) {
                                             wrote_history = write_stroke_masks_footer(milton->canvas, fd);
                                         }
+                                        if ( wrote_history && milton->canvas->flight_path.count > 0 ) {
+                                            if ( milton->canvas->flight_path.count > MAX_FLIGHT_PATH_KEYFRAMES
+                                                 || !isfinite(milton->flight_path->duration)
+                                                 || milton->flight_path->duration < 0.0
+                                                 || milton->flight_path->duration > 3600.0 ) {
+                                                milton_log("Invalid flight path state while saving.\n");
+                                                wrote_history = false;
+                                            } else {
+                                                u32 flight_path_magic = FLIGHT_PATH_V3_FOOTER_MAGIC;
+                                                i32 count = (i32)milton->canvas->flight_path.count;
+                                                wrote_history = write_data(&flight_path_magic, sizeof(flight_path_magic), 1, fd)
+                                                    && write_data(&count, sizeof(count), 1, fd)
+                                                    && write_data(&milton->flight_path->duration,
+                                                                  sizeof(milton->flight_path->duration), 1, fd)
+                                                    && write_data(&milton->flight_path->loop,
+                                                                  sizeof(milton->flight_path->loop), 1, fd);
+                                                for ( i32 i = 0; wrote_history && i < count; ++i ) {
+                                                    PersistFlightPathKeyframeV3 saved =
+                                                        persist_flight_path_keyframe(
+                                                            milton->canvas->flight_path[i]);
+                                                    wrote_history = write_data(&saved, sizeof(saved), 1, fd);
+                                                }
+                                            }
+                                        }
                                     }
                                     could_write_milton_state = wrote_history;
                                   }
@@ -1854,6 +2007,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         }
         binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : 'a', Action_TOGGLE_PRESERVE_OPACITY);
     }
+    loaded.ffmpeg_path[array_count(loaded.ffmpeg_path) - 1] = 0;
     *settings = loaded;
     return true;
 }

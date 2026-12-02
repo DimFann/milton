@@ -12,6 +12,7 @@
 #include "milton.cc"
 #include "selection.cc"
 #include "persist.cc"
+#include "flight_video.cc"
 #include "profiler.cc"
 #include "renderer.cc"
 #include "sdl_milton.cc"

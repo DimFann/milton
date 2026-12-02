@@ -85,6 +85,15 @@ mac_panel(NSSavePanel *panel, FileKind kind)
         case FileKind_MILTON_CANVAS:
             panel.allowedFileTypes = @[@"mlt"];
             break;
+        case FileKind_VIDEO_AVI:
+            panel.allowedFileTypes = @[@"avi"];
+            break;
+        case FileKind_VIDEO_MP4:
+            panel.allowedFileTypes = @[@"mp4"];
+            break;
+        case FileKind_VIDEO_WEBM:
+            panel.allowedFileTypes = @[@"webm"];
+            break;
         default:
             break;
     }

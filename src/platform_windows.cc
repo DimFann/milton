@@ -661,6 +661,16 @@ static PATH_CHAR* win32_filter_strings_milton =
     L"MLT file\0" L"*.mlt\0"
     L"\0";
 
+static PATH_CHAR* win32_filter_strings_avi =
+    L"AVI video\0" L"*.avi\0"
+    L"\0";
+static PATH_CHAR* win32_filter_strings_mp4 =
+    L"MP4 video\0" L"*.mp4\0"
+    L"\0";
+static PATH_CHAR* win32_filter_strings_webm =
+    L"WebM video\0" L"*.webm\0"
+    L"\0";
+
 void
 win32_set_OFN_filter(OPENFILENAMEW* ofn, FileKind kind)
 {
@@ -674,6 +684,18 @@ win32_set_OFN_filter(OPENFILENAMEW* ofn, FileKind kind)
     case FileKind_MILTON_CANVAS: {
         ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_milton;
         ofn->lpstrDefExt = L"mlt";
+    } break;
+    case FileKind_VIDEO_AVI: {
+        ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_avi;
+        ofn->lpstrDefExt = L"avi";
+    } break;
+    case FileKind_VIDEO_MP4: {
+        ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_mp4;
+        ofn->lpstrDefExt = L"mp4";
+    } break;
+    case FileKind_VIDEO_WEBM: {
+        ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_webm;
+        ofn->lpstrDefExt = L"webm";
     } break;
     default: {
         milton_die_gracefully("Invalid filter in Open File Dialog.");
@@ -1021,6 +1043,131 @@ void
 platform_open_link(char* link)
 {
     ShellExecute(NULL, "open", link, NULL, NULL, SW_SHOWNORMAL);
+}
+
+static bool
+win32_utf8_to_wide(const char* input, wchar_t* output, size_t capacity)
+{
+    if ( !input || !output || capacity == 0 ) { return false; }
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input, -1, output, (int)capacity);
+    if ( count > 0 && (size_t)count <= capacity ) { return true; }
+    output[0] = 0;
+    return false;
+}
+
+b32
+platform_ffmpeg_verify(const char* executable_path, char* version, size_t version_size)
+{
+    if ( version && version_size ) { version[0] = 0; }
+    wchar_t executable[MAX_PATH * 2] = {};
+    wchar_t command_line[MAX_PATH * 2 + 32] = {};
+    if ( !win32_utf8_to_wide(executable_path, executable, array_count(executable))
+         || GetFileAttributesW(executable) == INVALID_FILE_ATTRIBUTES
+         || swprintf(command_line, array_count(command_line), L"\"%s\" -version", executable) <= 0 ) {
+        return false;
+    }
+
+    SECURITY_ATTRIBUTES security = {};
+    security.nLength = sizeof(security);
+    security.bInheritHandle = TRUE;
+    HANDLE read_pipe = NULL, write_pipe = NULL;
+    if ( !CreatePipe(&read_pipe, &write_pipe, &security, 0) ) { return false; }
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    startup.hStdOutput = write_pipe;
+    startup.hStdError = write_pipe;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION process = {};
+    b32 ok = CreateProcessW(executable, command_line, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                            NULL, NULL, &startup, &process) != 0;
+    CloseHandle(write_pipe);
+    if ( !ok ) {
+        CloseHandle(read_pipe);
+        return false;
+    }
+    DWORD wait = WaitForSingleObject(process.hProcess, 5000);
+    if ( wait != WAIT_OBJECT_0 ) { TerminateProcess(process.hProcess, 1); }
+    DWORD exit_code = 1;
+    GetExitCodeProcess(process.hProcess, &exit_code);
+    char output[4096] = {};
+    DWORD read = 0, available = 0;
+    if ( PeekNamedPipe(read_pipe, NULL, 0, NULL, &available, NULL) && available > 0 ) {
+        ReadFile(read_pipe, output, min(available, (DWORD)sizeof(output) - 1), &read, NULL);
+    }
+    CloseHandle(read_pipe);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    ok = wait == WAIT_OBJECT_0 && exit_code == 0 && strstr(output, "ffmpeg version") != NULL;
+    if ( ok && version && version_size ) {
+        char* newline = strpbrk(output, "\r\n");
+        if ( newline ) { *newline = 0; }
+        strncpy(version, output, version_size - 1);
+        version[version_size - 1] = 0;
+    }
+    return ok;
+}
+
+void*
+platform_process_start(const char* command)
+{
+    wchar_t command_utf16[16384] = {};
+    wchar_t executable[8192] = {};
+    if ( !win32_utf8_to_wide(command, command_utf16, array_count(command_utf16)) ) {
+        return NULL;
+    }
+    wchar_t* end = NULL;
+    if ( command_utf16[0] == L'"' ) {
+        end = wcschr(command_utf16 + 1, L'"');
+        if ( !end ) { return NULL; }
+        size_t length = (size_t)(end - command_utf16 - 1);
+        if ( length >= array_count(executable) ) { return NULL; }
+        wcsncpy(executable, command_utf16 + 1, length);
+    } else {
+        end = wcschr(command_utf16, L' ');
+        size_t length = end ? (size_t)(end - command_utf16) : wcslen(command_utf16);
+        if ( length >= array_count(executable) ) { return NULL; }
+        wcsncpy(executable, command_utf16, length);
+    }
+    if ( GetFileAttributesW(executable) == INVALID_FILE_ATTRIBUTES ) { return NULL; }
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION process = {};
+    if ( !CreateProcessW(executable, command_utf16, NULL, NULL, FALSE, CREATE_NO_WINDOW,
+                         NULL, NULL, &startup, &process) ) {
+        return NULL;
+    }
+    CloseHandle(process.hThread);
+    return process.hProcess;
+}
+
+b32
+platform_process_poll(void* process_, b32* finished, int* exit_code)
+{
+    HANDLE process = (HANDLE)process_;
+    if ( !process ) { return false; }
+    DWORD code = STILL_ACTIVE;
+    if ( !GetExitCodeProcess(process, &code) ) { return false; }
+    *finished = code != STILL_ACTIVE;
+    if ( *finished ) {
+        *exit_code = (int)code;
+        CloseHandle(process);
+    }
+    return true;
+}
+
+void
+platform_process_stop(void* process_)
+{
+    HANDLE process = (HANDLE)process_;
+    if ( !process ) { return; }
+    TerminateProcess(process, 1);
+    WaitForSingleObject(process, 1000);
+    CloseHandle(process);
 }
 
 WallTime

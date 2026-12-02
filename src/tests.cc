@@ -331,6 +331,10 @@ test_save_load()
     for ( auto* swatch = picker.color_buttons; swatch; swatch = swatch->next ) {
         swatch->rgba = v4f{0.25f, index++ / 10.0f, 0.75f, 1.0f};
     }
+    milton.flight_path->duration = 12.5;
+    milton.flight_path->loop = true;
+    push(&milton.canvas->flight_path, FlightPathKeyframe{0.0, {10, -20}, 100, 0.25f, 0, 0, 1});
+    push(&milton.canvas->flight_path, FlightPathKeyframe{6.0, {300, 400}, 800, 1.5f, 1, 1});
     milton.persist->mlt_file_path = path;
     milton_save(&milton);
 
@@ -357,6 +361,18 @@ test_save_load()
         }
     }
     EXPECT_TRUE( COMPARE_BYTES_COUNT(milton.brush_sizes, loaded_milton.brush_sizes, BrushEnum_COUNT) );
+    EXPECT_TRUE( loaded_milton.canvas->flight_path.count == 2 );
+    EXPECT_TRUE( (loaded_milton.canvas->flight_path[0].center == v2l{10, -20}
+                 && loaded_milton.canvas->flight_path[1].center == v2l{300, 400}
+                 && loaded_milton.canvas->flight_path[1].scale == 800
+                 && loaded_milton.canvas->flight_path[1].angle == 1.5f
+                 && loaded_milton.canvas->flight_path[1].flipped == 1
+                 && loaded_milton.canvas->flight_path[1].flythrough == 1
+                 && loaded_milton.canvas->flight_path[0].scene == 1) );
+    EXPECT_TRUE( loaded_milton.flight_path->duration == 12.5
+                 && loaded_milton.flight_path->loop
+                 && !loaded_milton.flight_path->playing
+                 && loaded_milton.flight_path->playhead == 0.0 );
 
     auto* loaded = loaded_milton.gui->picker.color_buttons;
     bool history_ok = index == 10;
@@ -369,6 +385,204 @@ test_save_load()
     }
     puts("Color picker layout and history round-trip passed");
     return true;
+}
+
+static bool
+test_flight_path()
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Flight path check failed: %s\n", message); }
+        passed = passed && condition;
+    };
+
+    CanvasState canvas = {};
+    FlightPath path = {};
+    Milton milton = {};
+    CanvasView view = {};
+    milton.canvas = &canvas;
+    milton.flight_path = &path;
+    milton.view = &view;
+    path.duration = 10.0;
+    path.selected_keyframe = -1;
+
+    const f32 pi = 3.14159265358979323846f;
+    push(&canvas.flight_path, FlightPathKeyframe{0.0, {100, -200}, 100, pi - 0.1f, 0});
+    push(&canvas.flight_path, FlightPathKeyframe{10.0, {300, 200}, 400, -pi + 0.1f, 1});
+    FlightPathKeyframe sample = {};
+    check(milton_flight_path_sample(&milton, 5.0, &sample), "sample between keyframes");
+    check(sample.center == v2l{200, 0}, "interpolates both coordinate axes");
+    check(sample.scale == 200, "interpolates zoom logarithmically");
+    check(fabsf(sample.angle - pi) < 0.001f, "rotation takes the shortest path across the wrap");
+    check(sample.flipped == 1, "discrete flip changes at the midpoint");
+    check(milton_flight_path_sample(&milton, 2.5, &sample) && sample.center == v2l{131, -137},
+          "eases into and out of each keyframe with smoothstep");
+    check(milton_flight_path_sample(&milton, -1.0, &sample) && sample.center == v2l{100, -200},
+          "clamps sampling before the first keyframe");
+    check(milton_flight_path_sample(&milton, 11.0, &sample) && sample.center == v2l{300, 200},
+          "clamps sampling after the last keyframe");
+    check(!milton_flight_path_sample(NULL, 1.0, &sample), "handles missing state");
+    reset(&canvas.flight_path);
+    push(&canvas.flight_path, FlightPathKeyframe{0.0, {0, 0}, 100, 0.0f, 0, 0, 0});
+    push(&canvas.flight_path, FlightPathKeyframe{10.0, {1000, 500}, 100, 0.0f, 0, 0, 1});
+    check(milton_flight_path_sample(&milton, 5.0, &sample)
+          && sample.center == v2l{0, 0}
+          && milton_flight_path_sample(&milton, 10.0, &sample)
+          && sample.center == v2l{1000, 500},
+          "scene keyframes hold until their timestamp and then snap");
+    reset(&canvas.flight_path);
+    push(&canvas.flight_path, FlightPathKeyframe{0.0, {0, 0}, 100, 0.0f, 0, 0});
+    push(&canvas.flight_path, FlightPathKeyframe{5.0, {10000, 0}, 100, 0.0f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{10.0, {20000, 0}, 100, 0.0f, 0, 0});
+    FlightPathKeyframe before = {}, through = {}, after = {};
+    check(milton_flight_path_sample(&milton, 4.99, &before)
+          && milton_flight_path_sample(&milton, 5.0, &through)
+          && milton_flight_path_sample(&milton, 5.01, &after)
+          && fabs((double)(through.center.x - before.center.x) / 0.01 - 2000.0) < 1.0
+          && fabs((double)(after.center.x - through.center.x) / 0.01 - 2000.0) < 1.0,
+          "flythrough keyframes preserve path velocity on both sides");
+
+    reset(&canvas.flight_path);
+    view.screen_size = {100, 100};
+    view.zoom_center = view.screen_size / 2;
+    view.scale = 100;
+    path.playhead = 0.0;
+    view.pan_center = {0, 0};
+    check(milton_flight_path_add_keyframe(&milton), "captures the first keyframe");
+    check(path.playhead == 0.0, "adds at the current playhead position");
+    path.selected_keyframe = -1;
+    path.playhead = 4.0;
+    view.pan_center = {400, 0};
+    check(milton_flight_path_add_keyframe(&milton), "captures the last keyframe");
+    path.selected_keyframe = -1;
+    path.playhead = 2.0;
+    view.pan_center = {200, 0};
+    check(milton_flight_path_add_keyframe(&milton), "captures an inserted keyframe");
+    check(canvas.flight_path.count == 3
+          && canvas.flight_path[0].time == 0.0
+          && canvas.flight_path[1].time == 2.0
+          && canvas.flight_path[2].time == 4.0,
+          "keeps keyframes sorted by timestamp");
+    view.pan_center = {300, 0};
+    check(milton_flight_path_add_keyframe(&milton)
+          && canvas.flight_path.count == 4
+          && canvas.flight_path[2].time == 3.0
+          && path.playhead == 3.0 && path.selected_keyframe == 2,
+          "inserts after the selected keyframe and moves the playhead to the midpoint");
+    path.selected_keyframe = -1;
+    path.playhead = 2.0;
+    view.pan_center = {999, 0};
+    check(milton_flight_path_add_keyframe(&milton)
+          && canvas.flight_path.count == 4
+          && path.selected_keyframe == 1
+          && canvas.flight_path[1].center == v2l{200, 0},
+          "selects an existing keyframe instead of duplicating its timestamp");
+    milton_flight_path_play(&milton, false);
+    check(path.selected_keyframe == -1 && path.playing, "playback deselects the selected keyframe");
+    milton_flight_path_stop(&milton);
+    check(flight_path_playback_end(&milton) == 4.0,
+          "uses the final keyframe as the playback endpoint");
+    canvas.flight_path[1].flythrough = 1;
+    view.pan_center = {700, -300};
+    view.scale = 900;
+    view.angle = 0.75f;
+    view.flipped = 1;
+    check(milton_flight_path_update_keyframe(&milton, 1)
+          && canvas.flight_path[1].time == 2.0
+          && canvas.flight_path[1].center == v2l{700, -300}
+          && canvas.flight_path[1].scale == 900
+          && canvas.flight_path[1].angle == 0.75f
+          && canvas.flight_path[1].flipped == 1
+          && canvas.flight_path[1].flythrough == 1
+          && path.selected_keyframe == 1,
+          "updates the selected camera pose without changing timing or mode");
+    milton_flight_path_delete_all(&milton);
+    check(canvas.flight_path.count == 0 && path.selected_keyframe == -1
+          && path.playhead == 0.0 && !path.playing,
+          "deletes all keyframes and stops playback");
+    path.playhead = 0.0;
+    check(milton_flight_path_add_keyframe(&milton), "captures a replacement final keyframe");
+    milton_flight_path_delete_keyframe(&milton, 0);
+    check(canvas.flight_path.count == 0 && path.selected_keyframe == -1,
+          "deletes the final keyframe safely");
+
+    release(&canvas.flight_path);
+    Milton video_milton = {};
+    FlightVideoExport video = {};
+    video_milton.flight_video = &video;
+    video.width = 16;
+    video.height = 16;
+    video.total_frames = 3;
+    video.fps_index = 0;
+    video.pixels = (u8*)mlt_calloc((size_t)video.width * video.height * 4, 1,
+                                  "Flight video test pixels");
+    video.file = platform_fopen(TO_PATH_STR("TEST_flight_video.avi"), TO_PATH_STR("wb"));
+    check(video.file != NULL, "opens an AVI output for validation");
+    if ( video.file ) {
+        check(flight_video_write_avi_header(&video_milton), "writes an MJPEG AVI header");
+        check(flight_video_write_avi_frame(&video_milton)
+              && flight_video_write_avi_frame(&video_milton)
+              && flight_video_write_avi_frame(&video_milton),
+              "writes indexed MJPEG frames");
+        flight_video_close_avi(&video_milton, true);
+        FILE* file = platform_fopen(TO_PATH_STR("TEST_flight_video.avi"), TO_PATH_STR("rb"));
+        char signature[12] = {};
+        check(file && fread(signature, 1, sizeof(signature), file) == sizeof(signature)
+              && memcmp(signature, "RIFF", 4) == 0
+              && memcmp(signature + 8, "AVI ", 4) == 0,
+              "produces a valid RIFF AVI signature");
+        if ( file ) { fclose(file); }
+#if defined(_WIN32)
+        DeleteFileW(TO_PATH_STR("TEST_flight_video.avi"));
+#else
+        remove("TEST_flight_video.avi");
+#endif
+    }
+    mlt_free(video.pixels, "Flight video test pixels");
+    video.pixels = NULL;
+    release(&video.indices);
+    MiltonSettings video_settings = {};
+    FlightVideoExport command_export = {};
+    Milton command_milton = {};
+    command_milton.settings = &video_settings;
+    command_milton.flight_video = &command_export;
+    strcpy(video_settings.ffmpeg_path, "/tools/ffmpeg");
+    command_export.format = FlightVideoFormat_MP4;
+    command_export.fps_index = 2;
+    command_export.quality_index = 1;
+    PATH_STRCPY(command_export.output_path, TO_PATH_STR("flight.mp4"));
+    check(milton_flight_video_build_ffmpeg_command(&command_milton, NULL)
+          && strstr(command_export.command, "libx264") != NULL
+          && strstr(command_export.command, "-framerate 60") != NULL
+          && strstr(command_export.command, "flight_%06d.png") != NULL,
+          "builds an explicit MP4 FFmpeg command");
+    command_export.format = FlightVideoFormat_WEBM;
+    check(milton_flight_video_build_ffmpeg_command(&command_milton, NULL)
+          && strstr(command_export.command, "libvpx-vp9") != NULL,
+          "builds an explicit WebM FFmpeg command");
+    if ( const char* ffmpeg = getenv("MILTON_TEST_FFMPEG") ) {
+        char version[256] = {};
+        check(platform_ffmpeg_verify(ffmpeg, version, sizeof(version))
+              && strstr(version, "ffmpeg version") != NULL,
+              "verifies an actual FFmpeg executable");
+        char command[MAX_PATH * 2] = {};
+        snprintf(command, sizeof(command), "\"%s\" -version", ffmpeg);
+        void* process = platform_process_start(command);
+        check(process != NULL, "starts an FFmpeg verification process");
+        b32 finished = false;
+        int exit_code = 1;
+        u64 started = SDL_GetPerformanceCounter();
+        while ( process && !finished
+                && (SDL_GetPerformanceCounter() - started) < 5 * SDL_GetPerformanceFrequency() ) {
+            platform_process_poll(process, &finished, &exit_code);
+            if ( !finished ) { SDL_Delay(10); }
+        }
+        if ( process && !finished ) { platform_process_stop(process); }
+        check(finished && exit_code == 0, "FFmpeg process exits successfully");
+    }
+    fprintf(passed ? stdout : stderr, "Flight path interpolation and keyframe ordering: %s\n",
+            passed ? "passed" : "FAILED");
+    return passed;
 }
 
 static bool
@@ -4777,6 +4991,9 @@ test_deep_zoom_documents()
         bookmark.angle = 0.5f;
         bookmark.flipped = 1;
         push(&source.canvas->bookmarks, bookmark);
+        push(&source.canvas->flight_path, FlightPathKeyframe{0.0, {30, -40}, 7, 0.5f, 1, 1});
+        source.flight_path->duration = 5.0;
+        source.flight_path->loop = true;
         source.flags &= ~MiltonStateFlags_LAST_SAVE_FAILED;
         milton_save(&source);
         return !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED);
@@ -4809,6 +5026,14 @@ test_deep_zoom_documents()
           && restored.canvas->bookmarks[0].scale == 7 * deep
           && restored.canvas->bookmarks[0].angle == 0.5f && restored.canvas->bookmarks[0].flipped == 1,
           "view bookmarks must load and upgrade with the drawing");
+    check(restored.canvas->flight_path.count == 1
+          && restored.canvas->flight_path[0].center == v2l{30 * deep, -40 * deep}
+          && restored.canvas->flight_path[0].scale == 7 * deep
+          && restored.canvas->flight_path[0].angle == 0.5f
+          && restored.canvas->flight_path[0].flipped == 1
+          && restored.canvas->flight_path[0].flythrough == 1
+          && restored.flight_path->duration == 5.0 && restored.flight_path->loop,
+          "flight path keyframes must load and upgrade with the drawing");
     check(loaded && loaded->mask && loaded->mask->count == 3
           && loaded->mask->points[2] == v2l{0, 50 * deep} && loaded->mask->bounds.left == -50 * deep
           && loaded->mask->inverted && loaded->mask->depth == 2 && loaded->mask->parent
@@ -4827,6 +5052,9 @@ test_deep_zoom_documents()
     check(restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
           && loaded->points[1].x == 500 * deep
           && restored.canvas->bookmarks.count == 1
+          && restored.canvas->flight_path.count == 1
+          && restored.canvas->flight_path[0].center == v2l{30 * deep, -40 * deep}
+          && restored.canvas->flight_path[0].flythrough == 1
           && restored.canvas->bookmarks[0].center == v2l{30 * deep, -40 * deep}
           && loaded->mask && loaded->mask->points[0] == v2l{-50 * deep, -50 * deep}
           && loaded->mask->inverted && loaded->mask->parent
@@ -5846,6 +6074,9 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--optimize") == 0 ) {
         return test_optimize() ? 0 : 1;
     }
+    if ( argc == 2 && strcmp(argv[1], "--flight-path") == 0 ) {
+        return test_flight_path() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--background-picker") == 0 ) {
         return test_background_picker_deferred() ? 0 : 1;
     }
@@ -5917,5 +6148,6 @@ main(int argc, char** argv)
     if ( !test_picker_slider_input() ) { return 1; }
     if ( !test_hud_picker() ) { return 1; }
     if ( !test_brush_resize_by_distance() ) { return 1; }
+    if ( !test_flight_path() ) { return 1; }
     return test_save_load() ? 0 : 1;
 }

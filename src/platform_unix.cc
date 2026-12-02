@@ -5,6 +5,10 @@
 #include "platform.h"
 #include "platform_unix.h"
 
+#include <sys/wait.h>
+#include <unistd.h>
+#include <signal.h>
+
 static FILE* g_unix_logfile;
 
 void
@@ -56,6 +60,70 @@ milton_fatal(char* message)
     milton_log("*** [FATAL] ***: \n\t");
     puts(message);
     exit(EXIT_FAILURE);
+}
+
+b32
+platform_ffmpeg_verify(const char* executable_path, char* version, size_t version_size)
+{
+    if ( version && version_size ) { version[0] = 0; }
+    if ( !executable_path || access(executable_path, X_OK) != 0 ) { return false; }
+    char command[MAX_PATH * 2 + 32] = {};
+    if ( snprintf(command, sizeof(command), "\"%s\" -version 2>&1", executable_path) <= 0 ) {
+        return false;
+    }
+    FILE* process = popen(command, "r");
+    if ( !process ) { return false; }
+    char output[4096] = {};
+    size_t read = fread(output, 1, sizeof(output) - 1, process);
+    output[read] = 0;
+    int status = pclose(process);
+    b32 ok = status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0
+           && strstr(output, "ffmpeg version") != NULL;
+    if ( ok && version && version_size ) {
+        char* newline = strpbrk(output, "\r\n");
+        if ( newline ) { *newline = 0; }
+        strncpy(version, output, version_size - 1);
+        version[version_size - 1] = 0;
+    }
+    return ok;
+}
+
+void*
+platform_process_start(const char* command)
+{
+    pid_t pid = fork();
+    if ( pid < 0 ) { return NULL; }
+    if ( pid == 0 ) {
+        execl("/bin/sh", "sh", "-c", command, (char*)NULL);
+        _exit(127);
+    }
+    return (void*)(intptr_t)pid;
+}
+
+b32
+platform_process_poll(void* process, b32* finished, int* exit_code)
+{
+    pid_t pid = (pid_t)(intptr_t)process;
+    if ( pid <= 0 ) { return false; }
+    int status = 0;
+    pid_t result = waitpid(pid, &status, WNOHANG);
+    if ( result < 0 ) { return false; }
+    *finished = result == pid;
+    if ( *finished ) {
+        *exit_code = WIFEXITED(status) ? WEXITSTATUS(status)
+                    : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
+    }
+    return true;
+}
+
+void
+platform_process_stop(void* process)
+{
+    pid_t pid = (pid_t)(intptr_t)process;
+    if ( pid > 0 ) {
+        kill(pid, SIGTERM);
+        waitpid(pid, NULL, 0);
+    }
 }
 
 // TODO: Show a message box, and then die

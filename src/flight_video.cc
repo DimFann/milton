@@ -1,0 +1,580 @@
+// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
+#include <stb_image_write.h>
+#include "tiny_jpeg.h"
+
+#pragma pack(push, 1)
+struct AviMainHeader
+{
+    u32 microseconds_per_frame;
+    u32 max_bytes_per_second;
+    u32 padding_granularity;
+    u32 flags;
+    u32 total_frames;
+    u32 initial_frames;
+    u32 streams;
+    u32 suggested_buffer_size;
+    u32 width;
+    u32 height;
+    u32 reserved[4];
+};
+
+struct AviStreamHeader
+{
+    char type[4];
+    char handler[4];
+    u32 flags;
+    u16 priority;
+    u16 language;
+    u32 initial_frames;
+    u32 scale;
+    u32 rate;
+    u32 start;
+    u32 length;
+    u32 suggested_buffer_size;
+    i32 quality;
+    u32 sample_size;
+    i16 frame[4];
+};
+
+struct AviBitmapInfoHeader
+{
+    u32 size;
+    i32 width;
+    i32 height;
+    u16 planes;
+    u16 bit_count;
+    char compression[4];
+    u32 image_size;
+    i32 pixels_per_meter_x;
+    i32 pixels_per_meter_y;
+    u32 colors_used;
+    u32 colors_important;
+};
+
+struct AviIndexEntry
+{
+    char id[4];
+    u32 flags;
+    u32 offset;
+    u32 size;
+};
+#pragma pack(pop)
+static_assert(sizeof(AviMainHeader) == 56, "Unexpected AVI main header layout");
+static_assert(sizeof(AviStreamHeader) == 56, "Unexpected AVI stream header layout");
+static_assert(sizeof(AviBitmapInfoHeader) == 40, "Unexpected AVI bitmap header layout");
+static_assert(sizeof(AviIndexEntry) == 16, "Unexpected AVI index layout");
+
+static void
+flight_video_write_fourcc(FILE* file, const char* fourcc)
+{
+    fwrite(fourcc, 1, 4, file);
+}
+
+static b32
+flight_video_write_u32(FILE* file, u32 value)
+{
+    return fwrite(&value, sizeof(value), 1, file) == 1;
+}
+
+static b32
+flight_video_start_chunk(FILE* file, const char* fourcc, u32 size)
+{
+    flight_video_write_fourcc(file, fourcc);
+    return flight_video_write_u32(file, size);
+}
+
+static b32
+flight_video_finish_list(FILE* file, long size_offset)
+{
+    const long end = ftell(file);
+    if ( end < 0 || fseek(file, size_offset, SEEK_SET) != 0 ) { return false; }
+    const u32 size = (u32)(end - size_offset - 4);
+    b32 ok = flight_video_write_u32(file, size);
+    return ok && fseek(file, end, SEEK_SET) == 0;
+}
+
+struct FlightVideoMemoryBuffer
+{
+    u8* data;
+    i64 size;
+    i64 capacity;
+};
+
+static i32 flight_video_fps(const FlightVideoExport* export_);
+static v2i flight_video_resolution(const FlightVideoExport* export_);
+
+static void
+flight_video_memory_write(void* context, void* data, int size)
+{
+    FlightVideoMemoryBuffer* output = (FlightVideoMemoryBuffer*)context;
+    i64 required = output->size + size;
+    if ( required > output->capacity ) {
+        i64 capacity = max((i64)4096, output->capacity);
+        while ( capacity < required ) { capacity *= 2; }
+        output->data = (u8*)mlt_realloc(output->data, (size_t)capacity, "Flight video JPEG");
+        output->capacity = capacity;
+    }
+    memcpy(output->data + output->size, data, (size_t)size);
+    output->size += size;
+}
+
+static bool
+flight_video_write_avi_header(Milton* milton)
+{
+    FlightVideoExport* export_ = milton->flight_video;
+    FILE* file = export_->file;
+    flight_video_write_fourcc(file, "RIFF");
+    flight_video_write_u32(file, 0);
+    flight_video_write_fourcc(file, "AVI ");
+
+    flight_video_start_chunk(file, "LIST", 0);
+    const long hdrl_size_offset = ftell(file) - 4;
+    flight_video_write_fourcc(file, "hdrl");
+
+    AviMainHeader main = {};
+    main.microseconds_per_frame = 1000000 / flight_video_fps(export_);
+    main.max_bytes_per_second = (u32)export_->width * (u32)export_->height * 3
+                              * (u32)flight_video_fps(export_);
+    main.padding_granularity = 0;
+    main.flags = 0x10 | 0x100;
+    main.total_frames = (u32)export_->total_frames;
+    main.streams = 1;
+    main.suggested_buffer_size = (u32)min(
+        (i64)UINT32_MAX, (i64)export_->width * (i64)export_->height * 3);
+    main.width = (u32)export_->width;
+    main.height = (u32)export_->height;
+    flight_video_write_fourcc(file, "avih");
+    flight_video_write_u32(file, sizeof(main));
+    fwrite(&main, sizeof(main), 1, file);
+
+    flight_video_start_chunk(file, "LIST", 0);
+    const long strl_size_offset = ftell(file) - 4;
+    flight_video_write_fourcc(file, "strl");
+
+    AviStreamHeader stream = {};
+    memcpy(stream.type, "vids", 4);
+    memcpy(stream.handler, "MJPG", 4);
+    stream.scale = 1;
+    stream.rate = (u32)flight_video_fps(export_);
+    stream.length = (u32)export_->total_frames;
+    stream.suggested_buffer_size = main.suggested_buffer_size;
+    stream.quality = -1;
+    stream.frame[2] = (i16)export_->width;
+    stream.frame[3] = (i16)export_->height;
+    flight_video_write_fourcc(file, "strh");
+    flight_video_write_u32(file, sizeof(stream));
+    fwrite(&stream, sizeof(stream), 1, file);
+
+    AviBitmapInfoHeader bitmap = {};
+    bitmap.size = sizeof(bitmap);
+    bitmap.width = export_->width;
+    bitmap.height = export_->height;
+    bitmap.planes = 1;
+    bitmap.bit_count = 24;
+    memcpy(bitmap.compression, "MJPG", 4);
+    flight_video_write_fourcc(file, "strf");
+    flight_video_write_u32(file, sizeof(bitmap));
+    fwrite(&bitmap, sizeof(bitmap), 1, file);
+    if ( !flight_video_finish_list(file, strl_size_offset)
+         || !flight_video_finish_list(file, hdrl_size_offset) ) {
+        return false;
+    }
+
+    flight_video_start_chunk(file, "LIST", 0);
+    export_->movi_size_offset = ftell(file) - 4;
+    flight_video_write_fourcc(file, "movi");
+    export_->movi_data_offset = ftell(file);
+    return ferror(file) == 0;
+}
+
+static bool
+flight_video_sequence_path(FlightVideoExport* export_, i32 frame, PATH_CHAR* result, size_t capacity)
+{
+    PATH_CHAR base[MAX_PATH] = {};
+    PATH_STRNCPY(base, export_->output_path, MAX_PATH);
+    size_t length = PATH_STRLEN(base);
+    i64 extension = -1;
+    for ( i64 i = (i64)length - 1; i >= 0; --i ) {
+        if ( base[i] == (PATH_CHAR)'\\' || base[i] == (PATH_CHAR)'/' ) { break; }
+        if ( base[i] == (PATH_CHAR)'.' ) { extension = i; break; }
+    }
+    if ( extension >= 0 ) { base[extension] = 0; }
+    const b32 png = export_->format == FlightVideoFormat_PNG_SEQUENCE
+                 || export_->format == FlightVideoFormat_MP4
+                 || export_->format == FlightVideoFormat_WEBM;
+    const PATH_CHAR* extension_text = png ? TO_PATH_STR("png") : TO_PATH_STR("jpg");
+    return PATH_SNPRINTF(result, capacity, TO_PATH_STR("%s_%06d.%s"),
+                         base, frame, extension_text) > 0;
+}
+
+static void
+flight_video_write_file_func(void* context, void* data, int size)
+{
+    FILE** file = (FILE**)context;
+    if ( *file && fwrite(data, (size_t)size, 1, *file) != 1 ) { *file = NULL; }
+}
+
+static b32
+flight_video_path_to_utf8(const PATH_CHAR* path, char* output, size_t capacity)
+{
+#if defined(_WIN32)
+    int count = WideCharToMultiByte(CP_UTF8, 0, path, -1, output, (int)capacity, NULL, NULL);
+    return count > 0;
+#else
+    size_t length = strlen(path);
+    if ( length >= capacity ) { return false; }
+    memcpy(output, path, length + 1);
+    return true;
+#endif
+}
+
+static b32
+flight_video_input_pattern(const FlightVideoExport* export_, char* result, size_t capacity)
+{
+    PATH_CHAR pattern[MAX_PATH] = {};
+    PATH_CHAR base[MAX_PATH] = {};
+    PATH_STRNCPY(base, export_->output_path, MAX_PATH);
+    size_t length = PATH_STRLEN(base);
+    for ( i64 i = (i64)length - 1; i >= 0; --i ) {
+        if ( base[i] == (PATH_CHAR)'\\' || base[i] == (PATH_CHAR)'/' ) { break; }
+        if ( base[i] == (PATH_CHAR)'.' ) { base[i] = 0; break; }
+    }
+    if ( PATH_SNPRINTF(pattern, array_count(pattern), TO_PATH_STR("%s_%%06d.png"), base) <= 0 ) {
+        return false;
+    }
+    return flight_video_path_to_utf8(pattern, result, capacity);
+}
+
+b32
+milton_flight_video_build_ffmpeg_command(Milton* milton, PATH_CHAR* output_path)
+{
+    FlightVideoExport* export_ = milton->flight_video;
+    if ( export_->format < FlightVideoFormat_MP4 ) { return false; }
+    if ( output_path ) { PATH_STRNCPY(export_->output_path, output_path, MAX_PATH); }
+    char input[MAX_PATH * 2] = {};
+    char output[MAX_PATH * 2] = {};
+    if ( !flight_video_input_pattern(export_, input, sizeof(input))
+         || !flight_video_path_to_utf8(export_->output_path, output, sizeof(output)) ) {
+        return false;
+    }
+    static const int mp4_crf[] = {18, 23, 28};
+    static const int webm_crf[] = {24, 31, 38};
+    const int quality = clamp(export_->quality_index, 0, 2);
+    int result = 0;
+    if ( export_->format == FlightVideoFormat_MP4 ) {
+        result = snprintf(export_->command, sizeof(export_->command),
+            "\"%s\" -y -framerate %d -i \"%s\" -c:v libx264 -preset medium -crf %d "
+            "-pix_fmt yuv420p -movflags +faststart \"%s\"",
+            milton->settings->ffmpeg_path, flight_video_fps(export_), input,
+            mp4_crf[quality], output);
+    } else {
+        result = snprintf(export_->command, sizeof(export_->command),
+            "\"%s\" -y -framerate %d -i \"%s\" -c:v libvpx-vp9 -b:v 0 -row-mt 1 -crf %d "
+            "-pix_fmt yuv420p \"%s\"",
+            milton->settings->ffmpeg_path, flight_video_fps(export_), input,
+            webm_crf[quality], output);
+    }
+    return result > 0 && (size_t)result < sizeof(export_->command);
+}
+
+static void
+flight_video_delete_sequence(Milton* milton)
+{
+    FlightVideoExport* export_ = milton->flight_video;
+    if ( export_->format < FlightVideoFormat_MP4 ) { return; }
+    for ( i32 i = 0; i < export_->frame; ++i ) {
+        PATH_CHAR filename[MAX_PATH] = {};
+        if ( flight_video_sequence_path(export_, i, filename, array_count(filename)) ) {
+#if defined(_WIN32)
+            _wremove(filename);
+#else
+            remove(filename);
+#endif
+        }
+    }
+}
+
+static bool
+flight_video_write_sequence_frame(Milton* milton)
+{
+    FlightVideoExport* export_ = milton->flight_video;
+    PATH_CHAR filename[MAX_PATH] = {};
+    if ( !flight_video_sequence_path(export_, export_->frame, filename, array_count(filename)) ) {
+        return false;
+    }
+    FILE* file = platform_fopen(filename, TO_PATH_STR("wb"));
+    if ( !file ) { return false; }
+    FILE* output = file;
+    if ( export_->format == FlightVideoFormat_PNG_SEQUENCE
+         || export_->format == FlightVideoFormat_MP4
+         || export_->format == FlightVideoFormat_WEBM ) {
+        stbi_write_png_to_func(flight_video_write_file_func, &output, export_->width, export_->height,
+                               4, export_->pixels, 0);
+    } else {
+        if ( !tje_encode_with_func(flight_video_write_file_func, &output, 3,
+                                   export_->width, export_->height, 4, export_->pixels) ) {
+            output = NULL;
+        }
+    }
+    if ( fclose(file) != 0 || !output ) { return false; }
+    return true;
+}
+
+static bool
+flight_video_write_avi_frame(Milton* milton)
+{
+    FlightVideoExport* export_ = milton->flight_video;
+    FlightVideoMemoryBuffer jpeg = {};
+    if ( !tje_encode_with_func(flight_video_memory_write, &jpeg, 3,
+                               export_->width, export_->height, 4, export_->pixels) ) {
+        if ( jpeg.data ) { mlt_free(jpeg.data, "Flight video JPEG"); }
+        return false;
+    }
+    const long chunk_offset = ftell(export_->file);
+    if ( jpeg.size < 0 || jpeg.size > UINT32_MAX || chunk_offset < 0
+         || (u64)chunk_offset + (u64)jpeg.size + 8 > UINT32_MAX ) {
+        mlt_free(jpeg.data, "Flight video JPEG");
+        return false;
+    }
+    flight_video_start_chunk(export_->file, "00dc", (u32)jpeg.size);
+    fwrite(jpeg.data, (size_t)jpeg.size, 1, export_->file);
+    if ( jpeg.size & 1 ) { fputc(0, export_->file); }
+    push(&export_->indices, FlightVideoIndex{
+        (u32)(chunk_offset - export_->movi_data_offset), (u32)jpeg.size});
+    mlt_free(jpeg.data, "Flight video JPEG");
+    return ferror(export_->file) == 0;
+}
+
+static b32
+flight_video_close_avi(Milton* milton, b32 successful)
+{
+    FlightVideoExport* export_ = milton->flight_video;
+    FILE* file = export_->file;
+    if ( !file ) { return successful; }
+    if ( successful && !flight_video_finish_list(file, export_->movi_size_offset) ) { successful = false; }
+    if ( successful ) {
+        flight_video_write_fourcc(file, "idx1");
+        flight_video_write_u32(file, (u32)export_->indices.count * sizeof(AviIndexEntry));
+        for ( i64 i = 0; i < export_->indices.count; ++i ) {
+            AviIndexEntry entry = {};
+            memcpy(entry.id, "00dc", 4);
+            entry.flags = 0x10;
+            entry.offset = export_->indices[i].offset;
+            entry.size = export_->indices[i].size;
+            fwrite(&entry, sizeof(entry), 1, file);
+        }
+        const long end = ftell(file);
+        if ( end >= 8 && fseek(file, 4, SEEK_SET) == 0 ) {
+            flight_video_write_u32(file, (u32)(end - 8));
+            fseek(file, end, SEEK_SET);
+        }
+    }
+    if ( fclose(file) != 0 ) { successful = false; }
+    export_->file = NULL;
+    return successful;
+}
+
+static i32
+flight_video_fps(const FlightVideoExport* export_)
+{
+    static const i32 rates[] = {24, 30, 60};
+    const i32 index = (i32)clamp((f32)export_->fps_index, 0.0f, 2.0f);
+    return rates[index];
+}
+
+static v2i
+flight_video_resolution(const FlightVideoExport* export_)
+{
+    static const v2i resolutions[] = {
+        {640, 360}, {854, 480}, {1280, 720},
+        {1920, 1080}, {2560, 1440}, {3840, 2160},
+    };
+    const i32 index = (i32)clamp((f32)export_->resolution, 0.0f,
+                                 (f32)(FlightVideoResolution_COUNT - 1));
+    return resolutions[index];
+}
+
+void
+milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
+{
+    FlightVideoExport* export_ = milton->flight_video;
+    milton_flight_video_cancel(milton);
+    const i64 keyframe_count = milton->canvas->flight_path.count;
+    if ( keyframe_count < 2 || !output_path ) {
+        platform_dialog("Add at least two flight-path keyframes before rendering a video.", "Render to Video");
+        return;
+    }
+    if ( export_->format >= FlightVideoFormat_MP4 ) {
+        export_->ffmpeg_verified = platform_ffmpeg_verify(
+            milton->settings->ffmpeg_path, export_->ffmpeg_version,
+            sizeof(export_->ffmpeg_version));
+        if ( !export_->ffmpeg_verified ) {
+            platform_dialog("Verify the FFmpeg executable in Settings before exporting MP4 or WebM.",
+                            "Render to Video");
+            return;
+        }
+    }
+    export_->endpoint = milton->canvas->flight_path.data[keyframe_count - 1].time;
+    const i32 fps = flight_video_fps(export_);
+    export_->total_frames = max(1, (i32)ceil(export_->endpoint * fps));
+    export_->frame = 0;
+    v2i size = flight_video_resolution(export_);
+    export_->width = size.w;
+    export_->height = size.h;
+    export_->saved_view = *milton->view;
+    PATH_STRNCPY(export_->output_path, output_path, MAX_PATH);
+    if ( export_->format >= FlightVideoFormat_MP4
+         && !export_->command[0] && export_->custom_command ) {
+        platform_dialog("Enter an FFmpeg command before rendering.", "Render to Video");
+        return;
+    }
+    if ( export_->format >= FlightVideoFormat_MP4 && !export_->custom_command
+         && !milton_flight_video_build_ffmpeg_command(milton, output_path) ) {
+        platform_dialog("Could not build the FFmpeg command.", "Render to Video");
+        return;
+    }
+    size_t pixel_count = (size_t)size.w * (size_t)size.h * 4;
+    export_->pixels = (u8*)mlt_calloc(pixel_count, 1, "Flight video pixels");
+    if ( !export_->pixels ) {
+        platform_dialog("Could not allocate the selected render resolution.", "Render to Video");
+        return;
+    }
+    if ( export_->format == FlightVideoFormat_MJPEG_AVI ) {
+        export_->file = platform_fopen(output_path, TO_PATH_STR("wb"));
+        if ( !export_->file || !flight_video_write_avi_header(milton) ) {
+            if ( export_->file ) { fclose(export_->file); export_->file = NULL; }
+            if ( export_->pixels ) {
+                mlt_free(export_->pixels, "Flight video pixels");
+                export_->pixels = NULL;
+            }
+            platform_dialog("Could not create the AVI file.", "Render to Video");
+            return;
+        }
+    }
+    milton_flight_path_stop(milton);
+    export_->active = true;
+    milton->platform->force_next_frame = true;
+}
+
+void
+milton_flight_video_cancel(Milton* milton)
+{
+    FlightVideoExport* export_ = milton ? milton->flight_video : NULL;
+    if ( !export_ ) { return; }
+    const bool was_active = export_->active || export_->file;
+    if ( export_->process ) {
+        platform_process_stop(export_->process);
+        export_->process = NULL;
+    }
+    export_->ffmpeg_running = false;
+    if ( export_->file ) { flight_video_close_avi(milton, false); }
+    if ( export_->pixels ) {
+        mlt_free(export_->pixels, "Flight video pixels");
+        export_->pixels = NULL;
+    }
+    release(&export_->indices);
+    if ( export_->format >= FlightVideoFormat_MP4 ) { flight_video_delete_sequence(milton); }
+    if ( was_active && milton->view && milton->renderer ) {
+        *milton->view = export_->saved_view;
+        gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+    }
+    export_->active = false;
+}
+
+void
+milton_flight_video_tick(Milton* milton)
+{
+    if ( !milton || !milton->flight_video ) { return; }
+    FlightVideoExport* export_ = milton->flight_video;
+    if ( !export_->active ) { return; }
+    if ( export_->ffmpeg_running ) {
+        b32 finished = false;
+        int exit_code = 1;
+        if ( !platform_process_poll(export_->process, &finished, &exit_code) ) {
+            platform_process_stop(export_->process);
+            export_->process = NULL;
+            export_->ffmpeg_running = false;
+            export_->active = false;
+            platform_dialog("Could not monitor the FFmpeg process.", "Render to Video");
+            return;
+        }
+        if ( finished ) {
+            export_->process = NULL;
+            export_->ffmpeg_running = false;
+            export_->active = false;
+            flight_video_delete_sequence(milton);
+            platform_dialog(exit_code == 0 ? "Flight path video export completed."
+                                           : "FFmpeg failed to encode the rendered frames. Check the command and output path.",
+                            "Render to Video");
+            return;
+        }
+        if ( milton->platform ) { milton->platform->force_next_frame = true; }
+        return;
+    }
+    const double frame_time = export_->total_frames > 1
+        ? min(export_->endpoint, (double)export_->frame / flight_video_fps(export_))
+        : export_->endpoint;
+    milton_flight_path_seek(milton, frame_time);
+    CanvasView export_view = *milton->view;
+    CanvasView saved_view = export_view;
+    if ( saved_view.screen_size.h > 0 ) {
+        export_view.scale = clamp(
+            (i64)llround((double)export_view.scale * (double)saved_view.screen_size.h / export_->height),
+            milton_min_scale(milton), milton_max_scale(milton));
+    }
+    *milton->view = export_view;
+    const i32 x = (saved_view.screen_size.w - export_->width) / 2;
+    const i32 y = (saved_view.screen_size.h - export_->height) / 2;
+    b32 ok = gpu_render_to_buffer(milton, export_->pixels, 1, x, y,
+                                  export_->width, export_->height, 1.0f);
+    *milton->view = saved_view;
+    gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+    if ( ok ) {
+        ok = export_->format == FlightVideoFormat_MJPEG_AVI
+           ? flight_video_write_avi_frame(milton)
+           : flight_video_write_sequence_frame(milton);
+    }
+    if ( !ok ) {
+        milton_flight_video_cancel(milton);
+        platform_dialog("Video rendering failed. Some output files may have already been written.", "Render to Video");
+        return;
+    }
+
+    ++export_->frame;
+    if ( export_->frame >= export_->total_frames ) {
+        if ( export_->format >= FlightVideoFormat_MP4 ) {
+            if ( export_->pixels ) {
+                mlt_free(export_->pixels, "Flight video pixels");
+                export_->pixels = NULL;
+            }
+            release(&export_->indices);
+            *milton->view = export_->saved_view;
+            gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+            export_->process = platform_process_start(export_->command);
+            if ( !export_->process ) {
+                export_->active = false;
+                flight_video_delete_sequence(milton);
+                platform_dialog("Could not start FFmpeg.", "Render to Video");
+                return;
+            }
+            export_->ffmpeg_running = true;
+            if ( milton->platform ) { milton->platform->force_next_frame = true; }
+            return;
+        }
+        b32 completed = export_->format != FlightVideoFormat_MJPEG_AVI
+                     || flight_video_close_avi(milton, true);
+        mlt_free(export_->pixels, "Flight video pixels");
+        export_->pixels = NULL;
+        release(&export_->indices);
+        *milton->view = export_->saved_view;
+        gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+        export_->active = false;
+        platform_dialog(completed ? "Flight path video export completed."
+                                  : "Video frames rendered, but finalizing the AVI file failed.",
+                        "Render to Video");
+    } else if ( milton->platform ) {
+        milton->platform->force_next_frame = true;
+    }
+}

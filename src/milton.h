@@ -92,6 +92,92 @@ struct ViewBookmark
 };
 #pragma pack(pop)
 
+static constexpr i32 MAX_FLIGHT_PATH_KEYFRAMES = 4096;
+
+struct FlightPathKeyframe
+{
+    double time;
+    v2l center;
+    i64 scale;
+    f32 angle;
+    b32 flipped;
+    b32 flythrough;
+    b32 scene;
+};
+
+struct FlightPath
+{
+    b32 playing;
+    b32 loop;
+    b32 snap_to_keyframes;
+    b32 render_during_playback;
+    double playhead;
+    double duration;
+    f32 pixels_per_second;
+    u32 last_tick_ms;
+    u32 last_preview_ms;
+    b32 preview_frame_pending;
+    i32 selected_keyframe;
+};
+
+enum FlightVideoResolution
+{
+    FlightVideoResolution_360P,
+    FlightVideoResolution_480P,
+    FlightVideoResolution_720P,
+    FlightVideoResolution_1080P,
+    FlightVideoResolution_1440P,
+    FlightVideoResolution_2160P,
+
+    FlightVideoResolution_COUNT,
+};
+
+enum FlightVideoFormat
+{
+    FlightVideoFormat_PNG_SEQUENCE,
+    FlightVideoFormat_JPEG_SEQUENCE,
+    FlightVideoFormat_MJPEG_AVI,
+    FlightVideoFormat_MP4,
+    FlightVideoFormat_WEBM,
+
+    FlightVideoFormat_COUNT,
+};
+
+struct FlightVideoIndex
+{
+    u32 offset;
+    u32 size;
+};
+
+struct FlightVideoExport
+{
+    b32 dialog_open;
+    b32 active;
+    b32 ffmpeg_verified;
+    b32 custom_command;
+    b32 ffmpeg_running;
+    b32 output_selected;
+    i32 resolution;
+    i32 fps_index;
+    i32 format;
+    i32 quality_index;
+    i32 frame;
+    i32 total_frames;
+    i32 width;
+    i32 height;
+    double endpoint;
+    PATH_CHAR output_path[MAX_PATH];
+    char command[8192];
+    char ffmpeg_version[256];
+    FILE* file;
+    void* process;
+    long movi_size_offset;
+    long movi_data_offset;
+    CanvasView saved_view;
+    u8* pixels;
+    DArray<FlightVideoIndex> indices;
+};
+
 struct HistoryElement
 {
     int type;
@@ -119,6 +205,7 @@ struct CanvasState
     DArray<HistoryElement> redo_stack;
     DArray<BackgroundColorChange> background_changes;
     DArray<ViewBookmark>   bookmarks;
+    DArray<FlightPathKeyframe> flight_path;
     DArray<StrokeMask*>    masks;  // Owns every mask referenced by strokes, history or the selection.
     //Layer**         layer_graveyard;
     DArray<Stroke>         stroke_graveyard;
@@ -171,6 +258,7 @@ struct MiltonSettings
     u8    blur_continuous;         // Blur keeps building up where the tip lingers.
     float blur_continuous_rate;    // Extra blur applications per second while lingering.
     u8    brush_resize_by_distance; // Ctrl+Alt drag: brush diameter = screen distance from the start point (SAI style).
+    char  ffmpeg_path[MAX_PATH];   // UTF-8 path to an FFmpeg executable.
 };
 #pragma pack(pop)
 
@@ -334,6 +422,8 @@ struct Milton
     PeekOut* peek_out;
     TransformMode* transform;
     Selection* selection;
+    FlightPath* flight_path;
+    FlightVideoExport* flight_video;
 
     // Primitives
     i32 grid_rows;
@@ -423,6 +513,20 @@ void milton_save_postlude(Milton* milton);
 
 void milton_reset_canvas(Milton* milton);
 void milton_reset_canvas_and_set_default(Milton* milton);
+
+b32 milton_flight_path_add_keyframe(Milton* milton);
+b32 milton_flight_path_update_keyframe(Milton* milton, i64 index);
+void milton_flight_path_delete_keyframe(Milton* milton, i64 index);
+void milton_flight_path_delete_all(Milton* milton);
+void milton_flight_path_seek(Milton* milton, double time);
+void milton_flight_path_play(Milton* milton, b32 loop);
+void milton_flight_path_stop(Milton* milton);
+void milton_flight_path_tick(Milton* milton, u32 now);
+b32 milton_flight_path_sample(Milton const* milton, double time, FlightPathKeyframe* result);
+void milton_flight_video_start(Milton* milton, PATH_CHAR* output_path);
+void milton_flight_video_cancel(Milton* milton);
+void milton_flight_video_tick(Milton* milton);
+b32  milton_flight_video_build_ffmpeg_command(Milton* milton, PATH_CHAR* output_path);
 
 void milton_gl_backend_draw(Milton* milton);
 

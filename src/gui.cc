@@ -573,6 +573,399 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
     ImGui::End();
 }
 
+static void
+gui_flight_video_dialog(Milton* milton)
+{
+    FlightVideoExport* export_ = milton->flight_video;
+    const f32 ui_scale = milton->gui->scale;
+    bool open = export_->dialog_open != 0;
+    const bool shows_command = export_->format >= FlightVideoFormat_MP4;
+    static bool previously_showed_command = false;
+    ImGui::SetNextWindowSize(ImVec2(ui_scale * 560, ui_scale * 420),
+                             shows_command && !previously_showed_command
+                             ? ImGuiSetCond_Always : ImGuiSetCond_FirstUseEver);
+    if ( shows_command ) {
+        ImGui::SetNextWindowSizeConstraints(
+            ImVec2(ui_scale * 480, ui_scale * 360), ImGui::GetIO().DisplaySize);
+    }
+    previously_showed_command = shows_command;
+    const ImGuiWindowFlags window_flags = shows_command
+        ? ImGuiWindowFlags_None : ImGuiWindowFlags_AlwaysAutoResize;
+    if ( !ImGui::Begin("Render Flight Path to Video", &open, window_flags) ) {
+        if ( !open && export_->active ) { milton_flight_video_cancel(milton); }
+        export_->dialog_open = open;
+        ImGui::End();
+        return;
+    }
+
+    if ( export_->active ) {
+        if ( export_->ffmpeg_running ) {
+            ImGui::Text("Encoding with FFmpeg...");
+            ImGui::ProgressBar(1.0f, ImVec2(-1, 0));
+        } else {
+            const float progress = export_->total_frames > 0
+                                 ? (float)export_->frame / (float)export_->total_frames : 0.0f;
+            ImGui::Text("Rendering frame %d of %d", export_->frame, export_->total_frames);
+            ImGui::ProgressBar(progress, ImVec2(-1, 0));
+        }
+        if ( ImGui::Button("Cancel") ) { milton_flight_video_cancel(milton); }
+        ImGui::TextDisabled("Frames are rendered incrementally; FFmpeg runs after rendering completes.");
+    } else {
+        static const char* resolution_items[] = {
+            "360p (640x360)", "480p (854x480)", "720p (1280x720)",
+            "1080p (1920x1080)", "1440p (2560x1440)", "4K (3840x2160)"
+        };
+        static const char* fps_items[] = {"24 fps", "30 fps", "60 fps"};
+        static const char* format_items[] = {
+            "PNG sequence", "JPEG sequence", "MJPEG AVI", "MP4 (FFmpeg)", "WebM (FFmpeg)"
+        };
+        static const char* quality_items[] = {"High quality", "Balanced", "Smaller file"};
+        export_->resolution = clamp(export_->resolution, 0, FlightVideoResolution_COUNT - 1);
+        export_->fps_index = clamp(export_->fps_index, 0, 2);
+        const i32 format_count = export_->ffmpeg_verified
+                               ? FlightVideoFormat_COUNT : FlightVideoFormat_MJPEG_AVI + 1;
+        export_->format = clamp(export_->format, 0, format_count - 1);
+        bool changed = ImGui::Combo("Resolution", &export_->resolution, resolution_items,
+                                    array_count(resolution_items));
+        changed |= ImGui::Combo("Framerate", &export_->fps_index, fps_items, array_count(fps_items));
+        changed |= ImGui::Combo("Format", &export_->format, format_items, format_count);
+        if ( changed ) {
+            export_->output_selected = false;
+            if ( !export_->custom_command ) { export_->command[0] = 0; }
+        }
+
+        const i64 keyframe_count = milton->canvas->flight_path.count;
+        const double duration = keyframe_count > 0
+                              ? milton->canvas->flight_path.data[keyframe_count - 1].time : 0.0;
+        const i32 frame_rate = export_->fps_index == 0 ? 24
+                             : export_->fps_index == 1 ? 30 : 60;
+        ImGui::TextDisabled("%.2f seconds - %d frames", duration, (int)ceil(duration * frame_rate));
+        if ( export_->format == FlightVideoFormat_MJPEG_AVI ) {
+            ImGui::TextWrapped("MJPEG AVI creates one video file without an external encoder; files are larger than MP4.");
+        } else if ( export_->format < FlightVideoFormat_MP4 ) {
+            ImGui::TextWrapped("Numbered image files are written beside the selected output path.");
+        } else {
+            ImGui::Combo("Quality preset", &export_->quality_index, quality_items,
+                         array_count(quality_items));
+            export_->quality_index = clamp(export_->quality_index, 0, 2);
+            bool custom = export_->custom_command != 0;
+            if ( ImGui::Checkbox("Custom FFmpeg command", &custom) ) {
+                export_->custom_command = custom;
+                if ( !custom ) { export_->command[0] = 0; }
+            }
+            if ( export_->output_selected && !export_->custom_command ) {
+                milton_flight_video_build_ffmpeg_command(milton, export_->output_path);
+            }
+        }
+
+        if ( !export_->ffmpeg_verified ) {
+            ImGui::TextWrapped("MP4/WebM become available after FFmpeg is verified in Settings.");
+        }
+        if ( ImGui::Button("Output Path") ) {
+            FileKind file_kind = export_->format == FlightVideoFormat_MJPEG_AVI ? FileKind_VIDEO_AVI
+                               : export_->format == FlightVideoFormat_MP4 ? FileKind_VIDEO_MP4
+                               : export_->format == FlightVideoFormat_WEBM ? FileKind_VIDEO_WEBM
+                               : FileKind_IMAGE;
+            PATH_CHAR* output = platform_save_dialog(file_kind);
+            if ( output ) {
+                PATH_STRNCPY(export_->output_path, output, MAX_PATH);
+                export_->output_selected = true;
+                if ( export_->format >= FlightVideoFormat_MP4 ) {
+                    milton_flight_video_build_ffmpeg_command(milton, output);
+                }
+                mlt_free(output, "Strings");
+            }
+        }
+        ImGui::SameLine();
+        char output_path[1024] = {};
+#if defined(_WIN32)
+        WideCharToMultiByte(CP_UTF8, 0, export_->output_path, -1,
+                            output_path, sizeof(output_path), NULL, NULL);
+#else
+        strncpy(output_path, export_->output_path, sizeof(output_path) - 1);
+#endif
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvailWidth());
+        ImGui::InputText("##flight_output_path", output_path, sizeof(output_path),
+                         ImGuiInputTextFlags_ReadOnly);
+        ImGui::PopItemWidth();
+        if ( keyframe_count < 2 ) {
+            ImGui::TextDisabled("Add at least two keyframes.");
+        }
+        if ( export_->format >= FlightVideoFormat_MP4 ) {
+            const float action_height = ImGui::GetFrameHeightWithSpacing()
+                                      + ImGui::GetStyle().WindowPadding.y;
+            const float command_height = max(ui_scale * 60,
+                                             ImGui::GetContentRegionAvail().y - action_height);
+            const ImGuiInputTextFlags flags = export_->custom_command
+                                            ? ImGuiInputTextFlags_None
+                                            : ImGuiInputTextFlags_ReadOnly;
+            ImGui::InputTextMultiline("FFmpeg command", export_->command, sizeof(export_->command),
+                                      ImVec2(-1, command_height), flags);
+        }
+        if ( ImGui::Button("Render") && keyframe_count >= 2 && export_->output_selected ) {
+            milton_flight_video_start(milton, export_->output_path);
+        }
+        const float cancel_width = ImGui::CalcTextSize("Cancel").x
+                                 + ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - cancel_width
+                            - ImGui::GetStyle().WindowPadding.x);
+        if ( ImGui::Button("Cancel") ) { open = false; }
+    }
+    ImGui::End();
+    if ( !open && export_->active ) { milton_flight_video_cancel(milton); }
+    export_->dialog_open = open;
+}
+
+static void
+gui_flight_path_window(Milton* milton)
+{
+    FlightPath* path = milton->flight_path;
+    const f32 ui_scale = milton->gui->scale;
+    ImGui::SetNextWindowSize(ImVec2(ui_scale * 720, ui_scale * 300), ImGuiSetCond_FirstUseEver);
+    bool open = milton->gui->show_flight_path != 0;
+    if ( !ImGui::Begin("Flight Path", &open) ) {
+        milton->gui->show_flight_path = open;
+        ImGui::End();
+        return;
+    }
+    milton->gui->show_flight_path = open;
+
+    DArray<FlightPathKeyframe>* keyframes = &milton->canvas->flight_path;
+    const bool had_keyframes = keyframes->count > 0;
+    bool has_selected_keyframe = path->selected_keyframe >= 0
+                              && path->selected_keyframe < keyframes->count;
+    ImGui::TextDisabled("Keyframes");
+    if ( ImGui::Button("Add") ) { milton_flight_path_add_keyframe(milton); }
+    ImGui::SameLine();
+    if ( ImGui::Button("Update") ) {
+        if ( has_selected_keyframe ) {
+            milton_flight_path_update_keyframe(milton, path->selected_keyframe);
+        }
+    }
+    ImGui::SameLine();
+    if ( ImGui::Button("Delete") && has_selected_keyframe ) {
+        milton_flight_path_delete_keyframe(milton, path->selected_keyframe);
+        has_selected_keyframe = false;
+    }
+    ImGui::SameLine();
+    const char* frame_type_items[] = {"Ease", "Flythrough", "Scene"};
+    int frame_type = has_selected_keyframe
+                   ? ((*keyframes)[path->selected_keyframe].scene ? 2
+                      : (*keyframes)[path->selected_keyframe].flythrough ? 1 : 0)
+                   : 0;
+    if ( !has_selected_keyframe ) {
+        ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f);
+    }
+    ImGui::PushItemWidth(ui_scale * 95);
+    const bool frame_type_changed = ImGui::Combo("Frame type", &frame_type,
+                                                 frame_type_items, array_count(frame_type_items));
+    ImGui::PopItemWidth();
+    if ( frame_type_changed && has_selected_keyframe ) {
+        FlightPathKeyframe& keyframe = (*keyframes)[path->selected_keyframe];
+        keyframe.flythrough = frame_type == 1;
+        keyframe.scene = frame_type == 2;
+    }
+    if ( !has_selected_keyframe ) {
+        ImGui::PopStyleVar();
+        ImGui::PopItemFlag();
+    }
+    if ( ImGui::IsItemHovered() ) {
+        ImGui::SetTooltip("Ease stops at the keyframe. Flythrough carries through it. Scene snaps at its timestamp.");
+    }
+    ImGui::SameLine();
+    bool snap_to_keyframes = path->snap_to_keyframes != 0;
+    if ( ImGui::Checkbox("Snap to Selection", &snap_to_keyframes) ) {
+        path->snap_to_keyframes = snap_to_keyframes;
+        if ( snap_to_keyframes && has_selected_keyframe ) {
+            milton_flight_path_seek(milton, (*keyframes)[path->selected_keyframe].time);
+        }
+    }
+    ImGui::Separator();
+
+    const f32 timeline_height = max(ui_scale * 100,
+                                    ImGui::GetContentRegionAvail().y - ui_scale * 100);
+    ImGui::BeginChild("flight_timeline", ImVec2(0, timeline_height), true,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+    path->pixels_per_second = 40.0f;
+    const double last_keyframe_time = keyframes->count > 0
+                                    ? (*keyframes)[keyframes->count - 1].time : 0.0;
+    const f32 visible_width = ImGui::GetContentRegionAvailWidth();
+    path->duration = max(last_keyframe_time,
+                         (double)visible_width / path->pixels_per_second);
+    const f32 timeline_width = max(visible_width,
+                                   (f32)path->duration * path->pixels_per_second);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const f32 ruler_h = ui_scale * 20;
+    const f32 lane_h = timeline_height - ruler_h - ui_scale * 26;
+    const f32 key_y = origin.y + ruler_h + lane_h * 0.5f;
+    ImGui::InvisibleButton("##flight_ruler_scrub", ImVec2(timeline_width, ruler_h));
+    if ( ImGui::IsItemActive() && ImGui::IsMouseDown(0) ) {
+        milton_flight_path_stop(milton);
+        path->selected_keyframe = -1;
+        const double scrub_time = max(0.0, (ImGui::GetIO().MousePos.x - origin.x) / path->pixels_per_second);
+        milton_flight_path_seek(milton, min(scrub_time, path->duration));
+    }
+    if ( ImGui::IsItemHovered() ) {
+        ImGui::SetTooltip("Drag here to scrub the playhead");
+    }
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + ruler_h));
+    ImGui::InvisibleButton("##flight_key_lane", ImVec2(timeline_width, lane_h));
+    const bool lane_hovered = ImGui::IsItemHovered();
+    static i64 dragging_keyframe = -1;
+    i64 hovered_keyframe = -1;
+    const f32 key_radius = ui_scale * 9;
+    const f32 selection_radius = max(key_radius + ui_scale * 4, ui_scale * 14);
+    for ( i64 i = 0; lane_hovered && i < keyframes->count; ++i ) {
+        const f32 x = origin.x + (f32)(*keyframes)[i].time * path->pixels_per_second;
+        if ( fabsf(ImGui::GetIO().MousePos.x - x) <= selection_radius
+             && fabsf(ImGui::GetIO().MousePos.y - key_y) <= selection_radius ) {
+            hovered_keyframe = i;
+            break;
+        }
+    }
+    if ( ImGui::IsItemClicked(0) ) {
+        milton_flight_path_stop(milton);
+        path->selected_keyframe = hovered_keyframe >= 0 ? (i32)hovered_keyframe : -1;
+        dragging_keyframe = hovered_keyframe;
+        if ( hovered_keyframe >= 0 ) {
+            path->playhead = (*keyframes)[hovered_keyframe].time;
+            if ( path->snap_to_keyframes ) { milton_flight_path_seek(milton, path->playhead); }
+        }
+    }
+    if ( ImGui::IsItemClicked(1) && hovered_keyframe >= 0 ) {
+        milton_flight_path_stop(milton);
+        path->selected_keyframe = (i32)hovered_keyframe;
+        path->playhead = (*keyframes)[hovered_keyframe].time;
+        FlightPathKeyframe& keyframe = (*keyframes)[hovered_keyframe];
+        const int frame_type = keyframe.scene ? 2 : keyframe.flythrough ? 1 : 0;
+        const int next_type = (frame_type + 1) % 3;
+        keyframe.flythrough = next_type == 1;
+        keyframe.scene = next_type == 2;
+        if ( path->snap_to_keyframes ) { milton_flight_path_seek(milton, path->playhead); }
+    }
+    if ( dragging_keyframe >= 0 && dragging_keyframe < keyframes->count
+         && ImGui::IsItemActive() && ImGui::IsMouseDragging(0) ) {
+        FlightPathKeyframe& keyframe = (*keyframes)[dragging_keyframe];
+        const double min_time = dragging_keyframe > 0
+                              ? (*keyframes)[dragging_keyframe - 1].time + 0.01 : 0.0;
+        const double max_time = dragging_keyframe + 1 < keyframes->count
+                              ? (*keyframes)[dragging_keyframe + 1].time - 0.01 : 3600.0;
+        keyframe.time = clamp(keyframe.time
+                              + (double)ImGui::GetIO().MouseDelta.x / path->pixels_per_second,
+                              min_time, max_time);
+        path->duration = max(path->duration, keyframe.time);
+        path->playhead = keyframe.time;
+        if ( path->snap_to_keyframes ) { milton_flight_path_seek(milton, path->playhead); }
+    }
+    if ( !ImGui::IsMouseDown(0) ) { dragging_keyframe = -1; }
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const bool light = milton->settings->light_theme != 0;
+    const ImU32 lane = light ? IM_COL32(220, 222, 226, 255) : IM_COL32(48, 49, 51, 255);
+    const ImU32 line = light ? IM_COL32(100, 105, 112, 255) : IM_COL32(120, 123, 128, 255);
+    const ImU32 accent = IM_COL32(82, 145, 235, 255);
+    draw->AddRectFilled(origin, ImVec2(origin.x + timeline_width, origin.y + ruler_h + lane_h), lane);
+    draw->AddLine(ImVec2(origin.x, key_y), ImVec2(origin.x + timeline_width, key_y), line);
+
+    const double ruler_steps[] = {0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0,
+                                  15.0, 30.0, 60.0, 120.0, 300.0, 600.0};
+    double ruler_step = ruler_steps[array_count(ruler_steps) - 1];
+    for ( i64 i = 0; i < array_count(ruler_steps); ++i ) {
+        if ( ruler_steps[i] * path->pixels_per_second >= ui_scale * 36.0 ) {
+            ruler_step = ruler_steps[i];
+            break;
+        }
+    }
+    for ( double second = 0.0; second <= path->duration; second += ruler_step ) {
+        const f32 x = origin.x + (f32)(second * path->pixels_per_second);
+        const ImU32 tick = second == 0.0 || fmod(second, 5.0) == 0.0 ? accent : line;
+        draw->AddLine(ImVec2(x, origin.y + ui_scale * 7), ImVec2(x, origin.y + ruler_h + lane_h), tick);
+        char label[32];
+        snprintf(label, sizeof(label), ruler_step < 0.1 ? "%.2fs"
+                                      : ruler_step < 1.0 ? "%.1fs" : "%.0fs", second);
+        draw->AddText(ImVec2(x + ui_scale * 3, origin.y), line, label);
+    }
+
+    for ( i64 i = 0; i < keyframes->count; ++i ) {
+        FlightPathKeyframe* keyframe = &(*keyframes)[i];
+        const f32 x = origin.x + (f32)keyframe->time * path->pixels_per_second;
+        const char* frame_type = keyframe->scene ? "Scene"
+                               : keyframe->flythrough ? "Flythrough" : "Ease";
+        if ( hovered_keyframe == i ) {
+            ImGui::SetTooltip("Keyframe %lld - %s\n%.2f seconds",
+                              (long long)(i + 1), frame_type, keyframe->time);
+        }
+        const ImU32 type_color = keyframe->scene ? IM_COL32(225, 75, 75, 255)
+                               : keyframe->flythrough ? IM_COL32(75, 190, 100, 255)
+                               : accent;
+        if ( keyframe->scene ) {
+            draw->AddRectFilled(ImVec2(x - key_radius, key_y - key_radius),
+                                ImVec2(x + key_radius, key_y + key_radius), type_color);
+            draw->AddRect(ImVec2(x - key_radius, key_y - key_radius),
+                          ImVec2(x + key_radius, key_y + key_radius), line);
+        } else if ( keyframe->flythrough ) {
+            draw->AddQuadFilled(ImVec2(x, key_y - key_radius), ImVec2(x + key_radius, key_y),
+                                ImVec2(x, key_y + key_radius), ImVec2(x - key_radius, key_y), type_color);
+            draw->AddQuad(ImVec2(x, key_y - key_radius), ImVec2(x + key_radius, key_y),
+                          ImVec2(x, key_y + key_radius), ImVec2(x - key_radius, key_y), line);
+        } else {
+            draw->AddCircleFilled(ImVec2(x, key_y), key_radius, type_color, 12);
+            draw->AddCircle(ImVec2(x, key_y), key_radius, line, 12);
+        }
+        if ( path->selected_keyframe == i ) {
+            draw->AddCircle(ImVec2(x, key_y), key_radius + ui_scale * 3,
+                            IM_COL32(255, 215, 80, 255), 16, ui_scale * 2);
+        }
+    }
+
+    const f32 play_x = origin.x + (f32)path->playhead * path->pixels_per_second;
+    draw->AddLine(ImVec2(play_x, origin.y), ImVec2(play_x, origin.y + ruler_h + lane_h), IM_COL32(245, 90, 85, 255),
+                  ui_scale * 2);
+    draw->AddTriangleFilled(ImVec2(play_x - ui_scale*5, origin.y),
+                            ImVec2(play_x + ui_scale*5, origin.y),
+                            ImVec2(play_x, origin.y + ui_scale*7), IM_COL32(245, 90, 85, 255));
+    ImGui::EndChild();
+
+    ImGui::TextDisabled("Playback");
+    if ( ImGui::Button(path->playing ? "Pause" : "Play") && had_keyframes ) {
+        if ( path->playing ) { milton_flight_path_stop(milton); }
+        else { milton_flight_path_play(milton, path->loop); }
+    }
+    ImGui::SameLine();
+    if ( ImGui::Button("Rewind") ) {
+        milton_flight_path_stop(milton);
+        path->selected_keyframe = -1;
+        milton_flight_path_seek(milton, 0.0);
+    }
+    ImGui::SameLine();
+    bool loop = path->loop != 0;
+    bool render_during_playback = path->render_during_playback != 0;
+    if ( ImGui::Checkbox("Render Preview", &render_during_playback) ) {
+        path->render_during_playback = render_during_playback;
+        path->last_preview_ms = 0;
+        path->preview_frame_pending = render_during_playback && path->playing;
+    }
+    if ( ImGui::IsItemHovered() ) {
+        ImGui::SetTooltip("Requests a full canvas render about 12 times per second during playback.");
+    }
+    ImGui::SameLine();
+    if ( ImGui::Checkbox("Loop", &loop) ) { path->loop = loop; }
+
+    ImGui::Separator();
+    ImGui::TextDisabled("Manage");
+    if ( ImGui::Button("Delete All") && had_keyframes ) {
+        milton_flight_path_delete_all(milton);
+    }
+    ImGui::SameLine();
+    if ( ImGui::Button("Render to Video") ) {
+        milton->flight_video->dialog_open = true;
+    }
+    ImGui::End();
+    if ( milton->flight_video->dialog_open ) { gui_flight_video_dialog(milton); }
+}
+
 // The right panel: the color picker, then the layers and bookmarks panels, all the same width. The
 // left edge resizes them horizontally, the edges between them split the height, and clicking a
 // title collapses that panel.
@@ -2043,6 +2436,11 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     *reset_gui = true;
                 }
 
+                if ( ImGui::MenuItem("Flight Path", NULL, milton->gui->show_flight_path) ) {
+                    milton->gui->show_flight_path = !milton->gui->show_flight_path;
+                    milton_set_gui_visibility(milton, true);
+                }
+
 #if MILTON_ENABLE_PROFILING
                 if ( ImGui::MenuItem("Toggle Debug Data [BACKQUOTE]") ) {
                     milton->viz_window_visible = !milton->viz_window_visible;
@@ -2513,6 +2911,10 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
 
         gui_layer_window(input, platform, milton, brush_window_height, prefs, reset_gui);
 
+        if ( gui->show_flight_path ) {
+            gui_flight_path_window(milton);
+        }
+
         if ( gui->show_hotkeys ) {
             ImGui::SetNextWindowSize(ImVec2(ui_scale*420, ui_scale*400), ImGuiSetCond_FirstUseEver);
             bool open = true;
@@ -2647,6 +3049,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                 if (ImGui::Button(loc(TXT_cancel))) {
                     show_settings = false;
                     *milton->settings = *gui->original_settings;
+                    milton->flight_video->ffmpeg_verified = false;
+                    milton->flight_video->ffmpeg_version[0] = 0;
                 }
                 
                 ImGui::Separator();
@@ -2741,6 +3145,34 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     }
                 }
 
+                ImGui::Separator();
+                ImGui::Text("Video export");
+                ImGui::PushItemWidth(ImGui::GetContentRegionAvailWidth());
+                if ( ImGui::InputText("FFmpeg executable", milton->settings->ffmpeg_path,
+                                      sizeof(milton->settings->ffmpeg_path)) ) {
+                    milton->flight_video->ffmpeg_verified = false;
+                    milton->flight_video->ffmpeg_version[0] = 0;
+                }
+                ImGui::PopItemWidth();
+                if ( ImGui::Button("Verify FFmpeg") ) {
+                    milton->flight_video->ffmpeg_verified = platform_ffmpeg_verify(
+                        milton->settings->ffmpeg_path,
+                        milton->flight_video->ffmpeg_version,
+                        sizeof(milton->flight_video->ffmpeg_version));
+                    if ( milton->flight_video->ffmpeg_verified ) {
+                        milton->flight_video->resolution = FlightVideoResolution_1080P;
+                        milton->flight_video->fps_index = 1;
+                        milton->flight_video->quality_index = 1;
+                    }
+                }
+                ImGui::SameLine();
+                if ( milton->flight_video->ffmpeg_verified ) {
+                    ImGui::TextDisabled("%s", milton->flight_video->ffmpeg_version);
+                } else if ( milton->settings->ffmpeg_path[0] ) {
+                    ImGui::TextDisabled("Not verified");
+                } else {
+                    ImGui::TextDisabled("Optional: enables MP4 and WebM export");
+                }
                 ImGui::Separator();
 
                 MiltonBindings* bs = &milton->settings->bindings;

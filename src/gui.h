@@ -112,6 +112,7 @@ struct MiltonGui
     b32 show_help_widget;
     b32 show_pen_settings;
     b32 show_hotkeys;
+    b32 show_flight_path;
 
     b32 owns_user_input;
     b32 did_hit_button;  // Avoid multiple clicks.

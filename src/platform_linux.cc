@@ -113,6 +113,21 @@ linux_set_GTK_filter(GtkFileChooser* chooser, GtkFileFilter* filter, FileKind ki
             gtk_file_filter_add_pattern(filter, "*.[mM][lL][tT]");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
+    case FileKind_VIDEO_AVI: {
+            gtk_file_filter_set_name(filter, "AVI videos (.avi)");
+            gtk_file_filter_add_pattern(filter, "*.[aA][vV][iI]");
+            gtk_file_chooser_add_filter(chooser, filter);
+        } break;
+    case FileKind_VIDEO_MP4: {
+            gtk_file_filter_set_name(filter, "MP4 videos (.mp4)");
+            gtk_file_filter_add_pattern(filter, "*.[mM][pP]4");
+            gtk_file_chooser_add_filter(chooser, filter);
+        } break;
+    case FileKind_VIDEO_WEBM: {
+            gtk_file_filter_set_name(filter, "WebM videos (.webm)");
+            gtk_file_filter_add_pattern(filter, "*.[wW][eE][bB][mM]");
+            gtk_file_chooser_add_filter(chooser, filter);
+        } break;
     default: {
         INVALID_CODE_PATH;
         }
@@ -322,7 +337,11 @@ platform_save_dialog(FileKind kind)
     linux_set_GTK_filter(chooser, filter, kind);
     gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
     gtk_file_chooser_set_current_folder(chooser, getenv("HOME"));
-    gtk_file_chooser_set_current_name(chooser, kind == FileKind_IMAGE ? "untitled.jpg" : "untitled.mlt");
+    gtk_file_chooser_set_current_name(
+        chooser, kind == FileKind_IMAGE ? "untitled.jpg"
+               : kind == FileKind_VIDEO_AVI ? "flight_path.avi"
+               : kind == FileKind_VIDEO_MP4 ? "flight_path.mp4"
+               : kind == FileKind_VIDEO_WEBM ? "flight_path.webm" : "untitled.mlt");
     gtk_window_set_keep_above(GTK_WINDOW(dialog), TRUE);
     if ( gtk_dialog_run(GTK_DIALOG(dialog)) != GTK_RESPONSE_ACCEPT ) {
         gtk_widget_destroy(dialog);
