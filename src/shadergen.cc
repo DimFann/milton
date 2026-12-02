@@ -189,6 +189,59 @@ output_shader(FILE* of, const char* fname, const char* fname_prelude = NULL)
     fprintf(of, ";\n");
 }
 
+// Embeds icons/NAME.png as the byte array g_icon_NAME_png.
+static bool
+output_icon(FILE* of, const char* name)
+{
+    char fname[256];
+    snprintf(fname, sizeof(fname), "icons/%s.png", name);
+    FILE* fd = fopen(fname, "rb");
+    if ( !fd ) {
+        int error = errno;
+        fprintf(stderr, "Could not open icon %s\n", fname);
+        handle_errno(error);
+        return false;
+    }
+    size_t sz = bytes_until_end(fd);
+    unsigned char* data = (unsigned char*)calloc(1, sz ? sz : 1);
+    size_t read = data ? fread(data, 1, sz, fd) : 0;
+    fclose(fd);
+    if ( read != sz ) {
+        fprintf(stderr, "Could not read icon %s\n", fname);
+        free(data);
+        return false;
+    }
+    fprintf(of, "static const unsigned char g_icon_%s_png[] = {", name);
+    for ( size_t i = 0; i < sz; ++i ) {
+        fprintf(of, "%s%u,", (i % 24 == 0) ? "\n" : "", data[i]);
+    }
+    fprintf(of, "\n};\n");
+    free(data);
+    return true;
+}
+
+static bool
+output_icons()
+{
+    // Keep in sync with GuiIcon in gui.cc.
+    const char* names[] = {
+        "add", "blur", "brush", "erase", "fill", "grid", "lasso",
+        "line", "rect", "rename", "save", "trash", "wrench",
+        "mergedown", "eye_open", "eye_closed",
+    };
+    FILE* of = fopen("src/icons.gen.h", "w");
+    if ( !of ) {
+        int error = errno;
+        fprintf(stderr, "Could not open src/icons.gen.h\n");
+        handle_errno(error);
+        return false;
+    }
+    bool ok = true;
+    for ( const char* name : names ) { ok = output_icon(of, name) && ok; }
+    fclose(of);
+    return ok;
+}
+
 // Assuming this is being called from the build directory
 int
 main(int argc, char** argv)
@@ -228,6 +281,8 @@ main(int argc, char** argv)
         handle_errno(error);
     }
     fprintf(stderr, "Shaders generated OK\n");
+    if ( !output_icons() ) { return EXIT_FAILURE; }
+    fprintf(stderr, "Icons generated OK\n");
     return EXIT_SUCCESS;
 
 }

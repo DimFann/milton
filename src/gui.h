@@ -55,6 +55,7 @@ struct ColorPicker
     float   wheel_radius;
     float   wheel_half_width;
     v4f     bg_color;        // Picker panel background, follows the UI theme.
+    v3f     canvas_color;    // Shown in the background colour swatch at the wheel's bottom left.
     int     fixed_triangle;  // Non-zero: triangle does not rotate with the hue.
 
     u32*    pixels;  // Blit this to render picker. Dimensions: picker_get_bounds(..)
@@ -123,6 +124,8 @@ struct MiltonGui
     v3f pending_background_color;
     i32 background_picker_source;
     b32 background_picker_active;
+    b32 background_picker_requested;  // The wheel's background swatch was clicked; open the popup.
+    u32 background_picker_popup_id;  // ImGuiID of the open popup.
 
     // Brief path highlight of the stroke chosen by the Nearest button.
     i32 nearest_highlight_layer_id;
@@ -162,6 +165,8 @@ void milton_imgui_tick(MiltonInput* input, PlatformState* platform_state,  Milto
 
 //
 void                gui_init(Arena* root_arena, MiltonGui* gui, f32 scale);
+// Uploads the toolbar and panel icons. Needs the GL context that renders ImGui.
+void                gui_load_icons();
 void                gui_save_tool_state(Milton* milton);
 // Lays out the picker and its color buttons to fill the panel at the top right corner.
 void                gui_anchor_picker_top_right(MiltonGui* gui, i32 screen_width);
@@ -171,6 +176,9 @@ v3f                 gui_get_picker_rgb(MiltonGui* gui);
 
 // Returns true if the GUI consumed input. False if the GUI wasn't affected
 b32                 gui_consume_input(MiltonGui* gui, MiltonInput const* input);
+// Call on every press: toggles the background picker from its swatch, and closes it for any press on
+// the colour pane outside it. Returns true if it closed the popup, so the press reaches the pane.
+b32                 gui_background_picker_press(MiltonGui* gui, v2i point, b32 can_open);
 void                gui_imgui_set_ungrabbed(MiltonGui* gui);
 void                gui_picker_from_rgb(ColorPicker* picker, v3f rgb);
 

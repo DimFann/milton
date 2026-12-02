@@ -490,6 +490,14 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                                        && !scrub_chord && current_mode_is_for_drawing(milton)
                                        && !selection_lasso_armed(milton);
                     if ( taking_pen_input ) {
+                        if ( !bit_touch_old ) {
+                            v2i press = platform->pointer;
+                            if ( !ink_event && EasyTab->NumPackets > 0 ) {
+                                press = { EasyTab->PosX[0], EasyTab->PosY[0] };
+                                platform_point_to_pixel_i(platform, &press);
+                            }
+                            gui_background_picker_press(milton->gui, press, !pen_alt_pick);
+                        }
                         platform->is_pointer_down = true;
                     }
                     if ( pen_alt_pick ) {
@@ -565,6 +573,13 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                      // Ignoring right click events for now
                      /*|| event.button.button == SDL_BUTTON_RIGHT*/ ) {
 
+                    if ( event.button.button == SDL_BUTTON_LEFT ) {
+                        v2i press = { event.button.x, event.button.y };
+                        platform_point_to_pixel_i(platform, &press);
+                        if ( gui_background_picker_press(milton->gui, press, !(keymod & KMOD_ALT)) ) {
+                            ImGui::GetIO().WantCaptureMouse = false;
+                        }
+                    }
                     if ( ImGui::GetIO().WantCaptureMouse ) {
                         platform->force_next_frame = true;
                     }
@@ -1017,6 +1032,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
         milton_log("ImGUI setup\n");
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = NULL;  // Don't save any imgui.ini file
+        gui_load_icons();
         PATH_CHAR fname[MAX_PATH] = TO_PATH_STR("Carlito.ttf");
         platform_fname_at_exe(fname, MAX_PATH);
         FILE* fd = platform_fopen(fname, TO_PATH_STR("rb"));

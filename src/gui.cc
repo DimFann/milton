@@ -24,6 +24,141 @@ static void milton_update_brushes(Milton* milton);
 static void picker_update_points(ColorPicker* picker, float angle);
 static void update_button_bounds(ColorPicker* picker, f32 ui_scale);
 
+// ---- Icons: white-on-transparent PNGs from icons/, embedded by shadergen and tinted when drawn.
+#if defined(_WIN32)
+#pragma warning(push, 0)
+#endif
+extern "C" {
+#include "stb_image.h"
+}
+#include "icons.gen.h"
+#if defined(_WIN32)
+#pragma warning(pop)
+#endif
+
+// Keep in sync with output_icons() in shadergen.cc.
+enum GuiIcon
+{
+    GuiIcon_ADD, GuiIcon_BLUR, GuiIcon_BRUSH, GuiIcon_ERASE, GuiIcon_FILL, GuiIcon_GRID, GuiIcon_LASSO,
+    GuiIcon_LINE, GuiIcon_RECT, GuiIcon_RENAME, GuiIcon_SAVE, GuiIcon_TRASH, GuiIcon_WRENCH,
+    GuiIcon_MERGE_DOWN, GuiIcon_EYE_OPEN, GuiIcon_EYE_CLOSED,
+
+    GuiIcon_COUNT
+};
+
+static GLuint g_icon_textures[GuiIcon_COUNT];
+
+// Uploads a monochrome icon with box-filtered mip levels so it stays smooth at small sizes.
+// RGB is forced to white so the draw tint alone sets the colour and edges don't darken.
+static GLuint
+gui_upload_icon(const unsigned char* png, int png_size)
+{
+    int w = 0, h = 0, n = 0;
+    unsigned char* px = stbi_load_from_memory(png, png_size, &w, &h, &n, 4);
+    if ( !px ) { return 0; }
+    for ( int i = 0; i < w*h; ++i ) { px[i*4+0] = px[i*4+1] = px[i*4+2] = 255; }
+
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    int level = 0;
+    for ( ;; ) {
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if ( w == 1 && h == 1 ) { break; }
+        const int nw = max(w / 2, 1);
+        const int nh = max(h / 2, 1);
+        for ( int y = 0; y < nh; ++y ) {
+            for ( int x = 0; x < nw; ++x ) {
+                const int x0 = min(x*2, w-1), x1 = min(x*2+1, w-1);
+                const int y0 = min(y*2, h-1), y1 = min(y*2+1, h-1);
+                const int a = px[(y0*w+x0)*4+3] + px[(y0*w+x1)*4+3] + px[(y1*w+x0)*4+3] + px[(y1*w+x1)*4+3];
+                unsigned char* dst = &px[(y*nw+x)*4];
+                dst[0] = dst[1] = dst[2] = 255;
+                dst[3] = (unsigned char)((a + 2) / 4);
+            }
+        }
+        w = nw;
+        h = nh;
+        ++level;
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    stbi_image_free(px);
+    return tex;
+}
+
+void
+gui_load_icons()
+{
+#define ICON(id, name) g_icon_textures[id] = gui_upload_icon(g_icon_##name##_png, (int)sizeof(g_icon_##name##_png))
+    ICON(GuiIcon_ADD, add);
+    ICON(GuiIcon_BLUR, blur);
+    ICON(GuiIcon_BRUSH, brush);
+    ICON(GuiIcon_ERASE, erase);
+    ICON(GuiIcon_FILL, fill);
+    ICON(GuiIcon_GRID, grid);
+    ICON(GuiIcon_LASSO, lasso);
+    ICON(GuiIcon_LINE, line);
+    ICON(GuiIcon_RECT, rect);
+    ICON(GuiIcon_RENAME, rename);
+    ICON(GuiIcon_SAVE, save);
+    ICON(GuiIcon_TRASH, trash);
+    ICON(GuiIcon_WRENCH, wrench);
+    ICON(GuiIcon_MERGE_DOWN, mergedown);
+    ICON(GuiIcon_EYE_OPEN, eye_open);
+    ICON(GuiIcon_EYE_CLOSED, eye_closed);
+#undef ICON
+}
+
+// Draws `icon` as a non-interactive square of the given side, or `fallback` text if it isn't loaded.
+static void
+gui_icon_image(GuiIcon icon, const char* fallback, f32 side)
+{
+    const GLuint tex = g_icon_textures[icon];
+    if ( !tex ) {
+        ImGui::Text("%s", fallback);
+        return;
+    }
+    ImGui::Image((ImTextureID)(intptr_t)tex, ImVec2(side, side), ImVec2(0, 0), ImVec2(1, 1),
+                 ImGui::GetStyle().Colors[ImGuiCol_Text]);
+}
+
+// A button showing `icon` tinted with the text colour, or `fallback` text if the icon isn't loaded.
+// `id` must be unique in the current ID scope.
+static bool
+gui_icon_button(const char* id, GuiIcon icon, const char* fallback, ImVec2 size, f32 icon_size)
+{
+    const GLuint tex = g_icon_textures[icon];
+    if ( !tex ) {
+        char label[96];
+        snprintf(label, sizeof(label), "%s###%s", fallback, id);
+        return ImGui::Button(label, size);
+    }
+    char label[96];
+    snprintf(label, sizeof(label), "###%s", id);
+    const bool pressed = ImGui::Button(label, size);
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    const ImVec2 mx = ImGui::GetItemRectMax();
+    const f32 side = min(icon_size, min(mx.x - mn.x, mx.y - mn.y));
+    const ImVec2 c = ImVec2(floorf((mn.x + mx.x - side)*0.5f), floorf((mn.y + mx.y - side)*0.5f));
+    ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)tex, c, ImVec2(c.x + side, c.y + side),
+                                         ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(ImGuiCol_Text));
+    return pressed;
+}
+
+// Square icon button sized to the current frame height, for inline row and toolbar actions.
+static bool
+gui_small_icon_button(const char* id, GuiIcon icon, const char* fallback)
+{
+    const f32 h = ImGui::GetFrameHeight();
+    return gui_icon_button(id, icon, fallback, ImVec2(h, h), floorf(h*0.8f));
+}
+
 static i32
 gui_menu_bar_height(f32 ui_scale)
 {
@@ -78,7 +213,9 @@ gui_background_picker_popup(Milton* milton)
     const f32 s = milton->gui->scale;
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const f32 top = milton->gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
-    ImGui::SetNextWindowPos(ImVec2(s*74, display.y - s*6), ImGuiCond_Always, ImVec2(0, 1));
+    // Pinned to the left of the docked colour picker, at the top of the window.
+    const f32 right = (f32)milton->gui->picker.panel_left - s*6;
+    ImGui::SetNextWindowPos(ImVec2(right, top + s*6), ImGuiCond_Always, ImVec2(1, 0));
     ImGui::SetNextWindowSize(ImVec2(s*GUI_TOOL_OPTIONS_WIDTH, 0));
     ImGui::SetNextWindowSizeConstraints(ImVec2(s*GUI_TOOL_OPTIONS_WIDTH, 0),
                                       ImVec2(s*GUI_TOOL_OPTIONS_WIDTH, max(1.0f, display.y - top - s*12)));
@@ -288,6 +425,17 @@ gui_picker_sliders(MiltonInput* input, Milton* milton)
             input->flags |= MiltonInputFlags_FULL_REFRESH;
         }
     }
+    {
+        MiltonGui* gui = milton->gui;
+        if ( gui->background_picker_requested ) {
+            gui->background_picker_requested = false;
+            if ( !ImGui::IsPopupOpen("bg_picker") ) {
+                ImGui::OpenPopup("bg_picker");
+                gui->background_picker_popup_id = ImGui::GetID("bg_picker");
+            }
+        }
+        gui_background_picker_popup(milton);
+    }
     ImGui::End();
 }
 
@@ -344,7 +492,7 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
         const f32 ui_scale = milton->gui->scale;
 
         ImGui::BeginChild("bookmark_list", ImVec2(0, -(ImGui::GetFrameHeightWithSpacing() + ui_scale*4)), true);
-        const f32 small_w = ImGui::CalcTextSize("s").x + st.FramePadding.x * 2 + 2;
+        const f32 small_w = ImGui::GetFrameHeight();
         i64 delete_idx = -1;
         for ( i64 i = 0; i < bookmarks->count; ++i ) {
             ViewBookmark* bookmark = &(*bookmarks)[i];
@@ -379,7 +527,7 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
                 if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Go to %s", bookmark->name); }
             }
             ImGui::SameLine();
-            if ( ImGui::Button("r", ImVec2(small_w, 0)) ) {
+            if ( gui_small_icon_button("rename", GuiIcon_RENAME, "r") ) {
                 renaming_idx = i;
                 focus_rename_field = true;
                 strncpy(rename_buffer, bookmark->name, VIEW_BOOKMARK_NAME_LEN - 1);
@@ -387,21 +535,21 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
             }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
             ImGui::SameLine();
-            if ( ImGui::Button("s", ImVec2(small_w, 0)) ) {
+            if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
                 if ( milton_bookmark_overwrite(milton, i) ) { input->flags |= (i32)MiltonInputFlags_BOOKMARKS_CHANGED; }
             }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current view to this bookmark"); }
             ImGui::SameLine();
-            if ( ImGui::Button("-", ImVec2(small_w, 0)) ) { delete_idx = i; }
+            if ( gui_small_icon_button("delete", GuiIcon_TRASH, "-") ) { delete_idx = i; }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete"); }
             ImGui::PopID();
         }
         ImGui::EndChild();
 
-        // Bottom bar, aligned with the layers panel's buttons.
+        // Bottom bar, with the add button at the right edge.
         const f32 bw = ImGui::GetFrameHeight() * 1.5f;
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 2*bw - st.ItemSpacing.x - st.WindowPadding.x);
-        if ( ImGui::Button("+", ImVec2(bw, 0)) ) {
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - bw - st.WindowPadding.x);
+        if ( gui_icon_button("add_bookmark", GuiIcon_ADD, "+", ImVec2(bw, 0), floorf(ImGui::GetFrameHeight()*0.8f)) ) {
             if ( milton_bookmark_add(milton) ) { input->flags |= (i32)MiltonInputFlags_BOOKMARKS_CHANGED; }
         }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Bookmark the current view"); }
@@ -561,8 +709,8 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
                                 ImVec2(width, layers_h), &gui->layers_collapsed) ) {
         // Opacity of the current layer.
         {
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text(loc(TXT_opacity));
+            gui_icon_image(GuiIcon_EYE_OPEN, loc(TXT_opacity), ImGui::GetFrameHeight());
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_opacity)); }
             ImGui::SameLine();
             f32 percent = canvas->working_layer->alpha * 100.0f;
             ImGui::PushItemWidth(-1);
@@ -609,7 +757,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
                 ImGui::PopItemWidth();
                 ImGui::SameLine();
                 bool removed = false;
-                if ( ImGui::SmallButton("x") ) {
+                if ( gui_small_icon_button("remove_effect", GuiIcon_TRASH, "x") ) {
                     if ( prev ) {
                         prev->next = e->next;
                     } else {  // Was the first.
@@ -643,17 +791,21 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
 
             const ImVec2 p = ImGui::GetCursorScreenPos();
             const f32 row_w = ImGui::GetContentRegionAvailWidth();
+            const bool visible = (layer->flags & LayerFlags_VISIBLE) != 0;
 
-            // Visibility checkbox, centered in the row.
-            ImGui::SetCursorScreenPos(ImVec2(p.x + ui_scale*4, p.y + (row_h - box)*0.5f));
-            bool v = layer->flags & LayerFlags_VISIBLE;
-            if ( ImGui::Checkbox("##visible", &v) ) {
+            // The eye sits over the left of the row; submit its hit area first so it wins the hover.
+            const f32 eye = floorf(box*0.8f);
+            const ImVec2 eye_pos(floorf(p.x + ui_scale*6), floorf(p.y + (row_h - eye)*0.5f));
+            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y));
+            if ( ImGui::InvisibleButton("##visible", ImVec2(eye + ui_scale*12, row_h)) ) {
                 layer::layer_toggle_visibility(layer);
                 input->flags |= (i32)MiltonInputFlags_FULL_REFRESH;
             }
+            const bool eye_hovered = ImGui::IsItemHovered();
+            if ( eye_hovered ) { ImGui::SetTooltip(visible ? "Hide layer" : "Show layer"); }
 
-            const f32 name_x = p.x + ui_scale*4 + box + ui_scale*6;
-            ImGui::SetCursorScreenPos(ImVec2(name_x, p.y));
+            const f32 name_x = eye_pos.x + eye + ui_scale*6;
+            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y));
             const f32 name_w = p.x + row_w - name_x;
 
             if ( is_renaming && layer->id == layer_renaming_idx ) {
@@ -672,7 +824,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
                 if ( ImGui::Selectable("##row",
                                        milton->canvas->working_layer == layer,
                                        ImGuiSelectableFlags_AllowDoubleClick,
-                                       ImVec2(name_w, row_h)) ) {
+                                       ImVec2(row_w, row_h)) ) {
                     if ( ImGui::IsMouseDoubleClicked(0) ) {
                         layer_renaming_idx = layer->id;
                         is_renaming = true;
@@ -696,8 +848,23 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
                     ImGui::EndDragDropTarget();
                 }
                 ImGui::GetWindowDrawList()->AddText(
-                    ImVec2(name_x + ui_scale*4, p.y + (row_h - ImGui::GetFontSize())*0.5f),
+                    ImVec2(name_x, p.y + (row_h - ImGui::GetFontSize())*0.5f),
                     ImGui::GetColorU32(ImGuiCol_Text), layer->name);
+            }
+
+            {
+                ImU32 tint = ImGui::GetColorU32(eye_hovered ? ImGuiCol_Text
+                                                : visible ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+                const GLuint tex = g_icon_textures[visible ? GuiIcon_EYE_OPEN : GuiIcon_EYE_CLOSED];
+                if ( tex ) {
+                    ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)tex, eye_pos,
+                                                         ImVec2(eye_pos.x + eye, eye_pos.y + eye),
+                                                         ImVec2(0, 0), ImVec2(1, 1), tint);
+                }
+                else {
+                    ImGui::GetWindowDrawList()->AddText(
+                        ImVec2(eye_pos.x, p.y + (row_h - ImGui::GetFontSize())*0.5f), tint, visible ? "o" : "-");
+                }
             }
 
             ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + row_h + ui_scale*2));
@@ -736,7 +903,8 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
             if ( show_merge_down ) {
                 const bool can_merge = milton->canvas->working_layer->prev != NULL;
                 if ( !can_merge ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
-                if ( ImGui::Button("Merge Down") && can_merge ) {
+                if ( gui_icon_button("merge_down", GuiIcon_MERGE_DOWN, "Merge Down", ImVec2(bw, 0),
+                                     floorf(ImGui::GetFrameHeight()*0.8f)) && can_merge ) {
                     Layer* wl = milton->canvas->working_layer;
                     if ( !(wl->prev->flags & LayerFlags_VISIBLE) ) { merge_stage = 1; }
                     else if ( !(wl->flags & LayerFlags_VISIBLE) ) { merge_stage = 2; }
@@ -748,13 +916,14 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
                 ImGui::SameLine();
             }
             ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 2*bw - st.ItemSpacing.x - st.WindowPadding.x);
-            if ( ImGui::Button("+", ImVec2(bw, 0)) ) {
+            const f32 icon_side = floorf(ImGui::GetFrameHeight()*0.8f);
+            if ( gui_icon_button("new_layer", GuiIcon_ADD, "+", ImVec2(bw, 0), icon_side) ) {
                 milton_new_layer(milton);
             }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_new_layer)); }
             ImGui::SameLine();
             if ( !can_delete ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
-            if ( ImGui::Button("-", ImVec2(bw, 0)) && can_delete ) {
+            if ( gui_icon_button("delete_layer", GuiIcon_TRASH, "-", ImVec2(bw, 0), icon_side) && can_delete ) {
                 deleting = true;
             }
             if ( !can_delete ) { ImGui::PopStyleVar(); }
@@ -1005,6 +1174,10 @@ gui_pressure_curve_editor(MiltonSettings* s, f32 ui_scale)
     if ( ImGui::Button("Reset curve") ) { pressure_curve_reset(s); }
 }
 
+// Square tool buttons plus the panel's padding on both sides.
+static const f32 kToolButtonSize = 30;
+static const f32 kToolsPanelWidth = kToolButtonSize + 2*4;
+
 static void
 gui_tools_window(MiltonInput* input, Milton* milton)
 {
@@ -1013,30 +1186,31 @@ gui_tools_window(MiltonInput* input, Milton* milton)
     const ImVec2 display = ImGui::GetIO().DisplaySize;
 
     ImGui::SetNextWindowPos(ImVec2(0, top));
-    ImGui::SetNextWindowSize(ImVec2(s*68, display.y - top));
+    ImGui::SetNextWindowSize(ImVec2(s*kToolsPanelWidth, display.y - top));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s*4, s*4));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
     if ( ImGui::Begin("Tools", NULL, flags) ) {
-        struct Tool { Texts text; BindableAction action; MiltonMode mode; const char* label; };
+        struct Tool { Texts text; BindableAction action; MiltonMode mode; const char* label; GuiIcon icon; };
         const Tool tools[] = {
-            { TXT_switch_to_brush,               Action_MODE_PEN,                 MiltonMode::PEN,                 "Brush"  },
-            { TXT_switch_to_eraser,              Action_MODE_ERASER,              MiltonMode::ERASER,              "Eraser" },
-            { TXT_Action_MODE_BLUR,              Action_MODE_BLUR,                MiltonMode::BLUR,                "Blur"   },
-            { TXT_switch_to_primitive_line,      Action_MODE_PRIMITIVE_LINE,      MiltonMode::PRIMITIVE_LINE,      "Line"   },
-            { TXT_switch_to_primitive_rectangle, Action_MODE_PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_RECTANGLE, "Rect"   },
-            { TXT_switch_to_primitive_grid,      Action_MODE_PRIMITIVE_GRID,      MiltonMode::PRIMITIVE_GRID,      "Grid"   },
-            { TXT_Action_MODE_FILL,              Action_MODE_FILL,                MiltonMode::FILL,                "Fill"   },
+            { TXT_switch_to_brush,               Action_MODE_PEN,                 MiltonMode::PEN,                 "Brush",  GuiIcon_BRUSH },
+            { TXT_switch_to_eraser,              Action_MODE_ERASER,              MiltonMode::ERASER,              "Eraser", GuiIcon_ERASE },
+            { TXT_Action_MODE_BLUR,              Action_MODE_BLUR,                MiltonMode::BLUR,                "Blur",   GuiIcon_BLUR  },
+            { TXT_switch_to_primitive_line,      Action_MODE_PRIMITIVE_LINE,      MiltonMode::PRIMITIVE_LINE,      "Line",   GuiIcon_LINE  },
+            { TXT_switch_to_primitive_rectangle, Action_MODE_PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_RECTANGLE, "Rect",   GuiIcon_RECT  },
+            { TXT_switch_to_primitive_grid,      Action_MODE_PRIMITIVE_GRID,      MiltonMode::PRIMITIVE_GRID,      "Grid",   GuiIcon_GRID  },
+            { TXT_Action_MODE_FILL,              Action_MODE_FILL,                MiltonMode::FILL,                "Fill",   GuiIcon_FILL  },
         };
-        const f32 w = ImGui::GetContentRegionAvailWidth();
+        const ImVec2 button(s*kToolButtonSize, s*kToolButtonSize);
+        const f32 tool_icon = s*24;
         for ( const Tool& t : tools ) {
             const bool active = milton->current_mode == t.mode;
             if ( active ) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_ButtonActive]);
             }
-            if ( ImGui::Button(t.label, ImVec2(w, s*30)) ) {
+            if ( gui_icon_button(t.label, t.icon, t.label, button, tool_icon) ) {
                 input->mode_to_set = t.mode;
             }
             if ( active ) { ImGui::PopStyleColor(); }
@@ -1053,7 +1227,7 @@ gui_tools_window(MiltonInput* input, Milton* milton)
             if ( armed ) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_ButtonActive]);
             }
-            if ( ImGui::Button("Lasso", ImVec2(w, s*30)) ) {
+            if ( gui_icon_button("Lasso", GuiIcon_LASSO, "Lasso", button, tool_icon) ) {
                 selection_command(milton, SelCmd_ARM_LASSO);
             }
             if ( armed ) { ImGui::PopStyleColor(); }
@@ -1065,30 +1239,15 @@ gui_tools_window(MiltonInput* input, Milton* milton)
             }
         }
 
-        // Background colour swatch pinned to the bottom of the panel.
+        // Optimize pinned to the bottom of the panel.
         {
-            const f32 box = w - s*8;
-            const f32 label_h = ImGui::GetTextLineHeightWithSpacing();
-            ImGui::SetCursorPosY(ImGui::GetWindowHeight() - box - label_h - s*10 - s*34);
-            if ( ImGui::Button("Optimize", ImVec2(w, s*30)) ) {
+            ImGui::SetCursorPosY(ImGui::GetWindowHeight() - button.y - ImGui::GetStyle().WindowPadding.y);
+            if ( gui_icon_button("Optimize", GuiIcon_WRENCH, "Optimize", button, tool_icon) ) {
                 optimize_request(milton);
             }
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("Optimize the view, selected layer or canvas (clears undo history)");
             }
-            ImGui::SetCursorPosY(ImGui::GetWindowHeight() - box - label_h - s*10);
-            ImGui::Text("Bg Clr");
-            v3f bg = milton->gui->background_picker_source == BackgroundPickerSource_SWATCH
-                     ? milton->gui->pending_background_color : milton->view->background_color;
-            ImVec4 col = ImVec4(bg.r, bg.g, bg.b, 1.0f);
-            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1, 1, 1, 1));
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, s*2);
-            if ( ImGui::ColorButton("##bg_swatch", col, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoTooltip, ImVec2(box, box)) ) {
-                ImGui::OpenPopup("bg_picker");
-            }
-            ImGui::PopStyleVar();
-            ImGui::PopStyleColor();
-            gui_background_picker_popup(milton);
         }
     }
     ImGui::End();
@@ -1306,9 +1465,10 @@ gui_presets_section(Milton* milton, f32 s)
     static int rename_grace = 0;
 
     ImGui::Separator();
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("Presets");
     ImGui::SameLine();
-    if ( ImGui::SmallButton("+##add_preset") && g_num_presets < MAX_BRUSH_PRESETS ) {
+    if ( gui_small_icon_button("add_preset", GuiIcon_ADD, "+") && g_num_presets < MAX_BRUSH_PRESETS ) {
         BrushPreset* p = &g_presets[g_num_presets++];
         memset(p, 0, sizeof(*p));
         int n = 0;
@@ -1317,9 +1477,10 @@ gui_presets_section(Milton* milton, f32 s)
         preset_capture(milton, p, kind);
         presets_save();
     }
+    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("New preset from the current settings"); }
 
     const ImGuiStyle& st = ImGui::GetStyle();
-    const f32 small_w = ImGui::CalcTextSize("s").x + st.FramePadding.x * 2 + 2;
+    const f32 small_w = ImGui::GetFrameHeight();
     const f32 buttons_w = 3 * (small_w + st.ItemSpacing.x);
     int to_remove = -1;
     for ( int i = 0; i < g_num_presets; ++i ) {
@@ -1341,6 +1502,7 @@ gui_presets_section(Milton* milton, f32 s)
             }
         }
         else {
+            ImGui::AlignTextToFramePadding();
             if ( ImGui::Selectable(p->name, false, 0, ImVec2(w, 0)) ) {
                 preset_apply(milton, p);
                 milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
@@ -1348,19 +1510,19 @@ gui_presets_section(Milton* milton, f32 s)
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Use %s", p->name); }
         }
         ImGui::SameLine();
-        if ( ImGui::Button("r", ImVec2(small_w, 0)) ) {
+        if ( gui_small_icon_button("rename", GuiIcon_RENAME, "r") ) {
             rename_idx = i;
             rename_grace = 2;
         }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
         ImGui::SameLine();
-        if ( ImGui::Button("s", ImVec2(small_w, 0)) ) {
+        if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
             preset_capture(milton, p, kind);
             presets_save();
         }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current settings to this preset"); }
         ImGui::SameLine();
-        if ( ImGui::Button("-", ImVec2(small_w, 0)) ) { to_remove = i; }
+        if ( gui_small_icon_button("delete", GuiIcon_TRASH, "-") ) { to_remove = i; }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete"); }
         ImGui::PopID();
     }
@@ -1385,7 +1547,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     gui_tools_window(input, milton);
 
     const f32 top = gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
-    ImGui::SetNextWindowPos(ImVec2(s*68 + s*6, top + s*6));
+    ImGui::SetNextWindowPos(ImVec2(s*kToolsPanelWidth + s*6, top + s*6));
     ImGui::SetNextWindowSize(ImVec2(s*GUI_TOOL_OPTIONS_WIDTH, 0));
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
@@ -1451,7 +1613,8 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 ImGui::PopStyleColor();
             }
             if ( !has_selection ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
-            if ( ImGui::Button("Fill", ImVec2(ImGui::GetContentRegionAvailWidth(), s*24)) && has_selection ) {
+            if ( gui_icon_button("fill_selection", GuiIcon_FILL, "Fill", ImVec2(ImGui::GetContentRegionAvailWidth(), s*24), s*20)
+                 && has_selection ) {
                 selection_command(milton, SelCmd_FILL);
             }
             if ( !has_selection ) { ImGui::PopStyleVar(); }
@@ -2129,10 +2292,17 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         v4f want = milton->settings->light_theme ? v4f{ 0.5f, 0.5f, 0.55f, 0.6f }
                                                   : v4f{ 0x25/255.f, 0x25/255.f, 0x26/255.f, 1.0f };
         ColorPicker* cp = &milton->gui->picker;
+        const v3f canvas = milton->gui->background_picker_source != BackgroundPickerSource_NONE
+                           ? milton->gui->pending_background_color : milton->view->background_color;
         if ( cp->bg_color.r != want.r || cp->bg_color.g != want.g || cp->bg_color.b != want.b || cp->bg_color.a != want.a ) {
             cp->bg_color = want;
+            cp->canvas_color = canvas;
             gpu_update_picker(milton->renderer, cp);
             milton->render_settings.do_full_redraw = true;
+        }
+        else if ( cp->canvas_color != canvas ) {
+            cp->canvas_color = canvas;
+            gpu_update_picker(milton->renderer, cp);
         }
     }
 
@@ -2193,8 +2363,10 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
 
     ImGui::PushStyleColor(ImGuiCol_WindowBg,        color_window_background); ++color_stack;
     ImGui::PushStyleColor(ImGuiCol_PopupBg,         color_window_background); ++color_stack;
-    ImGui::PushStyleColor(ImGuiCol_TitleBg,         color_title_bg); ++color_stack;
+    // Every panel's title bar uses the focused colour, so headers look the same whichever has focus.
+    ImGui::PushStyleColor(ImGuiCol_TitleBg,         color_title_fg); ++color_stack;
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive,   color_title_fg); ++color_stack;
+    ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, color_title_fg); ++color_stack;
     ImGui::PushStyleColor(ImGuiCol_Text,            color_text); ++color_stack;
     ImGui::PushStyleColor(ImGuiCol_MenuBarBg,       color_title_bg); ++color_stack;
     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg,  color_buttons_active); ++color_stack;
@@ -3072,6 +3244,15 @@ picker_hits_wheel(ColorPicker* picker, v2f point)
     return hits;
 }
 
+b32
+picker_hits_canvas_swatch(ColorPicker* picker, v2f point)
+{
+    // Matches the swatch drawn at (-0.80, 0.80), radius 0.17, in picker.f.glsl.
+    float r = (float)picker->bounds_radius_px;
+    v2f center = v2i_to_v2f(picker->center) + v2f{ -0.80f * r, 0.80f * r };
+    return magnitude(point - center) <= 0.17f * r;
+}
+
 float
 picker_wheel_get_angle(ColorPicker* picker, v2f point)
 {
@@ -3200,6 +3381,13 @@ gui_consume_input(MiltonGui* gui, MiltonInput const* input)
         accepts = gui_point_hovers(gui, point);
         if ( !picker_is_active(&gui->picker) &&
              !gui->did_hit_button &&
+             picker_hits_canvas_swatch(&gui->picker, v2i_to_v2f(point)) ) {
+            accepts = true;
+            gui->did_hit_button = true;
+            gui->owns_user_input = true;
+        }
+        if ( !picker_is_active(&gui->picker) &&
+             !gui->did_hit_button &&
              picker_hit_history_buttons(&gui->picker, gui->scale, point) ) {
             accepts = true;
             gui->did_hit_button = true;
@@ -3211,6 +3399,27 @@ gui_consume_input(MiltonGui* gui, MiltonInput const* input)
         }
     }
     return accepts;
+}
+
+b32
+gui_background_picker_press(MiltonGui* gui, v2i point, b32 can_open)
+{
+    // Runs at event time: a quick click's points can be dropped before gui_consume_input sees them.
+    ImGuiContext& g = *GImGui;
+    if ( !gui || !gui_picker_shown(gui) || !gui_point_hovers(gui, point) ) { return false; }
+    if ( g.OpenPopupStack.Size > 0 ) {
+        // ImGui would otherwise spend the whole press closing the popup.
+        const ImGuiPopupRef& top = g.OpenPopupStack.back();
+        if ( top.PopupId != gui->background_picker_popup_id ) { return false; }
+        if ( top.Window && top.Window->Rect().Contains(ImVec2((f32)point.x, (f32)point.y)) ) { return false; }
+        ImGui::ClosePopupToLevel(g.OpenPopupStack.Size - 1, false);
+        return true;
+    }
+    if ( can_open && !picker_is_active(&gui->picker)
+         && picker_hits_canvas_swatch(&gui->picker, v2i_to_v2f(point)) ) {
+        gui->background_picker_requested = true;
+    }
+    return false;
 }
 
 void

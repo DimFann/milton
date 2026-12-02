@@ -9,6 +9,7 @@ uniform vec2 u_pointc;
 
 uniform vec3 u_color;
 uniform vec4 u_bg_color;
+uniform vec3 u_canvas_color;
 uniform float u_angle;
 
 uniform vec2 u_triangle_point;
@@ -116,61 +117,36 @@ is_inside_triangle(vec2 p)
     return is_inside;
 }
 
+// Signed distance (positive inside) to coverage, antialiased over one pixel of width `px`.
+float
+coverage(float d, float px)
+{
+    return clamp(d / px + 0.5, 0.0, 1.0);
+}
+
+// Black-rimmed colour swatch circle.
+vec4
+swatch(vec4 color, vec2 center, vec3 fill, float px)
+{
+    const float swatch_radius = 0.17;
+    const float rim = 0.02;
+    float d = distance(center, v_norm);
+    vec4 inner = mix(vec4(0,0,0,1), vec4(fill, 1), coverage(swatch_radius - rim - d, px));
+    return mix(color, inner, coverage(swatch_radius - d, px));
+}
+
 void
 main()
 {
     float half_width = u_wheel_half_width;
     float radius = u_wheel_radius;
+    // Size of a pixel in normalized picker units.
+    float px = max(max(abs(dFdx(v_norm.x)), abs(dFdy(v_norm.y))), 1e-4);
 
-    /* vec2 screen_point = vec2(gl_FragCoord.x, u_screen_size.y-gl_FragCoord.y); */
-    /* vec2 coord = screen_point / u_screen_size; */
-    /* coord.y = 1-coord.y; */
     vec4 color = u_bg_color;
-
     float dist = distance(vec2(0), v_norm);
-    // Wheel and triangle
-    // Show chosen color in preview circle
-    vec2 preview_center = vec2(0.75,-0.75);
-    const float preview_radius = 0.23;
 
-    float dist_to_preview = distance(preview_center, v_norm);
-    if ( dist_to_preview < preview_radius ) {
-        color = vec4(0,0,0,1);
-        const float epsilon = 0.02;
-        if ( dist_to_preview < preview_radius - epsilon ) {
-            color = vec4(u_color, 1);
-        }
-    }
-    // else if ( dist < radius + half_width ) {
-    //    color = vec4(0,0,0,1);
-    // }
-#if 1
-    else if ( dist < radius+half_width ) {
-        // Wheel
-        if ( dist > radius-half_width ) {
-            vec2 n = v_norm;
-            vec2 v = vec2(1, 0);
-            float angle = acos(dot(n, v)/ (length(n) * length(v)));
-            if ( v_norm.y > 0 ) {
-                angle = (2*PI) - angle;
-            }
-            vec3 hsv = vec3(radians_to_degrees(angle),1.0,1.0);
-            //vec3 hsv = vec3(angle,1.0,1.0);
-            vec3 rgb = hsv_to_rgb(hsv);
-            color = vec4(rgb,1);
-        }
-        // Triangle
-        else if ( is_inside_triangle(v_norm) ) {
-            float area = orientation(u_pointa, u_pointb, u_pointc);
-            // White and pure hue are the two non-black barycentric contributions.
-            float white_weight = orientation(u_pointb, u_pointc, v_norm) / area;
-            float hue_weight = orientation(u_pointa, u_pointb, v_norm) / area;
-            vec3 pure_color = hsv_to_rgb(vec3(u_angle,1.0,1.0));
-            color = vec4(vec3(white_weight) + hue_weight * pure_color, 1.0);
-        }
-    }
-#endif
-    else if ( u_history_layout.z > 0.0 ) {
+    if ( u_history_layout.z > 0.0 ) {
         vec2 p = v_norm - u_history_layout.xy;
         float size = u_history_layout.z;
         float stride = u_history_layout.w;
@@ -184,23 +160,59 @@ main()
         }
     }
 
-    float dist_to_choice = distance(v_norm, u_triangle_point);
-    const float point_radius = 0.05;
-    const float girth = 0.01;
-    if ( dist_to_choice < point_radius+girth && dist_to_choice > point_radius-girth ) {
-        color.rgb = vec3(1- color.r, 1 - color.g, 1 - color.b);
+    // Wheel
+    float wheel_cov = coverage(min(radius + half_width - dist, dist - (radius - half_width)), px);
+    if ( wheel_cov > 0.0 ) {
+        vec2 n = v_norm;
+        float angle = acos(clamp(n.x / max(length(n), 1e-6), -1.0, 1.0));
+        if ( v_norm.y > 0 ) {
+            angle = (2*PI) - angle;
+        }
+        vec3 rgb = hsv_to_rgb(vec3(radians_to_degrees(angle), 1.0, 1.0));
+        color = mix(color, vec4(rgb, 1), wheel_cov);
     }
 
-    // Hue indicator: a ring on the wheel at the selected hue.
+    // Triangle
+    {
+        float da = -orientation(u_pointa, u_pointb, v_norm) / max(distance(u_pointa, u_pointb), 1e-6);
+        float db = -orientation(u_pointb, u_pointc, v_norm) / max(distance(u_pointb, u_pointc), 1e-6);
+        float dc = -orientation(u_pointc, u_pointa, v_norm) / max(distance(u_pointc, u_pointa), 1e-6);
+        float tri_cov = coverage(min(min(da, db), dc), px);
+        if ( tri_cov > 0.0 ) {
+            float area = orientation(u_pointa, u_pointb, u_pointc);
+            // White and pure hue are the two non-black barycentric contributions.
+            float white_weight = clamp(orientation(u_pointb, u_pointc, v_norm) / area, 0.0, 1.0);
+            float hue_weight = clamp(orientation(u_pointa, u_pointb, v_norm) / area, 0.0, 1.0);
+            vec3 pure_color = hsv_to_rgb(vec3(u_angle,1.0,1.0));
+            vec3 tri = clamp(vec3(white_weight) + hue_weight * pure_color, 0.0, 1.0);
+            color = mix(color, vec4(tri, 1.0), tri_cov);
+        }
+    }
+
+    // Chosen colour at the bottom right, canvas background colour at the bottom left; both clear
+    // of the wheel (outer edge at 0.9375) and inside the picker's bounds. Keep in sync with gui.cc.
+    color = swatch(color, vec2(0.80, 0.80), u_color, px);
+    color = swatch(color, vec2(-0.80, 0.80), u_canvas_color, px);
+
+    // Selected point in the triangle: an inverted ring.
+    {
+        float d = distance(v_norm, u_triangle_point);
+        const float point_radius = 0.05;
+        const float girth = 0.01;
+        float ring = coverage(girth - abs(d - point_radius), px);
+        color.rgb = mix(color.rgb, vec3(1.0) - color.rgb, ring);
+    }
+
+    // Hue indicator: a white-and-black ring on the wheel at the selected hue.
     {
         float a = u_angle * PI / 180.0;
         vec2 hue_pos = radius * vec2(cos(a), -sin(a));
         float dh = distance(v_norm, hue_pos);
         float hr = half_width * 0.85;
-        if ( dh < hr ) {
-            if ( dh > hr - 0.02 ) { color.rgb = vec3(1.0); }
-            else if ( dh > hr - 0.04 ) { color.rgb = vec3(0.0); }
-        }
+        vec3 base = color.rgb;
+        vec3 ring = mix(vec3(1.0), vec3(0.0), coverage(hr - 0.02 - dh, px));
+        ring = mix(ring, base, coverage(hr - 0.04 - dh, px));
+        color.rgb = mix(base, ring, coverage(hr - dh, px));
     }
 
     out_color = color;

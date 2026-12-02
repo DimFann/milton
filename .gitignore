@@ -48,6 +48,7 @@ third_party/SDL2-*/*/Debug/*
 build/
 
 src/shaders.gen.h
+src/icons.gen.h
 
 # Tundra stuff
 .tundra*

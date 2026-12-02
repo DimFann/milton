@@ -451,6 +451,7 @@ test_background_picker_deferred()
         milton.gui->scale = scale;
         io.FontGlobalScale = scale;
         io.DisplaySize = ImVec2(max(400.0f, scale*600), max(320.0f, scale*500));
+        gui_anchor_picker_top_right(milton.gui, (i32)io.DisplaySize.x);
         ImGuiWindow* popup = NULL;
         for ( int frame = 0; frame < 4; ++frame ) {
             io.MousePos = ImVec2(0, 0);
@@ -467,10 +468,10 @@ test_background_picker_deferred()
         }
         check(popup != NULL, "anchored picker must open");
         if ( popup ) {
-            check(fabsf(popup->Pos.x - floorf(scale*74)) <= 1.0f,
-                  "picker must stay clear of the toolbar");
-            check(fabsf(popup->Pos.y + popup->Size.y - (io.DisplaySize.y - scale*6)) <= 1.0f,
-                  "picker must stay pinned to the bottom margin");
+            check(fabsf(popup->Pos.x + popup->Size.x - (milton.gui->picker.panel_left - scale*6)) <= 1.0f,
+                  "picker must sit just left of the colour panel");
+            check(fabsf(popup->Pos.y - scale*6) <= 1.0f,
+                  "picker must stay pinned to the top margin");
             check(fabsf(popup->Size.x - scale*230) <= 1.0f,
                   "picker must be no wider than Tool Options");
             check(popup->Pos.y >= 0 && popup->Pos.x + popup->Size.x <= io.DisplaySize.x,
@@ -478,6 +479,87 @@ test_background_picker_deferred()
             check(popup->SizeContents.x <= popup->Size.x + 1.0f,
                   "picker controls and hint must not overflow at small scales");
         }
+    }
+    {
+        // Clicking the wheel's bottom-left background swatch requests the popup; elsewhere it doesn't.
+        milton.gui->visible = true;
+        milton.gui->picker_collapsed = false;
+        gui_anchor_picker_top_right(milton.gui, (i32)io.DisplaySize.x);
+        const ColorPicker& picker = milton.gui->picker;
+        const f32 r = (f32)picker.bounds_radius_px;
+        auto click = [&](f32 nx, f32 ny) {
+            if ( GImGui->OpenPopupStack.Size > 0 ) { ImGui::ClosePopupToLevel(0, false); }
+            milton.gui->background_picker_requested = false;
+            gui_deactivate(milton.gui);
+            const v2i point = { (i32)(picker.center.x + nx*r), (i32)(picker.center.y + ny*r) };
+            gui_background_picker_press(milton.gui, point, true);
+            const b32 requested = milton.gui->background_picker_requested;
+            milton.gui->background_picker_requested = false;
+            MiltonInput input = {};
+            input.input_count = 1;
+            input.points[0] = v2l{ point.x, point.y };
+            gui_consume_input(milton.gui, &input);
+            return requested && !milton.gui->background_picker_requested;
+        };
+        const v3f hsv = milton.gui->picker.data.hsv;
+        check(click(-0.80f, 0.80f) && milton.gui->picker.data.hsv == hsv,
+              "pressing the background swatch must request the popup once without changing the colour");
+        check(!click(0.80f, 0.80f) && !click(-0.80f, -0.80f),
+              "clicks away from the background swatch must not open the popup");
+
+        // A press on the wheel while the popup is open closes it right away and reaches the wheel.
+        auto open_frame = [&](ImVec2 mouse, bool down) {
+            io.MousePos = mouse;
+            io.MouseDown[0] = down;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2(20, 20));
+            ImGui::Begin("##picker_hsv_test", NULL, ImGuiWindowFlags_NoDecoration);
+            if ( milton.gui->background_picker_requested ) {
+                milton.gui->background_picker_requested = false;
+                ImGui::OpenPopup("bg_picker");
+                milton.gui->background_picker_popup_id = ImGui::GetID("bg_picker");
+            }
+            gui_background_picker_popup(&milton);
+            ImGui::End();
+            ImGui::Render();
+        };
+        milton.gui->background_picker_requested = true;
+        open_frame(ImVec2(0, 0), false);
+        open_frame(ImVec2(0, 0), false);
+        ImGuiWindow* popup = GImGui->OpenPopupStack.Size ? GImGui->OpenPopupStack.back().Window : NULL;
+        check(popup != NULL, "background popup must open");
+        const v2i wheel = { (i32)picker.center.x, (i32)(picker.center.y - 0.85f*r) };
+        const v2i canvas_point = { 5, (i32)io.DisplaySize.y - 5 };
+        if ( popup ) {
+            const v2i inside = { (i32)(popup->Pos.x + popup->Size.x*0.5f), (i32)(popup->Pos.y + popup->Size.y*0.5f) };
+            check(!gui_background_picker_press(milton.gui, inside, true)
+                  && !gui_background_picker_press(milton.gui, canvas_point, true)
+                  && GImGui->OpenPopupStack.Size == 1,
+                  "presses inside the popup or on the canvas must leave it to ImGui");
+        }
+        check(gui_background_picker_press(milton.gui, wheel, true) && GImGui->OpenPopupStack.Size == 0,
+              "a press on the wheel must close the popup immediately");
+        open_frame(ImVec2((f32)wheel.x, (f32)wheel.y), true);
+        check(!io.WantCaptureMouse, "the closing press must not be captured by ImGui");
+        open_frame(ImVec2((f32)wheel.x, (f32)wheel.y), false);
+        check(!gui_background_picker_press(milton.gui, wheel, true) && !milton.gui->background_picker_requested,
+              "a closed popup must not be closed again");
+
+        // Swatch presses toggle the popup at press time, with no frames needed in between (Milton only
+        // renders on events, and a quick click's points never reach gui_consume_input).
+        const v2i swatch = { (i32)(picker.center.x - 0.80f*r), (i32)(picker.center.y + 0.80f*r) };
+        for ( int i = 0; i < 3; ++i ) {
+            check(!gui_background_picker_press(milton.gui, swatch, true) && milton.gui->background_picker_requested,
+                  "a swatch press must open the closed popup");
+            open_frame(ImVec2(0, 0), false);
+            check(GImGui->OpenPopupStack.Size == 1, "background popup must reopen");
+            check(gui_background_picker_press(milton.gui, swatch, true) && GImGui->OpenPopupStack.Size == 0
+                  && !milton.gui->background_picker_requested,
+                  "a swatch press must close the open popup without reopening it");
+        }
+        check(!gui_background_picker_press(milton.gui, swatch, false) && !milton.gui->background_picker_requested,
+              "an Alt press on the swatch must not open the popup");
     }
     arena_free(&milton.root_arena);
     ImGui::DestroyContext();
@@ -664,7 +746,7 @@ test_blur_tool_ui()
         frame(strength, false);
         passed = milton.brushes[BrushEnum_BLUR].alpha > 0.4f
                  && milton.brushes[BrushEnum_BLUR].alpha < 0.6f;
-        ImVec2 blur_button(tools->Pos.x + 34,
+        ImVec2 blur_button(tools->Pos.x + 4 + 15,
                            tools->Pos.y + 4 + 2 * (30 + ImGui::GetStyle().ItemSpacing.y) + 15);
         frame(blur_button, true);
         frame(blur_button, false);
