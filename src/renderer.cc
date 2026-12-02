@@ -97,6 +97,38 @@ struct RenderElement
     int     flags;  // RenderElementFlags enum;
 };
 
+struct StrokeShaderLocations
+{
+    GLint a_pointa, a_pointb, a_position;
+    GLint u_brush_color, u_radius, u_shape, u_dynamic_angle;
+    GLint u_size_pressure, u_size_min, u_shape_axis, u_shape_aspect;
+    GLint u_use_pressure, u_use_distance, u_master_alpha, u_opacity_min, u_hardness;
+    GLint u_from_info, u_aa_rim;
+};
+
+static void
+cache_stroke_shader_locations(GLuint program, StrokeShaderLocations* loc)
+{
+    loc->a_pointa = glGetAttribLocation(program, "a_pointa");
+    loc->a_pointb = glGetAttribLocation(program, "a_pointb");
+    loc->a_position = glGetAttribLocation(program, "a_position");
+    loc->u_brush_color = glGetUniformLocation(program, "u_brush_color");
+    loc->u_radius = glGetUniformLocation(program, "u_radius");
+    loc->u_shape = glGetUniformLocation(program, "u_shape");
+    loc->u_dynamic_angle = glGetUniformLocation(program, "u_dynamic_angle");
+    loc->u_size_pressure = glGetUniformLocation(program, "u_size_pressure");
+    loc->u_size_min = glGetUniformLocation(program, "u_size_min");
+    loc->u_shape_axis = glGetUniformLocation(program, "u_shape_axis");
+    loc->u_shape_aspect = glGetUniformLocation(program, "u_shape_aspect");
+    loc->u_use_pressure = glGetUniformLocation(program, "u_use_pressure");
+    loc->u_use_distance = glGetUniformLocation(program, "u_use_distance");
+    loc->u_master_alpha = glGetUniformLocation(program, "u_master_alpha");
+    loc->u_opacity_min = glGetUniformLocation(program, "u_opacity_min");
+    loc->u_hardness = glGetUniformLocation(program, "u_hardness");
+    loc->u_from_info = glGetUniformLocation(program, "u_from_info");
+    loc->u_aa_rim = glGetUniformLocation(program, "u_aa_rim");
+}
+
 struct ReplayCacheElement
 {
     u64 revision;
@@ -156,6 +188,11 @@ struct RenderBackend
     GLuint stroke_fill_program_pressure;
     GLuint stroke_fill_program_distance;
     GLuint stroke_fill_program_pressure_distance;
+    StrokeShaderLocations stroke_locations;
+    StrokeShaderLocations stroke_eraser_locations;
+    StrokeShaderLocations stroke_clear_locations;
+    StrokeShaderLocations stroke_info_locations;
+    StrokeShaderLocations stroke_fill_pressure_locations;
 
     GLuint quad_program;
     GLuint picker_program;
@@ -772,6 +809,12 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
         gl::link_program(r->simple_program, objs, array_count(objs));
     }
 #endif
+
+    cache_stroke_shader_locations(r->stroke_program, &r->stroke_locations);
+    cache_stroke_shader_locations(r->stroke_eraser_program, &r->stroke_eraser_locations);
+    cache_stroke_shader_locations(r->stroke_clear_program, &r->stroke_clear_locations);
+    cache_stroke_shader_locations(r->stroke_info_program, &r->stroke_info_locations);
+    cache_stroke_shader_locations(r->stroke_fill_program_pressure, &r->stroke_fill_pressure_locations);
 
     // Framebuffer object for canvas. Layer buffer
     {
@@ -2075,7 +2118,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 
     DArray<RenderElement>* clip_array = &r->clip_array;
 
-    auto stroke_pass = [r](RenderElement* re, GLuint program) {
+    auto stroke_pass = [r](RenderElement* re, GLuint program, const StrokeShaderLocations* loc) {
         if ( re->masked ) {
             if ( re->mask_hidden ) { return; }
             // Even-odd fill of each clip level into its own stencil bit, then draw only where all levels pass.
@@ -2094,7 +2137,12 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                 gl::use_program(mask_program);
                 // Arrays left enabled by stroke programs are shorter than the fans; disable them all.
                 for ( GLuint loc = 0; loc < 8; ++loc ) { glDisableVertexAttribArray(loc); }
-                gl::vertex_attrib_v3f(mask_program, "a_position", re->vbo_mask);
+                if ( r->stroke_clear_locations.a_position >= 0 ) {
+                    GLuint attr = (GLuint)r->stroke_clear_locations.a_position;
+                    glBindBuffer(GL_ARRAY_BUFFER, re->vbo_mask);
+                    glEnableVertexAttribArray(attr);
+                    glVertexAttribPointer(attr, 3, GL_FLOAT, GL_FALSE, 0, 0);
+                }
                 for ( i32 k = 0; k < re->mask_levels; ++k ) {
                     glStencilMask(1u << k);
                     glDrawArrays(GL_TRIANGLE_FAN, re->mask_first[k], re->mask_count[k]);
@@ -2107,25 +2155,66 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         }
         gl::use_program(program);
-        gl::set_uniform_vec4(program, "u_brush_color", 1, re->color.d);
-        gl::set_uniform_f(program, "u_radius", (f32)re->radius);
-        gl::set_uniform_i(program, "u_shape", re->shape);
-        gl::set_uniform_i(program, "u_dynamic_angle", re->dynamic_angle);
-        gl::set_uniform_i(program, "u_size_pressure", re->pressure_size);
-        gl::set_uniform_f(program, "u_size_min", re->pressure_size_min);
-        gl::set_uniform_vec2(program, "u_shape_axis", re->shape_axis_x, re->shape_axis_y);
-        gl::set_uniform_f(program, "u_shape_aspect", re->shape_aspect);
+        if ( loc->u_brush_color >= 0 ) { glUniform4fv(loc->u_brush_color, 1, re->color.d); }
+        if ( loc->u_radius >= 0 ) { glUniform1f(loc->u_radius, (f32)re->radius); }
+        if ( loc->u_shape >= 0 ) { glUniform1i(loc->u_shape, re->shape); }
+        if ( loc->u_dynamic_angle >= 0 ) { glUniform1i(loc->u_dynamic_angle, re->dynamic_angle); }
+        if ( loc->u_size_pressure >= 0 ) { glUniform1i(loc->u_size_pressure, re->pressure_size); }
+        if ( loc->u_size_min >= 0 ) { glUniform1f(loc->u_size_min, re->pressure_size_min); }
+        if ( loc->u_shape_axis >= 0 ) { glUniform2f(loc->u_shape_axis, re->shape_axis_x, re->shape_axis_y); }
+        if ( loc->u_shape_aspect >= 0 ) { glUniform1f(loc->u_shape_aspect, re->shape_aspect); }
 
         DEBUG_gl_validate_buffer(re->vbo_stroke);
         DEBUG_gl_validate_buffer(re->vbo_pointa);
         DEBUG_gl_validate_buffer(re->vbo_pointb);
         DEBUG_gl_validate_buffer(re->indices);
-        gl::vertex_attrib_v4f(program, "a_pointa", re->vbo_pointa);
-        gl::vertex_attrib_v4f(program, "a_pointb", re->vbo_pointb);
-        gl::vertex_attrib_v3f(program, "a_position", re->vbo_stroke);
+        if ( loc->a_pointa >= 0 ) {
+            GLuint attr = (GLuint)loc->a_pointa;
+            glBindBuffer(GL_ARRAY_BUFFER, re->vbo_pointa);
+            glEnableVertexAttribArray(attr);
+            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, 0);
+        }
+        if ( loc->a_pointb >= 0 ) {
+            GLuint attr = (GLuint)loc->a_pointb;
+            glBindBuffer(GL_ARRAY_BUFFER, re->vbo_pointb);
+            glEnableVertexAttribArray(attr);
+            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, 0);
+        }
+        if ( loc->a_position >= 0 ) {
+            GLuint attr = (GLuint)loc->a_position;
+            glBindBuffer(GL_ARRAY_BUFFER, re->vbo_stroke);
+            glEnableVertexAttribArray(attr);
+            glVertexAttribPointer(attr, 3, GL_FLOAT, GL_FALSE, 0, 0);
+        }
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, re->indices);
         glDrawElements(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0);
         if ( re->masked ) { glDisable(GL_STENCIL_TEST); }
+    };
+
+    auto set_stroke_info = [r](RenderElement* re, f32 master_alpha) {
+        const StrokeShaderLocations* loc = &r->stroke_info_locations;
+        gl::use_program(r->stroke_info_program);
+        if ( loc->u_use_pressure >= 0 ) {
+            glUniform1i(loc->u_use_pressure, (re->flags & RenderElementFlags_PRESSURE_TO_OPACITY) != 0);
+        }
+        if ( loc->u_use_distance >= 0 ) {
+            glUniform1i(loc->u_use_distance, (re->flags & RenderElementFlags_DISTANCE_TO_OPACITY) != 0);
+        }
+        if ( loc->u_master_alpha >= 0 ) { glUniform1f(loc->u_master_alpha, master_alpha); }
+        if ( loc->u_opacity_min >= 0 ) { glUniform1f(loc->u_opacity_min, re->min_opacity); }
+        if ( loc->u_hardness >= 0 ) { glUniform1f(loc->u_hardness, re->hardness); }
+    };
+    auto set_eraser_from_info = [r](i32 value) {
+        gl::use_program(r->stroke_eraser_program);
+        if ( r->stroke_eraser_locations.u_from_info >= 0 ) {
+            glUniform1i(r->stroke_eraser_locations.u_from_info, value);
+        }
+    };
+    auto set_stroke_aa_rim = [r](i32 value) {
+        gl::use_program(r->stroke_program);
+        if ( r->stroke_locations.u_aa_rim >= 0 ) {
+            glUniform1i(r->stroke_locations.u_aa_rim, value);
+        }
     };
 
     auto scissor_stroke = [&](RenderElement* re, int padding) {
@@ -2150,12 +2239,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glEnable(GL_BLEND);
         glBlendEquationSeparate(GL_MAX, GL_FUNC_ADD);
         glBlendFunc(GL_ONE, GL_ONE);
-        gl::set_uniform_i(r->stroke_info_program, "u_use_pressure", (re->flags & RenderElementFlags_PRESSURE_TO_OPACITY) != 0);
-        gl::set_uniform_i(r->stroke_info_program, "u_use_distance", (re->flags & RenderElementFlags_DISTANCE_TO_OPACITY) != 0);
-        gl::set_uniform_f(r->stroke_info_program, "u_master_alpha", master_alpha);
-        gl::set_uniform_f(r->stroke_info_program, "u_opacity_min", re->min_opacity);
-        gl::set_uniform_f(r->stroke_info_program, "u_hardness", re->hardness);
-        stroke_pass(re, r->stroke_info_program);
+        set_stroke_info(re, master_alpha);
+        stroke_pass(re, r->stroke_info_program, &r->stroke_info_locations);
 
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->opacity_stroke_texture, 0);
         glBindTexture(texture_target, r->stroke_info_texture);
@@ -2164,7 +2249,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         RenderElement fill = *re;
         fill.color = color;
-        stroke_pass(&fill, r->stroke_fill_program_pressure);
+        stroke_pass(&fill, r->stroke_fill_program_pressure, &r->stroke_fill_pressure_locations);
     };
     auto apply_preserve_opacity = [&](RenderElement* re, GLuint target) {
         if ( !r->blur_brush_textures[0] ) {
@@ -2549,17 +2634,13 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                                                   texture_target, r->stroke_info_texture, 0);
                         glDisable(GL_DEPTH_TEST);
                         glDisable(GL_BLEND);
-                        stroke_pass(re, r->stroke_clear_program);
+                        stroke_pass(re, r->stroke_clear_program, &r->stroke_clear_locations);
 
                         glEnable(GL_BLEND);
                         glBlendEquationSeparate(GL_MAX, GL_FUNC_ADD);
                         glBlendFunc(GL_ONE, GL_ONE);
-                        gl::set_uniform_i(r->stroke_info_program, "u_use_pressure", (re->flags & RenderElementFlags_PRESSURE_TO_OPACITY) ? 1 : 0);
-                        gl::set_uniform_i(r->stroke_info_program, "u_use_distance", (re->flags & RenderElementFlags_DISTANCE_TO_OPACITY) ? 1 : 0);
-                        gl::set_uniform_f(r->stroke_info_program, "u_master_alpha", re->master_alpha);
-                        gl::set_uniform_f(r->stroke_info_program, "u_opacity_min", re->min_opacity);
-                        gl::set_uniform_f(r->stroke_info_program, "u_hardness", re->hardness);
-                        stroke_pass(re, r->stroke_info_program);
+                        set_stroke_info(re, re->master_alpha);
+                        stroke_pass(re, r->stroke_info_program, &r->stroke_info_locations);
 
                         glBlendEquation(GL_FUNC_ADD);
                         glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
@@ -2570,12 +2651,12 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                         glBindTexture(texture_target, r->stroke_info_texture);
                         glActiveTexture(GL_TEXTURE0);
                         glBindTexture(texture_target, r->eraser_texture);
-                        gl::set_uniform_i(r->stroke_eraser_program, "u_from_info", 1);
-                        stroke_pass(re, r->stroke_eraser_program);
-                        gl::set_uniform_i(r->stroke_eraser_program, "u_from_info", 0);
+                        set_eraser_from_info(1);
+                        stroke_pass(re, r->stroke_eraser_program, &r->stroke_eraser_locations);
+                        set_eraser_from_info(0);
                     } else {
                         glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-                        stroke_pass(re, r->stroke_eraser_program);
+                        stroke_pass(re, r->stroke_eraser_program, &r->stroke_eraser_locations);
                     }
                     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 }
@@ -2586,19 +2667,15 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 
                     glDisable(GL_DEPTH_TEST);
                     glDisable(GL_BLEND);
-                    stroke_pass(re, r->stroke_clear_program);
+                    stroke_pass(re, r->stroke_clear_program, &r->stroke_clear_locations);
 
                     glEnable(GL_BLEND);
                     // RGB: min normalized distance. A: max pressure. The shader extrapolates
                     // pressure into the round caps so they don't stamp flat discs (banding).
                     glBlendEquationSeparate(GL_MAX, GL_FUNC_ADD);
                     glBlendFunc(GL_ONE, GL_ONE);
-                    gl::set_uniform_i(r->stroke_info_program, "u_use_pressure", (re->flags & RenderElementFlags_PRESSURE_TO_OPACITY) ? 1 : 0);
-                    gl::set_uniform_i(r->stroke_info_program, "u_use_distance", (re->flags & RenderElementFlags_DISTANCE_TO_OPACITY) ? 1 : 0);
-                    gl::set_uniform_f(r->stroke_info_program, "u_master_alpha", 1.0f);
-                    gl::set_uniform_f(r->stroke_info_program, "u_opacity_min", re->min_opacity);
-                    gl::set_uniform_f(r->stroke_info_program, "u_hardness", re->hardness);
-                    stroke_pass(re, r->stroke_info_program);
+                    set_stroke_info(re, 1.0f);
+                    stroke_pass(re, r->stroke_info_program, &r->stroke_info_locations);
 
                     glBlendEquation(GL_FUNC_ADD);
                     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -2608,15 +2685,15 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                                               texture_target, layer_texture, 0);
                     glBindTexture(texture_target, r->stroke_info_texture);
 
-                    stroke_pass(re, r->stroke_fill_program_pressure);
+                    stroke_pass(re, r->stroke_fill_program_pressure, &r->stroke_fill_pressure_locations);
                 }
                 else {
                     // Fast path. Two passes sharing one depth value per stroke: opaque core first,
                     // then the anti-aliased rim (a pixel already drawn by the core is skipped).
-                    gl::set_uniform_i(r->stroke_program, "u_aa_rim", 0);
-                    stroke_pass(re, r->stroke_program);
-                    gl::set_uniform_i(r->stroke_program, "u_aa_rim", 1);
-                    stroke_pass(re, r->stroke_program);
+                    set_stroke_aa_rim(0);
+                    stroke_pass(re, r->stroke_program, &r->stroke_locations);
+                    set_stroke_aa_rim(1);
+                    stroke_pass(re, r->stroke_program, &r->stroke_locations);
                 }
             } else {
                 static SDL_atomic_t n = {};
