@@ -2299,6 +2299,17 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
             milton->current_mode = milton->mode_stack[milton->n_mode_stack - 1];
         }
         i32 brush_window_height = gui_brush_window(input, platform, milton, prefs, reset_gui);
+        {
+            // The auto-resizing pane takes its height from the previous frame's contents, so draw
+            // again right away instead of waiting for the next input event.
+            static MiltonMode shown_mode = MiltonMode::MODE_COUNT;
+            static i32 shown_height = -1;
+            if ( milton->current_mode != shown_mode || brush_window_height != shown_height ) {
+                shown_mode = milton->current_mode;
+                shown_height = brush_window_height;
+                if ( platform ) { platform->force_next_frame = true; }
+            }
+        }
         milton->current_mode = real_mode;
 
         gui_layer_window(input, platform, milton, brush_window_height, prefs, reset_gui);
