@@ -7,7 +7,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
 2) Extract to a folder of your choosing.
 3) Run milton.exe
 
-![New UI](https://i.imgur.com/wWjca4u.png)
+![New UI](https://i.imgur.com/HrIxQx1.png)
 
 ### Notable additions
 * Rebindable hotkeys.
