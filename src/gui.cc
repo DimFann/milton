@@ -1682,6 +1682,21 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 }
             }
             ImGui::Checkbox("Strength from pressure", &milton->blur_pressure_opacity);
+            bool continuous = milton->settings->blur_continuous != 0;
+            if ( ImGui::Checkbox("Continuous", &continuous) ) {
+                milton->settings->blur_continuous = continuous ? 1 : 0;
+                milton_settings_save(milton->settings);
+            }
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Keep blurring where the tip is held still.");
+            }
+            if ( continuous ) {
+                float rate = clamp(milton->settings->blur_continuous_rate, 1.0f, 30.0f);
+                if ( ImGui::SliderFloat("Rate", &rate, 1.0f, 30.0f, "%.0f / s") ) {
+                    milton->settings->blur_continuous_rate = clamp(rate, 1.0f, 30.0f);
+                }
+                if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(milton->settings); }
+            }
         }
 
         if ( milton->current_mode == MiltonMode::PEN || milton->current_mode == MiltonMode::ERASER ) {

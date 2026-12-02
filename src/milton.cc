@@ -973,6 +973,8 @@ settings_init(MiltonSettings* s)
     s->default_zoom_level = 2.0f;
     s->fill_opacity = 1.0f;
     s->fill_preserve_opacity = 0;
+    s->blur_continuous = 0;
+    s->blur_continuous_rate = 4.0f;
 }
 
 void
@@ -1573,7 +1575,8 @@ milton_validate(Milton* milton)
         if ( milton->canvas->history.data[hi].type == HistoryElement_BACKGROUND_COLOR ) {
             has_background_history = true;
         }
-        if ( milton->canvas->history.data[hi].type != HistoryElement_STROKE_ADD ) { continue; }
+        if ( milton->canvas->history.data[hi].type != HistoryElement_STROKE_ADD
+             && milton->canvas->history.data[hi].type != HistoryElement_STROKE_ADD_JOINED ) { continue; }
         i32 id = milton->canvas->history.data[hi].layer_id;
         for ( i64 li = 0; li < num_layers; ++li ) {
             if ( id == layer_ids[li] ) {
@@ -1631,6 +1634,71 @@ copy_stroke(Arena* arena, CanvasView* view, Stroke* in_stroke, Stroke* out_strok
 #endif
 
     out_stroke->render_handle = 0;
+}
+
+// Commits a one-point blur stroke at the working stroke's tip. Undo removes it with the rest of the stroke.
+static void
+blur_push_repeat(Milton* milton)
+{
+    Stroke* ws = &milton->working_stroke;
+    CanvasState* canvas = milton->canvas;
+    i32 last = ws->num_points - 1;
+    Stroke tip = *ws;
+    tip.points = ws->points + last;
+    tip.pressures = ws->pressures + last;
+    tip.angles = ws->angles ? ws->angles + last : NULL;
+    tip.num_points = 1;
+
+    Stroke repeat = {};
+    copy_stroke(&canvas->arena, milton->view, &tip, &repeat);
+    repeat.layer_id = milton->view->working_layer_id;
+    repeat.bounding_rect = bounding_box_for_stroke(&repeat);
+    repeat.id = canvas->stroke_id_count++;
+    layer::layer_push_stroke(canvas->working_layer, repeat);
+
+    if ( milton->blur_repeat_count == 0 ) { clear_stroke_redo(milton); }
+    HistoryElement h = { milton->blur_repeat_count > 0 ? HistoryElement_STROKE_ADD_JOINED : HistoryElement_STROKE_ADD,
+                         canvas->working_layer->id };
+    push(&canvas->history, h);
+    ++milton->blur_repeat_count;
+    milton->render_settings.do_full_redraw = true;
+}
+
+// Continuous blur: each interval the tip stays within half a radius, blur that spot once more.
+static void
+blur_continuous_tick(Milton* milton, u32 now_ms)
+{
+    Stroke* ws = &milton->working_stroke;
+    if ( !milton->settings->blur_continuous || milton->current_mode != MiltonMode::BLUR
+         || ws->num_points == 0 || !(ws->flags & StrokeFlag_BLUR) || (ws->flags & StrokeFlag_CUT) ) {
+        milton->blur_repeat_due_ms = 0;
+        return;
+    }
+    float rate = milton->settings->blur_continuous_rate;
+    if ( !(rate >= 1.0f) ) { rate = 1.0f; }
+    if ( rate > 30.0f ) { rate = 30.0f; }
+    u32 period = (u32)(1000.0f / rate);
+    v2l tip = ws->points[ws->num_points - 1];
+    if ( milton->blur_repeat_due_ms == 0 ) {
+        milton->blur_repeat_due_ms = max(now_ms + period, (u32)1);
+        milton->blur_repeat_anchor = tip;
+    }
+    else if ( (i32)(now_ms - milton->blur_repeat_due_ms) >= 0 ) {
+        double dx = canvas_coordinate_difference(tip.x, milton->blur_repeat_anchor.x);
+        double dy = canvas_coordinate_difference(tip.y, milton->blur_repeat_anchor.y);
+        double reach = 0.5 * (double)ws->brush.radius;
+        if ( dx*dx + dy*dy <= reach*reach ) {
+            blur_push_repeat(milton);
+        }
+        milton->blur_repeat_anchor = tip;
+        milton->blur_repeat_due_ms = max(now_ms + period, (u32)1);
+    }
+    if ( milton->platform ) {
+        // Keep ticking while the tip is held still and no input arrives.
+        i32 wait = max((i32)(milton->blur_repeat_due_ms - now_ms), 1);
+        i32* wake = &milton->platform->wake_after_ms;
+        if ( *wake <= 0 || wait < *wake ) { *wake = wait; }
+    }
 }
 
 static i64
@@ -2316,12 +2384,15 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
                         milton->render_settings.do_full_redraw = true;
                     }
+                    // Joined entries go together with the one before them.
+                    if ( h.type == HistoryElement_STROKE_ADD_JOINED ) { continue; }
                     break;
                 }
             }
         }
         else if ( (input->flags & MiltonInputFlags_REDO) ) {
-            if ( milton->canvas->redo_stack.count > 0 ) {
+            b32 redo_next = milton->canvas->redo_stack.count > 0;
+            while ( redo_next ) {
                 HistoryElement h = pop(&milton->canvas->redo_stack);
                 switch ( h.type ) {
                 case HistoryElement_SELECTION_OP: {
@@ -2340,7 +2411,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                         milton_log("Invalid background color redo history entry %d\n", h.layer_id);
                     }
                 } break;
-                case HistoryElement_STROKE_ADD: {
+                case HistoryElement_STROKE_ADD:
+                case HistoryElement_STROKE_ADD_JOINED: {
                     Layer* l = layer::get_by_id(milton->canvas->root_layer, h.layer_id);
                     if ( l && count(&milton->canvas->stroke_graveyard) > 0 ) {
                         Stroke stroke = pop(&milton->canvas->stroke_graveyard);
@@ -2362,6 +2434,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 /* case HistoryElement_LAYER_DELETE: { */
                 /* } break; */
                 }
+                // Joined entries go together with the one before them.
+                redo_next = milton->canvas->redo_stack.count > 0
+                            && peek(&milton->canvas->redo_stack)->type == HistoryElement_STROKE_ADD_JOINED;
             }
         }
     }
@@ -2415,6 +2490,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
     // Mode tick
     if ( milton->working_stroke.num_points == 0 ) {
+        milton->blur_repeat_due_ms = 0;
+        milton->blur_repeat_count = 0;
         if ( milton->current_mode == MiltonMode::BLUR ) {
             milton->working_stroke.flags |= StrokeFlag_BLUR;
         } else {
@@ -2581,8 +2658,11 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
                 // Invalidate working stroke render element
 
-                HistoryElement h = { HistoryElement_STROKE_ADD, milton->canvas->working_layer->id };
+                HistoryElement h = { milton->blur_repeat_count > 0 ? HistoryElement_STROKE_ADD_JOINED
+                                                                   : HistoryElement_STROKE_ADD,
+                                     milton->canvas->working_layer->id };
                 push(&milton->canvas->history, h);
+                milton->blur_repeat_count = 0;
 
                 reset_working_stroke(milton);
 
@@ -2604,6 +2684,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         new_bounds.bottom = max(new_bounds.bottom, previous_bounds.bottom);
 
         milton->working_stroke.bounding_rect  = new_bounds;
+        blur_continuous_tick(milton, SDL_GetTicks());
     }
     if ( (input->flags & MiltonInputFlags_END_STROKE)
          || (milton->platform && !milton->platform->is_pointer_down) ) {

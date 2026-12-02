@@ -1374,6 +1374,101 @@ test_blur(bool benchmark = false)
 }
 
 static bool
+test_blur_continuous()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+#if USE_GL_3_2
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+    const int size = 320;
+    SDL_Window* window = SDL_CreateWindow("Continuous blur test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+    if ( !context || !gl::load() ) {
+        fprintf(stderr, "Cannot initialize continuous blur test OpenGL: %s\n", SDL_GetError());
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+    Milton milton = {};
+    milton_init(&milton, size, size, 1, NULL, MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    CanvasView* view = milton.view;
+    RenderBackend* r = milton.renderer;
+    bool passed = gpu_init(r, view, &milton.gui->picker);
+    if ( passed ) {
+        gpu_resize(r, view);
+        gpu_update_canvas(r, milton.canvas, view);
+        gpu_update_brush_outline(r, -100, -100, -1);
+        glViewport(0, 0, size, size);
+        passed = gpu_start_canvas_worker(r, window);
+        Layer* layer = milton.canvas->working_layer;
+        // Continuous blur: lingering commits repeat dabs that undo and redo with their stroke.
+        PlatformState platform = {};
+        platform.window = window;
+        platform.width = platform.height = size;
+        platform.is_pointer_down = true;
+        milton.platform = &platform;
+        milton.flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
+        milton.mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = false;
+        milton.current_mode = MiltonMode::BLUR;
+        milton.settings->blur_continuous = 1;
+        milton.settings->blur_continuous_rate = 10.0f;
+        milton_update_brushes(&milton);
+        auto frame = [&](v2l point, int flags, bool sample_point) {
+            MiltonInput input = {};
+            input.mode_to_set = MiltonMode::MODE_COUNT;
+            input.flags = flags | MiltonInputFlags_IMGUI_GRABBED_INPUT;
+            input.input_count = sample_point ? 1 : 0;
+            input.points[0] = point;
+            input.pressures[0] = NO_PRESSURE_INFO;
+            if ( sample_point ) { platform.pointer = {(i32)point.x, (i32)point.y}; }
+            milton_update_and_render(&milton, &input);
+        };
+        i64 strokes_before = layer->strokes.count;
+        i64 history_before = milton.canvas->history.count;
+        frame({160, 160}, 0, true);
+        frame({160, 160}, 0, true);
+        u32 due = milton.blur_repeat_due_ms;
+        bool held = milton.working_stroke.num_points > 0 && due != 0 && platform.wake_after_ms > 0;
+        blur_continuous_tick(&milton, due);
+        blur_continuous_tick(&milton, due + 100);
+        held = held && layer->strokes.count == strokes_before + 2
+               && milton.canvas->history[history_before].type == HistoryElement_STROKE_ADD
+               && milton.canvas->history[history_before + 1].type == HistoryElement_STROKE_ADD_JOINED;
+        Stroke* ws = &milton.working_stroke;
+        ws->points[ws->num_points - 1] = raster_to_canvas(view, v2l{260, 160});
+        blur_continuous_tick(&milton, due + 200);
+        bool moving_skipped = layer->strokes.count == strokes_before + 2;
+        platform.is_pointer_down = false;
+        frame({}, MiltonInputFlags_END_STROKE, false);
+        held = held && moving_skipped && layer->strokes.count == strokes_before + 3
+               && peek(&milton.canvas->history)->type == HistoryElement_STROKE_ADD_JOINED
+               && milton.blur_repeat_count == 0 && milton.working_stroke.num_points == 0;
+        frame({}, MiltonInputFlags_UNDO, false);
+        held = held && layer->strokes.count == strokes_before && milton.canvas->history.count == history_before;
+        frame({}, MiltonInputFlags_REDO, false);
+        held = held && layer->strokes.count == strokes_before + 3
+               && milton.canvas->history.count == history_before + 3 && milton.canvas->redo_stack.count == 0;
+        milton.settings->blur_continuous = 0;
+        milton.platform = NULL;
+        if ( !held ) { fprintf(stderr, "Continuous blur repeats/undo FAILED\n"); }
+        passed = passed && held;
+    }
+    fprintf(passed ? stdout : stderr, "Continuous blur repeats and grouped undo: %s\n", passed ? "passed" : "FAILED");
+    gpu_stop_canvas_worker(r);
+    gpu_free_strokes(r, milton.canvas);
+    canvas_worker_release_renderer(r);
+    arena_free(&milton.root_arena);
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return passed;
+}
+
+static bool
 test_tilt_stroke()
 {
     if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
@@ -5748,7 +5843,8 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--blur") == 0 ) {
         bool ui = test_blur_tool_ui();
         bool gpu = test_blur();
-        return ui && gpu ? 0 : 1;
+        bool continuous = test_blur_continuous();
+        return ui && gpu && continuous ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--tool-pressure") == 0 ) {
         return test_tool_pressure_persistence() ? 0 : 1;

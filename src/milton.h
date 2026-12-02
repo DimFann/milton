@@ -65,6 +65,7 @@ enum HistoryElementType
     HistoryElement_STROKE_ADD,
     HistoryElement_SELECTION_OP,  // layer_id is -1. Details live in the selection op stacks.
     HistoryElement_BACKGROUND_COLOR,  // layer_id indexes background_changes.
+    HistoryElement_STROKE_ADD_JOINED,  // Stroke add undone and redone together with the entry before it.
     //HistoryElement_LAYER_DELETE,
 };
 
@@ -167,6 +168,8 @@ struct MiltonSettings
     float default_zoom_level;      // Zoom readout value used by new documents and Reset Zoom.
     float fill_opacity;            // 0.01..1 opacity of selection fills.
     u8    fill_preserve_opacity;   // Selection fills use Preserve opacity compositing.
+    u8    blur_continuous;         // Blur keeps building up where the tip lingers.
+    float blur_continuous_rate;    // Extra blur applications per second while lingering.
 };
 #pragma pack(pop)
 
@@ -283,6 +286,10 @@ struct Milton
     bool        flags_in_eraser_mode;
     bool        blur_pressure_opacity;
     bool        flags_in_blur_mode;
+    // Continuous blur: repeat dabs committed while the tip lingers during the working stroke.
+    u32         blur_repeat_due_ms;  // 0 until the stroke's first repeat interval starts.
+    v2l         blur_repeat_anchor;
+    i32         blur_repeat_count;
     // ----  // gui->picker.info also stored
 
     // Read only
