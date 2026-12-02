@@ -253,7 +253,8 @@ opt_discard_piece(Milton* milton, OptLayer* target, i64 index, Stroke* candidate
         if ( n->layer != target->layer || n->index <= index || !opt_intersects(bounds, n->bounds) ) { continue; }
         Stroke* s = n->stroke;
         if ( opt_eraser_lower(candidate, s, scale) == 1.0 ) { return true; }
-        if ( !(s->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
+        if ( !(s->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH
+                           | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
              && !s->mask && s->brush.shape == BrushShape_ROUND && s->brush.color.a >= 1.0f
              && sel_stroke_covered_by(candidate, s, 2.0 * scale) ) { return true; }
     }

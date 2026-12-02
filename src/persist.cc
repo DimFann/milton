@@ -1943,14 +1943,18 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     if ( fread(&struct_size, sizeof(struct_size), 1, fd) != 1 ) { return false; }
 
     // Historical binding-layout cutoffs must not grow with appended settings.
-    // TOGGLE_PRESERVE_OPACITY, MODE_BLUR and MODE_FILL were added in that order as the last press actions.
+    // TOGGLE_PRESERVE_OPACITY, MODE_BLUR, MODE_FILL and the contextual blur-mode
+    // toggle were added in that order as the last press actions.
     constexpr size_t pre_fill_max_size = offsetof(MiltonSettings, fill_opacity) - sizeof(Binding);
     constexpr size_t pre_blur_max_size = offsetof(MiltonSettings, navigation_cache_mb) - 2 * sizeof(Binding);
     constexpr size_t legacy_max_size = pre_blur_max_size - sizeof(Binding);
     constexpr size_t bindings_end = offsetof(MiltonSettings, pressure_smoothing);
-    const int missing = struct_size <= legacy_max_size ? 3
-                        : struct_size <= pre_blur_max_size ? 2
-                        : struct_size <= pre_fill_max_size ? 1 : 0;
+    int missing = struct_size < legacy_max_size ? 3
+                : struct_size < pre_blur_max_size ? 2
+                : struct_size < pre_fill_max_size ? 1 : 0;
+    // The newest action was appended after MODE_FILL, so every older settings
+    // layout omits one additional Binding.
+    if ( struct_size <= sizeof(MiltonSettings) - sizeof(Binding) ) { ++missing; }
     const BindableAction first_new = (BindableAction)(Action_COUNT - missing);
     const size_t new_binding_offset = offsetof(MiltonSettings, bindings) + first_new * sizeof(Binding);
     if ( struct_size < bindings_end - missing * sizeof(Binding) ) { return false; }
@@ -1970,6 +1974,11 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         }
 
         for ( int action = first_new; action < Action_COUNT; ++action ) {
+            if ( action == Action_TOGGLE_BLUR_OPACITY_SMOOTHING ) {
+                binding(&loaded.bindings, Modifier_NONE, 'a',
+                        Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+                continue;
+            }
             if ( action == Action_TOGGLE_PRESERVE_OPACITY ) {
                 loaded.bindings.bindings[action] = {};  // Assigned below.
                 continue;
@@ -2003,9 +2012,32 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         bool in_use = loaded.rotate_key == 'a';
         for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
             const Binding& existing = loaded.bindings.bindings[i];
-            in_use |= i != Action_TOGGLE_PRESERVE_OPACITY && existing.bound_key == 'a' && existing.modifiers == Modifier_NONE;
+            in_use |= i != Action_TOGGLE_PRESERVE_OPACITY
+                   && i != Action_TOGGLE_BLUR_OPACITY_SMOOTHING
+                   && existing.bound_key == 'a' && existing.modifiers == Modifier_NONE;
         }
         binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : 'a', Action_TOGGLE_PRESERVE_OPACITY);
+    }
+    if ( loaded.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING].action
+         != Action_TOGGLE_BLUR_OPACITY_SMOOTHING ) {
+        bool in_use = loaded.rotate_key == 'a';
+        for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
+            const Binding& existing = loaded.bindings.bindings[i];
+            in_use |= i != Action_TOGGLE_PRESERVE_OPACITY
+                   && i != Action_TOGGLE_BLUR_OPACITY_SMOOTHING
+                   && existing.bound_key == 'a' && existing.modifiers == Modifier_NONE;
+        }
+        binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : 'a',
+                Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+    }
+    int valid_binding_actions = 0;
+    for ( int action = Action_FIRST; action < Action_COUNT; ++action ) {
+        valid_binding_actions +=
+            loaded.bindings.bindings[action].action == (BindableAction)action;
+    }
+    if ( valid_binding_actions < Action_COUNT - Action_FIRST - 4 ) {
+        milton_log("Rejecting settings with an invalid binding layout.\n");
+        return false;
     }
     loaded.ffmpeg_path[array_count(loaded.ffmpeg_path) - 1] = 0;
     *settings = loaded;

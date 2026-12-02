@@ -903,7 +903,8 @@ layer_has_replay_dependencies(Layer* layer)
 {
     if ( layer->groups ) { return true; }
     for ( i64 i = 0; i < layer->strokes.count; ++i ) {
-        if ( get(&layer->strokes, i)->flags & StrokeFlag_BLUR ) { return true; }
+        if ( get(&layer->strokes, i)->flags
+             & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH) ) { return true; }
     }
     return false;
 }

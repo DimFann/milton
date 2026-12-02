@@ -11,6 +11,16 @@ void main()
     if (u_pass == 2) {
         float strength = texture(u_mask, uv).a;
         out_color = mix(texture(u_canvas, uv), texture(u_blurred, uv), strength);
+    } else if (u_pass == 4) {
+        vec4 dst = texture(u_canvas, uv);
+        if (dst.a <= 0.0001) {
+            out_color = dst;
+        } else {
+            float strength = texture(u_mask, uv).a;
+            float local_alpha = clamp(texture(u_blurred, uv).a, 0.05, 0.95);
+            float alpha = mix(dst.a, local_alpha, strength);
+            out_color = vec4(dst.rgb * (alpha / dst.a), alpha);
+        }
     } else if (u_pass == 3) {
         // Preserve opacity: the color of a normal over-blend at alpha max(layer, stroke).
         vec4 dst = texture(u_canvas, uv);

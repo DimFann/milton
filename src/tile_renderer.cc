@@ -564,7 +564,7 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
         if ( !tile_intersects(bounds, key.bounds) ) { continue; }
         push(&keys, key);
         lower_paint |= (key.flags & StrokeFlag_ERASER) != 0;
-        if ( key.flags & StrokeFlag_BLUR ) {
+        if ( key.flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH) ) {
             i64 halo = (i64)ceil(0.6 * key.brush.radius / scale) + 3;
             expansion += halo;
             bounds.left -= halo * scale; bounds.right += halo * scale;

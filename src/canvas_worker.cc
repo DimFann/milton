@@ -742,7 +742,8 @@ canvas_peripheral_view(CanvasView view, CanvasSnapshot* scene, bool whole_canvas
         for ( CanvasSnapshotLayer& layer : scene->layers ) {
             if ( !(layer.flags & LayerFlags_VISIBLE) || layer.alpha <= 0 ) { continue; }
             for ( CanvasSnapshotStroke* stroke : layer.strokes ) {
-                if ( stroke->key.flags & (StrokeFlag_ERASER | StrokeFlag_BLUR) ) { continue; }
+                if ( stroke->key.flags & (StrokeFlag_ERASER | StrokeFlag_BLUR
+                                          | StrokeFlag_OPACITY_SMOOTH) ) { continue; }
                 bounds.left = min(bounds.left, stroke->key.bounds.left);
                 bounds.right = max(bounds.right, stroke->key.bounds.right);
                 bounds.top = min(bounds.top, stroke->key.bounds.top);

@@ -261,6 +261,7 @@ struct MiltonSettings
     float blur_continuous_rate;    // Extra blur applications per second while lingering.
     u8    brush_resize_by_distance; // Ctrl+Alt drag: brush diameter = screen distance from the start point (SAI style).
     char  ffmpeg_path[MAX_PATH];   // UTF-8 path to an FFmpeg executable.
+    u8    blur_opacity_smoothing;  // Blur tool normalizes nearby opacity instead of softening edges.
 };
 #pragma pack(pop)
 

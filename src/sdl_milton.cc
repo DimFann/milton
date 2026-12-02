@@ -318,6 +318,14 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
                      active_key == milton->settings->rotate_key ) {
                     continue;  // Reserved for rotation
                 }
+                if ( b->action == Action_TOGGLE_PRESERVE_OPACITY
+                     && milton->current_mode != MiltonMode::PEN ) {
+                    continue;
+                }
+                if ( b->action == Action_TOGGLE_BLUR_OPACITY_SMOOTHING
+                     && milton->current_mode != MiltonMode::BLUR ) {
+                    continue;
+                }
                 if ( (!event->key.repeat || b->accepts_repeats) &&
                      active_modifiers == b->modifiers &&
                      active_key == b->bound_key &&

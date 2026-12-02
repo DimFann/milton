@@ -43,6 +43,7 @@ enum RenderElementFlags
     RenderElementFlags_GROUP_BEGIN          = 1<<8,
     RenderElementFlags_GROUP_RESUME         = 1<<9,
     RenderElementFlags_GROUP_COMPOSITE      = 1<<10,
+    RenderElementFlags_OPACITY_SMOOTH       = 1<<11,
 };
 
 struct RenderElement
@@ -1753,7 +1754,12 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             if (stroke->flags & StrokeFlag_BLUR) {
                 re->flags |= RenderElementFlags_BLUR;
             }
-            if ( (stroke->flags & StrokeFlag_PRESERVE_OPACITY) && !(stroke->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR)) ) {
+            if (stroke->flags & StrokeFlag_OPACITY_SMOOTH) {
+                re->flags |= RenderElementFlags_OPACITY_SMOOTH;
+            }
+            if ( (stroke->flags & StrokeFlag_PRESERVE_OPACITY)
+                 && !(stroke->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR
+                                       | StrokeFlag_OPACITY_SMOOTH)) ) {
                 re->flags |= RenderElementFlags_PRESERVE_OPACITY;
             }
 
@@ -1844,7 +1850,9 @@ bool
 gpu_needs_navigation_preview(RenderBackend* r)
 {
     for ( const RenderElement& element : r->clip_array ) {
-        if ( element.flags & RenderElementFlags_BLUR ) { return true; }
+        if ( element.flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH) ) {
+            return true;
+        }
         if ( element.flags & RenderElementFlags_LAYER ) {
             for ( LayerEffect* effect = element.effects; effect; effect = effect->next ) {
                 if ( effect->enabled && effect->type == LayerEffectType_BLUR ) { return true; }
@@ -1952,14 +1960,21 @@ gpu_clip_strokes_and_update(Arena* arena,
                                 if ( flags & ClipFlags_TILE_SCENE ) {
                                     RenderElement element = {};
                                     if ( s->flags & StrokeFlag_BLUR ) { element.flags |= RenderElementFlags_BLUR; }
+                                    if ( s->flags & StrokeFlag_OPACITY_SMOOTH ) {
+                                        element.flags |= RenderElementFlags_OPACITY_SMOOTH;
+                                    }
                                     element.group_id = s->group_id;
                                     push(clip_array, element);
                                     continue;
                                 }
-                                if ( (flags & ClipFlags_NAVIGATION_PREVIEW) && (s->flags & StrokeFlag_BLUR) ) {
+                                if ( (flags & ClipFlags_NAVIGATION_PREVIEW)
+                                     && (s->flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH)) ) {
                                     // Retain visibility metadata without preparing invisible blur geometry.
                                     RenderElement element = {};
                                     element.flags = RenderElementFlags_BLUR;
+                                    if ( s->flags & StrokeFlag_OPACITY_SMOOTH ) {
+                                        element.flags |= RenderElementFlags_OPACITY_SMOOTH;
+                                    }
                                     element.group_id = s->group_id;
                                     push(clip_array, element);
                                     continue;
@@ -2009,8 +2024,16 @@ gpu_clip_strokes_and_update(Arena* arena,
                     RenderElement element = {};
                     if ( flags & ClipFlags_TILE_SCENE ) {
                         if ( working_stroke->flags & StrokeFlag_BLUR ) { element.flags |= RenderElementFlags_BLUR; }
-                    } else if ( (flags & ClipFlags_NAVIGATION_PREVIEW) && (working_stroke->flags & StrokeFlag_BLUR) ) {
+                        if ( working_stroke->flags & StrokeFlag_OPACITY_SMOOTH ) {
+                            element.flags |= RenderElementFlags_OPACITY_SMOOTH;
+                        }
+                    } else if ( (flags & ClipFlags_NAVIGATION_PREVIEW)
+                                && (working_stroke->flags
+                                    & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH)) ) {
                         element.flags = RenderElementFlags_BLUR;
+                        if ( working_stroke->flags & StrokeFlag_OPACITY_SMOOTH ) {
+                            element.flags |= RenderElementFlags_OPACITY_SMOOTH;
+                        }
                     } else {
                         gpu_cook_stroke(arena, r, working_stroke, CookStroke_UPDATE_WORKING_STROKE);
                         element = *get_render_element(working_stroke->render_handle);
@@ -2361,7 +2384,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glBlendEquation(GL_FUNC_ADD);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     };
-    auto apply_blur = [&](RenderElement* re, GLuint target) {
+    auto apply_blur = [&](RenderElement* re, GLuint target, b32 opacity_smoothing) {
 #if defined(TESTING)
         ++r->blur_filter_runs;
 #endif
@@ -2406,7 +2429,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(texture_target, target);
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->blur_brush_textures[0], 0);
-        gl::set_uniform_i(program, "u_pass", 2);
+        gl::set_uniform_i(program, "u_pass", opacity_smoothing ? 4 : 2);
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(texture_target, 0);
@@ -2433,7 +2456,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             cache_end = i;
             break;
         }
-        cache_has_blur |= (element.flags & RenderElementFlags_BLUR) != 0;
+        cache_has_blur |= (element.flags & (RenderElementFlags_BLUR
+                                           | RenderElementFlags_OPACITY_SMOOTH)) != 0;
     }
     // The prefix cache stores paint and backdrop, not the exact child composite.
     bool exact_group_end = cache_end < clip_array->count
@@ -2686,15 +2710,20 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         }
         // If this render element is not a layer, then it is a stroke.
         else {
-            if ( navigation_preview && (re->flags & RenderElementFlags_BLUR) ) { continue; }
+            if ( navigation_preview
+                 && (re->flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH)) ) {
+                continue;
+            }
             if ( re->count > 0 ) {
-                if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_PRESERVE_OPACITY) ) {
+                if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH
+                                  | RenderElementFlags_PRESERVE_OPACITY) ) {
                     if ( !r->opacity_stroke_texture ) {
                         r->opacity_stroke_texture = gl::new_color_texture(r->width, r->height);
                     }
-                    if ( re->flags & RenderElementFlags_BLUR ) {
+                    if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH) ) {
                         render_opacity_stroke(re, re->master_alpha, {1,1,1,1});
-                        apply_blur(re, layer_texture);
+                        apply_blur(re, layer_texture,
+                                   (re->flags & RenderElementFlags_OPACITY_SMOOTH) != 0);
                     } else {
                         render_opacity_stroke(re, 1.0f, re->color);
                         apply_preserve_opacity(re, layer_texture);

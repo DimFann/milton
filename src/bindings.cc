@@ -77,6 +77,7 @@ set_default_bindings(MiltonBindings* bs)
     binding(bs, Modifier_NONE, 'a', Action_TOGGLE_PRESERVE_OPACITY);
     binding(bs, Modifier_NONE, 'f', Action_MODE_BLUR);
     binding(bs, Modifier_SHIFT, 'f', Action_MODE_FILL);
+    binding(bs, Modifier_NONE, 'a', Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
     binding(bs, Modifier_NONE, Binding::ESC, Action_RESET_ROTATION);
     binding(bs, Modifier_NONE, 's', Action_SELECT_LASSO);
     binding(bs, Modifier_NONE, 'd', Action_SELECT_DELETE);
@@ -115,8 +116,17 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
 
     switch (a) {
         case Action_TOGGLE_PRESERVE_OPACITY: {
-            milton->settings->preserve_opacity = !milton->settings->preserve_opacity;
-            milton_settings_save(milton->settings);
+            if ( milton->current_mode == MiltonMode::PEN ) {
+                milton->settings->preserve_opacity = !milton->settings->preserve_opacity;
+                milton_settings_save(milton->settings);
+            }
+        } break;
+        case Action_TOGGLE_BLUR_OPACITY_SMOOTHING: {
+            if ( milton->current_mode == MiltonMode::BLUR ) {
+                milton->settings->blur_opacity_smoothing =
+                    !milton->settings->blur_opacity_smoothing;
+                milton_settings_save(milton->settings);
+            }
         } break;
         case Action_DECREASE_BRUSH_SIZE: {
             milton_decrease_brush_size(milton);

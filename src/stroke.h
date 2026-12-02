@@ -60,6 +60,7 @@ enum StrokeFlag
     StrokeFlag_PRESERVE_OPACITY           = (1<<5),  // Layer opacity becomes max(existing, stroke); colors still mix normally.
     StrokeFlag_BLUR                 = (1<<6),
     StrokeFlag_FILL                 = (1<<7),  // Selection fill: a capsule covering its mask's outline.
+    StrokeFlag_OPACITY_SMOOTH       = (1<<8),
 };
 
 // Immutable canvas-space selection polygon that clips a stroke's pixels (even-odd fill).

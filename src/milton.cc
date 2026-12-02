@@ -975,6 +975,7 @@ settings_init(MiltonSettings* s)
     s->fill_preserve_opacity = 0;
     s->blur_continuous = 0;
     s->blur_continuous_rate = 4.0f;
+    s->blur_opacity_smoothing = 0;
     s->brush_resize_by_distance = 1;
 }
 
@@ -1100,6 +1101,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
 
     if (!loaded_settings) {
         set_default_bindings(&milton->settings->bindings);
+        milton_settings_save(milton->settings);
     }
     if ( milton->settings->ffmpeg_path[0] ) {
         milton->flight_video->ffmpeg_verified = platform_ffmpeg_verify(
@@ -1694,7 +1696,9 @@ blur_continuous_tick(Milton* milton, u32 now_ms)
 {
     Stroke* ws = &milton->working_stroke;
     if ( !milton->settings->blur_continuous || milton->current_mode != MiltonMode::BLUR
-         || ws->num_points == 0 || !(ws->flags & StrokeFlag_BLUR) || (ws->flags & StrokeFlag_CUT) ) {
+         || ws->num_points == 0
+         || !(ws->flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH))
+         || (ws->flags & StrokeFlag_CUT) ) {
         milton->blur_repeat_due_ms = 0;
         return;
     }
@@ -2047,7 +2051,7 @@ milton_find_nearest_stroke_point(Milton* milton, v2l centre, v2l* result, i32* l
         for ( i64 si = 0; si < layer->strokes.count; ++si ) {
             Stroke* stroke = get(&layer->strokes, si);
             if ( stroke->num_points <= 0 || !stroke->points
-                 || (stroke->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR))
+                 || (stroke->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH))
                  || !(stroke->brush.alpha > 0.0f) ) {
                 continue;
             }
@@ -2920,9 +2924,16 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         milton->blur_repeat_due_ms = 0;
         milton->blur_repeat_count = 0;
         if ( milton->current_mode == MiltonMode::BLUR ) {
-            milton->working_stroke.flags |= StrokeFlag_BLUR;
+            if ( milton->settings->blur_opacity_smoothing ) {
+                milton->working_stroke.flags |= StrokeFlag_OPACITY_SMOOTH;
+                milton->working_stroke.flags &= ~StrokeFlag_BLUR;
+            } else {
+                milton->working_stroke.flags |= StrokeFlag_BLUR;
+                milton->working_stroke.flags &= ~StrokeFlag_OPACITY_SMOOTH;
+            }
         } else {
             milton->working_stroke.flags &= ~StrokeFlag_BLUR;
+            milton->working_stroke.flags &= ~StrokeFlag_OPACITY_SMOOTH;
         }
         if ( milton->current_mode == MiltonMode::PEN && milton->settings->preserve_opacity ) {
             milton->working_stroke.flags |= StrokeFlag_PRESERVE_OPACITY;
@@ -3386,13 +3397,15 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
 
     if (has_working_stroke) {
-        b32 has_blur = (milton->working_stroke.flags & StrokeFlag_BLUR) != 0;
+        b32 has_blur = (milton->working_stroke.flags
+                        & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH)) != 0;
 
         Layer* layer = milton->canvas->root_layer;
         while (layer) {
             if (layer->flags & LayerFlags_VISIBLE) {
                 for ( i64 i = 0; !has_blur && i < layer->strokes.count; ++i ) {
-                    has_blur = (get(&layer->strokes, i)->flags & StrokeFlag_BLUR) != 0;
+                    has_blur = (get(&layer->strokes, i)->flags
+                                & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH)) != 0;
                 }
                 LayerEffect* e = layer->effects;
                 while (e) {

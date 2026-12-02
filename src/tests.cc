@@ -1634,6 +1634,30 @@ test_blur(bool benchmark = false)
         gpu_update_canvas(r, milton.canvas, view);
         preserved = preserved && close_to(read(160, 170), soft_edge)
                     && (get(&layer->strokes, 1)->flags & StrokeFlag_PRESERVE_OPACITY);
+        // Opacity smoothing uses the dominant local alpha and leaves the original strokes intact.
+        reset(&layer->strokes);
+        v2l overlap_left[] = {raster_to_canvas(view, v2l{40, 160}),
+                              raster_to_canvas(view, v2l{190, 160})};
+        v2l overlap_right[] = {raster_to_canvas(view, v2l{130, 160}),
+                               raster_to_canvas(view, v2l{280, 160})};
+        add(0, 0.25f, overlap_left, pressure);
+        add(0, 0.25f, overlap_right, pressure);
+        int single_alpha = read(100, 160);
+        int overlap_alpha = read(160, 160);
+        Stroke* smooth = add(StrokeFlag_OPACITY_SMOOTH, 1.0f, line, pressure);
+        smooth->brush.radius = 64 * view->scale;
+        smooth->bounding_rect = bounding_box_for_stroke(smooth);
+        int smoothed_alpha = read(160, 160);
+        preserved = preserved && overlap_alpha > single_alpha
+                 && smoothed_alpha < overlap_alpha && smoothed_alpha >= single_alpha - 3
+                 && layer->strokes.count == 3;
+        milton.persist->mlt_file_path = TO_PATH_STR("TEST_opacity_smoothing.mlt");
+        milton_save(&milton);
+        milton_load(&milton);
+        layer = milton.canvas->working_layer;
+        gpu_update_canvas(r, milton.canvas, view);
+        preserved = preserved && close_to(read(160, 160), smoothed_alpha)
+                 && (get(&layer->strokes, 2)->flags & StrokeFlag_OPACITY_SMOOTH);
         if ( !preserved ) { fprintf(stderr, "Preserve opacity rendering failed\n"); }
         passed = passed && preserved;
         // A blur on an empty upper layer must not sample the paint below.
@@ -2195,6 +2219,9 @@ test_preserve_opacity_settings()
     MiltonSettings saved = {};
     settings_init(&saved);
     set_default_bindings(&saved.bindings);
+    const bool default_a_is_contextual =
+        saved.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY].bound_key == 'a'
+        && saved.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING].bound_key == 'a';
     saved.preserve_opacity = 1;
     saved.position_smoothing = 0.73f;
     saved.pressure_smoothing = 0.61f;
@@ -2203,27 +2230,29 @@ test_preserve_opacity_settings()
     binding(&saved.bindings, Modifier_CTRL, 'k', Action_TOGGLE_PRESERVE_OPACITY);
     binding(&saved.bindings, Modifier_NONE, 'g', Action_MODE_BLUR);
 
-    // missing: how many of the newest press actions (PRESERVE_OPACITY, BLUR, FILL) the file predates.
+    // missing: how many of the previously newest press actions (PRESERVE_OPACITY, BLUR, FILL)
+    // the file predates. Every legacy fixture also predates the contextual blur toggle.
     // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
     auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded, bool pre_nav = false) {
         FILE* file = tmpfile();
         if ( !file ) { return false; }
         bool ok = false;
         if ( missing ) {
+            const int binding_missing = missing + 1;
             MiltonSettings fixture = source;
             for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
-                fixture.bindings.bindings[i].action = (BindableAction)(i - missing);
+                fixture.bindings.bindings[i].action = (BindableAction)(i - binding_missing);
             }
-            const int first = Action_COUNT - missing;
+            const int first = Action_COUNT - binding_missing;
             const size_t offset = offsetof(MiltonSettings, bindings) + first * sizeof(Binding);
             const size_t end = missing == 1 ? (pre_nav ? offsetof(MiltonSettings, navigation_cache_mb)
                                                        : offsetof(MiltonSettings, fill_opacity))
                                             : offsetof(MiltonSettings, navigation_cache_mb);
-            const u16 size = (u16)(end - missing * sizeof(Binding));
+            const u16 size = (u16)(end - binding_missing * sizeof(Binding));
             const auto* bytes = reinterpret_cast<const u8*>(&fixture);
             ok = fwrite(&size, sizeof(size), 1, file) == 1
                  && fwrite(bytes, 1, offset, file) == offset
-                 && fwrite(bytes + offset + missing * sizeof(Binding), 1, size - offset, file) == size - offset;
+                 && fwrite(bytes + offset + binding_missing * sizeof(Binding), 1, size - offset, file) == size - offset;
         } else {
             const u16 size = sizeof(source);
             ok = fwrite(&size, sizeof(size), 1, file) == 1 && fwrite(&source, size, 1, file) == 1;
@@ -2236,12 +2265,17 @@ test_preserve_opacity_settings()
 
     MiltonSettings loaded = {};
     bool passed = round_trip(saved, 3, &loaded);
+    passed = passed && default_a_is_contextual;
     const Binding& preserve = loaded.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY];
     const Binding& release = loaded.bindings.bindings[ActionRelease_PEEK_OUT];
     const Binding& fill = loaded.bindings.bindings[Action_MODE_FILL];
+    const Binding& blur_smoothing =
+        loaded.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING];
     // Files predating the action gain the default A.
     passed = passed && preserve.bound_key == 'a' && preserve.modifiers == Modifier_NONE
              && preserve.action == Action_TOGGLE_PRESERVE_OPACITY
+             && blur_smoothing.bound_key == 'a'
+             && blur_smoothing.action == Action_TOGGLE_BLUR_OPACITY_SMOOTHING
              && release.action == ActionRelease_PEEK_OUT && release.modifiers == Modifier_ALT
              && release.bound_key == 'p' && release.on_release
              && loaded.position_smoothing == saved.position_smoothing
@@ -2299,12 +2333,34 @@ test_preserve_opacity_settings()
     saved.fill_opacity = 0.4f;
     passed = passed && round_trip(saved, 0, &loaded) && loaded.navigation_cache_mb == 1536
              && loaded.fill_opacity == 0.4f;
+    MiltonSettings corrupt = saved;
+    memset(corrupt.bindings.bindings, 0, sizeof(corrupt.bindings.bindings));
+    FILE* corrupt_file = tmpfile();
+    if ( corrupt_file ) {
+        u16 size = sizeof(corrupt);
+        fwrite(&size, sizeof(size), 1, corrupt_file);
+        fwrite(&corrupt, sizeof(corrupt), 1, corrupt_file);
+        rewind(corrupt_file);
+        passed = passed && !read_milton_settings(&loaded, corrupt_file);
+        fclose(corrupt_file);
+    }
     MiltonInput input = {};
     input.flags = MiltonInputFlags_SAVE_FILE;
     input.mode_to_set = MiltonMode::PEN;
 
     binding_dispatch_action(Action_MODE_BLUR, &input, nullptr, {});
     passed = passed && input.mode_to_set == MiltonMode::BLUR && mode_is_for_drawing(input.mode_to_set);
+    MiltonSettings contextual = {};
+    Milton contextual_milton = {};
+    contextual_milton.settings = &contextual;
+    contextual_milton.current_mode = MiltonMode::PEN;
+    binding_dispatch_action(Action_TOGGLE_PRESERVE_OPACITY, &input, &contextual_milton, {});
+    binding_dispatch_action(Action_TOGGLE_BLUR_OPACITY_SMOOTHING, &input, &contextual_milton, {});
+    passed = passed && contextual.preserve_opacity && !contextual.blur_opacity_smoothing;
+    contextual_milton.current_mode = MiltonMode::BLUR;
+    binding_dispatch_action(Action_TOGGLE_PRESERVE_OPACITY, &input, &contextual_milton, {});
+    binding_dispatch_action(Action_TOGGLE_BLUR_OPACITY_SMOOTHING, &input, &contextual_milton, {});
+    passed = passed && contextual.preserve_opacity && contextual.blur_opacity_smoothing;
     if ( !passed ) { fprintf(stderr, "Preserve opacity settings compatibility or neighboring blur/fill binding failed\n"); }
     return passed;
 }

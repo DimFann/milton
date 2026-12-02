@@ -1473,6 +1473,15 @@ binding_button(Milton* milton, Texts id, BindableAction action)
 }
 
 // The newest assignment wins: any other action using the same key+modifiers gets unbound.
+static bool
+hotkey_actions_share_context(BindableAction a, BindableAction b)
+{
+    return (a == Action_TOGGLE_PRESERVE_OPACITY
+            && b == Action_TOGGLE_BLUR_OPACITY_SMOOTHING)
+        || (b == Action_TOGGLE_PRESERVE_OPACITY
+            && a == Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+}
+
 static void
 hotkey_resolve_conflicts(Milton* milton, BindableAction action)
 {
@@ -1483,7 +1492,8 @@ hotkey_resolve_conflicts(Milton* milton, BindableAction action)
     if ( nb->bound_key != Binding::UNBOUND ) {
         for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
             Binding* o = &st->bindings.bindings[i];
-            if ( i != action && o->bound_key == nb->bound_key && o->modifiers == nb->modifiers ) {
+            if ( i != action && o->bound_key == nb->bound_key && o->modifiers == nb->modifiers
+                 && !hotkey_actions_share_context(action, (BindableAction)i) ) {
                 o->bound_key = Binding::UNBOUND;
                 o->modifiers = Modifier_NONE;
             }
@@ -2106,7 +2116,15 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
         }
         if ( blur ) {
-            ImGui::TextWrapped("Softens paint on the current layer. Repeated strokes increase the blur.");
+            bool opacity_smoothing = milton->settings->blur_opacity_smoothing != 0;
+            if ( ImGui::Checkbox("Opacity smoothing mode", &opacity_smoothing) ) {
+                milton->settings->blur_opacity_smoothing = opacity_smoothing ? 1 : 0;
+                milton_settings_save(milton->settings);
+            }
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Instead of softening edges, move nearby paint opacity toward a predominant\n"
+                                  "local opacity. Fully transparent and fully opaque samples are deliberately biased away from.");
+            }
             Brush* brush = &milton->brushes[BrushEnum_BLUR];
             bool size_pressure = brush->pressure_size != 0;
             if ( ImGui::Checkbox("Size from pressure", &size_pressure) ) {
@@ -2125,7 +2143,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 milton_settings_save(milton->settings);
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Keep blurring where the tip is held still.");
+                ImGui::SetTooltip("Keep applying the current blur mode where the tip is held still.");
             }
             if ( continuous ) {
                 float rate = clamp(milton->settings->blur_continuous_rate, 1.0f, 30.0f);
@@ -2915,6 +2933,26 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         dl->AddPolyline(pts, 4, light, false, th);
         dl->AddCircleFilled(c, ui_scale * 6, dark, 16);
         dl->AddCircleFilled(c, ui_scale * 4.5f, dot, 16);
+    }
+
+    if ( milton->current_mode == MiltonMode::BLUR
+         && platform->pointer.x >= 0 && platform->pointer.x < platform->width
+         && platform->pointer.y >= 0 && platform->pointer.y < platform->height
+         && !platform->imgui_pointer_captured
+         && !gui_point_hovers(milton->gui, platform->pointer) ) {
+        const char* marker = milton->settings->blur_opacity_smoothing ? "S" : "B";
+        const ImFont* font = ImGui::GetFont();
+        const f32 font_size = max(ui_scale * 10.0f, ImGui::GetFontSize() * 0.75f);
+        const ImVec2 text_size = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, marker);
+        const i64 brush_radius = milton_get_brush_radius(milton);
+        const f32 x = (f32)platform->pointer.x - text_size.x * 0.5f;
+        const f32 y = min((f32)platform->pointer.y + (f32)brush_radius + ui_scale * 2,
+                          (f32)platform->height - text_size.y - ui_scale * 2);
+        ImDrawList* dl = ImGui::GetOverlayDrawList();
+        const ImVec2 pos = ImVec2(x, y);
+        dl->AddText(font, font_size, pos + ImVec2(ui_scale, ui_scale),
+                    IM_COL32(0, 0, 0, 90), marker);
+        dl->AddText(font, font_size, pos, IM_COL32(255, 255, 255, 120), marker);
     }
 
     // GUI Windows ----
