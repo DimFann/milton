@@ -24,7 +24,95 @@ static constexpr u32 STROKE_MASK_CHAINS_FOOTER_MAGIC = 0x324B534D;  // "MSK2"; M
 static constexpr u32 FLIGHT_PATH_FOOTER_MAGIC = 0x31504C46;     // "FLP1"; pause-only keyframes.
 static constexpr u32 FLIGHT_PATH_V2_FOOTER_MAGIC = 0x32504C46;  // "FLP2"; adds flythrough mode.
 static constexpr u32 FLIGHT_PATH_V3_FOOTER_MAGIC = 0x33504C46;  // "FLP3"; adds scene snaps.
+static constexpr u32 PERSPECTIVE_FOOTER_MAGIC = 0x31534E50;     // "PNS1"; legacy 1-point controls.
+static constexpr u32 PERSPECTIVE_V2_FOOTER_MAGIC = 0x32534E50;  // "PNS2"; 1- and 2-point controls.
+static constexpr u32 PERSPECTIVE_V3_FOOTER_MAGIC = 0x33534E50;  // "PNS3"; adds horizon-relative axis lock.
+static constexpr u32 PERSPECTIVE_V4_FOOTER_MAGIC = 0x34534E50;  // "PNS4"; adds brush-only/all-tools snap.
+static constexpr u32 PERSPECTIVE_V5_FOOTER_MAGIC = 0x35534E50;  // "PNS5"; adds vertical guide snap.
+static constexpr u32 PERSPECTIVE_V6_FOOTER_MAGIC = 0x36534E50;  // "PNS6"; adds 2-point upward bias.
+static constexpr u32 PERSPECTIVE_V7_FOOTER_MAGIC = 0x37534E50;  // "PNS7"; adds guide sample distance.
 static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
+
+#pragma pack(push, 1)
+struct PersistPerspectiveV1
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l point;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+struct PersistPerspectiveV3
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[2];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+struct PersistPerspectiveV4
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[2];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+struct PersistPerspectiveV5
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[2];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+    b32 snap_vertical;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+struct PersistPerspectiveV6
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[2];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+    b32 snap_vertical;
+    float upward_bias;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+struct PersistPerspectiveV2
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[2];
+    i32 initialized_mode;
+};
+#pragma pack(pop)
 
 static u64 g_bytes_written = 0;
 
@@ -1240,6 +1328,108 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 milton->flight_path->playhead = 0.0;
                 milton->flight_path->playing = false;
                 milton->flight_path->selected_keyframe = -1;
+              } else if ( footer_magic == PERSPECTIVE_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V2_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V3_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V4_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V5_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V6_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V7_FOOTER_MAGIC ) {
+                PerspectiveState state = {};
+                if ( footer_magic == PERSPECTIVE_FOOTER_MAGIC ) {
+                    PersistPerspectiveV1 saved = {};
+                    READ(&saved, sizeof(saved), 1, fd);
+                    state.enabled = saved.enabled;
+                    state.snap = saved.snap;
+                    state.mode = saved.mode;
+                    state.initialized = saved.initialized;
+                    state.points[0] = state.points[1] = saved.point;
+                    state.initialized_mode = saved.mode;
+                } else {
+                    if ( footer_magic == PERSPECTIVE_V2_FOOTER_MAGIC ) {
+                        PersistPerspectiveV2 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        state.enabled = saved.enabled;
+                        state.snap = saved.snap;
+                        state.mode = saved.mode;
+                        state.initialized = saved.initialized;
+                        state.points[0] = saved.points[0];
+                        state.points[1] = saved.points[1];
+                        state.initialized_mode = saved.initialized_mode;
+                    } else if ( footer_magic == PERSPECTIVE_V3_FOOTER_MAGIC ) {
+                        PersistPerspectiveV3 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        state.enabled = saved.enabled;
+                        state.snap = saved.snap;
+                        state.mode = saved.mode;
+                        state.initialized = saved.initialized;
+                        state.points[0] = saved.points[0];
+                        state.points[1] = saved.points[1];
+                        state.initialized_mode = saved.initialized_mode;
+                        state.axis_horizon_lock = saved.axis_horizon_lock;
+                    } else if ( footer_magic == PERSPECTIVE_V4_FOOTER_MAGIC ) {
+                        PersistPerspectiveV4 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        state.enabled = saved.enabled;
+                        state.snap = saved.snap;
+                        state.mode = saved.mode;
+                        state.initialized = saved.initialized;
+                        state.points[0] = saved.points[0];
+                        state.points[1] = saved.points[1];
+                        state.initialized_mode = saved.initialized_mode;
+                        state.axis_horizon_lock = saved.axis_horizon_lock;
+                        state.snap_all_tools = saved.snap_all_tools;
+                    } else if ( footer_magic == PERSPECTIVE_V5_FOOTER_MAGIC ) {
+                        PersistPerspectiveV5 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        state.enabled = saved.enabled;
+                        state.snap = saved.snap;
+                        state.mode = saved.mode;
+                        state.initialized = saved.initialized;
+                        state.points[0] = saved.points[0];
+                        state.points[1] = saved.points[1];
+                        state.initialized_mode = saved.initialized_mode;
+                        state.axis_horizon_lock = saved.axis_horizon_lock;
+                        state.snap_all_tools = saved.snap_all_tools;
+                        state.snap_vertical = saved.snap_vertical;
+                    } else if ( footer_magic == PERSPECTIVE_V6_FOOTER_MAGIC ) {
+                        PersistPerspectiveV6 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        state.enabled = saved.enabled;
+                        state.snap = saved.snap;
+                        state.mode = saved.mode;
+                        state.initialized = saved.initialized;
+                        state.points[0] = saved.points[0];
+                        state.points[1] = saved.points[1];
+                        state.initialized_mode = saved.initialized_mode;
+                        state.axis_horizon_lock = saved.axis_horizon_lock;
+                        state.snap_all_tools = saved.snap_all_tools;
+                        state.snap_vertical = saved.snap_vertical;
+                        state.upward_bias = saved.upward_bias;
+                    } else {
+                        READ(&state, sizeof(state), 1, fd);
+                    }
+                }
+                if ( (state.enabled != 0 && state.enabled != 1)
+                     || (state.snap != 0 && state.snap != 1)
+                     || state.mode < PerspectiveMode_1_POINT
+                     || state.mode >= PerspectiveMode_COUNT
+                     || (state.initialized != 0 && state.initialized != 1)
+                     || (state.axis_horizon_lock != 0 && state.axis_horizon_lock != 1)
+                     || (state.snap_all_tools != 0 && state.snap_all_tools != 1)
+                     || (state.snap_vertical != 0 && state.snap_vertical != 1)
+                     || !(state.upward_bias >= 0.0f && state.upward_bias <= 1.0f)
+                     || state.snap_sample_index < 0 || state.snap_sample_index > 3
+                     || (state.initialized_mode < PerspectiveMode_1_POINT
+                         || state.initialized_mode >= PerspectiveMode_COUNT) ) {
+                    milton_log("Invalid perspective footer.\n");
+                    ok = false;
+                    goto END;
+                }
+                if ( footer_magic < PERSPECTIVE_V6_FOOTER_MAGIC ) {
+                    state.upward_bias = 0.5f;
+                }
+                canvas->perspective = state;
               } else {
                 milton_log("Ignoring unknown file footer 0x%08x.\n", footer_magic);
                 break;
@@ -1694,6 +1884,13 @@ milton_save(Milton* milton)
                                                     wrote_history = write_data(&saved, sizeof(saved), 1, fd);
                                                 }
                                             }
+                                        }
+                                        if ( wrote_history ) {
+                                            u32 perspective_magic = PERSPECTIVE_V7_FOOTER_MAGIC;
+                                            wrote_history = write_data(&perspective_magic,
+                                                                       sizeof(perspective_magic), 1, fd)
+                                                && write_data(&milton->canvas->perspective,
+                                                              sizeof(milton->canvas->perspective), 1, fd);
                                         }
                                     }
                                     could_write_milton_state = wrote_history;

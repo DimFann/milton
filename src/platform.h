@@ -201,6 +201,9 @@ struct PlatformSettings
     i32 picker_size;
     i32 bookmarks_height;
     i32 panel_collapsed;  // Bits: 1 picker, 2 layers, 4 bookmarks.
+    i32 tool_options_collapsed;
+    i32 perspective_visible;
+    i32 perspective_collapsed;
 };
 
 // Defined in platform_windows.cc

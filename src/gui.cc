@@ -20,6 +20,8 @@ static void milton_update_brushes(Milton* milton);
 #define GUI_PANEL_MIN_WIDTH 160
 #define GUI_PANEL_MAX_WIDTH 480
 #define GUI_TOOL_OPTIONS_WIDTH 230
+static const f32 kToolButtonSize = 30;
+static const f32 kToolsPanelWidth = kToolButtonSize + 2*4;
 
 static void picker_update_points(ColorPicker* picker, float angle);
 static void update_button_bounds(ColorPicker* picker, f32 ui_scale);
@@ -715,6 +717,276 @@ gui_flight_video_dialog(Milton* milton)
     ImGui::End();
     if ( !open && export_->active ) { milton_flight_video_cancel(milton); }
     export_->dialog_open = open;
+}
+
+static void
+gui_perspective_ensure_initialized(Milton* milton)
+{
+    PerspectiveState* perspective = &milton->canvas->perspective;
+    if ( !perspective->enabled
+         || (perspective->initialized && perspective->initialized_mode == perspective->mode) ) {
+        return;
+    }
+
+    CanvasView flat_view = *milton->view;
+    flat_view.angle = 0.0f;
+    v2l points[2] = {};
+    v2l screen_a = v2i_to_v2l(milton->view->screen_size / 2);
+    v2l screen_b = screen_a;
+    if ( perspective->mode == PerspectiveMode_2_POINT ) {
+        screen_a.x = milton->view->screen_size.w / 4;
+        screen_b.x = (milton->view->screen_size.w * 3) / 4;
+    }
+    if ( try_raster_to_canvas_with_scale(&flat_view, screen_a, flat_view.scale, &points[0])
+         && try_raster_to_canvas_with_scale(&flat_view, screen_b, flat_view.scale, &points[1]) ) {
+        perspective->points[0] = points[0];
+        perspective->points[1] = points[1];
+        perspective->initialized = true;
+        perspective->initialized_mode = perspective->mode;
+        if ( perspective->mode == PerspectiveMode_2_POINT ) {
+            perspective->axis_horizon_lock = false;
+            perspective->snap = false;
+            perspective->snap_all_tools = false;
+            perspective->snap_vertical = true;
+            perspective->snap_sample_index = 1;
+            perspective->upward_bias = 0.5f;
+        }
+    }
+}
+
+static void
+gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSettings* prefs)
+{
+    MiltonGui* gui = milton->gui;
+    PerspectiveState* perspective = &milton->canvas->perspective;
+    const f32 x = gui->scale * (kToolsPanelWidth + 6);
+    const f32 height = gui->scale * 295;
+    if ( gui_begin_docked_panel("Perspective", ImVec2(x, top),
+                                ImVec2(gui->scale * GUI_TOOL_OPTIONS_WIDTH, height),
+                                &gui->perspective_collapsed) ) {
+        bool enabled = perspective->enabled != 0;
+        if ( ImGui::Checkbox("Enabled", &enabled) ) {
+            perspective->enabled = enabled;
+            gui_perspective_ensure_initialized(milton);
+            input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+        }
+        if ( ImGui::IsItemHovered() ) {
+            ImGui::SetTooltip("Show and use the current perspective guides.");
+        }
+
+        const char* perspective_modes[] = { "1-Point", "2-Point", "3-Point", "Radial" };
+        ImGui::PushItemWidth(gui->scale * 180);
+        perspective->mode = clamp(perspective->mode, 0, array_count(perspective_modes) - 1);
+        if ( ImGui::Combo("Type", &perspective->mode,
+                          perspective_modes, array_count(perspective_modes)) ) {
+            gui_perspective_ensure_initialized(milton);
+            input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+        }
+        if ( ImGui::IsItemHovered() ) {
+            ImGui::SetTooltip("Choose the perspective construction. 1- and 2-point modes are implemented.");
+        }
+        ImGui::PopItemWidth();
+
+        if ( perspective->mode == PerspectiveMode_2_POINT
+             || perspective->mode == PerspectiveMode_3_POINT ) {
+            bool horizon_lock = perspective->axis_horizon_lock != 0;
+            if ( ImGui::Checkbox("Axis Horizon Lock", &horizon_lock) ) {
+                perspective->axis_horizon_lock = horizon_lock;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Make Shift lock horizontal and vertical relative to the horizon.");
+            }
+        }
+
+        bool snap = perspective->snap != 0;
+        if ( ImGui::Checkbox("Snap", &snap) ) {
+            perspective->snap = snap;
+            input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+        }
+        if ( ImGui::IsItemHovered() ) {
+            ImGui::SetTooltip("Constrain eligible strokes to a perspective guide. Hold Ctrl to bypass.");
+        }
+        bool snap_all_tools = perspective->snap_all_tools != 0;
+        if ( ImGui::Checkbox("Snap All Tools", &snap_all_tools) ) {
+            perspective->snap_all_tools = snap_all_tools;
+            input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+        }
+        if ( ImGui::IsItemHovered() ) {
+            ImGui::SetTooltip("Apply snapping to erasers, blur, fill, and shape tools as well as the brush.");
+        }
+        if ( perspective->mode == PerspectiveMode_2_POINT
+             || perspective->mode == PerspectiveMode_3_POINT ) {
+            bool snap_vertical = perspective->snap_vertical != 0;
+            if ( ImGui::Checkbox("Snap Vertical", &snap_vertical) ) {
+                perspective->snap_vertical = snap_vertical;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Allow snapping to the line perpendicular to the horizon through the stroke start.");
+            }
+        }
+        if ( perspective->mode == PerspectiveMode_2_POINT ) {
+            ImGui::Spacing();
+            ImGui::Text("Guide Sample");
+            const i32 sample_distances[] = {32, 64, 128, 256};
+            perspective->snap_sample_index = clamp(perspective->snap_sample_index, 0, 3);
+            int sample_index = perspective->snap_sample_index;
+            ImGui::PushItemWidth(-1);
+            const char* sample_labels[] = {"32 px", "64 px", "128 px", "256 px"};
+            if ( ImGui::SliderInt("##guide_sample", &sample_index, 0, 3,
+                                  sample_labels[sample_index]) ) {
+                perspective->snap_sample_index = sample_index;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            ImGui::PopItemWidth();
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Distance sampled before selecting a guide. Larger values ignore longer starting contact motion.");
+            }
+
+            ImGui::Spacing();
+            ImGui::Text("Upward Bias");
+            if ( perspective->upward_bias < 0.0f || perspective->upward_bias > 1.0f ) {
+                perspective->upward_bias = 0.5f;
+            }
+            float upward_bias = perspective->upward_bias * 100.0f;
+            ImGui::PushItemWidth(-1);
+            if ( ImGui::SliderFloat("##upward_bias", &upward_bias, 0.0f, 100.0f, "%.0f%%") ) {
+                perspective->upward_bias = upward_bias / 100.0f;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            ImGui::PopItemWidth();
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("50%% preserves the default tie-break. Higher values favor upward guide rays.");
+            }
+        }
+    }
+    ImGui::End();
+    prefs->perspective_collapsed = gui->perspective_collapsed;
+}
+
+static void
+gui_perspective_overlay(Milton* milton, PlatformState* platform)
+{
+    PerspectiveState* perspective = &milton->canvas->perspective;
+    if ( !perspective->enabled
+         || (perspective->mode != PerspectiveMode_1_POINT
+             && perspective->mode != PerspectiveMode_2_POINT) ) {
+        return;
+    }
+    gui_perspective_ensure_initialized(milton);
+    if ( !perspective->initialized || !platform ) { return; }
+
+    const i32 point_count = perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
+    v2l raster_points[2] = {};
+    for ( i32 i = 0; i < point_count; ++i ) {
+        if ( !try_canvas_to_raster_with_scale(milton->view, perspective->points[i],
+                                             milton->view->scale, &raster_points[i]) ) {
+            return;
+        }
+    }
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(display);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize
+                                 | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
+                                 | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBringToFrontOnFocus
+                                 | ImGuiWindowFlags_NoBackground;
+    if ( !ImGui::Begin("##perspective_canvas_overlay", NULL, flags) ) {
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        return;
+    }
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    f32 clip_left = 0.0f;
+    f32 clip_right = display.x;
+    const f32 top = (f32)gui_menu_bar_height(milton->gui->scale);
+    if ( milton->gui->visible ) {
+        clip_left = milton->gui->scale
+                    * (kToolsPanelWidth + 6 + GUI_TOOL_OPTIONS_WIDTH);
+        const Rect panel = get_bounds_for_picker_and_colors(&milton->gui->picker);
+        clip_right = min(clip_right, (f32)panel.left);
+    }
+    draw->PushClipRect(ImVec2(clip_left, top), ImVec2(clip_right, display.y), true);
+
+    const ImVec2 pointer = ImVec2((f32)platform->pointer.x, (f32)platform->pointer.y);
+    const f32 ui = milton->gui->scale;
+    const f32 ray_extension = max(ui * 160.0f,
+                                   hypotf((f32)milton->view->screen_size.w,
+                                          (f32)milton->view->screen_size.h) * 0.15f);
+    for ( i32 i = 0; i < point_count; ++i ) {
+        const ImVec2 control = ImVec2((f32)raster_points[i].x, (f32)raster_points[i].y);
+        const ImVec2 direction = pointer - control;
+        const f32 length = sqrtf(direction.x*direction.x + direction.y*direction.y);
+        const ImVec2 endpoint = length > 0.0f
+                                ? pointer + direction * (ray_extension / length)
+                                : pointer;
+        draw->AddLine(control, endpoint, IM_COL32(0, 0, 0, 90), ui * 2.0f);
+        draw->AddLine(control, endpoint, IM_COL32(255, 255, 255, 95), ui);
+    }
+    if ( point_count == 2 ) {
+        const ImVec2 a = ImVec2((f32)raster_points[0].x, (f32)raster_points[0].y);
+        const ImVec2 b = ImVec2((f32)raster_points[1].x, (f32)raster_points[1].y);
+        const f32 dx = b.x - a.x;
+        const f32 dy = b.y - a.y;
+        const f32 length = sqrtf(dx*dx + dy*dy);
+        if ( length > 0.0f ) {
+            const f32 extension = hypotf((f32)milton->view->screen_size.w,
+                                         (f32)milton->view->screen_size.h);
+            const ImVec2 start = a - ImVec2(dx, dy) * (extension / length);
+            const ImVec2 end = b + ImVec2(dx, dy) * (extension / length);
+            draw->AddLine(start, end, IM_COL32(70, 180, 230, 105), ui);
+
+            const f32 inv = 1.0f / length;
+            const ImVec2 tangent = ImVec2(dx * inv, dy * inv);
+            ImVec2 normal = ImVec2(-tangent.y, tangent.x);
+            if ( normal.y > 0.0f ) { normal = normal * -1.0f; }
+
+            const f32 cursor_reach = ui * 88.0f;
+            const ImU32 cursor_color = perspective->axis_horizon_lock
+                                       ? IM_COL32(225, 70, 70, 145)
+                                       : IM_COL32(190, 210, 225, 100);
+            draw->AddLine(pointer - normal * cursor_reach,
+                          pointer + normal * cursor_reach,
+                          IM_COL32(0, 0, 0, 70), ui * 2.0f);
+            draw->AddLine(pointer - normal * cursor_reach,
+                          pointer + normal * cursor_reach,
+                          cursor_color, ui);
+
+            const ImVec2 down = normal * (-ui * 48.0f);
+            const i32 bands = 12;
+            for ( i32 band = 0; band < bands; ++band ) {
+                const f32 t0 = (f32)band / (f32)bands;
+                const f32 t1 = (f32)(band + 1) / (f32)bands;
+                const ImVec2 a0 = a + down * t0;
+                const ImVec2 a1 = a + down * t1;
+                const ImVec2 b0 = b + down * t0;
+                const ImVec2 b1 = b + down * t1;
+                const int alpha = (int)(128.0f * (1.0f - t0));
+                draw->AddQuadFilled(a0, b0, b1, a1, IM_COL32(190, 210, 225, alpha));
+            }
+        }
+    }
+    const ImU32 colors[2] = {
+        IM_COL32(120, 220, 255, 235),
+        IM_COL32(255, 155, 90, 235),
+    };
+    for ( i32 i = 0; i < point_count; ++i ) {
+        const v2l& raster = raster_points[i];
+        if ( raster.x >= -64 && raster.x <= milton->view->screen_size.w + 64
+             && raster.y >= -64 && raster.y <= milton->view->screen_size.h + 64 ) {
+            const ImVec2 control = ImVec2((f32)raster.x, (f32)raster.y);
+            draw->AddCircleFilled(control, ui * 7.0f, IM_COL32(0, 0, 0, 190), 24);
+            draw->AddCircleFilled(control, ui * 4.5f, colors[i], 24);
+        }
+    }
+    draw->PopClipRect();
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
 }
 
 static void
@@ -1621,10 +1893,6 @@ gui_pressure_curve_editor(MiltonSettings* s, f32 ui_scale)
     if ( ImGui::Button("Reset curve") ) { pressure_curve_reset(s); }
 }
 
-// Square tool buttons plus the panel's padding on both sides.
-static const f32 kToolButtonSize = 30;
-static const f32 kToolsPanelWidth = kToolButtonSize + 2*4;
-
 static void
 gui_tools_window(MiltonInput* input, Milton* milton)
 {
@@ -2019,7 +2287,6 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     char title_id[64];
     snprintf(title_id, sizeof(title_id), "%s###brush_options", title);
 
-    static bool options_collapsed = false;
     if ( ImGui::Begin(title_id, NULL, flags) ) {
         // Clicking the title bar toggles the panel's contents.
         {
@@ -2029,11 +2296,12 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             if ( ImGui::IsMouseClicked(0)
                  && mp.x >= wp.x && mp.x < wp.x + ImGui::GetWindowWidth()
                  && mp.y >= wp.y && mp.y < wp.y + title_h ) {
-                options_collapsed = !options_collapsed;
+                gui->tool_options_collapsed = !gui->tool_options_collapsed;
             }
         }
-        if ( options_collapsed ) {
+        if ( gui->tool_options_collapsed ) {
             window_height = (i32)ImGui::GetWindowSize().y;
+            if ( prefs ) { prefs->tool_options_collapsed = gui->tool_options_collapsed; }
             ImGui::End();
             ImGui::PopStyleVar(3);
             return window_height;
@@ -2271,6 +2539,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     ImGui::End();
     ImGui::PopStyleVar(3);
 
+    if ( prefs ) { prefs->tool_options_collapsed = gui->tool_options_collapsed; }
     return window_height;
 }
 void
@@ -2491,6 +2760,11 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
 
                 if ( ImGui::MenuItem("Flight Path", NULL, milton->gui->show_flight_path) ) {
                     milton->gui->show_flight_path = !milton->gui->show_flight_path;
+                    milton_set_gui_visibility(milton, true);
+                }
+
+                if ( ImGui::MenuItem("Perspective", NULL, milton->gui->show_perspective) ) {
+                    milton->gui->show_perspective = !milton->gui->show_perspective;
                     milton_set_gui_visibility(milton, true);
                 }
 
@@ -2871,11 +3145,24 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
     static b32 show_settings = false;
     b32 reset_gui = false;
 
+    static bool loaded_layout_state = false;
+    if ( !loaded_layout_state ) {
+        loaded_layout_state = true;
+        gui->tool_options_collapsed = prefs->tool_options_collapsed != 0;
+        gui->perspective_collapsed = prefs->perspective_collapsed != 0;
+        gui->show_perspective = prefs->perspective_visible != 0;
+    }
     gui_menu(input, platform, milton, show_settings, &reset_gui);
+    if ( reset_gui ) {
+        gui->tool_options_collapsed = false;
+        gui->perspective_collapsed = false;
+    }
+    prefs->perspective_visible = gui->show_perspective;
 
     float ui_scale = milton->gui->scale;
 
     gui_nearest_highlight(milton, platform);
+    gui_perspective_overlay(milton, platform);
 
     // Rotation gizmo: a circle around the pivot with a red line pointing at true (canvas) up.
     if ( milton->current_mode == MiltonMode::TRANSFORM ) {
@@ -2983,6 +3270,12 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         milton->current_mode = real_mode;
 
         gui_layer_window(input, platform, milton, brush_window_height, prefs, reset_gui);
+
+        if ( gui->show_perspective ) {
+            const f32 menu_top = gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
+            gui_perspective_window(milton, input,
+                                   menu_top + ui_scale*12.0f + (f32)brush_window_height, prefs);
+        }
 
         if ( gui->show_flight_path ) {
             gui_flight_path_window(milton);
@@ -4021,6 +4314,7 @@ void
 gui_init(Arena* root_arena, MiltonGui* gui, f32 ui_scale)
 {
     gui->scale = ui_scale;
+    gui->perspective_dragging = -1;
     gui->pending_background_color = {};
     gui->background_picker_source = BackgroundPickerSource_NONE;
     gui->background_picker_active = false;

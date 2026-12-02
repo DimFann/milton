@@ -2089,6 +2089,19 @@ test_tool_pressure_persistence()
     }
 
     milton_reset_canvas_and_set_default(&source);
+    source.canvas->perspective = {
+        true,
+        true,
+        PerspectiveMode_2_POINT,
+        true,
+        {{-543210, 987654}, {765432, -123456}},
+        PerspectiveMode_2_POINT,
+        true,
+        true,
+        true,
+        0.5f,
+        2,
+    };
     source.persist->mlt_file_path = TO_PATH_STR("TEST_tool_pressure.mlt");
     restored.persist->mlt_file_path = source.persist->mlt_file_path;
     Stroke stroke = {};
@@ -2119,6 +2132,18 @@ test_tool_pressure_persistence()
         restored.working_stroke.flags = enabled ? StrokeFlag_PRESSURE_TO_OPACITY : 0;
         milton_load(&restored);
         passed = passed && ((restored.working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY) != 0) == (enabled != 0);
+        passed = passed && restored.canvas->perspective.enabled
+                 && restored.canvas->perspective.snap
+                 && restored.canvas->perspective.mode == PerspectiveMode_2_POINT
+                 && restored.canvas->perspective.initialized
+                 && restored.canvas->perspective.initialized_mode == PerspectiveMode_2_POINT
+                 && restored.canvas->perspective.axis_horizon_lock
+                 && restored.canvas->perspective.snap_all_tools
+                 && restored.canvas->perspective.snap_vertical
+                 && restored.canvas->perspective.upward_bias == 0.5f
+                 && restored.canvas->perspective.snap_sample_index == 2
+                 && restored.canvas->perspective.points[0] == v2l{-543210, 987654}
+                 && restored.canvas->perspective.points[1] == v2l{765432, -123456};
         Stroke* loaded = get(&restored.canvas->working_layer->strokes, 0);
         passed = passed && loaded->angles && loaded->angles[0] == -0.5f && loaded->angles[1] == 1.2f
                  && loaded->brush.radius == stroke.brush.radius && loaded->brush.shape == BrushShape_RECTANGLE
@@ -5163,6 +5188,59 @@ test_deep_zoom_documents()
 static bool
 test_canvas_precision()
 {
+    v2l projected = {};
+    bool perspective_ok = perspective_project_to_line({0, 0}, {10, 10}, {20, 0}, &projected)
+                          && projected == v2l{10, 10};
+    perspective_ok &= perspective_project_to_line({0, 0}, {10, 10}, {-10, -10}, &projected)
+                       && projected == v2l{-10, -10};
+    perspective_ok &= !perspective_project_to_line({5, 5}, {5, 5}, {10, 10}, &projected)
+                       && projected == v2l{-10, -10};
+    perspective_ok &= perspective_motion_snaps({0, 0}, {100, 100}, {110, 110}, 2.0)
+                      && perspective_motion_snaps({0, 0}, {100, 100}, {90, 90}, 2.0)
+                      && perspective_motion_snaps({0, 0}, {100, 100}, {92, 88}, 2.0)
+                      && !perspective_motion_snaps({0, 0}, {100, 100}, {80, 120}, 2.0)
+                      && !perspective_motion_snaps({0, 0}, {100, 100}, {100, 101}, 2.0);
+    const v2l controls[2] = {{0, 0}, {200, 0}};
+    perspective_ok &= perspective_select_snap_point(controls, 2, {100, 100}, {150, 50}, 2.0) == 1
+                      && perspective_select_snap_point(controls, 2, {100, 100}, {50, 50}, 2.0) == 0
+                      && perspective_select_snap_point(controls, 2, {100, 100}, {100, 110}, 2.0) == 0
+                      && perspective_select_snap_point(controls, 2, {100, 100}, {102, 101}, 2.0) == 0
+                      && perspective_select_snap_point(controls, 2, {100, 100}, {102, 99}, 2.0) == 1
+                      && perspective_select_snap_point(controls, 2, {100, 100}, {110, 102},
+                                                       2.0, 0.5f) == 0
+                      && perspective_select_snap_point(controls, 2, {100, 100}, {110, 102},
+                                                       2.0, 1.0f) == 1;
+    CanvasView rotated = {};
+    rotated.scale = 1024;
+    rotated.zoom_center = {400, 300};
+    rotated.angle = 300.0f * 3.14159265358979323846f / 180.0f;
+    rotated.pan_center = {10000, -10000};
+    v2l rotated_controls[2], rotated_origin, rotated_point;
+    perspective_ok &= try_raster_to_canvas_with_scale(&rotated, {100, 100}, rotated.scale,
+                                                      &rotated_controls[0])
+                      && try_raster_to_canvas_with_scale(&rotated, {700, 100}, rotated.scale,
+                                                         &rotated_controls[1])
+                      && try_raster_to_canvas_with_scale(&rotated, {400, 350}, rotated.scale,
+                                                         &rotated_origin)
+                      && try_raster_to_canvas_with_scale(&rotated, {410, 352}, rotated.scale,
+                                                         &rotated_point)
+                      && perspective_select_snap_point(rotated_controls, 2, rotated_origin,
+                                                       rotated_point, 2.0, 1.0f, &rotated) == 1;
+    v2l scaled_controls[2] = {{10000, 20000}, {600000, 20000}};
+    perspective_ok &= perspective_select_snap_point(scaled_controls, 2, {310000, 420000},
+                                                    {315000, 400000}, 16000.0, 0.5f) >= 0;
+    v2f vertical = {};
+    v2l vertical_projected = {};
+    perspective_ok &= perspective_horizon_normal(controls[0], controls[1], &vertical)
+                      && perspective_motion_axis_alignment(vertical, {100, 100}, {100, 110}) > 0.99
+                      && perspective_project_to_axis({100, 100}, vertical,
+                                                     {103, 110}, &vertical_projected)
+                      && vertical_projected == v2l{100, 110};
+    if ( !perspective_ok ) {
+        fprintf(stderr, "Perspective line projection FAILED\n");
+        return false;
+    }
+
     CanvasView view = {};
     view.pan_center = {17823855, -41081297};
     view.zoom_center = {1132, 503};

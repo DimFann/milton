@@ -719,9 +719,27 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         return;
     }
     Stroke* ws = &milton->working_stroke;
+    PerspectiveState* perspective = &milton->canvas->perspective;
+    MiltonGui* gui = milton->gui;
 
     if ((milton->flags & MiltonStateFlags_BRUSH_SMOOTHING) && ws->num_points == 0) {
         clear_smooth_filter(milton->smooth_filter, input->points[0]);
+    }
+    if ( ws->num_points == 0 ) {
+        gui->perspective_snap_pending = perspective->enabled && perspective->snap
+                                     && perspective->initialized
+                                     && (perspective->mode == PerspectiveMode_1_POINT
+                                         || perspective->mode == PerspectiveMode_2_POINT)
+                                     && (perspective->snap_all_tools
+                                         || milton->current_mode == MiltonMode::PEN)
+                                     && !input->shift_down && !input->ctrl_down;
+        gui->perspective_snap_active = false;
+        gui->perspective_snap_vertical = false;
+        gui->perspective_snap_axis = {};
+    }
+    if ( input->shift_down || input->ctrl_down ) {
+        gui->perspective_snap_pending = false;
+        gui->perspective_snap_active = false;
     }
 
     //milton_log("Stroke input with %d packets\n", input->input_count);
@@ -754,6 +772,87 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             if ( !try_raster_to_canvas_f(milton->view, smoothed, &canvas_point) ) {
                 milton_reject_stroke(milton, false);
                 return;
+            }
+        }
+
+        if ( gui->perspective_snap_pending || gui->perspective_snap_active ) {
+            if ( ws->num_points == 0 ) {
+                gui->perspective_snap_origin = canvas_point;
+            } else if ( gui->perspective_snap_pending ) {
+                const double mx = canvas_coordinate_difference(canvas_point.x, gui->perspective_snap_origin.x);
+                const double my = canvas_coordinate_difference(canvas_point.y, gui->perspective_snap_origin.y);
+                const double movement = sqrt(mx*mx + my*my);
+                const i32 sample_distances[] = {32, 64, 128, 256};
+                i32 sample_index = clamp(perspective->snap_sample_index, 0, 3);
+                const double decision_pixels = perspective->mode == PerspectiveMode_2_POINT
+                                               ? sample_distances[sample_index] * milton->gui->scale
+                                               : 4.0 * milton->gui->scale;
+                const double minimum_motion = (double)milton->view->scale * decision_pixels;
+                if ( movement >= minimum_motion ) {
+                    gui->perspective_snap_pending = false;
+                    i32 point_count = perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
+                    i32 snap_point = perspective_select_snap_point(perspective->points, point_count,
+                                                                   gui->perspective_snap_origin,
+                                                                   canvas_point, minimum_motion,
+                                                                   perspective->upward_bias,
+                                                                   milton->view);
+                    double snap_alignment = snap_point >= 0
+                        ? perspective_motion_alignment(perspective->points[snap_point],
+                                                       gui->perspective_snap_origin, canvas_point)
+                        : 0.0;
+                    v2f vertical_axis = {};
+                    const bool can_snap_vertical = perspective->snap_vertical
+                        && perspective->mode == PerspectiveMode_2_POINT
+                        && perspective_horizon_normal(perspective->points[0],
+                                                      perspective->points[1], &vertical_axis);
+                    if ( can_snap_vertical
+                         && perspective_motion_axis_alignment(vertical_axis,
+                                                              gui->perspective_snap_origin,
+                                                              canvas_point) > snap_alignment ) {
+                        gui->perspective_snap_active = true;
+                        gui->perspective_snap_vertical = true;
+                        gui->perspective_snap_axis = vertical_axis;
+                    }
+                    if ( snap_point >= 0 ) {
+                        if ( !gui->perspective_snap_vertical ) {
+                            gui->perspective_snap_active = true;
+                            gui->perspective_snap_point = snap_point;
+                        }
+                    }
+                    if ( gui->perspective_snap_active ) {
+                        for ( i32 point_index = 1; point_index < ws->num_points; ++point_index ) {
+                            v2l projected = {};
+                            const bool projected_ok = gui->perspective_snap_vertical
+                                ? perspective_project_to_axis(gui->perspective_snap_origin,
+                                                              gui->perspective_snap_axis,
+                                                              ws->points[point_index], &projected)
+                                : perspective_project_to_line(
+                                      perspective->points[gui->perspective_snap_point],
+                                      gui->perspective_snap_origin,
+                                      ws->points[point_index], &projected);
+                            if ( !projected_ok ) {
+                                milton_reject_stroke(milton, false);
+                                return;
+                            }
+                            ws->points[point_index] = projected;
+                        }
+                    }
+                }
+            }
+            if ( gui->perspective_snap_active ) {
+                v2l projected = {};
+                const bool projected_ok = gui->perspective_snap_vertical
+                    ? perspective_project_to_axis(gui->perspective_snap_origin,
+                                                  gui->perspective_snap_axis,
+                                                  canvas_point, &projected)
+                    : perspective_project_to_line(perspective->points[gui->perspective_snap_point],
+                                                  gui->perspective_snap_origin,
+                                                  canvas_point, &projected);
+                if ( !projected_ok ) {
+                    milton_reject_stroke(milton, false);
+                    return;
+                }
+                canvas_point = projected;
             }
         }
 
@@ -1040,6 +1139,11 @@ reset_working_stroke(Milton* milton)
     milton->working_stroke.num_points = 0;
     milton->working_stroke.angles = NULL;
     milton->working_stroke.mask = NULL;
+    if ( milton->gui ) {
+        milton->gui->perspective_snap_pending = false;
+        milton->gui->perspective_snap_active = false;
+        milton->gui->perspective_snap_vertical = false;
+    }
     gpu_reset_stroke(milton->renderer, milton->working_stroke.render_handle);
     milton->working_stroke.bounding_rect = rect_without_size();
 }
@@ -1305,6 +1409,7 @@ milton_reset_canvas(Milton* milton)
     size_t size = canvas->arena.min_block_size;
     arena_free(&canvas->arena);  // Note: This destroys the canvas
     milton->canvas = arena_bootstrap(CanvasState, arena, size);
+    milton->canvas->perspective.upward_bias = 0.5f;
     *milton->flight_path = {};
     milton->flight_path->duration = 10.0;
     milton->flight_path->pixels_per_second = 40.0f;
@@ -1312,6 +1417,10 @@ milton_reset_canvas(Milton* milton)
     milton->flight_path->snap_to_keyframes = false;
 
     mlt_assert(milton->canvas->history.count == 0);
+    milton->gui->perspective_dragging = -1;
+    milton->gui->perspective_snap_pending = false;
+    milton->gui->perspective_snap_active = false;
+    milton->gui->perspective_snap_vertical = false;
 }
 
 void
@@ -2683,6 +2792,85 @@ update_navigation_preview(RenderSettings* settings, const CanvasView& view, i64 
     return settings->navigation_preview;
 }
 
+static bool
+milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool* changed)
+{
+    *changed = false;
+    PerspectiveState* perspective = &milton->canvas->perspective;
+    MiltonGui* gui = milton->gui;
+    if ( !perspective->enabled || !perspective->initialized
+         || (perspective->mode != PerspectiveMode_1_POINT
+             && perspective->mode != PerspectiveMode_2_POINT)
+         || gui_point_hovers(gui, milton->platform->pointer) ) {
+        gui->perspective_dragging = -1;
+        return false;
+    }
+
+    const i32 point_count = perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
+    if ( gui->perspective_dragging < 0 ) {
+        if ( !input->ctrl_down || !milton->platform->is_pointer_down
+             || input->input_count == 0 ) {
+            return false;
+        }
+        const v2l pointer = input->points[input->input_count - 1];
+        const double radius = max(12.0f, gui->scale * 12.0f);
+        double nearest_distance = radius*radius + 1.0;
+        for ( i32 i = 0; i < point_count; ++i ) {
+            v2l raster = {};
+            if ( !try_canvas_to_raster_with_scale(milton->view, perspective->points[i],
+                                                 milton->view->scale, &raster) ) {
+                continue;
+            }
+            const double dx = canvas_coordinate_difference(pointer.x, raster.x);
+            const double dy = canvas_coordinate_difference(pointer.y, raster.y);
+            const double distance = dx*dx + dy*dy;
+            if ( distance <= radius*radius && distance < nearest_distance ) {
+                nearest_distance = distance;
+                gui->perspective_dragging = i;
+            }
+        }
+        if ( gui->perspective_dragging < 0 ) { return false; }
+    }
+
+    if ( input->input_count > 0 ) {
+        v2l point = {};
+        if ( try_raster_to_canvas_with_scale(milton->view, input->points[input->input_count - 1],
+                                             milton->view->scale, &point) ) {
+            v2l* dragged = &perspective->points[gui->perspective_dragging];
+            *changed = point != *dragged;
+            *dragged = point;
+        }
+    }
+    if ( input->flags & (MiltonInputFlags_END_STROKE | MiltonInputFlags_CLICKUP) ) {
+        gui->perspective_dragging = -1;
+    }
+    return true;
+}
+
+b32
+milton_perspective_control_hovered(Milton* milton, v2i point)
+{
+    PerspectiveState* perspective = &milton->canvas->perspective;
+    if ( !perspective->enabled || !perspective->initialized
+         || (perspective->mode != PerspectiveMode_1_POINT
+             && perspective->mode != PerspectiveMode_2_POINT) ) {
+        return false;
+    }
+    const i32 point_count = perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
+    const double radius = max(12.0f, milton->gui->scale * 12.0f);
+    for ( i32 i = 0; i < point_count; ++i ) {
+        v2l raster = {};
+        if ( !try_canvas_to_raster_with_scale(milton->view, perspective->points[i],
+                                             milton->view->scale, &raster) ) {
+            continue;
+        }
+        const double dx = canvas_coordinate_difference((i64)point.x, raster.x);
+        const double dy = canvas_coordinate_difference((i64)point.y, raster.y);
+        if ( dx*dx + dy*dy <= radius*radius ) { return true; }
+    }
+    return false;
+}
+
 void
 milton_update_and_render(Milton* milton, MiltonInput const* input)
 {
@@ -2708,7 +2896,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             ((input->flags & MiltonInputFlags_UNDO)) ||
             ((input->flags & MiltonInputFlags_REDO)) ||
             ((input->flags & MiltonInputFlags_BACKGROUND_CHANGED)) ||
-            ((input->flags & MiltonInputFlags_BOOKMARKS_CHANGED));
+            ((input->flags & MiltonInputFlags_BOOKMARKS_CHANGED)) ||
+            ((input->flags & MiltonInputFlags_PERSPECTIVE_CHANGED));
 
     if ( input->flags & MiltonInputFlags_OPEN_FILE ) {
         milton_load(milton);
@@ -2762,7 +2951,10 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         }
     }
 
-    bool drawing_blocked = block_drawing_for_interaction(milton, input);
+    bool perspective_changed = false;
+    bool perspective_consumed = milton_perspective_control_input(milton, input, &perspective_changed);
+    should_save = should_save || perspective_changed;
+    bool drawing_blocked = perspective_consumed || block_drawing_for_interaction(milton, input);
     if ( drawing_blocked && is_user_drawing(milton) ) {
         end_stroke = true;
         should_save = true;
@@ -2914,7 +3106,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         render_flags &= ~RenderBackendFlags_GUI_VISIBLE;
     }
 
-    b32 sel_consumed = selection_tick(milton, input);
+    b32 sel_consumed = perspective_consumed ? false : selection_tick(milton, input);
     if ( selection_take_dirty(milton) ) {
         should_save = true;
     }

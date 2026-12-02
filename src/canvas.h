@@ -123,6 +123,15 @@ double  canvas_coordinate_difference (i64 a, i64 b);
 b32     canvas_add_integral_offset (i64 origin, double offset, i64* result);
 b32     try_raster_to_canvas_with_scale (CanvasView* view, v2l raster_point, i64 scale, v2l* result);
 b32     try_canvas_to_raster_with_scale (CanvasView* view, v2l canvas_point, i64 scale, v2l* result);
+double  perspective_motion_alignment(v2l control, v2l origin, v2l point);
+double  perspective_motion_axis_alignment(v2f axis, v2l origin, v2l point);
+b32     perspective_horizon_normal(v2l a, v2l b, v2f* result);
+b32     perspective_project_to_axis(v2l origin, v2f axis, v2l point, v2l* result);
+b32     perspective_motion_snaps(v2l control, v2l origin, v2l point, double minimum_motion);
+i32     perspective_select_snap_point(const v2l* controls, i32 control_count, v2l origin, v2l point,
+                                     double minimum_motion, float upward_bias = 0.5f,
+                                     CanvasView* view = NULL);
+b32     perspective_project_to_line(v2l control, v2l origin, v2l point, v2l* result);
 b32     stroke_point_contains_point (v2l p0, i64 r0, v2l p1, i64 r1);  // Does point p0 with radius r0 contain point p1 with radius r1?
 Rect    bounding_box_for_stroke (Stroke* stroke);
 Rect    bounding_box_for_last_n_points (Stroke* stroke, i32 last_n);

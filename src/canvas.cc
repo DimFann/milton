@@ -140,6 +140,164 @@ raster_to_canvas_with_scale(CanvasView* view, v2l raster_point, i64 scale)
     return canvas_point;
 }
 
+double
+perspective_motion_alignment(v2l control, v2l origin, v2l point)
+{
+    const double mx = canvas_coordinate_difference(point.x, origin.x);
+    const double my = canvas_coordinate_difference(point.y, origin.y);
+    const double movement = sqrt(mx*mx + my*my);
+    const double rx = canvas_coordinate_difference(origin.x, control.x);
+    const double ry = canvas_coordinate_difference(origin.y, control.y);
+    const double radial = sqrt(rx*rx + ry*ry);
+    return movement > 0.0 && radial > 0.0
+           ? fabs((mx*rx + my*ry) / (movement*radial)) : 0.0;
+}
+
+double
+perspective_motion_axis_alignment(v2f axis, v2l origin, v2l point)
+{
+    const double mx = canvas_coordinate_difference(point.x, origin.x);
+    const double my = canvas_coordinate_difference(point.y, origin.y);
+    const double movement = sqrt(mx*mx + my*my);
+    return movement > 0.0 ? fabs((mx*axis.x + my*axis.y) / movement) : 0.0;
+}
+
+b32
+perspective_horizon_normal(v2l a, v2l b, v2f* result)
+{
+    const double dx = canvas_coordinate_difference(b.x, a.x);
+    const double dy = canvas_coordinate_difference(b.y, a.y);
+    const double length = sqrt(dx*dx + dy*dy);
+    if ( !(length > 0.0) ) {
+        return false;
+    }
+    *result = v2f{(f32)(-dy / length), (f32)(dx / length)};
+    return true;
+}
+
+b32
+perspective_project_to_axis(v2l origin, v2f axis, v2l point, v2l* result)
+{
+    const double px = canvas_coordinate_difference(point.x, origin.x);
+    const double py = canvas_coordinate_difference(point.y, origin.y);
+    const double distance = px*axis.x + py*axis.y;
+    return canvas_add_integral_offset(origin.x, round(distance * axis.x), &result->x)
+        && canvas_add_integral_offset(origin.y, round(distance * axis.y), &result->y);
+}
+
+b32
+perspective_motion_snaps(v2l control, v2l origin, v2l point, double minimum_motion)
+{
+    const double mx = canvas_coordinate_difference(point.x, origin.x);
+    const double my = canvas_coordinate_difference(point.y, origin.y);
+    const double movement = sqrt(mx*mx + my*my);
+    return movement >= minimum_motion && perspective_motion_alignment(control, origin, point) >= 0.94;
+}
+
+i32
+perspective_select_snap_point(const v2l* controls, i32 control_count, v2l origin, v2l point,
+                              double minimum_motion, float upward_bias, CanvasView* view)
+{
+    const double mx = canvas_coordinate_difference(point.x, origin.x);
+    const double my = canvas_coordinate_difference(point.y, origin.y);
+    if ( sqrt(mx*mx + my*my) < minimum_motion ) { return -1; }
+
+    i32 result = -1;
+    double alignments[2] = {-1.0, -1.0};
+    b32 direction_matches[2] = {false, false};
+    v2l decision_controls[2] = {controls[0], controls[1]};
+    v2l decision_origin = origin;
+    v2l decision_point = point;
+    if ( view ) {
+        for ( i32 i = 0; i < control_count; ++i ) {
+            if ( !try_canvas_to_raster_with_scale(view, controls[i], view->scale,
+                                                  &decision_controls[i]) ) {
+                decision_controls[i] = controls[i];
+            }
+        }
+        if ( !try_canvas_to_raster_with_scale(view, origin, view->scale, &decision_origin)
+             || !try_canvas_to_raster_with_scale(view, point, view->scale, &decision_point) ) {
+            decision_origin = origin;
+            decision_point = point;
+        }
+    }
+
+    const double dmx = canvas_coordinate_difference(decision_point.x, decision_origin.x);
+    const double dmy = canvas_coordinate_difference(decision_point.y, decision_origin.y);
+    double horizon_x = canvas_coordinate_difference(decision_controls[1].x, decision_controls[0].x);
+    double horizon_y = canvas_coordinate_difference(decision_controls[1].y, decision_controls[0].y);
+    double horizon_length = control_count == 2 ? sqrt(horizon_x*horizon_x + horizon_y*horizon_y) : 0.0;
+    if ( horizon_length > 0.0 ) {
+        horizon_x /= horizon_length;
+        horizon_y /= horizon_length;
+    }
+    double normal_x = -horizon_y;
+    double normal_y = horizon_x;
+    const double origin_from_midpoint_x =
+        (canvas_coordinate_difference(decision_origin.x, decision_controls[0].x)
+         + canvas_coordinate_difference(decision_origin.x, decision_controls[1].x)) * 0.5;
+    const double origin_from_midpoint_y =
+        (canvas_coordinate_difference(decision_origin.y, decision_controls[0].y)
+         + canvas_coordinate_difference(decision_origin.y, decision_controls[1].y)) * 0.5;
+    if ( origin_from_midpoint_x * normal_x + origin_from_midpoint_y * normal_y < 0.0 ) {
+        normal_x = -normal_x;
+        normal_y = -normal_y;
+    }
+    const double motion_horizontal = dmx*horizon_x + dmy*horizon_y;
+    const double raw_motion_vertical = dmx*normal_x + dmy*normal_y;
+    const double upward_shift = (clamp((double)upward_bias, 0.0, 1.0) - 0.5) * 0.7
+                                * fabs(motion_horizontal);
+    const double motion_vertical = raw_motion_vertical - upward_shift;
+    for ( i32 i = 0; i < control_count; ++i ) {
+        const double rx = canvas_coordinate_difference(decision_origin.x, decision_controls[i].x);
+        const double ry = canvas_coordinate_difference(decision_origin.y, decision_controls[i].y);
+        if ( !(sqrt(rx*rx + ry*ry) > 0.0) ) { continue; }
+        const double alignment = perspective_motion_alignment(controls[i], origin, point);
+        alignments[i] = alignment;
+        if ( control_count == 2 && horizon_length > 0.0 ) {
+            const double toward_horizontal = rx*horizon_x + ry*horizon_y;
+            double toward_vertical = rx*normal_x + ry*normal_y;
+            if ( (motion_horizontal < 0.0 && toward_horizontal > 0.0)
+                 || (motion_horizontal > 0.0 && toward_horizontal < 0.0) ) {
+                toward_vertical = -toward_vertical;
+            }
+            if ( fabs(motion_vertical) > 0.1
+                 && toward_vertical * motion_vertical > 0.0 ) {
+                direction_matches[i] = true;
+            }
+        }
+        if ( alignment > (result >= 0 ? alignments[result] : -1.0) ) {
+            result = i;
+        }
+    }
+    if ( control_count == 2 && result >= 0 ) {
+        const i32 other = result == 0 ? 1 : 0;
+        const double angular_tie = 0.08
+            + 0.30 * clamp((double)upward_bias, 0.0, 1.0);
+        if ( alignments[other] >= 0.0
+             && alignments[result] - alignments[other] <= angular_tie
+             && direction_matches[other] && !direction_matches[result] ) {
+            result = other;
+        }
+    }
+    return result;
+}
+
+b32
+perspective_project_to_line(v2l control, v2l origin, v2l point, v2l* result)
+{
+    const double dx = canvas_coordinate_difference(origin.x, control.x);
+    const double dy = canvas_coordinate_difference(origin.y, control.y);
+    const double length_squared = dx*dx + dy*dy;
+    if ( !(length_squared > 0.0) ) { return false; }
+
+    const double px = canvas_coordinate_difference(point.x, control.x);
+    const double py = canvas_coordinate_difference(point.y, control.y);
+    const double t = (px*dx + py*dy) / length_squared;
+    return canvas_add_integral_offset(control.x, round(t*dx), &result->x)
+        && canvas_add_integral_offset(control.y, round(t*dy), &result->y);
+}
+
 v2l
 raster_to_canvas(CanvasView* view, v2l raster_point)
 {

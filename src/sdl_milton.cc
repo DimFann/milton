@@ -838,6 +838,8 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
         platform->imgui_pointer_captured = false;
     }
 
+    milton_input.ctrl_down = (SDL_GetModState() & KMOD_CTRL) != 0;
+    milton_input.shift_down = (SDL_GetModState() & KMOD_SHIFT) != 0;
     return milton_input;
 }
 
@@ -1350,6 +1352,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     else if ( ImGui::GetIO().WantCaptureMouse ) {
                         cursor_set_and_show(platform.cursor_default);
                     }
+                    else if ( (SDL_GetModState() & KMOD_CTRL)
+                              && milton_perspective_control_hovered(milton, {x, y}) ) {
+                        cursor_set_and_show(platform.cursor_sizeall);
+                    }
                     else if ( milton->current_mode == MiltonMode::EXPORTING ) {
                         cursor_set_and_show(platform.cursor_crosshair);
                         was_exporting = true;
@@ -1485,6 +1491,29 @@ milton_main(bool is_fullscreen, char* file_to_open)
                                 || milton->current_mode == MiltonMode::BLUR)
                                && !selection_lasso_armed(milton)  // Shift adds to the lasso area instead.
                                && !hud_picker_active(milton);
+            b32 horizon_lock = false;
+            v2f horizon_axis = {};
+            v2f horizon_normal = {};
+            PerspectiveState* perspective = &milton->canvas->perspective;
+            if ( perspective->enabled && perspective->axis_horizon_lock
+                 && perspective->initialized
+                 && (perspective->mode == PerspectiveMode_2_POINT
+                     || perspective->mode == PerspectiveMode_3_POINT) ) {
+                v2l horizon_a = {}, horizon_b = {};
+                if ( try_canvas_to_raster_with_scale(milton->view, perspective->points[0],
+                                                     milton->view->scale, &horizon_a)
+                     && try_canvas_to_raster_with_scale(milton->view, perspective->points[1],
+                                                        milton->view->scale, &horizon_b) ) {
+                    const double dx = canvas_coordinate_difference(horizon_b.x, horizon_a.x);
+                    const double dy = canvas_coordinate_difference(horizon_b.y, horizon_a.y);
+                    const double length = sqrt(dx*dx + dy*dy);
+                    if ( length > 0.0 ) {
+                        horizon_axis = v2f{(f32)(dx / length), (f32)(dy / length)};
+                        horizon_normal = v2f{-horizon_axis.y, horizon_axis.x};
+                        horizon_lock = true;
+                    }
+                }
+            }
             for ( i32 pi = 0; pi < platform.num_point_results; ++pi ) {
                 v2l p = milton_input.points[pi];
                 if ( !shift || !drawing_mode ) {
@@ -1498,10 +1527,34 @@ milton_main(bool is_fullscreen, char* file_to_open)
                         axis = 0;
                     }
                     if ( axis == 0 ) {
-                        i64 dx = p.x - anchor.x, dy = p.y - anchor.y;
-                        if ( llabs(dx) >= 6 || llabs(dy) >= 6 ) { axis = llabs(dx) >= llabs(dy) ? 1 : 2; }
+                        v2f delta = v2f{(f32)(p.x - anchor.x), (f32)(p.y - anchor.y)};
+                        double horizontal = fabs(horizon_lock
+                                                 ? (double)DOT(delta, horizon_axis)
+                                                 : (double)delta.x);
+                        double vertical = fabs(horizon_lock
+                                               ? (double)DOT(delta, horizon_normal)
+                                               : (double)delta.y);
+                        if ( horizontal >= 6 || vertical >= 6 ) {
+                            axis = horizontal * 4 >= vertical * 5 ? 1 : 2;
+                        }
                     }
-                    if ( axis == 1 ) { milton_input.points[pi] = v2l{ p.x, anchor.y }; }
+                    if ( axis == 1 && horizon_lock ) {
+                        const v2f delta = v2f{(f32)(p.x - anchor.x), (f32)(p.y - anchor.y)};
+                        const f32 distance = DOT(delta, horizon_axis);
+                        milton_input.points[pi] = v2l{
+                            anchor.x + (i64)llround(distance * horizon_axis.x),
+                            anchor.y + (i64)llround(distance * horizon_axis.y),
+                        };
+                    }
+                    else if ( axis == 2 && horizon_lock ) {
+                        const v2f delta = v2f{(f32)(p.x - anchor.x), (f32)(p.y - anchor.y)};
+                        const f32 distance = DOT(delta, horizon_normal);
+                        milton_input.points[pi] = v2l{
+                            anchor.x + (i64)llround(distance * horizon_normal.x),
+                            anchor.y + (i64)llround(distance * horizon_normal.y),
+                        };
+                    }
+                    else if ( axis == 1 ) { milton_input.points[pi] = v2l{ p.x, anchor.y }; }
                     else if ( axis == 2 ) { milton_input.points[pi] = v2l{ anchor.x, p.y }; }
                     else { milton_input.points[pi] = anchor; }
                 }

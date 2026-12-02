@@ -113,6 +113,14 @@ struct MiltonGui
     b32 show_pen_settings;
     b32 show_hotkeys;
     b32 show_flight_path;
+    b32 show_perspective;
+    i32 perspective_dragging;
+    b32 perspective_snap_pending;
+    b32 perspective_snap_active;
+    i32 perspective_snap_point;
+    b32 perspective_snap_vertical;
+    v2f perspective_snap_axis;
+    v2l perspective_snap_origin;
 
     b32 owns_user_input;
     b32 did_hit_button;  // Avoid multiple clicks.
@@ -152,6 +160,8 @@ struct MiltonGui
     b32 picker_collapsed;
     b32 layers_collapsed;
     b32 bookmarks_collapsed;
+    b32 tool_options_collapsed;
+    b32 perspective_collapsed;
     i32 panel_screen_w;   // Screen width the panel is anchored to.
 
     MiltonSettings* original_settings;

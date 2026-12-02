@@ -194,6 +194,33 @@ struct MiltonPersist;
 struct MiltonBindings;
 struct Selection;
 
+enum PerspectiveMode
+{
+    PerspectiveMode_1_POINT,
+    PerspectiveMode_2_POINT,
+    PerspectiveMode_3_POINT,
+    PerspectiveMode_RADIAL,
+
+    PerspectiveMode_COUNT,
+};
+
+#pragma pack(push, 1)
+struct PerspectiveState
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[2];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+    b32 snap_vertical;
+    float upward_bias;
+    i32 snap_sample_index;
+};
+#pragma pack(pop)
+
 // Stuff than can be reset when unloading a canvas
 struct CanvasState
 {
@@ -211,6 +238,8 @@ struct CanvasState
     DArray<StrokeMask*>    masks;  // Owns every mask referenced by strokes, history or the selection.
     //Layer**         layer_graveyard;
     DArray<Stroke>         stroke_graveyard;
+
+    PerspectiveState       perspective;
 
     i32         stroke_id_count;
 };
@@ -470,7 +499,7 @@ enum MiltonInputFlags
     MiltonInputFlags_IMGUI_GRABBED_INPUT = 1 << 8,
     MiltonInputFlags_SAVE_FILE           = 1 << 9,
     MiltonInputFlags_OPEN_FILE           = 1 << 10,
-                                        // 1 << 11 free
+    MiltonInputFlags_PERSPECTIVE_CHANGED = 1 << 11,
     MiltonInputFlags_CLICKUP             = 1 << 12,
 };
 
@@ -488,6 +517,8 @@ struct MiltonInput
     v2i  click;
     i32  scale;
     v2l  pan_delta;
+    b32  ctrl_down;
+    b32  shift_down;
 };
 
 
@@ -580,6 +611,7 @@ void milton_commit_background_color(Milton* milton, v3f background_color);
 // Set the center of the zoom
 b32 milton_set_zoom_at_point(Milton* milton, v2i zoom_center);
 b32 milton_set_zoom_at_screen_center(Milton* milton);
+b32 milton_perspective_control_hovered(Milton* milton, v2i point);
 
 b32  milton_brush_smoothing_enabled(Milton* milton);
 void milton_toggle_brush_smoothing(Milton* milton);
