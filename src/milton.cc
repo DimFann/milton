@@ -1836,6 +1836,7 @@ drag_brush_size_start(Milton* milton, v2i pointer)
         milton->drag_brush->brush_idx = milton_get_brush_enum(milton);
         i32 size = milton_get_brush_radius(milton);
         milton->drag_brush->start_point = platform_cursor_get_position(milton->platform);
+        milton->drag_brush->outline_point = milton->drag_brush->start_point;
         milton->drag_brush->start_size = size;
         milton_enter_mode(milton, MiltonMode::DRAG_BRUSH_SIZE);
     }
@@ -2762,7 +2763,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
         v2i brush_point = milton->platform->pointer;
         if ( milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
-            brush_point = milton->drag_brush->start_point;
+            brush_point = milton->drag_brush->outline_point;
         }
 
         i32 outline_shape = 0; f32 outline_aspect = 1.0f; f32 outline_angle = 0.0f;

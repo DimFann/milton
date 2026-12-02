@@ -228,7 +228,8 @@ struct MiltonDragBrush
 {
     i32 start_size;
     i32 brush_idx;
-    v2i start_point;
+    v2i start_point;    // Size reference and cursor restore point.
+    v2i outline_point;  // Where the outline is drawn; a pen scrub keeps it across re-touches.
 };
 
 struct MiltonDragZoom

@@ -479,8 +479,10 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     i32 bit_lower = (EasyTab->Buttons & EasyTab_Buttons_Pen_Lower);
                     i32 bit_upper = (EasyTab->Buttons & EasyTab_Buttons_Pen_Upper);
 
-                    // Pen in use but not drawing
-                    b32 scrub_chord = brush_scrub_pen_chord(milton);
+                    // Pen in use but not drawing. A contact that resized the brush stays inert after Ctrl+Alt is released.
+                    if ( !bit_touch ) { platform->pen_scrub_hold = false; }
+                    else if ( brush_scrub_pen_chord(milton) ) { platform->pen_scrub_hold = true; }
+                    b32 scrub_chord = platform->pen_scrub_hold;
                     b32 taking_pen_input = EasyTab->PenInProximity
                                            && bit_touch
                                            && !( bit_upper || bit_lower )
@@ -1135,8 +1137,12 @@ milton_main(bool is_fullscreen, char* file_to_open)
 #endif
             if ( !touching ) {
                 pen_pick_latched = false;
+                platform.pen_scrub_hold = false;
             }
-            else if ( alt_down && !pen_pick_latched && !brush_scrub_pen_chord(milton) && current_mode_is_for_drawing(milton)
+            else if ( brush_scrub_pen_chord(milton) ) {
+                platform.pen_scrub_hold = true;
+            }
+            else if ( alt_down && !pen_pick_latched && !platform.pen_scrub_hold && current_mode_is_for_drawing(milton)
                       && milton->current_mode != MiltonMode::EYEDROPPER && !selection_lasso_armed(milton) ) {
                 pen_pick_latched = true;
                 milton_input.mode_to_set = MiltonMode::EYEDROPPER;
@@ -1144,13 +1150,48 @@ milton_main(bool is_fullscreen, char* file_to_open)
         }
 
         // Alt+RMB hold + horizontal scrub resizes the brush. Takes priority over Alt's transform mode.
+        // Ctrl+Alt + pen drag does the same. The pen can't be warped back like the mouse, so a short
+        // contact dropout is bridged and a re-touch during the same Ctrl+Alt hold keeps the outline in place.
         {
+            static b32 pen_scrub_session = false;
+            static v2i pen_scrub_anchor = {};
+            static u32 pen_scrub_last_touch = 0;
+            const u32 pen_scrub_grace_ms = 150;
+
             b32 trigger = milton->settings->brush_scrub_trigger;
-            b32 pen_touching = EasyTab != NULL && EasyTab->PenInProximity && (EasyTab->Buttons & EasyTab_Buttons_Pen_Touch);
-            b32 want_scrub = (trigger != 1 && (SDL_GetModState() & KMOD_ALT) && platform.is_right_button_down)
-                             || (brush_scrub_pen_chord(milton) && pen_touching);
+            b32 in_proximity = EasyTab != NULL && EasyTab->PenInProximity;
+            b32 pen_touching = in_proximity && (EasyTab->Buttons & EasyTab_Buttons_Pen_Touch);
+            b32 chord = brush_scrub_pen_chord(milton);
+            if ( !chord || !in_proximity ) {
+                pen_scrub_session = false;
+            }
+            u32 now = SDL_GetTicks();
+            b32 pen_scrub = chord && pen_touching;
+            if ( pen_scrub ) {
+                pen_scrub_last_touch = now;
+            }
+            else if ( pen_scrub_session && milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
+                u32 since = now - pen_scrub_last_touch;
+                if ( since < pen_scrub_grace_ms ) {
+                    pen_scrub = true;
+                    i32 wait = (i32)(pen_scrub_grace_ms - since);
+                    if ( platform.wake_after_ms == 0 || platform.wake_after_ms > wait ) {
+                        platform.wake_after_ms = wait;
+                    }
+                }
+            }
+            b32 rmb_scrub = trigger != 1 && (SDL_GetModState() & KMOD_ALT) && platform.is_right_button_down;
+            b32 want_scrub = rmb_scrub || pen_scrub;
             if ( want_scrub && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE ) {
                 drag_brush_size_start(milton, platform.pointer);
+                if ( !rmb_scrub && milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
+                    if ( pen_scrub_session ) {
+                        milton->drag_brush->outline_point = pen_scrub_anchor;
+                    } else {
+                        pen_scrub_session = true;
+                        pen_scrub_anchor = milton->drag_brush->outline_point;
+                    }
+                }
             }
             else if ( !want_scrub && milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
                 drag_brush_size_stop(milton);
@@ -1252,6 +1293,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     }
                     else if ( milton->current_mode == MiltonMode::EYEDROPPER
                               || (current_mode_is_for_drawing(milton) && (SDL_GetModState() & KMOD_ALT)
+                                  && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE
                                   && !platform.is_right_button_down && !selection_lasso_armed(milton)) ) {
                         cursor_set_and_show(milton->current_mode == MiltonMode::EYEDROPPER && platform.cursor_eyedropper
                                             ? platform.cursor_eyedropper : platform.cursor_pick);
