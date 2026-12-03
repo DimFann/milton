@@ -720,16 +720,9 @@ gui_flight_video_dialog(Milton* milton)
 }
 
 static void
-gui_perspective_ensure_initialized(Milton* milton)
+gui_perspective_reset_to_view(Milton* milton)
 {
     PerspectiveState* perspective = &milton->canvas->perspective;
-    if ( !perspective->enabled
-         || (perspective->initialized && perspective->initialized_mode == perspective->mode) ) {
-        return;
-    }
-
-    CanvasView flat_view = *milton->view;
-    flat_view.angle = 0.0f;
     v2l points[3] = {};
     v2l screen_a = v2i_to_v2l(milton->view->screen_size / 2);
     v2l screen_b = screen_a;
@@ -741,10 +734,11 @@ gui_perspective_ensure_initialized(Milton* milton)
         screen_c.y = (milton->view->screen_size.h * 3) / 4;
     }
     const bool need_third = perspective->mode == PerspectiveMode_3_POINT;
-    if ( try_raster_to_canvas_with_scale(&flat_view, screen_a, flat_view.scale, &points[0])
-         && try_raster_to_canvas_with_scale(&flat_view, screen_b, flat_view.scale, &points[1])
+    if ( try_raster_to_canvas_with_scale(milton->view, screen_a, milton->view->scale, &points[0])
+         && try_raster_to_canvas_with_scale(milton->view, screen_b, milton->view->scale, &points[1])
          && (!need_third
-             || try_raster_to_canvas_with_scale(&flat_view, screen_c, flat_view.scale, &points[2])) ) {
+             || try_raster_to_canvas_with_scale(milton->view, screen_c,
+                                                milton->view->scale, &points[2])) ) {
         perspective->points[0] = points[0];
         perspective->points[1] = points[1];
         perspective->points[2] = points[2];
@@ -752,8 +746,8 @@ gui_perspective_ensure_initialized(Milton* milton)
         perspective->initialized_mode = perspective->mode;
         if ( perspective->mode == PerspectiveMode_2_POINT
              || perspective->mode == PerspectiveMode_3_POINT ) {
-            perspective->axis_horizon_lock = false;
-            perspective->snap = false;
+            perspective->axis_horizon_lock = true;
+            perspective->snap = true;
             perspective->snap_all_tools = false;
             perspective->snap_vertical = true;
             perspective->snap_sample_index = 1;
@@ -763,12 +757,54 @@ gui_perspective_ensure_initialized(Milton* milton)
 }
 
 static void
+gui_perspective_ensure_initialized(Milton* milton)
+{
+    PerspectiveState* perspective = &milton->canvas->perspective;
+    if ( !perspective->enabled
+         || (perspective->initialized && perspective->initialized_mode == perspective->mode) ) {
+        return;
+    }
+    gui_perspective_reset_to_view(milton);
+}
+
+static void
+gui_perspective_remember_mode(Milton* milton, i32 mode)
+{
+    if ( mode < 0 || mode >= PerspectiveMode_COUNT ) { return; }
+    milton->canvas->perspective_mode_states[mode] = milton->canvas->perspective;
+}
+
+static void
+gui_perspective_select_mode(Milton* milton, i32 mode)
+{
+    PerspectiveState* current = &milton->canvas->perspective;
+    const i32 previous = current->mode;
+    if ( previous == mode ) { return; }
+    gui_perspective_remember_mode(milton, previous);
+    PerspectiveState* saved = &milton->canvas->perspective_mode_states[mode];
+    const bool enabled = current->enabled != 0;
+    if ( saved->initialized_mode == mode && saved->initialized ) {
+        *current = *saved;
+    } else {
+        current->mode = mode;
+        current->initialized = false;
+        if ( enabled ) { current->enabled = true; }
+        gui_perspective_reset_to_view(milton);
+    }
+    current->mode = mode;
+    current->enabled = enabled;
+}
+
+static void
 gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSettings* prefs)
 {
+    static i64 renaming_index = -1;
+    static bool focus_rename = false;
+    static char rename_buffer[PERSPECTIVE_GUIDE_NAME_LEN] = {};
     MiltonGui* gui = milton->gui;
     PerspectiveState* perspective = &milton->canvas->perspective;
     const f32 x = gui->scale * (kToolsPanelWidth + 6);
-    const f32 height = gui->scale * 295;
+    const f32 height = gui->scale * 475;
     if ( gui_begin_docked_panel("Perspective", ImVec2(x, top),
                                 ImVec2(gui->scale * GUI_TOOL_OPTIONS_WIDTH, height),
                                 &gui->perspective_collapsed) ) {
@@ -785,8 +821,10 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
         const char* perspective_modes[] = { "1-Point", "2-Point", "3-Point", "Radial" };
         ImGui::PushItemWidth(gui->scale * 180);
         perspective->mode = clamp(perspective->mode, 0, array_count(perspective_modes) - 1);
-        if ( ImGui::Combo("Type", &perspective->mode,
+        i32 selected_mode = perspective->mode;
+        if ( ImGui::Combo("Type", &selected_mode,
                           perspective_modes, array_count(perspective_modes)) ) {
+            gui_perspective_select_mode(milton, selected_mode);
             gui_perspective_ensure_initialized(milton);
             input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
@@ -868,6 +906,111 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("50%% preserves the default tie-break. Higher values favor upward guide rays.");
             }
+        }
+
+        ImGui::Spacing();
+        if ( ImGui::Button("Reset to View") ) {
+            gui_perspective_reset_to_view(milton);
+            gui_perspective_remember_mode(milton, perspective->mode);
+            input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+        }
+        if ( ImGui::IsItemHovered() ) {
+            ImGui::SetTooltip("Align the horizon with the current view and restore default control positions.");
+        }
+
+        ImGui::Separator();
+        ImGui::Text("Saved Guides");
+        DArray<PerspectiveGuide>* guides = &milton->canvas->perspective_guides;
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const f32 icon_w = ImGui::GetFrameHeight();
+        i64 delete_index = -1;
+        if ( renaming_index >= guides->count ) { renaming_index = -1; }
+        ImGui::BeginChild("perspective_guides", ImVec2(0, gui->scale * 105), true);
+        for ( i64 i = 0; i < guides->count; ++i ) {
+            PerspectiveGuide* guide = &(*guides)[i];
+            ImGui::PushID((int)i);
+            const f32 title_w = max(ImGui::GetContentRegionAvail().x
+                                      - 3 * (icon_w + style.ItemSpacing.x), icon_w);
+            if ( renaming_index == i ) {
+                if ( focus_rename ) {
+                    ImGui::SetKeyboardFocusHere();
+                    focus_rename = false;
+                }
+                ImGui::PushItemWidth(title_w);
+                const bool entered = ImGui::InputText(
+                    "##guide_rename", rename_buffer, PERSPECTIVE_GUIDE_NAME_LEN,
+                    ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+                ImGui::PopItemWidth();
+                if ( entered || ImGui::IsItemDeactivated() ) {
+                    if ( rename_buffer[0] ) {
+                        strncpy(guide->name, rename_buffer, PERSPECTIVE_GUIDE_NAME_LEN - 1);
+                        guide->name[PERSPECTIVE_GUIDE_NAME_LEN - 1] = 0;
+                        input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+                    }
+                    renaming_index = -1;
+                }
+            } else {
+                char label[PERSPECTIVE_GUIDE_NAME_LEN + 8];
+                snprintf(label, sizeof(label), "%s###load", guide->name);
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+                if ( ImGui::Button(label, ImVec2(title_w, 0)) ) {
+                    gui_perspective_remember_mode(milton, perspective->mode);
+                    *perspective = guide->state;
+                    gui_perspective_remember_mode(milton, perspective->mode);
+                    input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+                }
+                ImGui::PopStyleVar();
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Activate %s", guide->name); }
+            }
+            ImGui::SameLine();
+            if ( gui_small_icon_button("rename", GuiIcon_RENAME, "r") ) {
+                renaming_index = i;
+                focus_rename = true;
+                strncpy(rename_buffer, guide->name, PERSPECTIVE_GUIDE_NAME_LEN - 1);
+                rename_buffer[PERSPECTIVE_GUIDE_NAME_LEN - 1] = 0;
+            }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
+            ImGui::SameLine();
+            if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
+                guide->state = *perspective;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Update with the current guide configuration"); }
+            ImGui::SameLine();
+            if ( gui_small_icon_button("delete", GuiIcon_TRASH, "-") ) { delete_index = i; }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete"); }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+
+        const f32 add_w = ImGui::GetFrameHeight() * 1.5f;
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - add_w - style.WindowPadding.x);
+        bool can_add = guides->count < MAX_PERSPECTIVE_GUIDES;
+        if ( !can_add ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
+        if ( gui_icon_button("add_guide", GuiIcon_ADD, "+", ImVec2(add_w, 0),
+                             floorf(ImGui::GetFrameHeight()*0.8f)) && can_add ) {
+            PerspectiveGuide guide = {};
+            guide.state = *perspective;
+            for ( i64 n = guides->count + 1; ; ++n ) {
+                snprintf(guide.name, sizeof(guide.name), "Guide %lld", (long long)n);
+                bool duplicate = false;
+                for ( i64 i = 0; i < guides->count; ++i ) {
+                    duplicate |= strcmp((*guides)[i].name, guide.name) == 0;
+                }
+                if ( !duplicate ) { break; }
+            }
+            push(guides, guide);
+            input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+        }
+        if ( !can_add ) { ImGui::PopStyleVar(); }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current guide configuration"); }
+        if ( delete_index >= 0 ) {
+            for ( i64 i = delete_index; i + 1 < guides->count; ++i ) {
+                (*guides)[i] = (*guides)[i + 1];
+            }
+            --guides->count;
+            if ( renaming_index == delete_index ) { renaming_index = -1; }
+            input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
     }
     ImGui::End();

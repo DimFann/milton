@@ -32,6 +32,7 @@ static constexpr u32 PERSPECTIVE_V5_FOOTER_MAGIC = 0x35534E50;  // "PNS5"; adds 
 static constexpr u32 PERSPECTIVE_V6_FOOTER_MAGIC = 0x36534E50;  // "PNS6"; adds 2-point upward bias.
 static constexpr u32 PERSPECTIVE_V7_FOOTER_MAGIC = 0x37534E50;  // "PNS7"; adds guide sample distance.
 static constexpr u32 PERSPECTIVE_V8_FOOTER_MAGIC = 0x38534E50;  // "PNS8"; adds third control point.
+static constexpr u32 PERSPECTIVE_V9_FOOTER_MAGIC = 0x39534E50;  // "PNS9"; adds floating modes and saved guides.
 static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
 
 #pragma pack(push, 1)
@@ -1353,7 +1354,8 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                           || footer_magic == PERSPECTIVE_V5_FOOTER_MAGIC
                           || footer_magic == PERSPECTIVE_V6_FOOTER_MAGIC
                           || footer_magic == PERSPECTIVE_V7_FOOTER_MAGIC
-                          || footer_magic == PERSPECTIVE_V8_FOOTER_MAGIC ) {
+                          || footer_magic == PERSPECTIVE_V8_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V9_FOOTER_MAGIC ) {
                 PerspectiveState state = {};
                 if ( footer_magic == PERSPECTIVE_FOOTER_MAGIC ) {
                     PersistPerspectiveV1 saved = {};
@@ -1471,6 +1473,33 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     state.initialized = false;
                 }
                 canvas->perspective = state;
+                if ( footer_magic == PERSPECTIVE_V9_FOOTER_MAGIC ) {
+                    i32 guide_count = 0;
+                    READ(canvas->perspective_mode_states, sizeof(PerspectiveState),
+                         PerspectiveMode_COUNT, fd);
+                    READ(&guide_count, sizeof(guide_count), 1, fd);
+                    if ( guide_count < 0 || guide_count > MAX_PERSPECTIVE_GUIDES ) {
+                        milton_log("Invalid saved perspective guide footer.\n");
+                        ok = false;
+                        goto END;
+                    }
+                    reserve(&canvas->perspective_guides, guide_count);
+                    READ(canvas->perspective_guides.data, sizeof(PerspectiveGuide),
+                         (size_t)guide_count, fd);
+                    canvas->perspective_guides.count = guide_count;
+                    for ( i32 i = 0; i < guide_count; ++i ) {
+                        PerspectiveGuide* guide = &canvas->perspective_guides[i];
+                        guide->name[PERSPECTIVE_GUIDE_NAME_LEN - 1] = 0;
+                        if ( guide->state.mode < 0 || guide->state.mode >= PerspectiveMode_COUNT
+                             || (guide->state.snap_sample_index < 0
+                                 || guide->state.snap_sample_index > 3) ) {
+                            milton_log("Invalid saved perspective guide configuration.\n");
+                            ok = false;
+                            goto END;
+                        }
+                    }
+                }
+                canvas->perspective_mode_states[canvas->perspective.mode] = canvas->perspective;
               } else {
                 milton_log("Ignoring unknown file footer 0x%08x.\n", footer_magic);
                 break;
@@ -1927,11 +1956,25 @@ milton_save(Milton* milton)
                                             }
                                         }
                                         if ( wrote_history ) {
-                                            u32 perspective_magic = PERSPECTIVE_V8_FOOTER_MAGIC;
+                                            u32 perspective_magic = PERSPECTIVE_V9_FOOTER_MAGIC;
+                                            PerspectiveState mode_states[PerspectiveMode_COUNT];
+                                            memcpy(mode_states, milton->canvas->perspective_mode_states,
+                                                   sizeof(mode_states));
+                                            mode_states[milton->canvas->perspective.mode] =
+                                                milton->canvas->perspective;
+                                            i32 guide_count =
+                                                (i32)min(milton->canvas->perspective_guides.count,
+                                                         (i64)MAX_PERSPECTIVE_GUIDES);
                                             wrote_history = write_data(&perspective_magic,
                                                                        sizeof(perspective_magic), 1, fd)
                                                 && write_data(&milton->canvas->perspective,
-                                                              sizeof(milton->canvas->perspective), 1, fd);
+                                                              sizeof(milton->canvas->perspective), 1, fd)
+                                                && write_data(mode_states, sizeof(PerspectiveState),
+                                                              PerspectiveMode_COUNT, fd)
+                                                && write_data(&guide_count, sizeof(guide_count), 1, fd)
+                                                && write_data(milton->canvas->perspective_guides.data,
+                                                              sizeof(PerspectiveGuide),
+                                                              (size_t)guide_count, fd);
                                         }
                                     }
                                     could_write_milton_state = wrote_history;

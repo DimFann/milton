@@ -2102,6 +2102,13 @@ test_tool_pressure_persistence()
         0.5f,
         2,
     };
+    source.canvas->perspective_mode_states[PerspectiveMode_2_POINT] =
+        source.canvas->perspective;
+    PerspectiveGuide saved_guide = {};
+    snprintf(saved_guide.name, sizeof(saved_guide.name), "Architectural");
+    saved_guide.state = source.canvas->perspective;
+    saved_guide.state.points[2] = {-222333, 444555};
+    push(&source.canvas->perspective_guides, saved_guide);
     source.persist->mlt_file_path = TO_PATH_STR("TEST_tool_pressure.mlt");
     restored.persist->mlt_file_path = source.persist->mlt_file_path;
     Stroke stroke = {};
@@ -2142,6 +2149,11 @@ test_tool_pressure_persistence()
                  && restored.canvas->perspective.snap_vertical
                  && restored.canvas->perspective.upward_bias == 0.5f
                  && restored.canvas->perspective.snap_sample_index == 2
+                 && restored.canvas->perspective_mode_states[PerspectiveMode_2_POINT].initialized
+                 && restored.canvas->perspective_guides.count == 1
+                 && strcmp(restored.canvas->perspective_guides[0].name, "Architectural") == 0
+                 && restored.canvas->perspective_guides[0].state.points[2]
+                    == v2l{-222333, 444555}
                  && restored.canvas->perspective.points[0] == v2l{-543210, 987654}
                  && restored.canvas->perspective.points[1] == v2l{765432, -123456}
                  && restored.canvas->perspective.points[2] == v2l{-111222, 333444};

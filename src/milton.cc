@@ -1406,6 +1406,7 @@ milton_reset_canvas(Milton* milton)
     release(&canvas->background_changes);
     release(&canvas->bookmarks);
     release(&canvas->flight_path);
+    release(&canvas->perspective_guides);
     for ( i64 i = 0; i < canvas->masks.count; ++i ) { stroke_mask_free(canvas->masks.data[i]); }
     release(&canvas->masks);
     release(&canvas->stroke_graveyard);
@@ -1414,6 +1415,7 @@ milton_reset_canvas(Milton* milton)
     arena_free(&canvas->arena);  // Note: This destroys the canvas
     milton->canvas = arena_bootstrap(CanvasState, arena, size);
     milton->canvas->perspective.upward_bias = 0.5f;
+    milton->canvas->perspective.snap_sample_index = 1;
     *milton->flight_path = {};
     milton->flight_path->duration = 10.0;
     milton->flight_path->pixels_per_second = 40.0f;

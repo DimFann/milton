@@ -221,6 +221,16 @@ struct PerspectiveState
 };
 #pragma pack(pop)
 
+#define PERSPECTIVE_GUIDE_NAME_LEN 32
+static constexpr i32 MAX_PERSPECTIVE_GUIDES = 256;
+#pragma pack(push, 1)
+struct PerspectiveGuide
+{
+    char name[PERSPECTIVE_GUIDE_NAME_LEN];
+    PerspectiveState state;
+};
+#pragma pack(pop)
+
 // Stuff than can be reset when unloading a canvas
 struct CanvasState
 {
@@ -240,6 +250,8 @@ struct CanvasState
     DArray<Stroke>         stroke_graveyard;
 
     PerspectiveState       perspective;
+    PerspectiveState       perspective_mode_states[PerspectiveMode_COUNT];
+    DArray<PerspectiveGuide> perspective_guides;
 
     i32         stroke_id_count;
 };
