@@ -893,7 +893,10 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             ImGui::Spacing();
             ImGui::Text("Horizontal Scalar");
             float horizontal = clamp(perspective->horizontal_scalar, -1.0f, 1.0f) * 100.0f;
-            ImGui::PushItemWidth(-1);
+            const f32 horizontal_width = max(
+                1.0f, ImGui::GetContentRegionAvailWidth() - ImGui::GetFrameHeight()
+                      - ImGui::GetStyle().ItemSpacing.x);
+            ImGui::PushItemWidth(horizontal_width);
             if ( ImGui::SliderFloat("##five_point_horizontal", &horizontal, -100.0f, 100.0f, "%.0f%%") ) {
                 perspective->horizontal_scalar = horizontal / 100.0f;
                 input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
@@ -902,9 +905,19 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("-100%% centers the horizontal scalar, 0%% places it on the radius, and 100%% places it one diameter beyond.");
             }
+            ImGui::SameLine();
+            if ( gui_small_icon_button("reset_five_point_horizontal",
+                                       GuiIcon_RESET_ROTATION, "0%") ) {
+                perspective->horizontal_scalar = 0.0f;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset horizontal scalar to 0%."); }
             ImGui::Text("Vertical Scalar");
             float vertical = clamp(perspective->vertical_scalar, -1.0f, 1.0f) * 100.0f;
-            ImGui::PushItemWidth(-1);
+            const f32 vertical_width = max(
+                1.0f, ImGui::GetContentRegionAvailWidth() - ImGui::GetFrameHeight()
+                      - ImGui::GetStyle().ItemSpacing.x);
+            ImGui::PushItemWidth(vertical_width);
             if ( ImGui::SliderFloat("##five_point_vertical", &vertical, -100.0f, 100.0f, "%.0f%%") ) {
                 perspective->vertical_scalar = vertical / 100.0f;
                 input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
@@ -913,6 +926,13 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("-100%% centers the vertical scalar, 0%% places it on the radius, and 100%% places it one diameter beyond.");
             }
+            ImGui::SameLine();
+            if ( gui_small_icon_button("reset_five_point_vertical",
+                                       GuiIcon_RESET_ROTATION, "0%") ) {
+                perspective->vertical_scalar = 0.0f;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset vertical scalar to 0%."); }
         }
         if ( perspective->mode == PerspectiveMode_2_POINT
              || perspective->mode == PerspectiveMode_3_POINT
@@ -942,7 +962,10 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
                 perspective->upward_bias = 0.5f;
             }
             float upward_bias = perspective->upward_bias * 100.0f;
-            ImGui::PushItemWidth(-1);
+            const f32 upward_width = max(
+                1.0f, ImGui::GetContentRegionAvailWidth() - ImGui::GetFrameHeight()
+                      - ImGui::GetStyle().ItemSpacing.x);
+            ImGui::PushItemWidth(upward_width);
             if ( ImGui::SliderFloat("##upward_bias", &upward_bias, 0.0f, 100.0f, "%.0f%%") ) {
                 perspective->upward_bias = upward_bias / 100.0f;
                 input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
@@ -951,6 +974,13 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("50%% preserves the default tie-break. Higher values favor upward guide rays.");
             }
+            ImGui::SameLine();
+            if ( gui_small_icon_button("reset_upward_bias",
+                                       GuiIcon_RESET_ROTATION, "50%") ) {
+                perspective->upward_bias = 0.5f;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset upward bias to 50%."); }
         }
 
         ImGui::Spacing();
@@ -1252,10 +1282,8 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
                                              milton->view->scale, &radius_point) ) {
             const ImVec2 c = ImVec2((f32)center.x, (f32)center.y);
             const ImVec2 r = ImVec2((f32)radius_point.x, (f32)radius_point.y);
-            const float radius = sqrtf((r.x - c.x)*(r.x - c.x) + (r.y - c.y)*(r.y - c.y));
             draw->AddLine(c - (r - c) * 8.0f, r + (r - c) * 8.0f,
                           IM_COL32(70, 180, 230, 105), ui);
-            draw->AddCircle(c, radius, IM_COL32(255, 40, 180, 165), 96, ui);
             const ImVec2 axis = r - c;
             const float axis_length = sqrtf(axis.x*axis.x + axis.y*axis.y);
             if ( axis_length > 0.0f ) {
@@ -1282,6 +1310,15 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
                                     * base_radius * (1.0f + perspective->vertical_scalar);
             const ImVec2 horizontal_scalar = c + horizontal;
             const ImVec2 vertical_scalar = c + vertical;
+            ImVector<ImVec2> boundary;
+            const i32 segment_count = 96;
+            boundary.resize(segment_count + 1);
+            for ( i32 segment = 0; segment <= segment_count; ++segment ) {
+                const f32 angle = 2.0f * kPi * (f32)segment / (f32)segment_count;
+                boundary[segment] = c + horizontal * cosf(angle) + vertical * sinf(angle);
+            }
+            draw->AddPolyline(boundary.Data, boundary.Size, IM_COL32(255, 40, 180, 165),
+                              false, ui);
             draw->AddCircle(horizontal_scalar, ui * 5.0f, IM_COL32(120, 220, 255, 190),
                             24, ui);
             draw->AddCircle(vertical_scalar, ui * 5.0f, IM_COL32(255, 155, 90, 190),
