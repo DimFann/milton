@@ -136,6 +136,7 @@ b32     try_canvas_to_raster_with_scale (CanvasView* view, v2l canvas_point, i64
 double  perspective_motion_alignment(v2l control, v2l origin, v2l point);
 double  perspective_motion_axis_alignment(v2f axis, v2l origin, v2l point);
 b32     perspective_horizon_normal(v2l a, v2l b, v2f* result);
+b32     perspective_fixture_center(v2l a, v2l b, v2l* result);
 b32     perspective_project_to_axis(v2l origin, v2f axis, v2l point, v2l* result);
 b32     perspective_fisheye_curve(CanvasView* view, v2l center, v2l radius_point, v2l origin,
                                   i32 curve, float horizontal_scalar, float vertical_scalar,

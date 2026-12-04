@@ -2378,6 +2378,25 @@ test_preserve_opacity_settings()
     saved.fill_opacity = 0.4f;
     passed = passed && round_trip(saved, 0, &loaded) && loaded.navigation_cache_mb == 1536
              && loaded.fill_opacity == 0.4f;
+    {
+        FILE* legacy_file = tmpfile();
+        MiltonSettings legacy_defaults = {};
+        settings_init(&legacy_defaults);
+        MiltonSettings legacy_loaded = legacy_defaults;
+        const u16 legacy_size =
+            (u16)offsetof(MiltonSettings, perspective_gradient_transparency);
+        bool legacy_ok = legacy_file
+                      && fwrite(&legacy_size, sizeof(legacy_size), 1, legacy_file) == 1
+                      && fwrite(&saved, legacy_size, 1, legacy_file) == 1;
+        if ( legacy_file ) {
+            rewind(legacy_file);
+            legacy_ok = legacy_ok && read_milton_settings(&legacy_loaded, legacy_file);
+            fclose(legacy_file);
+        }
+        passed = passed && legacy_ok
+              && legacy_loaded.perspective_gradient_transparency
+                 == legacy_defaults.perspective_gradient_transparency;
+    }
     MiltonSettings corrupt = saved;
     memset(corrupt.bindings.bindings, 0, sizeof(corrupt.bindings.bindings));
     FILE* corrupt_file = tmpfile();
@@ -5387,6 +5406,49 @@ test_canvas_precision()
                       && perspective_project_to_axis({100, 100}, vertical,
                                                      {103, 110}, &vertical_projected)
                       && vertical_projected == v2l{100, 110};
+    v2l fixture_center = {};
+    perspective_ok &= perspective_fixture_center({100, 200}, {500, 400}, &fixture_center)
+                      && fixture_center == v2l{300, 300};
+    {
+        Milton fixture_milton = {};
+        CanvasState fixture_canvas = {};
+        CanvasView fixture_view = {};
+        MiltonGui fixture_gui = {};
+        PlatformState fixture_platform = {};
+        fixture_view.scale = 1;
+        fixture_gui.scale = 1.0f;
+        fixture_gui.perspective_dragging = -1;
+        fixture_platform.is_pointer_down = true;
+        fixture_platform.pointer = {300, 300};
+        fixture_canvas.perspective.enabled = true;
+        fixture_canvas.perspective.initialized = true;
+        fixture_canvas.perspective.mode = PerspectiveMode_3_POINT;
+        fixture_canvas.perspective.points[0] = {100, 200};
+        fixture_canvas.perspective.points[1] = {500, 400};
+        fixture_canvas.perspective.points[2] = {300, 700};
+        fixture_milton.canvas = &fixture_canvas;
+        fixture_milton.view = &fixture_view;
+        fixture_milton.gui = &fixture_gui;
+        fixture_milton.platform = &fixture_platform;
+        MiltonInput fixture_input = {};
+        fixture_input.input_count = 1;
+        fixture_input.ctrl_down = true;
+        fixture_input.points[0] = {300, 300};
+        bool fixture_changed = true;
+        perspective_ok &= milton_perspective_control_input(
+                              &fixture_milton, &fixture_input, &fixture_changed)
+                          && fixture_gui.perspective_dragging_fixture;
+        fixture_platform.pointer = {345, 270};
+        fixture_input.points[0] = VEC2L(fixture_platform.pointer);
+        perspective_ok &= milton_perspective_control_input(
+                              &fixture_milton, &fixture_input, &fixture_changed)
+                          && fixture_changed
+                          && fixture_canvas.perspective.points[0] == v2l{145, 170}
+                          && fixture_canvas.perspective.points[1] == v2l{545, 370}
+                          && fixture_canvas.perspective.points[2] == v2l{345, 670}
+                          && milton_perspective_control_hovered(
+                                 &fixture_milton, {345, 270});
+    }
     if ( !perspective_ok ) {
         fprintf(stderr, "Perspective line projection FAILED\n");
         return false;

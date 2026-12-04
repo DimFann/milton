@@ -1158,6 +1158,7 @@ settings_init(MiltonSettings* s)
     s->blur_continuous_rate = 4.0f;
     s->blur_opacity_smoothing = 0;
     s->brush_resize_by_distance = 1;
+    s->perspective_gradient_transparency = 0.125f;
 }
 
 void
@@ -1504,6 +1505,7 @@ milton_reset_canvas(Milton* milton)
 
     mlt_assert(milton->canvas->history.count == 0);
     milton->gui->perspective_dragging = -1;
+    milton->gui->perspective_dragging_fixture = false;
     milton->gui->perspective_snap_pending = false;
     milton->gui->perspective_snap_active = false;
     milton->gui->perspective_snap_vertical = false;
@@ -2891,19 +2893,21 @@ milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool*
              && perspective->mode != PerspectiveMode_5_POINT)
          || gui_point_hovers(gui, milton->platform->pointer) ) {
         gui->perspective_dragging = -1;
+         gui->perspective_dragging_fixture = false;
         return false;
     }
 
     const i32 point_count = perspective->mode == PerspectiveMode_3_POINT ? 3
                             : perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
     const bool radius_handle = perspective->mode == PerspectiveMode_5_POINT;
-    if ( gui->perspective_dragging < 0 ) {
+    if ( gui->perspective_dragging < 0 && !gui->perspective_dragging_fixture ) {
         if ( !input->ctrl_down || !milton->platform->is_pointer_down
              || input->input_count == 0 ) {
             return false;
         }
         gui->perspective_dragging_radius = false;
         gui->perspective_dragging_opposite_radius = false;
+        gui->perspective_dragging_fixture = false;
         const v2l pointer = input->points[input->input_count - 1];
         const double radius_hit = max(12.0f, gui->scale * 12.0f);
         double nearest_distance = radius_hit*radius_hit + 1.0;
@@ -2919,6 +2923,22 @@ milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool*
             if ( distance <= radius_hit*radius_hit && distance < nearest_distance ) {
                 nearest_distance = distance;
                 gui->perspective_dragging = i;
+            }
+        }
+        if ( perspective->mode == PerspectiveMode_2_POINT
+             || perspective->mode == PerspectiveMode_3_POINT ) {
+            v2l center = {}, raster = {};
+            if ( perspective_fixture_center(perspective->points[0], perspective->points[1], &center)
+                 && try_canvas_to_raster_with_scale(milton->view, center, milton->view->scale,
+                                                    &raster) ) {
+                const double dx = canvas_coordinate_difference(pointer.x, raster.x);
+                const double dy = canvas_coordinate_difference(pointer.y, raster.y);
+                const double distance = dx*dx + dy*dy;
+                if ( distance <= radius_hit*radius_hit && distance < nearest_distance ) {
+                    nearest_distance = distance;
+                    gui->perspective_dragging = -1;
+                    gui->perspective_dragging_fixture = true;
+                }
             }
         }
         if ( radius_handle ) {
@@ -2952,31 +2972,62 @@ milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool*
                 }
             }
         }
-        if ( gui->perspective_dragging < 0 ) { return false; }
+        if ( gui->perspective_dragging < 0 && !gui->perspective_dragging_fixture ) {
+            return false;
+        }
+        if ( gui->perspective_dragging_fixture
+             && !try_raster_to_canvas_with_scale(
+                     milton->view, pointer, milton->view->scale,
+                     &gui->perspective_drag_fixture_pointer) ) {
+            gui->perspective_dragging_fixture = false;
+            return false;
+        }
     }
 
     if ( input->input_count > 0 ) {
         v2l point = {};
         if ( try_raster_to_canvas_with_scale(milton->view, input->points[input->input_count - 1],
                                              milton->view->scale, &point) ) {
-            v2l* dragged = &perspective->points[gui->perspective_dragging];
-            if ( gui->perspective_dragging_radius ) {
-                dragged = &perspective->five_point_radius;
-            }
-            *changed = point != *dragged;
-            if ( gui->perspective_dragging_opposite_radius ) {
-                const v2l center = perspective->points[0];
-                const v2l reflected = center - (point - center);
-                *changed = reflected != *dragged;
-                *dragged = reflected;
-            } else {
-                if ( perspective->mode == PerspectiveMode_5_POINT
-                     && gui->perspective_dragging == 0
-                     && !gui->perspective_dragging_radius ) {
-                    const v2l delta = point - *dragged;
-                    perspective->five_point_radius += delta;
+            if ( gui->perspective_dragging_fixture ) {
+                const double dx = canvas_coordinate_difference(
+                    point.x, gui->perspective_drag_fixture_pointer.x);
+                const double dy = canvas_coordinate_difference(
+                    point.y, gui->perspective_drag_fixture_pointer.y);
+                v2l translated[3] = {};
+                bool translated_ok = true;
+                for ( i32 i = 0; i < point_count; ++i ) {
+                    translated_ok &= canvas_add_integral_offset(
+                                         perspective->points[i].x, dx, &translated[i].x)
+                                  && canvas_add_integral_offset(
+                                         perspective->points[i].y, dy, &translated[i].y);
                 }
-                *dragged = point;
+                if ( translated_ok ) {
+                    for ( i32 i = 0; i < point_count; ++i ) {
+                        *changed |= perspective->points[i] != translated[i];
+                        perspective->points[i] = translated[i];
+                    }
+                }
+                gui->perspective_drag_fixture_pointer = point;
+            } else {
+                v2l* dragged = &perspective->points[gui->perspective_dragging];
+                if ( gui->perspective_dragging_radius ) {
+                    dragged = &perspective->five_point_radius;
+                }
+                *changed = point != *dragged;
+                if ( gui->perspective_dragging_opposite_radius ) {
+                    const v2l center = perspective->points[0];
+                    const v2l reflected = center - (point - center);
+                    *changed = reflected != *dragged;
+                    *dragged = reflected;
+                } else {
+                    if ( perspective->mode == PerspectiveMode_5_POINT
+                         && gui->perspective_dragging == 0
+                         && !gui->perspective_dragging_radius ) {
+                        const v2l delta = point - *dragged;
+                        perspective->five_point_radius += delta;
+                    }
+                    *dragged = point;
+                }
             }
         }
     }
@@ -2984,6 +3035,7 @@ milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool*
         gui->perspective_dragging = -1;
         gui->perspective_dragging_radius = false;
         gui->perspective_dragging_opposite_radius = false;
+        gui->perspective_dragging_fixture = false;
     }
     return true;
 }
@@ -3011,6 +3063,17 @@ milton_perspective_control_hovered(Milton* milton, v2i point)
         const double dx = canvas_coordinate_difference((i64)point.x, raster.x);
         const double dy = canvas_coordinate_difference((i64)point.y, raster.y);
         if ( dx*dx + dy*dy <= radius*radius ) { return true; }
+    }
+    if ( perspective->mode == PerspectiveMode_2_POINT
+         || perspective->mode == PerspectiveMode_3_POINT ) {
+        v2l center = {}, raster = {};
+        if ( perspective_fixture_center(perspective->points[0], perspective->points[1], &center)
+             && try_canvas_to_raster_with_scale(milton->view, center, milton->view->scale,
+                                                &raster) ) {
+            const double dx = canvas_coordinate_difference((i64)point.x, raster.x);
+            const double dy = canvas_coordinate_difference((i64)point.y, raster.y);
+            if ( dx*dx + dy*dy <= radius*radius ) { return true; }
+        }
     }
     if ( perspective->mode == PerspectiveMode_5_POINT ) {
         v2l center = {}, radius_end = {};

@@ -117,6 +117,8 @@ struct MiltonGui
     i32 perspective_dragging;
     b32 perspective_dragging_radius;
     b32 perspective_dragging_opposite_radius;
+    b32 perspective_dragging_fixture;
+    v2l perspective_drag_fixture_pointer;
     b32 perspective_snap_pending;
     b32 perspective_snap_active;
     i32 perspective_snap_point;

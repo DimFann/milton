@@ -176,6 +176,15 @@ perspective_horizon_normal(v2l a, v2l b, v2f* result)
 }
 
 b32
+perspective_fixture_center(v2l a, v2l b, v2l* result)
+{
+    const double dx = canvas_coordinate_difference(b.x, a.x) * 0.5;
+    const double dy = canvas_coordinate_difference(b.y, a.y) * 0.5;
+    return canvas_add_integral_offset(a.x, trunc(dx), &result->x)
+        && canvas_add_integral_offset(a.y, trunc(dy), &result->y);
+}
+
+b32
 perspective_project_to_axis(v2l origin, v2f axis, v2l point, v2l* result)
 {
     const double px = canvas_coordinate_difference(point.x, origin.x);

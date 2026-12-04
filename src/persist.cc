@@ -2509,7 +2509,8 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
                 : struct_size < pre_fill_max_size ? 1 : 0;
     // The newest action was appended after MODE_FILL, so every older settings
     // layout omits one additional Binding.
-    if ( struct_size <= sizeof(MiltonSettings) - sizeof(Binding) ) { ++missing; }
+    constexpr size_t pre_gradient_size = offsetof(MiltonSettings, perspective_gradient_transparency);
+    if ( struct_size <= pre_gradient_size - sizeof(Binding) ) { ++missing; }
     const BindableAction first_new = (BindableAction)(Action_COUNT - missing);
     const size_t new_binding_offset = offsetof(MiltonSettings, bindings) + first_new * sizeof(Binding);
     if ( struct_size < bindings_end - missing * sizeof(Binding) ) { return false; }
@@ -2595,6 +2596,10 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         return false;
     }
     loaded.ffmpeg_path[array_count(loaded.ffmpeg_path) - 1] = 0;
+    if ( !(loaded.perspective_gradient_transparency >= 0.0f
+           && loaded.perspective_gradient_transparency <= 1.0f) ) {
+        loaded.perspective_gradient_transparency = 0.125f;
+    }
     *settings = loaded;
     return true;
 }

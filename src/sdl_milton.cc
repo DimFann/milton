@@ -1498,11 +1498,14 @@ milton_main(bool is_fullscreen, char* file_to_open)
             if ( perspective->enabled && perspective->axis_horizon_lock
                  && perspective->initialized
                  && (perspective->mode == PerspectiveMode_2_POINT
-                     || perspective->mode == PerspectiveMode_3_POINT) ) {
+                     || perspective->mode == PerspectiveMode_3_POINT
+                     || perspective->mode == PerspectiveMode_5_POINT) ) {
                 v2l horizon_a = {}, horizon_b = {};
+                v2l horizon_b_canvas = perspective->mode == PerspectiveMode_5_POINT
+                    ? perspective->five_point_radius : perspective->points[1];
                 if ( try_canvas_to_raster_with_scale(milton->view, perspective->points[0],
                                                      milton->view->scale, &horizon_a)
-                     && try_canvas_to_raster_with_scale(milton->view, perspective->points[1],
+                     && try_canvas_to_raster_with_scale(milton->view, horizon_b_canvas,
                                                         milton->view->scale, &horizon_b) ) {
                     const double dx = canvas_coordinate_difference(horizon_b.x, horizon_a.x);
                     const double dy = canvas_coordinate_difference(horizon_b.y, horizon_a.y);
