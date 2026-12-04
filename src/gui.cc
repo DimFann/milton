@@ -728,11 +728,31 @@ gui_perspective_reset_to_view(Milton* milton)
     v2l screen_b = screen_a;
     v2l screen_c = screen_a;
     if ( perspective->mode == PerspectiveMode_2_POINT
-         || perspective->mode == PerspectiveMode_3_POINT
-         || perspective->mode == PerspectiveMode_5_POINT ) {
+         || perspective->mode == PerspectiveMode_3_POINT ) {
         screen_a.x = milton->view->screen_size.w / 4;
         screen_b.x = (milton->view->screen_size.w * 3) / 4;
         screen_c.y = (milton->view->screen_size.h * 3) / 4;
+    }
+    i32 five_point_radius_px = 0;
+    if ( perspective->mode == PerspectiveMode_5_POINT ) {
+        i32 left = 0;
+        i32 right = milton->view->screen_size.w;
+        i32 top = milton->gui->menu_visible
+                  ? gui_menu_bar_height(milton->gui->scale) : 0;
+        if ( milton->gui->visible ) {
+            left = (i32)ceilf(milton->gui->scale
+                              * (kToolsPanelWidth + 6 + GUI_TOOL_OPTIONS_WIDTH));
+            const Rect panel = get_bounds_for_picker_and_colors(&milton->gui->picker);
+            right = min(right, panel.left);
+        }
+        const i32 width = max(0, right - left);
+        const i32 height = max(0, milton->view->screen_size.h - top);
+        screen_a = {(i64)left + width / 2, (i64)top + height / 2};
+        screen_b = screen_a;
+        screen_c = screen_a;
+        const i32 padding = (i32)ceilf(max(20.0f, milton->gui->scale * 24.0f));
+        five_point_radius_px = max(
+            1, min(width / 2, height / 2) - padding);
     }
     const bool need_third = perspective->mode == PerspectiveMode_3_POINT;
     if ( try_raster_to_canvas_with_scale(milton->view, screen_a, milton->view->scale, &points[0])
@@ -751,10 +771,7 @@ gui_perspective_reset_to_view(Milton* milton)
             perspective->axis_horizon_lock = true;
             perspective->snap = true;
             perspective->snap_all_tools = false;
-            const i32 radius_px = min(milton->view->screen_size.w,
-                                      milton->view->screen_size.h) / 4;
-            v2l radius_screen = v2l{milton->view->screen_size.w / 2 + radius_px,
-                                    milton->view->screen_size.h / 2};
+            v2l radius_screen = v2l{screen_a.x + five_point_radius_px, screen_a.y};
             try_raster_to_canvas_with_scale(milton->view, radius_screen,
                                             milton->view->scale,
                                             &perspective->five_point_radius);
