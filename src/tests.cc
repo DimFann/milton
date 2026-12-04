@@ -2101,6 +2101,9 @@ test_tool_pressure_persistence()
         true,
         0.5f,
         2,
+        0.0f,
+        0.0f,
+        {123456, -654321},
     };
     source.canvas->perspective_mode_states[PerspectiveMode_2_POINT] =
         source.canvas->perspective;
@@ -2149,6 +2152,10 @@ test_tool_pressure_persistence()
                  && restored.canvas->perspective.snap_vertical
                  && restored.canvas->perspective.upward_bias == 0.5f
                  && restored.canvas->perspective.snap_sample_index == 2
+                 && restored.canvas->perspective.horizontal_scalar == 0.0f
+                 && restored.canvas->perspective.vertical_scalar == 0.0f
+                 && restored.canvas->perspective.five_point_radius
+                    == v2l{123456, -654321}
                  && restored.canvas->perspective_mode_states[PerspectiveMode_2_POINT].initialized
                  && restored.canvas->perspective_guides.count == 1
                  && strcmp(restored.canvas->perspective_guides[0].name, "Architectural") == 0
@@ -5199,6 +5206,103 @@ test_deep_zoom_documents()
 }
 
 static bool
+test_five_point_strokes()
+{
+    bool passed = true;
+    for ( i32 transform = 0; transform < 3; ++transform ) {
+        CanvasView view = {};
+        view.scale = transform == 0 ? 1 : 1024;
+        view.angle = transform == 0 ? 0.0f : 300.0f * kPi / 180.0f;
+        view.flipped = transform == 2;
+        view.pan_center = {(i64)1 << 55, -((i64)1 << 55)};
+        view.zoom_center = {400, 300};
+        for ( i32 sample_index = 0; sample_index < 4; ++sample_index ) {
+            for ( i32 guide = 0; guide < 3; ++guide ) {
+                for ( i32 direction = -1; direction <= 1; direction += 2 ) {
+                    Milton milton = {};
+                    CanvasState canvas = {};
+                    MiltonGui gui = {};
+                    MiltonSettings settings = {};
+                    v2l points[65] = {};
+                    f32 pressures[65] = {};
+                    milton.view = &view;
+                    milton.canvas = &canvas;
+                    milton.gui = &gui;
+                    milton.settings = &settings;
+                    milton.current_mode = MiltonMode::PEN;
+                    milton.working_stroke.points = points;
+                    milton.working_stroke.pressures = pressures;
+                    gui.scale = 1.0f;
+                    PerspectiveState* perspective = &canvas.perspective;
+                    perspective->enabled = perspective->snap = perspective->initialized = true;
+                    perspective->mode = PerspectiveMode_5_POINT;
+                    perspective->snap_sample_index = sample_index;
+                    perspective->points[0] = raster_to_canvas(&view, {400, 300});
+                    perspective->five_point_radius = raster_to_canvas(&view, {1000, 300});
+                    const v2l origin = raster_to_canvas(&view, {560, 460});
+                    PerspectiveFisheyeCurve curve = {};
+                    if ( guide > 0 && !perspective_fisheye_curve(
+                             &view, perspective->points[0], perspective->five_point_radius,
+                             origin, guide - 1, 0.0f, 0.0f, &curve) ) {
+                        return false;
+                    }
+                    double start_parameter = 0.0;
+                    double best_distance = DBL_MAX;
+                    for ( i32 i = 0; guide > 0 && i <= 4096; ++i ) {
+                        const double t = (double)i / 4096;
+                        const v2f p = perspective_fisheye_curve_point(curve, t);
+                        const double distance = magnitude(p - v2f{560, 460});
+                        if ( distance < best_distance ) {
+                            best_distance = distance;
+                            start_parameter = t;
+                        }
+                    }
+                    v2l expected[65] = {};
+                    for ( i32 i = 0; i <= 64; ++i ) {
+                        v2f p = {};
+                        v2f noise_axis = {};
+                        if ( guide == 0 ) {
+                            p = v2f{560, 460} + v2f{1, 1} * (direction * i * 6.0f);
+                            noise_axis = normalized(v2f{-1, 1});
+                        } else {
+                            const double end = direction > 0 ? 0.98 : 0.02;
+                            const double t = start_parameter + (end - start_parameter) * i / 64;
+                            p = perspective_fisheye_curve_point(curve, t);
+                            noise_axis = normalized(p - curve.center);
+                        }
+                        expected[i] = {(i64)llround(p.x), (i64)llround(p.y)};
+                        const v2f noisy = p + noise_axis * (i > 0 ? 3.0f : 0.0f);
+                        MiltonInput input = {};
+                        input.input_count = 1;
+                        input.points[0] = i == 0 ? v2l{560, 460}
+                            : v2l{(i64)llround(noisy.x), (i64)llround(noisy.y)};
+                        input.pressures[0] = NO_PRESSURE_INFO;
+                        milton_stroke_input(&milton, &input);
+                    }
+                    bool ok = gui.perspective_snap_active
+                              && gui.perspective_snap_point == guide
+                              && milton.working_stroke.num_points == 65;
+                    for ( i32 i = 0; ok && i <= 64; ++i ) {
+                        const v2l raster = canvas_to_raster(&view, points[i]);
+                        const double dx = canvas_coordinate_difference(raster.x, expected[i].x);
+                        const double dy = canvas_coordinate_difference(raster.y, expected[i].y);
+                        ok &= dx*dx + dy*dy <= 9.0;
+                    }
+                    if ( !ok ) {
+                        fprintf(stderr, "Five-point stroke FAILED: transform %d, sample %d, guide %d, direction %d, selected %d\n",
+                                transform, sample_index, guide, direction, gui.perspective_snap_point);
+                    }
+                    passed &= ok;
+                }
+            }
+        }
+    }
+    fprintf(passed ? stdout : stderr, "Five-point arc and center-ray stroke snapping: %s\n",
+            passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
 test_canvas_precision()
 {
     v2l projected = {};
@@ -5242,6 +5346,40 @@ test_canvas_precision()
     v2l scaled_controls[2] = {{10000, 20000}, {600000, 20000}};
     perspective_ok &= perspective_select_snap_point(scaled_controls, 2, {310000, 420000},
                                                     {315000, 400000}, 16000.0, 0.5f) >= 0;
+    CanvasView fisheye_view = {};
+    fisheye_view.size = sizeof(fisheye_view);
+    fisheye_view.scale = 1;
+    v2l horizontal_target = {}, curved_horizontal = {}, vertical_target = {};
+    perspective_ok &= perspective_project_to_fisheye(&fisheye_view, {400, 300}, {500, 300}, {450, 350},
+                                                     {500, 300}, 0, 0.0f, 0.0f, &horizontal_target)
+                      && perspective_project_to_fisheye(&fisheye_view, {400, 300}, {500, 300},
+                                                        {450, 350}, {600, 370},
+                                                        0, 0.0f, 0.0f, &curved_horizontal)
+                      && perspective_project_to_fisheye(&fisheye_view, {400, 300}, {500, 300},
+                                                        {450, 350}, {400, 400},
+                                                        1, 0.0f, 0.0f, &vertical_target)
+                      && horizontal_target == v2l{500, 300}
+                      && vertical_target == v2l{400, 400}
+                      && curved_horizontal.y != 350;
+    PerspectiveFisheyeCurve frozen_curve = {};
+    v2l frozen_projection = {};
+    perspective_ok &= perspective_fisheye_curve(&fisheye_view, {400, 300}, {500, 300},
+                                                {450, 350}, 0, 0.0f, 0.0f, &frozen_curve)
+                      && perspective_project_to_fisheye_curve(&fisheye_view, frozen_curve,
+                                                              {470, 370}, 0.5, &frozen_projection)
+                      && perspective_project_to_fisheye_curve(&fisheye_view, frozen_curve,
+                                                              frozen_projection, 0.5,
+                                                              &frozen_projection);
+    PerspectiveFisheyeCurve boundary_curve = {};
+    if ( perspective_fisheye_curve(&fisheye_view, {400, 300}, {500, 300},
+                                   {450, 350}, 0, 0.0f, 0.0f, &boundary_curve) ) {
+        for ( i32 sample = 0; sample <= 32; ++sample ) {
+            const v2f p = perspective_fisheye_curve_point(boundary_curve, (double)sample / 32.0);
+            perspective_ok &= magnitude(p - v2f{400, 300}) <= 100.001f;
+        }
+    } else {
+        perspective_ok = false;
+    }
     v2f vertical = {};
     v2l vertical_projected = {};
     perspective_ok &= perspective_horizon_normal(controls[0], controls[1], &vertical)
@@ -6233,7 +6371,7 @@ main(int argc, char** argv)
         return test_deep_zoom_documents() ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--canvas-precision") == 0 ) {
-        return test_canvas_precision() ? 0 : 1;
+        return test_canvas_precision() && test_five_point_strokes() ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--optimize") == 0 ) {
         return test_optimize() ? 0 : 1;

@@ -730,7 +730,8 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                                      && perspective->initialized
                                      && (perspective->mode == PerspectiveMode_1_POINT
                                          || perspective->mode == PerspectiveMode_2_POINT
-                                         || perspective->mode == PerspectiveMode_3_POINT)
+                                         || perspective->mode == PerspectiveMode_3_POINT
+                                         || perspective->mode == PerspectiveMode_5_POINT)
                                      && (perspective->snap_all_tools
                                          || milton->current_mode == MiltonMode::PEN)
                                      && !input->shift_down && !input->ctrl_down;
@@ -776,17 +777,20 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             }
         }
 
+        if ( ws->num_points == 0 ) {
+            gui->perspective_snap_origin = canvas_point;
+            gui->perspective_snap_press_origin = canvas_point;
+        }
         if ( gui->perspective_snap_pending || gui->perspective_snap_active ) {
-            if ( ws->num_points == 0 ) {
-                gui->perspective_snap_origin = canvas_point;
-            } else if ( gui->perspective_snap_pending ) {
+            if ( ws->num_points > 0 && gui->perspective_snap_pending ) {
                 const double mx = canvas_coordinate_difference(canvas_point.x, gui->perspective_snap_origin.x);
                 const double my = canvas_coordinate_difference(canvas_point.y, gui->perspective_snap_origin.y);
                 const double movement = sqrt(mx*mx + my*my);
                 const i32 sample_distances[] = {32, 64, 128, 256};
                 i32 sample_index = clamp(perspective->snap_sample_index, 0, 3);
                 const double decision_pixels = (perspective->mode == PerspectiveMode_2_POINT
-                                                || perspective->mode == PerspectiveMode_3_POINT)
+                                                || perspective->mode == PerspectiveMode_3_POINT
+                                                || perspective->mode == PerspectiveMode_5_POINT)
                                                ? sample_distances[sample_index] * milton->gui->scale
                                                : 4.0 * milton->gui->scale;
                 const double minimum_motion = (double)milton->view->scale * decision_pixels;
@@ -794,15 +798,39 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                     gui->perspective_snap_pending = false;
                     i32 point_count = perspective->mode == PerspectiveMode_3_POINT ? 3
                                       : perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
-                    i32 snap_point = perspective_select_snap_point(perspective->points, point_count,
+                    i32 snap_point = -1;
+                    double snap_alignment = 0.0;
+                    if ( perspective->mode != PerspectiveMode_5_POINT ) {
+                        snap_point = perspective_select_snap_point(perspective->points, point_count,
                                                                    gui->perspective_snap_origin,
                                                                    canvas_point, minimum_motion,
                                                                    perspective->upward_bias,
                                                                    milton->view);
-                    double snap_alignment = snap_point >= 0
+                    }
+                    snap_alignment = snap_point >= 0
                         ? perspective_motion_alignment(perspective->points[snap_point],
                                                        gui->perspective_snap_origin, canvas_point)
                         : 0.0;
+                    if ( perspective->mode == PerspectiveMode_5_POINT ) {
+                        for ( i32 curve = 0; curve < 2; ++curve ) {
+                            const double alignment = perspective_fisheye_alignment(
+                                milton->view, perspective->points[0],
+                                perspective->five_point_radius,
+                                gui->perspective_snap_press_origin, canvas_point, curve,
+                                perspective->horizontal_scalar,
+                                perspective->vertical_scalar);
+                            if ( alignment > snap_alignment ) {
+                                snap_alignment = alignment;
+                                snap_point = curve + 1;
+                            }
+                        }
+                        const double center_alignment = perspective_motion_alignment(
+                            perspective->points[0], gui->perspective_snap_press_origin,
+                            canvas_point);
+                        if ( center_alignment * center_alignment > snap_alignment ) {
+                            snap_point = 0;
+                        }
+                    }
                     v2f vertical_axis = {};
                     const bool can_snap_vertical = perspective->snap_vertical
                         && (perspective->mode == PerspectiveMode_2_POINT
@@ -821,12 +849,53 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                         if ( !gui->perspective_snap_vertical ) {
                             gui->perspective_snap_active = true;
                             gui->perspective_snap_point = snap_point;
+                            if ( perspective->mode == PerspectiveMode_5_POINT
+                                 && gui->perspective_snap_point > 0 ) {
+                                perspective_fisheye_curve(
+                                    milton->view, perspective->points[0],
+                                    perspective->five_point_radius,
+                                    gui->perspective_snap_press_origin,
+                                    gui->perspective_snap_point - 1,
+                                    perspective->horizontal_scalar,
+                                    perspective->vertical_scalar,
+                                    &gui->perspective_snap_curve);
+                                v2l press_raster = {};
+                                if ( try_canvas_to_raster_with_scale(
+                                         milton->view, gui->perspective_snap_press_origin,
+                                         milton->view->scale, &press_raster) ) {
+                                    double best_parameter = 0.5;
+                                    double best_distance = DBL_MAX;
+                                    for ( i32 sample = 0; sample <= 128; ++sample ) {
+                                        const double t = (double)sample / 128.0;
+                                        const v2f p = perspective_fisheye_curve_point(
+                                            gui->perspective_snap_curve, t);
+                                        const double distance =
+                                            pow((double)p.x - press_raster.x, 2)
+                                            + pow((double)p.y - press_raster.y, 2);
+                                        if ( distance < best_distance ) {
+                                            best_distance = distance;
+                                            best_parameter = t;
+                                        }
+                                    }
+                                    gui->perspective_snap_curve_parameter = best_parameter;
+                                }
+                            }
                         }
                     }
                     if ( gui->perspective_snap_active ) {
                         for ( i32 point_index = 1; point_index < ws->num_points; ++point_index ) {
                             v2l projected = {};
-                            const bool projected_ok = gui->perspective_snap_vertical
+                            const bool projected_ok = perspective->mode == PerspectiveMode_5_POINT
+                                ? (gui->perspective_snap_point == 0
+                                    ? perspective_project_to_line(
+                                        perspective->points[0], gui->perspective_snap_origin,
+                                        ws->points[point_index], &projected)
+                                    : perspective_project_to_fisheye_curve(
+                                        milton->view, gui->perspective_snap_curve,
+                                        ws->points[point_index],
+                                        gui->perspective_snap_curve_parameter,
+                                        &projected))
+                                : gui->perspective_snap_vertical
                                 ? perspective_project_to_axis(gui->perspective_snap_origin,
                                                               gui->perspective_snap_axis,
                                                               ws->points[point_index], &projected)
@@ -845,7 +914,16 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             }
             if ( gui->perspective_snap_active ) {
                 v2l projected = {};
-                const bool projected_ok = gui->perspective_snap_vertical
+                const bool projected_ok = perspective->mode == PerspectiveMode_5_POINT
+                    ? (gui->perspective_snap_point == 0
+                        ? perspective_project_to_line(
+                            perspective->points[0], gui->perspective_snap_origin,
+                            canvas_point, &projected)
+                        : perspective_project_to_fisheye_curve(
+                            milton->view, gui->perspective_snap_curve,
+                            canvas_point, gui->perspective_snap_curve_parameter,
+                            &projected))
+                    : gui->perspective_snap_vertical
                     ? perspective_project_to_axis(gui->perspective_snap_origin,
                                                   gui->perspective_snap_axis,
                                                   canvas_point, &projected)
@@ -1416,6 +1494,8 @@ milton_reset_canvas(Milton* milton)
     milton->canvas = arena_bootstrap(CanvasState, arena, size);
     milton->canvas->perspective.upward_bias = 0.5f;
     milton->canvas->perspective.snap_sample_index = 1;
+    milton->canvas->perspective.horizontal_scalar = 0.0f;
+    milton->canvas->perspective.vertical_scalar = 0.0f;
     *milton->flight_path = {};
     milton->flight_path->duration = 10.0;
     milton->flight_path->pixels_per_second = 40.0f;
@@ -2807,7 +2887,8 @@ milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool*
     if ( !perspective->enabled || !perspective->initialized
          || (perspective->mode != PerspectiveMode_1_POINT
              && perspective->mode != PerspectiveMode_2_POINT
-             && perspective->mode != PerspectiveMode_3_POINT)
+             && perspective->mode != PerspectiveMode_3_POINT
+             && perspective->mode != PerspectiveMode_5_POINT)
          || gui_point_hovers(gui, milton->platform->pointer) ) {
         gui->perspective_dragging = -1;
         return false;
@@ -2815,14 +2896,17 @@ milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool*
 
     const i32 point_count = perspective->mode == PerspectiveMode_3_POINT ? 3
                             : perspective->mode == PerspectiveMode_2_POINT ? 2 : 1;
+    const bool radius_handle = perspective->mode == PerspectiveMode_5_POINT;
     if ( gui->perspective_dragging < 0 ) {
         if ( !input->ctrl_down || !milton->platform->is_pointer_down
              || input->input_count == 0 ) {
             return false;
         }
+        gui->perspective_dragging_radius = false;
+        gui->perspective_dragging_opposite_radius = false;
         const v2l pointer = input->points[input->input_count - 1];
-        const double radius = max(12.0f, gui->scale * 12.0f);
-        double nearest_distance = radius*radius + 1.0;
+        const double radius_hit = max(12.0f, gui->scale * 12.0f);
+        double nearest_distance = radius_hit*radius_hit + 1.0;
         for ( i32 i = 0; i < point_count; ++i ) {
             v2l raster = {};
             if ( !try_canvas_to_raster_with_scale(milton->view, perspective->points[i],
@@ -2832,9 +2916,40 @@ milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool*
             const double dx = canvas_coordinate_difference(pointer.x, raster.x);
             const double dy = canvas_coordinate_difference(pointer.y, raster.y);
             const double distance = dx*dx + dy*dy;
-            if ( distance <= radius*radius && distance < nearest_distance ) {
+            if ( distance <= radius_hit*radius_hit && distance < nearest_distance ) {
                 nearest_distance = distance;
                 gui->perspective_dragging = i;
+            }
+        }
+        if ( radius_handle ) {
+            v2l raster = {};
+            if ( try_canvas_to_raster_with_scale(milton->view, perspective->five_point_radius,
+                                                 milton->view->scale, &raster) ) {
+                const double dx = canvas_coordinate_difference(pointer.x, raster.x);
+                const double dy = canvas_coordinate_difference(pointer.y, raster.y);
+                const double distance = dx*dx + dy*dy;
+                if ( distance <= radius_hit*radius_hit && distance < nearest_distance ) {
+                    nearest_distance = distance;
+                    gui->perspective_dragging = 0;
+                    gui->perspective_dragging_radius = true;
+                    gui->perspective_dragging_opposite_radius = false;
+                }
+            }
+            v2l center = {}, radius_end = {};
+            if ( radius_handle
+                 && try_canvas_to_raster_with_scale(milton->view, perspective->points[0],
+                                                    milton->view->scale, &center)
+                 && try_canvas_to_raster_with_scale(milton->view, perspective->five_point_radius,
+                                                    milton->view->scale, &radius_end) ) {
+                const v2l opposite = center - (radius_end - center);
+                const double dx = canvas_coordinate_difference(pointer.x, opposite.x);
+                const double dy = canvas_coordinate_difference(pointer.y, opposite.y);
+                const double distance = dx*dx + dy*dy;
+                if ( distance <= radius_hit*radius_hit && distance < nearest_distance ) {
+                    gui->perspective_dragging = 0;
+                    gui->perspective_dragging_radius = true;
+                    gui->perspective_dragging_opposite_radius = true;
+                }
             }
         }
         if ( gui->perspective_dragging < 0 ) { return false; }
@@ -2845,12 +2960,30 @@ milton_perspective_control_input(Milton* milton, MiltonInput const* input, bool*
         if ( try_raster_to_canvas_with_scale(milton->view, input->points[input->input_count - 1],
                                              milton->view->scale, &point) ) {
             v2l* dragged = &perspective->points[gui->perspective_dragging];
+            if ( gui->perspective_dragging_radius ) {
+                dragged = &perspective->five_point_radius;
+            }
             *changed = point != *dragged;
-            *dragged = point;
+            if ( gui->perspective_dragging_opposite_radius ) {
+                const v2l center = perspective->points[0];
+                const v2l reflected = center - (point - center);
+                *changed = reflected != *dragged;
+                *dragged = reflected;
+            } else {
+                if ( perspective->mode == PerspectiveMode_5_POINT
+                     && gui->perspective_dragging == 0
+                     && !gui->perspective_dragging_radius ) {
+                    const v2l delta = point - *dragged;
+                    perspective->five_point_radius += delta;
+                }
+                *dragged = point;
+            }
         }
     }
     if ( input->flags & (MiltonInputFlags_END_STROKE | MiltonInputFlags_CLICKUP) ) {
         gui->perspective_dragging = -1;
+        gui->perspective_dragging_radius = false;
+        gui->perspective_dragging_opposite_radius = false;
     }
     return true;
 }
@@ -2862,7 +2995,8 @@ milton_perspective_control_hovered(Milton* milton, v2i point)
     if ( !perspective->enabled || !perspective->initialized
          || (perspective->mode != PerspectiveMode_1_POINT
              && perspective->mode != PerspectiveMode_2_POINT
-             && perspective->mode != PerspectiveMode_3_POINT) ) {
+             && perspective->mode != PerspectiveMode_3_POINT
+             && perspective->mode != PerspectiveMode_5_POINT) ) {
         return false;
     }
     const i32 point_count = perspective->mode == PerspectiveMode_3_POINT ? 3
@@ -2877,6 +3011,21 @@ milton_perspective_control_hovered(Milton* milton, v2i point)
         const double dx = canvas_coordinate_difference((i64)point.x, raster.x);
         const double dy = canvas_coordinate_difference((i64)point.y, raster.y);
         if ( dx*dx + dy*dy <= radius*radius ) { return true; }
+    }
+    if ( perspective->mode == PerspectiveMode_5_POINT ) {
+        v2l center = {}, radius_end = {};
+        if ( try_canvas_to_raster_with_scale(milton->view, perspective->points[0],
+                                             milton->view->scale, &center)
+             && try_canvas_to_raster_with_scale(milton->view, perspective->five_point_radius,
+                                                milton->view->scale, &radius_end) ) {
+            const double dx = canvas_coordinate_difference((i64)point.x, radius_end.x);
+            const double dy = canvas_coordinate_difference((i64)point.y, radius_end.y);
+            if ( dx*dx + dy*dy <= radius*radius ) { return true; }
+            const v2l opposite = center - (radius_end - center);
+            const double ox = canvas_coordinate_difference((i64)point.x, opposite.x);
+            const double oy = canvas_coordinate_difference((i64)point.y, opposite.y);
+            if ( ox*ox + oy*oy <= radius*radius ) { return true; }
+        }
     }
     return false;
 }

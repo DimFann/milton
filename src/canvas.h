@@ -75,6 +75,16 @@ enum LayerEffectType
 // IMPORTANT: CanvasView needs to be a flat structure
 //            because the whole struct is saved to the mlt file.
 //            It should only grow down.
+struct PerspectiveFisheyeCurve
+{
+    v2f center;
+    float radius;
+    float start_angle;
+    float sweep;
+    v2f p0;
+    v2f p1;
+};
+
 struct CanvasView
 {
     u32 size;                   // Size of struct
@@ -127,6 +137,18 @@ double  perspective_motion_alignment(v2l control, v2l origin, v2l point);
 double  perspective_motion_axis_alignment(v2f axis, v2l origin, v2l point);
 b32     perspective_horizon_normal(v2l a, v2l b, v2f* result);
 b32     perspective_project_to_axis(v2l origin, v2f axis, v2l point, v2l* result);
+b32     perspective_fisheye_curve(CanvasView* view, v2l center, v2l radius_point, v2l origin,
+                                  i32 curve, float horizontal_scalar, float vertical_scalar,
+                                  PerspectiveFisheyeCurve* result);
+v2f     perspective_fisheye_curve_point(PerspectiveFisheyeCurve curve, double parameter);
+v2f     perspective_fisheye_curve_tangent(PerspectiveFisheyeCurve curve, double parameter);
+b32     perspective_project_to_fisheye(CanvasView* view, v2l center, v2l radius_point, v2l origin, v2l point,
+                                       i32 curve, float horizontal_scalar, float vertical_scalar,
+                                       v2l* result);
+b32     perspective_project_to_fisheye_curve(CanvasView* view, PerspectiveFisheyeCurve curve,
+                                             v2l point, double preferred_parameter, v2l* result);
+double  perspective_fisheye_alignment(CanvasView* view, v2l center, v2l radius_point, v2l origin, v2l point,
+                                      i32 curve, float horizontal_scalar, float vertical_scalar);
 b32     perspective_motion_snaps(v2l control, v2l origin, v2l point, double minimum_motion);
 i32     perspective_select_snap_point(const v2l* controls, i32 control_count, v2l origin, v2l point,
                                      double minimum_motion, float upward_bias = 0.5f,

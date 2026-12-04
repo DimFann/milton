@@ -115,12 +115,17 @@ struct MiltonGui
     b32 show_flight_path;
     b32 show_perspective;
     i32 perspective_dragging;
+    b32 perspective_dragging_radius;
+    b32 perspective_dragging_opposite_radius;
     b32 perspective_snap_pending;
     b32 perspective_snap_active;
     i32 perspective_snap_point;
     b32 perspective_snap_vertical;
     v2f perspective_snap_axis;
     v2l perspective_snap_origin;
+    v2l perspective_snap_press_origin;
+    PerspectiveFisheyeCurve perspective_snap_curve;
+    double perspective_snap_curve_parameter;
 
     b32 owns_user_input;
     b32 did_hit_button;  // Avoid multiple clicks.

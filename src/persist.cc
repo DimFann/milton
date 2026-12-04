@@ -33,6 +33,9 @@ static constexpr u32 PERSPECTIVE_V6_FOOTER_MAGIC = 0x36534E50;  // "PNS6"; adds 
 static constexpr u32 PERSPECTIVE_V7_FOOTER_MAGIC = 0x37534E50;  // "PNS7"; adds guide sample distance.
 static constexpr u32 PERSPECTIVE_V8_FOOTER_MAGIC = 0x38534E50;  // "PNS8"; adds third control point.
 static constexpr u32 PERSPECTIVE_V9_FOOTER_MAGIC = 0x39534E50;  // "PNS9"; adds floating modes and saved guides.
+static constexpr u32 PERSPECTIVE_V10_FOOTER_MAGIC = 0x3A53504E; // "NPS:"; adds fisheye depth.
+static constexpr u32 PERSPECTIVE_V11_FOOTER_MAGIC = 0x3B53504E; // "NPS;"; adds fisheye radius handle.
+static constexpr u32 PERSPECTIVE_V12_FOOTER_MAGIC = 0x3C53504E; // "NPS<"; adds 5-point scalars.
 static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
 
 #pragma pack(push, 1)
@@ -122,6 +125,78 @@ struct PersistPerspectiveV7
 #pragma pack(pop)
 
 #pragma pack(push, 1)
+struct PersistPerspectiveV9
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[3];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+    b32 snap_vertical;
+    float upward_bias;
+    i32 snap_sample_index;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+struct PersistPerspectiveGuideV9
+{
+    char name[PERSPECTIVE_GUIDE_NAME_LEN];
+    PersistPerspectiveV9 state;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+struct PersistPerspectiveV10
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[3];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+    b32 snap_vertical;
+    float upward_bias;
+    i32 snap_sample_index;
+    float fisheye_depth;
+};
+struct PersistPerspectiveGuideV10
+{
+    char name[PERSPECTIVE_GUIDE_NAME_LEN];
+    PersistPerspectiveV10 state;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+struct PersistPerspectiveV11
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[3];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+    b32 snap_vertical;
+    float upward_bias;
+    i32 snap_sample_index;
+    float fisheye_depth;
+    v2l fisheye_radius_point;
+};
+struct PersistPerspectiveGuideV11
+{
+    char name[PERSPECTIVE_GUIDE_NAME_LEN];
+    PersistPerspectiveV11 state;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
 struct PersistPerspectiveV2
 {
     b32 enabled;
@@ -134,6 +209,21 @@ struct PersistPerspectiveV2
 #pragma pack(pop)
 
 static u64 g_bytes_written = 0;
+
+static void
+perspective_state_migrate_radius(Milton* milton, PerspectiveState* state)
+{
+    const i64 radius = max((i64)milton->view->scale,
+                           (i64)min(milton->view->screen_size.w,
+                                    milton->view->screen_size.h)
+                           * milton->view->scale / 4);
+    if ( canvas_add_integral_offset(state->points[0].x, radius,
+                                    &state->five_point_radius.x) ) {
+        state->five_point_radius.y = state->points[0].y;
+    } else {
+        state->five_point_radius = state->points[0];
+    }
+}
 
 void save_debug_log(char* message, ...)
 {
@@ -1355,7 +1445,10 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                           || footer_magic == PERSPECTIVE_V6_FOOTER_MAGIC
                           || footer_magic == PERSPECTIVE_V7_FOOTER_MAGIC
                           || footer_magic == PERSPECTIVE_V8_FOOTER_MAGIC
-                          || footer_magic == PERSPECTIVE_V9_FOOTER_MAGIC ) {
+                          || footer_magic == PERSPECTIVE_V9_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V10_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V11_FOOTER_MAGIC
+                          || footer_magic == PERSPECTIVE_V12_FOOTER_MAGIC ) {
                 PerspectiveState state = {};
                 if ( footer_magic == PERSPECTIVE_FOOTER_MAGIC ) {
                     PersistPerspectiveV1 saved = {};
@@ -1366,6 +1459,8 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     state.initialized = saved.initialized;
                     state.points[0] = state.points[1] = saved.point;
                     state.initialized_mode = saved.mode;
+                } else if ( footer_magic == PERSPECTIVE_V12_FOOTER_MAGIC ) {
+                    READ(&state, sizeof(state), 1, fd);
                 } else {
                     if ( footer_magic == PERSPECTIVE_V2_FOOTER_MAGIC ) {
                         PersistPerspectiveV2 saved = {};
@@ -1442,6 +1537,41 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                         state.snap_vertical = saved.snap_vertical;
                         state.upward_bias = saved.upward_bias;
                         state.snap_sample_index = saved.snap_sample_index;
+                    } else if ( footer_magic == PERSPECTIVE_V8_FOOTER_MAGIC
+                                || footer_magic == PERSPECTIVE_V9_FOOTER_MAGIC
+                                || footer_magic == PERSPECTIVE_V10_FOOTER_MAGIC ) {
+                        PersistPerspectiveV9 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        state.enabled = saved.enabled;
+                        state.snap = saved.snap;
+                        state.mode = saved.mode;
+                        state.initialized = saved.initialized;
+                        memcpy(state.points, saved.points, sizeof(saved.points));
+                        state.initialized_mode = saved.initialized_mode;
+                        state.axis_horizon_lock = saved.axis_horizon_lock;
+                        state.snap_all_tools = saved.snap_all_tools;
+                        state.snap_vertical = saved.snap_vertical;
+                        state.upward_bias = saved.upward_bias;
+                        state.snap_sample_index = saved.snap_sample_index;
+                        if ( footer_magic == PERSPECTIVE_V10_FOOTER_MAGIC ) {
+                            float old_depth = 0.75f;
+                            READ(&old_depth, sizeof(old_depth), 1, fd);
+                        }
+                    } else if ( footer_magic == PERSPECTIVE_V11_FOOTER_MAGIC ) {
+                        PersistPerspectiveV11 saved = {};
+                        READ(&saved, sizeof(saved), 1, fd);
+                        state.enabled = saved.enabled;
+                        state.snap = saved.snap;
+                        state.mode = saved.mode;
+                        state.initialized = saved.initialized;
+                        memcpy(state.points, saved.points, sizeof(saved.points));
+                        state.initialized_mode = saved.initialized_mode;
+                        state.axis_horizon_lock = saved.axis_horizon_lock;
+                        state.snap_all_tools = saved.snap_all_tools;
+                        state.snap_vertical = saved.snap_vertical;
+                        state.upward_bias = saved.upward_bias;
+                        state.snap_sample_index = saved.snap_sample_index;
+                        state.five_point_radius = saved.fisheye_radius_point;
                     } else {
                         READ(&state, sizeof(state), 1, fd);
                     }
@@ -1456,6 +1586,8 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                      || (state.snap_vertical != 0 && state.snap_vertical != 1)
                      || !(state.upward_bias >= 0.0f && state.upward_bias <= 1.0f)
                      || state.snap_sample_index < 0 || state.snap_sample_index > 3
+                     || !(state.horizontal_scalar >= -1.0f && state.horizontal_scalar <= 1.0f)
+                     || !(state.vertical_scalar >= -1.0f && state.vertical_scalar <= 1.0f)
                      || (state.initialized_mode < PerspectiveMode_1_POINT
                          || state.initialized_mode >= PerspectiveMode_COUNT) ) {
                     milton_log("Invalid perspective footer.\n");
@@ -1468,15 +1600,82 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 if ( footer_magic < PERSPECTIVE_V7_FOOTER_MAGIC ) {
                     state.snap_sample_index = 1;
                 }
+                if ( footer_magic < PERSPECTIVE_V12_FOOTER_MAGIC ) {
+                    state.horizontal_scalar = state.vertical_scalar = 0.0f;
+                    const i64 radius = max((i64)milton->view->scale,
+                                            (i64)milton->view->screen_size.w
+                                            * milton->view->scale / 4);
+                    if ( footer_magic < PERSPECTIVE_V11_FOOTER_MAGIC ) {
+                        canvas_add_integral_offset(state.points[0].x, radius,
+                                                   &state.five_point_radius.x);
+                        state.five_point_radius.y = state.points[0].y;
+                    }
+                }
                 if ( footer_magic < PERSPECTIVE_V8_FOOTER_MAGIC
                      && state.mode == PerspectiveMode_3_POINT ) {
                     state.initialized = false;
                 }
                 canvas->perspective = state;
-                if ( footer_magic == PERSPECTIVE_V9_FOOTER_MAGIC ) {
+                if ( footer_magic >= PERSPECTIVE_V9_FOOTER_MAGIC ) {
                     i32 guide_count = 0;
-                    READ(canvas->perspective_mode_states, sizeof(PerspectiveState),
-                         PerspectiveMode_COUNT, fd);
+                    if ( footer_magic == PERSPECTIVE_V9_FOOTER_MAGIC ) {
+                        PersistPerspectiveV9 saved_modes[PerspectiveMode_COUNT] = {};
+                        READ(saved_modes, sizeof(PersistPerspectiveV9),
+                             PerspectiveMode_COUNT, fd);
+                        for ( i32 i = 0; i < PerspectiveMode_COUNT; ++i ) {
+                            PerspectiveState& target = canvas->perspective_mode_states[i];
+                            target = {};
+                            target.enabled = saved_modes[i].enabled;
+                            target.snap = saved_modes[i].snap;
+                            target.mode = saved_modes[i].mode;
+                            target.initialized = saved_modes[i].initialized;
+                            memcpy(target.points, saved_modes[i].points,
+                                   sizeof(saved_modes[i].points));
+                            target.initialized_mode = saved_modes[i].initialized_mode;
+                            target.axis_horizon_lock = saved_modes[i].axis_horizon_lock;
+                            target.snap_all_tools = saved_modes[i].snap_all_tools;
+                            target.snap_vertical = saved_modes[i].snap_vertical;
+                            target.upward_bias = saved_modes[i].upward_bias;
+                            target.snap_sample_index = saved_modes[i].snap_sample_index;
+                            target.horizontal_scalar = target.vertical_scalar = 0.0f;
+                            perspective_state_migrate_radius(milton, &target);
+                        }
+                    } else if ( footer_magic == PERSPECTIVE_V10_FOOTER_MAGIC ) {
+                        PersistPerspectiveV10 saved_modes[PerspectiveMode_COUNT] = {};
+                        READ(saved_modes, sizeof(PersistPerspectiveV10),
+                             PerspectiveMode_COUNT, fd);
+                        for ( i32 i = 0; i < PerspectiveMode_COUNT; ++i ) {
+                            PerspectiveState& target = canvas->perspective_mode_states[i];
+                            target = {};
+                            memcpy(&target, &saved_modes[i], sizeof(saved_modes[i]));
+                            target.horizontal_scalar = target.vertical_scalar = 0.0f;
+                            perspective_state_migrate_radius(milton, &target);
+                        }
+                    } else if ( footer_magic == PERSPECTIVE_V11_FOOTER_MAGIC ) {
+                        PersistPerspectiveV11 saved_modes[PerspectiveMode_COUNT] = {};
+                        READ(saved_modes, sizeof(PersistPerspectiveV11),
+                             PerspectiveMode_COUNT, fd);
+                        for ( i32 i = 0; i < PerspectiveMode_COUNT; ++i ) {
+                            PerspectiveState& target = canvas->perspective_mode_states[i];
+                            target = {};
+                            target.enabled = saved_modes[i].enabled;
+                            target.snap = saved_modes[i].snap;
+                            target.mode = saved_modes[i].mode;
+                            target.initialized = saved_modes[i].initialized;
+                            memcpy(target.points, saved_modes[i].points, sizeof(target.points));
+                            target.initialized_mode = saved_modes[i].initialized_mode;
+                            target.axis_horizon_lock = saved_modes[i].axis_horizon_lock;
+                            target.snap_all_tools = saved_modes[i].snap_all_tools;
+                            target.snap_vertical = saved_modes[i].snap_vertical;
+                            target.upward_bias = saved_modes[i].upward_bias;
+                            target.snap_sample_index = saved_modes[i].snap_sample_index;
+                            target.horizontal_scalar = target.vertical_scalar = 0.0f;
+                            target.five_point_radius = saved_modes[i].fisheye_radius_point;
+                        }
+                    } else {
+                        READ(canvas->perspective_mode_states, sizeof(PerspectiveState),
+                             PerspectiveMode_COUNT, fd);
+                    }
                     READ(&guide_count, sizeof(guide_count), 1, fd);
                     if ( guide_count < 0 || guide_count > MAX_PERSPECTIVE_GUIDES ) {
                         milton_log("Invalid saved perspective guide footer.\n");
@@ -1484,15 +1683,90 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                         goto END;
                     }
                     reserve(&canvas->perspective_guides, guide_count);
-                    READ(canvas->perspective_guides.data, sizeof(PerspectiveGuide),
-                         (size_t)guide_count, fd);
                     canvas->perspective_guides.count = guide_count;
+                    if ( footer_magic == PERSPECTIVE_V9_FOOTER_MAGIC ) {
+                        PersistPerspectiveGuideV9 saved_guides[MAX_PERSPECTIVE_GUIDES] = {};
+                        READ(saved_guides, sizeof(PersistPerspectiveGuideV9),
+                             (size_t)guide_count, fd);
+                        for ( i32 i = 0; i < guide_count; ++i ) {
+                            PerspectiveGuide& guide = canvas->perspective_guides[i];
+                            memcpy(guide.name, saved_guides[i].name,
+                                   PERSPECTIVE_GUIDE_NAME_LEN);
+                            guide.state = {};
+                            guide.state.enabled = saved_guides[i].state.enabled;
+                            guide.state.snap = saved_guides[i].state.snap;
+                            guide.state.mode = saved_guides[i].state.mode;
+                            guide.state.initialized = saved_guides[i].state.initialized;
+                            memcpy(guide.state.points, saved_guides[i].state.points,
+                                   sizeof(saved_guides[i].state.points));
+                            guide.state.initialized_mode = saved_guides[i].state.initialized_mode;
+                            guide.state.axis_horizon_lock = saved_guides[i].state.axis_horizon_lock;
+                            guide.state.snap_all_tools = saved_guides[i].state.snap_all_tools;
+                            guide.state.snap_vertical = saved_guides[i].state.snap_vertical;
+                            guide.state.upward_bias = saved_guides[i].state.upward_bias;
+                            guide.state.snap_sample_index = saved_guides[i].state.snap_sample_index;
+                            guide.state.horizontal_scalar = guide.state.vertical_scalar = 0.0f;
+                            perspective_state_migrate_radius(milton, &guide.state);
+                        }
+                    } else if ( footer_magic == PERSPECTIVE_V10_FOOTER_MAGIC ) {
+                        PersistPerspectiveGuideV10* saved_guides =
+                            (PersistPerspectiveGuideV10*)mlt_calloc(
+                                (size_t)guide_count, sizeof(PersistPerspectiveGuideV10), "Persist");
+                        READ(saved_guides, sizeof(PersistPerspectiveGuideV10),
+                             (size_t)guide_count, fd);
+                        for ( i32 i = 0; i < guide_count; ++i ) {
+                            PerspectiveGuide& guide = canvas->perspective_guides[i];
+                            memcpy(guide.name, saved_guides[i].name,
+                                   PERSPECTIVE_GUIDE_NAME_LEN);
+                            guide.state = {};
+                            memcpy(&guide.state, &saved_guides[i].state,
+                                   sizeof(saved_guides[i].state));
+                            guide.state.horizontal_scalar = guide.state.vertical_scalar = 0.0f;
+                            perspective_state_migrate_radius(milton, &guide.state);
+                        }
+                        mlt_free(saved_guides, "Persist");
+                    } else if ( footer_magic == PERSPECTIVE_V11_FOOTER_MAGIC ) {
+                        PersistPerspectiveGuideV11* saved_guides =
+                            (PersistPerspectiveGuideV11*)mlt_calloc(
+                                (size_t)guide_count, sizeof(PersistPerspectiveGuideV11), "Persist");
+                        READ(saved_guides, sizeof(PersistPerspectiveGuideV11),
+                             (size_t)guide_count, fd);
+                        for ( i32 i = 0; i < guide_count; ++i ) {
+                            PerspectiveGuide& guide = canvas->perspective_guides[i];
+                            memcpy(guide.name, saved_guides[i].name,
+                                   PERSPECTIVE_GUIDE_NAME_LEN);
+                            guide.state = {};
+                            guide.state.enabled = saved_guides[i].state.enabled;
+                            guide.state.snap = saved_guides[i].state.snap;
+                            guide.state.mode = saved_guides[i].state.mode;
+                            guide.state.initialized = saved_guides[i].state.initialized;
+                            memcpy(guide.state.points, saved_guides[i].state.points,
+                                   sizeof(guide.state.points));
+                            guide.state.initialized_mode = saved_guides[i].state.initialized_mode;
+                            guide.state.axis_horizon_lock = saved_guides[i].state.axis_horizon_lock;
+                            guide.state.snap_all_tools = saved_guides[i].state.snap_all_tools;
+                            guide.state.snap_vertical = saved_guides[i].state.snap_vertical;
+                            guide.state.upward_bias = saved_guides[i].state.upward_bias;
+                            guide.state.snap_sample_index = saved_guides[i].state.snap_sample_index;
+                            guide.state.horizontal_scalar = guide.state.vertical_scalar = 0.0f;
+                            guide.state.five_point_radius =
+                                saved_guides[i].state.fisheye_radius_point;
+                        }
+                        mlt_free(saved_guides, "Persist");
+                    } else {
+                        READ(canvas->perspective_guides.data, sizeof(PerspectiveGuide),
+                             (size_t)guide_count, fd);
+                    }
                     for ( i32 i = 0; i < guide_count; ++i ) {
                         PerspectiveGuide* guide = &canvas->perspective_guides[i];
                         guide->name[PERSPECTIVE_GUIDE_NAME_LEN - 1] = 0;
                         if ( guide->state.mode < 0 || guide->state.mode >= PerspectiveMode_COUNT
                              || (guide->state.snap_sample_index < 0
-                                 || guide->state.snap_sample_index > 3) ) {
+                                 || guide->state.snap_sample_index > 3)
+                             || !(guide->state.horizontal_scalar >= -1.0f
+                                  && guide->state.horizontal_scalar <= 1.0f)
+                             || !(guide->state.vertical_scalar >= -1.0f
+                                  && guide->state.vertical_scalar <= 1.0f) ) {
                             milton_log("Invalid saved perspective guide configuration.\n");
                             ok = false;
                             goto END;
@@ -1956,7 +2230,7 @@ milton_save(Milton* milton)
                                             }
                                         }
                                         if ( wrote_history ) {
-                                            u32 perspective_magic = PERSPECTIVE_V9_FOOTER_MAGIC;
+                                            u32 perspective_magic = PERSPECTIVE_V12_FOOTER_MAGIC;
                                             PerspectiveState mode_states[PerspectiveMode_COUNT];
                                             memcpy(mode_states, milton->canvas->perspective_mode_states,
                                                    sizeof(mode_states));

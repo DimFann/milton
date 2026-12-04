@@ -728,7 +728,8 @@ gui_perspective_reset_to_view(Milton* milton)
     v2l screen_b = screen_a;
     v2l screen_c = screen_a;
     if ( perspective->mode == PerspectiveMode_2_POINT
-         || perspective->mode == PerspectiveMode_3_POINT ) {
+         || perspective->mode == PerspectiveMode_3_POINT
+         || perspective->mode == PerspectiveMode_5_POINT ) {
         screen_a.x = milton->view->screen_size.w / 4;
         screen_b.x = (milton->view->screen_size.w * 3) / 4;
         screen_c.y = (milton->view->screen_size.h * 3) / 4;
@@ -744,6 +745,19 @@ gui_perspective_reset_to_view(Milton* milton)
         perspective->points[2] = points[2];
         perspective->initialized = true;
         perspective->initialized_mode = perspective->mode;
+        if ( perspective->mode == PerspectiveMode_5_POINT ) {
+            perspective->horizontal_scalar = 0.0f;
+            perspective->vertical_scalar = 0.0f;
+            perspective->snap = true;
+            perspective->snap_all_tools = false;
+            const i32 radius_px = min(milton->view->screen_size.w,
+                                      milton->view->screen_size.h) / 4;
+            v2l radius_screen = v2l{milton->view->screen_size.w / 2 + radius_px,
+                                    milton->view->screen_size.h / 2};
+            try_raster_to_canvas_with_scale(milton->view, radius_screen,
+                                            milton->view->scale,
+                                            &perspective->five_point_radius);
+        }
         if ( perspective->mode == PerspectiveMode_2_POINT
              || perspective->mode == PerspectiveMode_3_POINT ) {
             perspective->axis_horizon_lock = true;
@@ -818,7 +832,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             ImGui::SetTooltip("Show and use the current perspective guides.");
         }
 
-        const char* perspective_modes[] = { "1-Point", "2-Point", "3-Point", "Radial" };
+        const char* perspective_modes[] = { "1-Point", "2-Point", "3-Point", "5-Point" };
         ImGui::PushItemWidth(gui->scale * 180);
         perspective->mode = clamp(perspective->mode, 0, array_count(perspective_modes) - 1);
         i32 selected_mode = perspective->mode;
@@ -829,7 +843,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
         if ( ImGui::IsItemHovered() ) {
-            ImGui::SetTooltip("Choose the perspective construction. 1-, 2-, and 3-point modes are implemented.");
+            ImGui::SetTooltip("Choose the perspective construction.");
         }
         ImGui::PopItemWidth();
 
@@ -872,8 +886,34 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
                 ImGui::SetTooltip("Allow snapping to the line perpendicular to the horizon through the stroke start.");
             }
         }
+        if ( perspective->mode == PerspectiveMode_5_POINT ) {
+            ImGui::Spacing();
+            ImGui::Text("Horizontal Scalar");
+            float horizontal = clamp(perspective->horizontal_scalar, -1.0f, 1.0f) * 100.0f;
+            ImGui::PushItemWidth(-1);
+            if ( ImGui::SliderFloat("##five_point_horizontal", &horizontal, -100.0f, 100.0f, "%.0f%%") ) {
+                perspective->horizontal_scalar = horizontal / 100.0f;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            ImGui::PopItemWidth();
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("-100%% centers the horizontal scalar, 0%% places it on the radius, and 100%% places it one diameter beyond.");
+            }
+            ImGui::Text("Vertical Scalar");
+            float vertical = clamp(perspective->vertical_scalar, -1.0f, 1.0f) * 100.0f;
+            ImGui::PushItemWidth(-1);
+            if ( ImGui::SliderFloat("##five_point_vertical", &vertical, -100.0f, 100.0f, "%.0f%%") ) {
+                perspective->vertical_scalar = vertical / 100.0f;
+                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+            }
+            ImGui::PopItemWidth();
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("-100%% centers the vertical scalar, 0%% places it on the radius, and 100%% places it one diameter beyond.");
+            }
+        }
         if ( perspective->mode == PerspectiveMode_2_POINT
-             || perspective->mode == PerspectiveMode_3_POINT ) {
+             || perspective->mode == PerspectiveMode_3_POINT
+             || perspective->mode == PerspectiveMode_5_POINT ) {
             ImGui::Spacing();
             ImGui::Text("Guide Sample");
             const i32 sample_distances[] = {32, 64, 128, 256};
@@ -890,7 +930,9 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("Distance sampled before selecting a guide. Larger values ignore longer starting contact motion.");
             }
-
+        }
+        if ( perspective->mode == PerspectiveMode_2_POINT
+             || perspective->mode == PerspectiveMode_3_POINT ) {
             ImGui::Spacing();
             ImGui::Text("Upward Bias");
             if ( perspective->upward_bias < 0.0f || perspective->upward_bias > 1.0f ) {
@@ -1024,7 +1066,8 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
     if ( !perspective->enabled
          || (perspective->mode != PerspectiveMode_1_POINT
              && perspective->mode != PerspectiveMode_2_POINT
-             && perspective->mode != PerspectiveMode_3_POINT) ) {
+             && perspective->mode != PerspectiveMode_3_POINT
+             && perspective->mode != PerspectiveMode_5_POINT) ) {
         return;
     }
     gui_perspective_ensure_initialized(milton);
@@ -1081,6 +1124,38 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
         draw->AddLine(control, endpoint, IM_COL32(0, 0, 0, 90), ui * 2.0f);
         draw->AddLine(control, endpoint, IM_COL32(255, 255, 255, 95), ui);
     }
+    if ( perspective->mode == PerspectiveMode_5_POINT ) {
+        PerspectiveFisheyeCurve curves[2] = {};
+        const bool drawing = milton->working_stroke.num_points > 0
+                             && milton->platform
+                             && milton->platform->is_pointer_down;
+        const v2l curve_origin = drawing
+            ? milton->gui->perspective_snap_press_origin
+            : raster_to_canvas(milton->view, VEC2L(platform->pointer));
+        for ( i32 curve = 0; curve < 2; ++curve ) {
+            if ( !perspective_fisheye_curve(milton->view, perspective->points[0],
+                                            perspective->five_point_radius,
+                                            curve_origin,
+                                            curve, perspective->horizontal_scalar,
+                                            perspective->vertical_scalar,
+                                            &curves[curve]) ) {
+                continue;
+            }
+            ImVector<ImVec2> samples;
+            const i32 segment_count = 64;
+            for ( i32 i = 0; i <= segment_count; ++i ) {
+                const double parameter = (double)i / segment_count;
+                const v2f p = perspective_fisheye_curve_point(curves[curve], parameter);
+                samples.push_back(ImVec2(p.x, p.y));
+            }
+            draw->AddPolyline(samples.Data, samples.Size, IM_COL32(0, 0, 0, 75),
+                              false, ui * 2.0f);
+            draw->AddPolyline(samples.Data, samples.Size,
+                              curve == 0 ? IM_COL32(120, 220, 255, 120)
+                                         : IM_COL32(255, 155, 90, 120),
+                              false, ui);
+        }
+    }
     if ( point_count >= 2 ) {
         const ImVec2 a = ImVec2((f32)raster_points[0].x, (f32)raster_points[0].y);
         const ImVec2 b = ImVec2((f32)raster_points[1].x, (f32)raster_points[1].y);
@@ -1136,6 +1211,57 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
             const ImVec2 control = ImVec2((f32)raster.x, (f32)raster.y);
             draw->AddCircleFilled(control, ui * 7.0f, IM_COL32(0, 0, 0, 190), 24);
             draw->AddCircleFilled(control, ui * 4.5f, colors[i], 24);
+        }
+    }
+    if ( perspective->mode == PerspectiveMode_5_POINT ) {
+        v2l center = raster_points[0];
+        v2l radius_point = {};
+        if ( try_canvas_to_raster_with_scale(milton->view, perspective->five_point_radius,
+                                             milton->view->scale, &radius_point) ) {
+            const ImVec2 c = ImVec2((f32)center.x, (f32)center.y);
+            const ImVec2 r = ImVec2((f32)radius_point.x, (f32)radius_point.y);
+            const float radius = sqrtf((r.x - c.x)*(r.x - c.x) + (r.y - c.y)*(r.y - c.y));
+            draw->AddCircle(c, radius, IM_COL32(140, 210, 150, 45), 96, ui);
+            draw->AddCircleFilled(r, ui * 6.0f, IM_COL32(0, 0, 0, 175), 24);
+            draw->AddCircleFilled(r, ui * 4.0f, IM_COL32(180, 240, 140, 230), 24);
+            const ImVec2 opposite = c + (c - r);
+            draw->AddCircleFilled(opposite, ui * 6.0f, IM_COL32(0, 0, 0, 175), 24);
+            draw->AddCircleFilled(opposite, ui * 4.0f, IM_COL32(225, 190, 110, 230), 24);
+            const ImVec2 horizontal = (r - c) * (1.0f + perspective->horizontal_scalar);
+            const ImVec2 vertical_axis = ImVec2(-horizontal.y, horizontal.x);
+            const f32 horizontal_length = sqrtf(horizontal.x*horizontal.x
+                                                + horizontal.y*horizontal.y);
+            const f32 base_radius = sqrtf((r.x - c.x)*(r.x - c.x)
+                                          + (r.y - c.y)*(r.y - c.y));
+            const ImVec2 vertical = vertical_axis / max(1.0f, horizontal_length)
+                                    * base_radius * (1.0f + perspective->vertical_scalar);
+            const ImVec2 horizontal_scalar = c + horizontal;
+            const ImVec2 vertical_scalar = c + vertical;
+            draw->AddCircle(horizontal_scalar, ui * 5.0f, IM_COL32(120, 220, 255, 190),
+                            24, ui);
+            draw->AddCircle(vertical_scalar, ui * 5.0f, IM_COL32(255, 155, 90, 190),
+                            24, ui);
+            draw->AddCircle(c - horizontal, ui * 5.0f,
+                            IM_COL32(120, 220, 255, 190), 24, ui);
+            draw->AddCircle(c - vertical, ui * 5.0f,
+                            IM_COL32(255, 155, 90, 190), 24, ui);
+            const ImVec2 diameter = r - opposite;
+            const ImVec2 down_normal = ImVec2(-diameter.y, diameter.x);
+            const f32 normal_length = sqrtf(down_normal.x*down_normal.x
+                                            + down_normal.y*down_normal.y);
+            if ( normal_length > 0.0f ) {
+                ImVec2 normal = down_normal / normal_length;
+                if ( normal.y > 0.0f ) { normal = normal * -1.0f; }
+                const ImVec2 down = normal * (-ui * 48.0f);
+                for ( i32 band = 0; band < 12; ++band ) {
+                    const f32 t0 = (f32)band / 12.0f;
+                    const f32 t1 = (f32)(band + 1) / 12.0f;
+                    draw->AddQuadFilled(opposite + down * t0, r + down * t0,
+                                        r + down * t1, opposite + down * t1,
+                                        IM_COL32(190, 210, 225,
+                                                 (int)(128 * (1.0f - t0))));
+                }
+            }
         }
     }
     draw->PopClipRect();

@@ -199,7 +199,7 @@ enum PerspectiveMode
     PerspectiveMode_1_POINT,
     PerspectiveMode_2_POINT,
     PerspectiveMode_3_POINT,
-    PerspectiveMode_RADIAL,
+    PerspectiveMode_5_POINT,
 
     PerspectiveMode_COUNT,
 };
@@ -218,6 +218,9 @@ struct PerspectiveState
     b32 snap_vertical;
     float upward_bias;
     i32 snap_sample_index;
+    float horizontal_scalar; // -1 = center, 0 = radius, 1 = one diameter beyond radius
+    float vertical_scalar;
+    v2l five_point_radius;
 };
 #pragma pack(pop)
 

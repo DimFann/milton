@@ -186,6 +186,175 @@ perspective_project_to_axis(v2l origin, v2f axis, v2l point, v2l* result)
 }
 
 b32
+perspective_fisheye_curve(CanvasView* view, v2l center, v2l radius_point, v2l origin, i32 curve, float horizontal_scalar,
+                          float vertical_scalar, PerspectiveFisheyeCurve* result)
+{
+    v2l center_raster = {}, origin_raster = {}, radius_raster = {};
+    if ( !try_canvas_to_raster_with_scale(view, center, view->scale, &center_raster)
+         || !try_canvas_to_raster_with_scale(view, radius_point, view->scale, &radius_raster)
+         || !try_canvas_to_raster_with_scale(view, origin, view->scale, &origin_raster) ) {
+        return false;
+    }
+    const double radius_x = canvas_coordinate_difference(radius_raster.x, center_raster.x);
+    const double radius_y = canvas_coordinate_difference(radius_raster.y, center_raster.y);
+    const double radius = sqrt(radius_x*radius_x + radius_y*radius_y);
+    if ( !(radius > 0.0) ) { return false; }
+    const v2f axis = curve == 0
+        ? v2f{(f32)(radius_x / radius), (f32)(radius_y / radius)}
+        : v2f{(f32)(-radius_y / radius), (f32)(radius_x / radius)};
+    const double scalar = curve == 0 ? clamp((double)horizontal_scalar, -1.0, 1.0)
+                                    : clamp((double)vertical_scalar, -1.0, 1.0);
+    const double factor = scalar + 1.0;
+    const v2f extent = axis * (f32)(radius * factor);
+    result->p0 = v2f{(f32)center_raster.x, (f32)center_raster.y} - extent;
+    result->p1 = v2f{(f32)center_raster.x, (f32)center_raster.y} + extent;
+    const v2f p = {(f32)origin_raster.x, (f32)origin_raster.y};
+    const double d = 2.0 * (result->p0.x * (result->p1.y - p.y)
+                           + result->p1.x * (p.y - result->p0.y)
+                           + p.x * (result->p0.y - result->p1.y));
+    if ( fabs(d) < 1e-6 ) {
+        result->center = (result->p0 + result->p1) * 0.5f;
+        result->radius = 0.0f;
+        result->start_angle = 0.0f;
+        result->sweep = 0.0f;
+    } else {
+        const double a2 = DOT(result->p0, result->p0);
+        const double b2 = DOT(result->p1, result->p1);
+        const double c2 = DOT(p, p);
+        result->center = {
+            (f32)((a2 * (result->p1.y - p.y)
+                   + b2 * (p.y - result->p0.y)
+                   + c2 * (result->p0.y - result->p1.y)) / d),
+            (f32)((a2 * (p.x - result->p1.x)
+                   + b2 * (result->p0.x - p.x)
+                   + c2 * (result->p1.x - result->p0.x)) / d),
+        };
+        result->radius = magnitude(result->p0 - result->center);
+        result->start_angle = atan2f(result->p0.y - result->center.y,
+                                     result->p0.x - result->center.x);
+        const float end_angle = atan2f(result->p1.y - result->center.y,
+                                       result->p1.x - result->center.x);
+        const float point_angle = atan2f(p.y - result->center.y,
+                                         p.x - result->center.x);
+        auto positive_angle = [](float value) {
+            while ( value < 0.0f ) { value += 2.0f * kPi; }
+            return value;
+        };
+        const float positive_end = positive_angle(end_angle - result->start_angle);
+        const float positive_point = positive_angle(point_angle - result->start_angle);
+        result->sweep = positive_point <= positive_end
+            ? positive_end : positive_end - 2.0f * kPi;
+    }
+    return true;
+}
+
+v2f
+perspective_fisheye_curve_point(PerspectiveFisheyeCurve curve, double parameter)
+{
+    const float t = clamp((f32)parameter, 0.0f, 1.0f);
+    if ( curve.sweep == 0.0f ) {
+        return curve.p0 + (curve.p1 - curve.p0) * t;
+    }
+    const float angle = curve.start_angle + curve.sweep * t;
+    return curve.center + v2f{cosf(angle), sinf(angle)} * curve.radius;
+}
+
+v2f
+perspective_fisheye_curve_tangent(PerspectiveFisheyeCurve curve, double parameter)
+{
+    const float t = clamp((f32)parameter, 0.0f, 1.0f);
+    if ( curve.sweep == 0.0f ) { return curve.p1 - curve.p0; }
+    const float angle = curve.start_angle + curve.sweep * t;
+    return v2f{-sinf(angle), cosf(angle)} * (curve.radius * curve.sweep);
+}
+
+static double
+perspective_fisheye_nearest_parameter(PerspectiveFisheyeCurve curve, v2f point,
+                                      double preferred_parameter)
+{
+    if ( curve.sweep == 0.0f ) {
+        const v2f direction = curve.p1 - curve.p0;
+        const double length_squared = DOT(direction, direction);
+        return length_squared > 0.0
+            ? clamp((double)DOT(point - curve.p0, direction) / length_squared, 0.0, 1.0)
+            : 0.0;
+    }
+    double parameter = clamp(preferred_parameter, 0.0, 1.0);
+    double best_distance = DBL_MAX;
+    auto consider = [&](double candidate) {
+        candidate = clamp(candidate, 0.0, 1.0);
+        const v2f p = perspective_fisheye_curve_point(curve, candidate);
+        const double dx = (double)p.x - point.x;
+        const double dy = (double)p.y - point.y;
+        const double distance = dx*dx + dy*dy;
+        if ( distance < best_distance ) {
+            best_distance = distance;
+            parameter = candidate;
+        }
+    };
+    consider(parameter);
+    consider(0.0);
+    consider(1.0);
+    const double angle = atan2((double)point.y - curve.center.y,
+                               (double)point.x - curve.center.x);
+    // Include both wraps so clockwise arcs and arcs crossing +/-pi use the same projection.
+    for ( i32 wrap = -1; wrap <= 1; ++wrap ) {
+        consider((angle - curve.start_angle + wrap * 2.0 * (double)kPi) / curve.sweep);
+    }
+    return parameter;
+}
+
+b32
+perspective_project_to_fisheye_curve(CanvasView* view, PerspectiveFisheyeCurve fisheye,
+                                     v2l point, double preferred_parameter, v2l* result)
+{
+    v2l point_raster = {};
+    if ( !try_canvas_to_raster_with_scale(view, point, view->scale, &point_raster) ) {
+        return false;
+    }
+    const double parameter = perspective_fisheye_nearest_parameter(
+        fisheye, {(f32)point_raster.x, (f32)point_raster.y}, preferred_parameter);
+    const v2f projected = perspective_fisheye_curve_point(fisheye, parameter);
+    v2l raster = {(i64)llround(projected.x), (i64)llround(projected.y)};
+    return try_raster_to_canvas_with_scale(view, raster, view->scale, result);
+}
+
+b32
+perspective_project_to_fisheye(CanvasView* view, v2l center, v2l radius_point, v2l origin, v2l point,
+                               i32 curve, float horizontal_scalar, float vertical_scalar, v2l* result)
+{
+    PerspectiveFisheyeCurve fisheye = {};
+    return perspective_fisheye_curve(view, center, radius_point, origin, curve,
+                                     horizontal_scalar, vertical_scalar, &fisheye)
+        && perspective_project_to_fisheye_curve(view, fisheye, point, 0.5, result);
+}
+
+double
+perspective_fisheye_alignment(CanvasView* view, v2l center, v2l radius_point, v2l origin, v2l point,
+                              i32 curve, float horizontal_scalar, float vertical_scalar)
+{
+    PerspectiveFisheyeCurve fisheye = {};
+    v2l point_raster = {}, origin_raster = {};
+    if ( !perspective_fisheye_curve(view, center, radius_point, origin, curve,
+                                    horizontal_scalar, vertical_scalar, &fisheye)
+         || !try_canvas_to_raster_with_scale(view, point, view->scale, &point_raster)
+         || !try_canvas_to_raster_with_scale(view, origin, view->scale, &origin_raster) ) {
+        return 0.0;
+    }
+    const double parameter = perspective_fisheye_nearest_parameter(
+        fisheye, {(f32)point_raster.x, (f32)point_raster.y}, 0.5);
+    const v2f projected = perspective_fisheye_curve_point(fisheye, parameter);
+    const double dx = canvas_coordinate_difference(point_raster.x, origin_raster.x);
+    const double dy = canvas_coordinate_difference(point_raster.y, origin_raster.y);
+    const double length_squared = dx*dx + dy*dy;
+    const double error_x = (double)projected.x - point_raster.x;
+    const double error_y = (double)projected.y - point_raster.y;
+    return length_squared > 0.0
+        ? clamp(1.0 - (error_x*error_x + error_y*error_y) / length_squared, 0.0, 1.0)
+        : 0.0;
+}
+
+b32
 perspective_motion_snaps(v2l control, v2l origin, v2l point, double minimum_motion)
 {
     const double mx = canvas_coordinate_difference(point.x, origin.x);
