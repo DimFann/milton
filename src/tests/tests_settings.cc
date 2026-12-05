@@ -1,0 +1,481 @@
+static bool
+test_tool_pressure_persistence()
+{
+    Milton source = {}, restored = {};
+    milton_init(&source, 320, 320, 1, NULL, MiltonInit_FOR_TEST);
+    milton_init(&restored, 320, 320, 1, NULL, MiltonInit_FOR_TEST);
+    bool passed = true;
+    {
+        Brush wide = default_brush();
+        PersistBrushV13 encoded = {};
+        wide.radius = INT32_MAX;
+        passed = passed && persist_brush_v13(wide, &encoded) && encoded.radius == INT32_MAX;
+        wide.radius = (i64)INT32_MAX + 1;
+        passed = passed && !persist_brush_v13(wide, &encoded);
+        FILE* file = tmpfile();
+        if ( !file ) {
+            fprintf(stderr, "Cannot create temporary legacy brush fixture\n");
+            passed = false;
+        } else {
+            PersistBrushV13 saved = {};
+            saved.radius = 123456;
+            saved.color = {0.1f, 0.2f, 0.3f, 0.5f};
+            saved.alpha = 0.5f;
+            saved.pressure_opacity_min = 0.25f;
+            saved.hardness = 3.0f;
+            i32 size = offsetof(PersistBrushV13, shape);
+            bool written = fwrite(&size, sizeof(size), 1, file) == 1
+                           && fwrite(&saved, size, 1, file) == 1;
+            rewind(file);
+            Brush loaded = {};
+            bool read = read_brushes(&loaded, 1, file);
+            passed = passed && written && read && loaded.radius == 123456
+                     && loaded.color.r == 0.1f && loaded.alpha == 0.5f
+                     && loaded.pressure_opacity_min == 0.25f && loaded.hardness == 3.0f
+                     && loaded.pressure_size == 1 && loaded.shape_aspect == 0.4f;
+            fclose(file);
+        }
+    }
+    for ( int pen = 0; pen <= 1; ++pen ) {
+        for ( int eraser = 0; eraser <= 1; ++eraser ) {
+            source.flags_in_eraser_mode = true;
+            source.pen_pressure_opacity_stash = pen != 0;
+            source.eraser_pressure_opacity = eraser != 0;
+            source.working_stroke.flags = StrokeFlag_ERASER | (eraser ? StrokeFlag_PRESSURE_TO_OPACITY : 0);
+            BrushPreset saved[2] = {};
+            preset_capture(&source, &saved[0], BrushEnum_PEN);
+            preset_capture(&source, &saved[1], BrushEnum_ERASER);
+            passed = passed && saved[0].pressure_opacity == pen && saved[1].pressure_opacity == eraser;
+
+            restored.flags_in_eraser_mode = false;
+            restored.working_stroke.flags = 0;
+            preset_apply(&restored, &saved[0]);
+            preset_apply(&restored, &saved[1]);
+            passed = passed && ((restored.working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY) != 0) == (pen != 0)
+                     && restored.eraser_pressure_opacity == (eraser != 0);
+
+            // Applying a pen preset while erasing must update the pen stash, not the eraser flag.
+            restored.flags_in_eraser_mode = true;
+            restored.pen_pressure_opacity_stash = pen == 0;
+            restored.working_stroke.flags = StrokeFlag_ERASER | (eraser ? StrokeFlag_PRESSURE_TO_OPACITY : 0);
+            preset_apply(&restored, &saved[0]);
+            passed = passed && restored.pen_pressure_opacity_stash == (pen != 0)
+                     && ((restored.working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY) != 0) == (eraser != 0);
+        }
+    }
+    source.flags_in_eraser_mode = false;
+    source.flags_in_blur_mode = true;
+    source.pen_pressure_opacity_stash = true;
+    source.blur_pressure_opacity = false;
+    source.working_stroke.flags = StrokeFlag_BLUR;
+    source.brush_sizes[BrushEnum_BLUR] = 73;
+    source.brushes[BrushEnum_BLUR].alpha = 0.37f;
+    BrushPreset pen_options = {}, blur_options = {};
+    preset_capture(&source, &pen_options, BrushEnum_PEN);
+    preset_capture(&source, &blur_options, BrushEnum_BLUR);
+    restored.flags_in_eraser_mode = false;
+    restored.flags_in_blur_mode = false;
+    preset_apply(&restored, &pen_options);
+    preset_apply(&restored, &blur_options);
+    passed = passed && pen_options.pressure_opacity && !blur_options.pressure_opacity
+             && !restored.blur_pressure_opacity && restored.brush_sizes[BrushEnum_BLUR] == 73
+             && restored.brushes[BrushEnum_BLUR].alpha == 0.37f
+             && (restored.working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY);
+    BrushPreset records[3] = {pen_options, {}, blur_options};
+    preset_capture(&source, &records[1], BrushEnum_ERASER);
+    for ( int count = 2; count <= 3; ++count ) {
+        FILE* file = tmpfile();
+        if ( !file ) { passed = false; break; }
+        u32 size = sizeof(BrushPreset);
+        bool written = fwrite(&size, sizeof(size), 1, file) == 1
+                       && fwrite(records, sizeof(BrushPreset), count, file) == count;
+        rewind(file);
+        restored.brush_sizes[BrushEnum_BLUR] = 19;
+        passed = passed && written && read_tool_state(&restored, file)
+                 && restored.brush_sizes[BrushEnum_BLUR] == (count == 3 ? 73 : 19)
+                 && (restored.working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY);
+        fclose(file);
+    }
+
+    milton_reset_canvas_and_set_default(&source);
+    source.canvas->perspective = {
+        true,
+        true,
+        PerspectiveMode_2_POINT,
+        true,
+        {{-543210, 987654}, {765432, -123456}, {-111222, 333444}},
+        PerspectiveMode_2_POINT,
+        true,
+        true,
+        true,
+        0.5f,
+        2,
+        0.0f,
+        0.0f,
+        {123456, -654321},
+    };
+    source.canvas->perspective_mode_states[PerspectiveMode_2_POINT] =
+        source.canvas->perspective;
+    PerspectiveGuide saved_guide = {};
+    snprintf(saved_guide.name, sizeof(saved_guide.name), "Architectural");
+    saved_guide.state = source.canvas->perspective;
+    saved_guide.state.points[2] = {-222333, 444555};
+    push(&source.canvas->perspective_guides, saved_guide);
+    source.persist->mlt_file_path = TO_PATH_STR("TEST_tool_pressure.mlt");
+    restored.persist->mlt_file_path = source.persist->mlt_file_path;
+    Stroke stroke = {};
+    stroke.brush = default_brush();
+    stroke.brush.radius = source.view->scale * 10;
+    stroke.brush.shape = BrushShape_RECTANGLE;
+    stroke.brush.shape_aspect = 0.27f;
+    stroke.brush.hardness = 3.5f;
+    stroke.brush.pressure_size_min = 0.35f;
+    stroke.brush.tilt_angle = 1;
+    stroke.num_points = 2;
+    stroke.points = arena_alloc_array(&source.canvas->arena, 2, v2l);
+    stroke.pressures = arena_alloc_array(&source.canvas->arena, 2, f32);
+    stroke.angles = arena_alloc_array(&source.canvas->arena, 2, f32);
+    stroke.points[0] = {0, 0};
+    stroke.points[1] = {1000, 1000};
+    stroke.pressures[0] = stroke.pressures[1] = 1.0f;
+    stroke.angles[0] = -0.5f;
+    stroke.angles[1] = 1.2f;
+    stroke.layer_id = source.canvas->working_layer->id;
+    stroke.id = source.canvas->stroke_id_count++;
+    stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+    Stroke* saved_stroke = layer::layer_push_stroke(source.canvas->working_layer, stroke);
+    for ( int enabled = 0; enabled <= 1; ++enabled ) {
+        saved_stroke->flags = enabled ? StrokeFlag_ERASER : StrokeFlag_PRESSURE_TO_OPACITY;
+        milton_save(&source);
+        restored.flags_in_eraser_mode = false;
+        restored.working_stroke.flags = enabled ? StrokeFlag_PRESSURE_TO_OPACITY : 0;
+        milton_load(&restored);
+        passed = passed && ((restored.working_stroke.flags & StrokeFlag_PRESSURE_TO_OPACITY) != 0) == (enabled != 0);
+        passed = passed && restored.canvas->perspective.enabled
+                 && restored.canvas->perspective.snap
+                 && restored.canvas->perspective.mode == PerspectiveMode_2_POINT
+                 && restored.canvas->perspective.initialized
+                 && restored.canvas->perspective.initialized_mode == PerspectiveMode_2_POINT
+                 && restored.canvas->perspective.axis_horizon_lock
+                 && restored.canvas->perspective.snap_all_tools
+                 && restored.canvas->perspective.snap_vertical
+                 && restored.canvas->perspective.upward_bias == 0.5f
+                 && restored.canvas->perspective.snap_sample_index == 2
+                 && restored.canvas->perspective.horizontal_scalar == 0.0f
+                 && restored.canvas->perspective.vertical_scalar == 0.0f
+                 && restored.canvas->perspective.five_point_radius
+                    == v2l{123456, -654321}
+                 && restored.canvas->perspective_mode_states[PerspectiveMode_2_POINT].initialized
+                 && restored.canvas->perspective_guides.count == 1
+                 && strcmp(restored.canvas->perspective_guides[0].name, "Architectural") == 0
+                 && restored.canvas->perspective_guides[0].state.points[2]
+                    == v2l{-222333, 444555}
+                 && restored.canvas->perspective.points[0] == v2l{-543210, 987654}
+                 && restored.canvas->perspective.points[1] == v2l{765432, -123456}
+                 && restored.canvas->perspective.points[2] == v2l{-111222, 333444};
+        Stroke* loaded = get(&restored.canvas->working_layer->strokes, 0);
+        passed = passed && loaded->angles && loaded->angles[0] == -0.5f && loaded->angles[1] == 1.2f
+                 && loaded->brush.radius == stroke.brush.radius && loaded->brush.shape == BrushShape_RECTANGLE
+                 && loaded->brush.shape_aspect == 0.27f && loaded->brush.hardness == 3.5f
+                 && loaded->brush.pressure_size_min == 0.35f && loaded->brush.tilt_angle == 1;
+    }
+    source.persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH;
+    saved_stroke->brush.radius = (i64)INT32_MAX + 12345;
+    source.brushes[BrushEnum_PEN].radius = (i64)INT32_MAX + 300;
+    source.brushes[BrushEnum_BLUR].radius = (i64)INT32_MAX + 500;
+    source.brushes[BrushEnum_BLUR].hardness = 3.25f;
+    source.brush_sizes[BrushEnum_BLUR] = 73;
+    push(&source.canvas->history, HistoryElement{HistoryElement_STROKE_ADD, saved_stroke->layer_id});
+    milton_save(&source);
+    FILE* wide_file = platform_fopen(source.persist->mlt_file_path, TO_PATH_STR("rb"));
+    u32 wide_header[3] = {};
+    bool wide_header_ok = wide_file && fread(wide_header, sizeof(wide_header), 1, wide_file) == 1;
+    if ( wide_file ) { fclose(wide_file); }
+    passed = passed && !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED) && wide_header_ok
+             && wide_header[0] == MILTON_MAGIC_NUMBER && wide_header[1] == MLT_VERSION_WIDE_BRUSH
+             && wide_header[2] == MLT_RESOLUTION_DEEP;
+    milton_load(&restored, false);
+    Stroke* wide_stroke = get(&restored.canvas->working_layer->strokes, 0);
+    passed = passed && restored.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH
+             && restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+             && wide_stroke->brush.radius == saved_stroke->brush.radius
+             && wide_stroke->angles && wide_stroke->angles[0] == -0.5f && wide_stroke->angles[1] == 1.2f
+             && restored.canvas->history.count == 1
+             && restored.canvas->history[0].type == HistoryElement_STROKE_ADD;
+    for ( int i = 0; i < BrushEnum_COUNT; ++i ) {
+        passed = passed && brush_equal(source.brushes[i], restored.brushes[i])
+                 && source.brush_sizes[i] == restored.brush_sizes[i];
+    }
+    milton_save(&restored);
+    milton_load(&restored, false);
+    passed = passed && restored.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH
+             && get(&restored.canvas->working_layer->strokes, 0)->brush.radius == saved_stroke->brush.radius
+             && brush_equal(source.brushes[BrushEnum_BLUR], restored.brushes[BrushEnum_BLUR]);
+
+    {
+        FILE* file = tmpfile();
+        if ( !file ) {
+            passed = false;
+        } else {
+            i32 size = sizeof(PersistBrushV14);
+            PersistBrushV14 invalid = persist_brush_v14(default_brush());
+            invalid.radius = -1;
+            bool written = fwrite(&size, sizeof(size), 1, file) == 1
+                           && fwrite(&invalid, sizeof(invalid), 1, file) == 1;
+            rewind(file);
+            Brush loaded = {};
+            passed = passed && written && !read_brushes(&loaded, 1, file, MLT_VERSION_WIDE_BRUSH);
+            fclose(file);
+        }
+        file = tmpfile();
+        if ( !file ) {
+            passed = false;
+        } else {
+            i32 size = sizeof(PersistBrushV14);
+            bool written = fwrite(&size, sizeof(size), 1, file) == 1;
+            rewind(file);
+            Brush loaded = {};
+            passed = passed && written && !read_brushes(&loaded, 1, file, MLT_VERSION_WIDE_BRUSH);
+            fclose(file);
+        }
+        file = tmpfile();
+        if ( !file ) {
+            passed = false;
+        } else {
+            i32 size = sizeof(PersistBrushV14) - 1;
+            bool written = fwrite(&size, sizeof(size), 1, file) == 1;
+            rewind(file);
+            Brush loaded = {};
+            passed = passed && written && !read_brushes(&loaded, 1, file, MLT_VERSION_WIDE_BRUSH);
+            fclose(file);
+        }
+    }
+    saved_stroke->angles = NULL;
+    saved_stroke->brush.radius = stroke.brush.radius;
+    source.brushes[BrushEnum_PEN].radius = 100;
+    source.brushes[BrushEnum_BLUR].radius = 100;
+    source.persist->mlt_binary_version = 12;
+    source.persist->coordinate_resolution = MLT_RESOLUTION_LEGACY;
+    milton_save(&source);
+    milton_load(&restored, false, false);
+    passed = passed && !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED)
+             && restored.canvas->working_layer->strokes.count == 1
+             && get(&restored.canvas->working_layer->strokes, 0)->angles == NULL;
+    arena_free(&source.root_arena);
+    arena_free(&restored.root_arena);
+    fprintf(passed ? stdout : stderr, "Pen/eraser/blur pressure options, legacy/current tool files, and canvas loading: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_preserve_opacity_settings()
+{
+    MiltonSettings saved = {};
+    settings_init(&saved);
+    set_default_bindings(&saved.bindings);
+    const bool default_a_is_contextual =
+        saved.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY].bound_key == 'a'
+        && saved.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING].bound_key == 'a';
+    saved.preserve_opacity = 1;
+    saved.position_smoothing = 0.73f;
+    saved.pressure_smoothing = 0.61f;
+    saved.navigation_cache_mb = 768;
+    binding_with_release(&saved.bindings, Modifier_ALT, 'p', Action_PEEK_OUT, ActionRelease_PEEK_OUT);
+    binding(&saved.bindings, Modifier_CTRL, 'k', Action_TOGGLE_PRESERVE_OPACITY);
+    binding(&saved.bindings, Modifier_NONE, 'g', Action_MODE_BLUR);
+
+    // missing: how many of the previously newest press actions (PRESERVE_OPACITY, BLUR, FILL)
+    // the file predates. Every legacy fixture also predates the contextual blur toggle.
+    // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
+    auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded, bool pre_nav = false) {
+        FILE* file = tmpfile();
+        if ( !file ) { return false; }
+        bool ok = false;
+        if ( missing ) {
+            const int binding_missing = missing + 1;
+            MiltonSettings fixture = source;
+            for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
+                fixture.bindings.bindings[i].action = (BindableAction)(i - binding_missing);
+            }
+            const int first = Action_COUNT - binding_missing;
+            const size_t offset = offsetof(MiltonSettings, bindings) + first * sizeof(Binding);
+            const size_t end = missing == 1 ? (pre_nav ? offsetof(MiltonSettings, navigation_cache_mb)
+                                                       : offsetof(MiltonSettings, fill_opacity))
+                                            : offsetof(MiltonSettings, navigation_cache_mb);
+            const u16 size = (u16)(end - binding_missing * sizeof(Binding));
+            const auto* bytes = reinterpret_cast<const u8*>(&fixture);
+            ok = fwrite(&size, sizeof(size), 1, file) == 1
+                 && fwrite(bytes, 1, offset, file) == offset
+                 && fwrite(bytes + offset + binding_missing * sizeof(Binding), 1, size - offset, file) == size - offset;
+        } else {
+            const u16 size = sizeof(source);
+            ok = fwrite(&size, sizeof(size), 1, file) == 1 && fwrite(&source, size, 1, file) == 1;
+        }
+        rewind(file);
+        ok = ok && read_milton_settings(loaded, file);
+        fclose(file);
+        return ok;
+    };
+
+    MiltonSettings loaded = {};
+    bool passed = round_trip(saved, 3, &loaded);
+    passed = passed && default_a_is_contextual;
+    const Binding& preserve = loaded.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY];
+    const Binding& release = loaded.bindings.bindings[ActionRelease_PEEK_OUT];
+    const Binding& fill = loaded.bindings.bindings[Action_MODE_FILL];
+    const Binding& blur_smoothing =
+        loaded.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING];
+    // Files predating the action gain the default A.
+    passed = passed && preserve.bound_key == 'a' && preserve.modifiers == Modifier_NONE
+             && preserve.action == Action_TOGGLE_PRESERVE_OPACITY
+             && blur_smoothing.bound_key == 'a'
+             && blur_smoothing.action == Action_TOGGLE_BLUR_OPACITY_SMOOTHING
+             && release.action == ActionRelease_PEEK_OUT && release.modifiers == Modifier_ALT
+             && release.bound_key == 'p' && release.on_release
+             && loaded.position_smoothing == saved.position_smoothing
+             && loaded.pressure_smoothing == saved.pressure_smoothing
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT && fill.action == Action_MODE_FILL;
+    binding(&saved.bindings, Modifier_NONE, 'a', Action_MODE_PEN);
+    passed = passed && round_trip(saved, 3, &loaded) && preserve.bound_key == Binding::UNBOUND
+             && loaded.bindings.bindings[Action_MODE_PEN].bound_key == 'a';
+    passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == 'k' && preserve.modifiers == Modifier_CTRL
+             && loaded.preserve_opacity == 1
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g';
+    // Settings saved while the action was retired have a cleared slot; A returns only when free.
+    saved.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY] = {};
+    passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == Binding::UNBOUND
+             && preserve.action == Action_TOGGLE_PRESERVE_OPACITY;
+    binding(&saved.bindings, Modifier_NONE, 'b', Action_MODE_PEN);
+    passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == 'a' && preserve.modifiers == Modifier_NONE;
+    // An F shortcut on Preserve opacity in a pre-blur file keeps the key; blur starts unbound.
+    binding(&saved.bindings, Modifier_NONE, 'f', Action_TOGGLE_PRESERVE_OPACITY);
+    passed = passed && round_trip(saved, 2, &loaded)
+             && preserve.bound_key == 'f'
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == Binding::UNBOUND
+             && release.action == ActionRelease_PEEK_OUT
+             && loaded.preserve_opacity == 1
+             && loaded.position_smoothing == saved.position_smoothing;
+    binding(&saved.bindings, Modifier_NONE, 'p', Action_TOGGLE_PRESERVE_OPACITY);
+    binding(&saved.bindings, Modifier_NONE, 'f', Action_MODE_PEN);
+    passed = passed && round_trip(saved, 2, &loaded)
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == Binding::UNBOUND
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT;
+    passed = passed && round_trip(saved, 0, &loaded)
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g';
+    // Files from before the fill tool keep their settings and gain Shift+F, taking it from any older action.
+    saved.default_zoom_level = 3.5f;
+    settings_init(&loaded);
+    loaded.fill_opacity = 0.25f;
+    passed = passed && round_trip(saved, 1, &loaded)
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g'
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT
+             && release.action == ActionRelease_PEEK_OUT && release.bound_key == 'p'
+             && loaded.navigation_cache_mb == 768 && loaded.default_zoom_level == 3.5f
+             && loaded.fill_opacity == 0.25f;
+    binding(&saved.bindings, Modifier_SHIFT, 'f', Action_MODE_ERASER);
+    passed = passed && round_trip(saved, 1, &loaded)
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT
+             && loaded.bindings.bindings[Action_MODE_ERASER].bound_key == Binding::UNBOUND;
+    binding(&saved.bindings, Modifier_NONE, 'e', Action_MODE_ERASER);
+    settings_init(&loaded);
+    passed = passed && round_trip(saved, 1, &loaded, true)
+             && loaded.navigation_cache_mb == 512
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g'
+             && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT
+             && preserve.bound_key == 'p' && loaded.preserve_opacity == 1;
+    saved.navigation_cache_mb = 1536;
+    saved.fill_opacity = 0.4f;
+    passed = passed && round_trip(saved, 0, &loaded) && loaded.navigation_cache_mb == 1536
+             && loaded.fill_opacity == 0.4f;
+    {
+        FILE* legacy_file = tmpfile();
+        MiltonSettings legacy_defaults = {};
+        settings_init(&legacy_defaults);
+        MiltonSettings legacy_loaded = legacy_defaults;
+        const u16 legacy_size =
+            (u16)offsetof(MiltonSettings, perspective_gradient_transparency);
+        bool legacy_ok = legacy_file
+                      && fwrite(&legacy_size, sizeof(legacy_size), 1, legacy_file) == 1
+                      && fwrite(&saved, legacy_size, 1, legacy_file) == 1;
+        if ( legacy_file ) {
+            rewind(legacy_file);
+            legacy_ok = legacy_ok && read_milton_settings(&legacy_loaded, legacy_file);
+            fclose(legacy_file);
+        }
+        passed = passed && legacy_ok
+              && legacy_loaded.perspective_gradient_transparency
+                 == legacy_defaults.perspective_gradient_transparency;
+    }
+    MiltonSettings corrupt = saved;
+    memset(corrupt.bindings.bindings, 0, sizeof(corrupt.bindings.bindings));
+    FILE* corrupt_file = tmpfile();
+    if ( corrupt_file ) {
+        u16 size = sizeof(corrupt);
+        fwrite(&size, sizeof(size), 1, corrupt_file);
+        fwrite(&corrupt, sizeof(corrupt), 1, corrupt_file);
+        rewind(corrupt_file);
+        passed = passed && !read_milton_settings(&loaded, corrupt_file);
+        fclose(corrupt_file);
+    }
+    MiltonInput input = {};
+    input.flags = MiltonInputFlags_SAVE_FILE;
+    input.mode_to_set = MiltonMode::PEN;
+
+    binding_dispatch_action(Action_MODE_BLUR, &input, nullptr, {});
+    passed = passed && input.mode_to_set == MiltonMode::BLUR && mode_is_for_drawing(input.mode_to_set);
+    MiltonSettings contextual = {};
+    Milton contextual_milton = {};
+    contextual_milton.settings = &contextual;
+    contextual_milton.current_mode = MiltonMode::PEN;
+    binding_dispatch_action(Action_TOGGLE_PRESERVE_OPACITY, &input, &contextual_milton, {});
+    binding_dispatch_action(Action_TOGGLE_BLUR_OPACITY_SMOOTHING, &input, &contextual_milton, {});
+    passed = passed && contextual.preserve_opacity && !contextual.blur_opacity_smoothing;
+    contextual_milton.current_mode = MiltonMode::BLUR;
+    binding_dispatch_action(Action_TOGGLE_PRESERVE_OPACITY, &input, &contextual_milton, {});
+    binding_dispatch_action(Action_TOGGLE_BLUR_OPACITY_SMOOTHING, &input, &contextual_milton, {});
+    passed = passed && contextual.preserve_opacity && contextual.blur_opacity_smoothing;
+    if ( !passed ) { fprintf(stderr, "Preserve opacity settings compatibility or neighboring blur/fill binding failed\n"); }
+    return passed;
+}
+
+#if defined(_WIN32)
+static bool
+test_vram_stats()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+        fprintf(stderr, "Cannot initialize VRAM test video: %s\n", SDL_GetError());
+        return false;
+    }
+    SDL_Window* window = SDL_CreateWindow("VRAM stats test", 0, 0, 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
+    if ( !context || !gl::load() ) {
+        fprintf(stderr, "Cannot initialize VRAM test OpenGL: %s\n", SDL_GetError());
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+    GLuint texture = gl::new_color_texture(2048, 2048);
+    GLuint framebuffer = gl::new_fbo(texture, 0, GL_TEXTURE_2D);
+    glBindFramebufferEXT(GL_FRAMEBUFFER, framebuffer);
+    glClearColor(0.25f, 0.5f, 0.75f, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    u8 pixel[4];
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    SystemStats stats = {};
+    platform_system_stats(&stats);
+    SDL_Delay(1100);
+    platform_system_stats(&stats);
+    bool passed = stats.vram_total_mb > 0 && stats.vram_system_used_mb >= 0
+                  && stats.vram_system_used_mb <= stats.vram_total_mb && stats.vram_used_mb > 0
+                  && glGetError() == GL_NO_ERROR;
+    fprintf(passed ? stdout : stderr, "VRAM system %.0f / %.0f MB, Milton %.0f MB: %s\n",
+            stats.vram_system_used_mb, stats.vram_total_mb, stats.vram_used_mb, passed ? "passed" : "FAILED");
+    glDeleteTextures(1, &texture);
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return passed;
+}
+#endif
+

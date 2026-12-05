@@ -1,0 +1,211 @@
+platform_settings_load(PlatformSettings* prefs)
+{
+    b32 loaded = false;
+    PATH_CHAR fname[MAX_PATH] = TO_PATH_STR("platform_settings.bin");
+    platform_fname_at_config(fname, MAX_PATH);
+
+    milton_log("Prefs file: %s\n", fname);
+
+    *prefs = {};
+
+    if ( FILE* fd = platform_fopen(fname, TO_PATH_STR("rb")) ) {
+        if ( !ferror(fd) ) {
+            u16 prefs_size = 0;
+            fread(&prefs_size, sizeof(u16), 1, fd);
+
+            if (prefs_size <= sizeof(*prefs)) {
+                loaded = fread(prefs, prefs_size, 1, fd);
+                if ( prefs->layout_version != 3 ) {
+                    prefs->brush_window_left = prefs->brush_window_top = 0;
+                    prefs->brush_window_width = prefs->brush_window_height = 0;
+                    prefs->layer_window_left = prefs->layer_window_top = 0;
+                    prefs->layer_window_width = prefs->layer_window_height = 0;
+                    prefs->layout_version = 3;
+                }
+            }
+        }
+        else {
+            milton_log("Error writing to prefs file...\n");
+        }
+        fclose(fd);
+    }
+    else {
+        milton_log("Could not open file for writing prefs\n");
+    }
+
+    return loaded;
+}
+
+void
+platform_settings_save(PlatformSettings* prefs)
+{
+    PATH_CHAR fname[MAX_PATH] = TO_PATH_STR("platform_settings.bin");
+    platform_fname_at_config(fname, MAX_PATH);
+    FILE* fd = platform_fopen(fname, TO_PATH_STR("wb"));
+    if ( fd && !ferror(fd) ) {
+        prefs->layout_version = 3;
+        u16 prefs_size = sizeof(PlatformSettings);
+        fwrite(&prefs_size, sizeof(u16), 1, fd);
+        fwrite(prefs, sizeof(*prefs), 1, fd);
+        fclose(fd);
+    }
+    else {
+        milton_log("Could not open file for writing prefs :(\n");
+    }
+}
+
+static bool
+read_milton_settings(MiltonSettings* settings, FILE* fd)
+{
+    u16 struct_size = 0;
+    if ( fread(&struct_size, sizeof(struct_size), 1, fd) != 1 ) { return false; }
+
+    // Historical binding-layout cutoffs must not grow with appended settings.
+    // TOGGLE_PRESERVE_OPACITY, MODE_BLUR, MODE_FILL and the contextual blur-mode
+    // toggle were added in that order as the last press actions.
+    constexpr size_t pre_fill_max_size = offsetof(MiltonSettings, fill_opacity) - sizeof(Binding);
+    constexpr size_t pre_blur_max_size = offsetof(MiltonSettings, navigation_cache_mb) - 2 * sizeof(Binding);
+    constexpr size_t legacy_max_size = pre_blur_max_size - sizeof(Binding);
+    constexpr size_t bindings_end = offsetof(MiltonSettings, pressure_smoothing);
+    int missing = struct_size < legacy_max_size ? 3
+                : struct_size < pre_blur_max_size ? 2
+                : struct_size < pre_fill_max_size ? 1 : 0;
+    // The newest action was appended after MODE_FILL, so every older settings
+    // layout omits one additional Binding.
+    constexpr size_t pre_gradient_size = offsetof(MiltonSettings, perspective_gradient_transparency);
+    if ( struct_size <= pre_gradient_size - sizeof(Binding) ) { ++missing; }
+    const BindableAction first_new = (BindableAction)(Action_COUNT - missing);
+    const size_t new_binding_offset = offsetof(MiltonSettings, bindings) + first_new * sizeof(Binding);
+    if ( struct_size < bindings_end - missing * sizeof(Binding) ) { return false; }
+
+    MiltonSettings loaded = *settings;
+    if ( missing ) {
+        // Press actions are inserted before the sentinel and release bindings.
+        auto* bytes = reinterpret_cast<u8*>(&loaded);
+        if ( fread(bytes, 1, new_binding_offset, fd) != new_binding_offset ||
+             fread(bytes + new_binding_offset + missing * sizeof(Binding), 1, struct_size - new_binding_offset, fd)
+                 != struct_size - new_binding_offset ) {
+            return false;
+        }
+        for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
+            Binding& release = loaded.bindings.bindings[i];
+            if ( release.action == i - missing ) { release.action = (BindableAction)i; }
+        }
+
+        for ( int action = first_new; action < Action_COUNT; ++action ) {
+            if ( action == Action_TOGGLE_BLUR_OPACITY_SMOOTHING ) {
+                binding(&loaded.bindings, Modifier_NONE, 'a',
+                        Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+                continue;
+            }
+            if ( action == Action_TOGGLE_PRESERVE_OPACITY ) {
+                loaded.bindings.bindings[action] = {};  // Assigned below.
+                continue;
+            }
+            i8 key = 'f';
+            if ( action == Action_MODE_FILL ) {
+                // Fill always gets Shift+F; an older action on that chord loses it.
+                for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
+                    Binding& existing = loaded.bindings.bindings[i];
+                    if ( i != Action_MODE_FILL && existing.bound_key == key && existing.modifiers == Modifier_SHIFT ) {
+                        existing.bound_key = Binding::UNBOUND;
+                    }
+                }
+                binding(&loaded.bindings, Modifier_SHIFT, key, Action_MODE_FILL);
+                continue;
+            }
+            ModifierFlags mods = Modifier_NONE;
+            bool in_use = loaded.rotate_key == key;
+            for ( int i = Action_FIRST; i < first_new; ++i ) {
+                const Binding& existing = loaded.bindings.bindings[i];
+                in_use |= existing.bound_key == key && existing.modifiers == mods;
+            }
+            binding(&loaded.bindings, mods, in_use ? (i8)Binding::UNBOUND : key, (BindableAction)action);
+        }
+    } else {
+        size_t n = min((size_t)struct_size, sizeof(loaded));
+        if ( fread(&loaded, 1, n, fd) != n ) { return false; }
+    }
+    // Settings saved while Preserve opacity was retired left its slot cleared; restore A when free.
+    if ( loaded.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY].action != Action_TOGGLE_PRESERVE_OPACITY ) {
+        bool in_use = loaded.rotate_key == 'a';
+        for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
+            const Binding& existing = loaded.bindings.bindings[i];
+            in_use |= i != Action_TOGGLE_PRESERVE_OPACITY
+                   && i != Action_TOGGLE_BLUR_OPACITY_SMOOTHING
+                   && existing.bound_key == 'a' && existing.modifiers == Modifier_NONE;
+        }
+        binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : 'a', Action_TOGGLE_PRESERVE_OPACITY);
+    }
+    if ( loaded.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING].action
+         != Action_TOGGLE_BLUR_OPACITY_SMOOTHING ) {
+        bool in_use = loaded.rotate_key == 'a';
+        for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
+            const Binding& existing = loaded.bindings.bindings[i];
+            in_use |= i != Action_TOGGLE_PRESERVE_OPACITY
+                   && i != Action_TOGGLE_BLUR_OPACITY_SMOOTHING
+                   && existing.bound_key == 'a' && existing.modifiers == Modifier_NONE;
+        }
+        binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : 'a',
+                Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+    }
+    int valid_binding_actions = 0;
+    for ( int action = Action_FIRST; action < Action_COUNT; ++action ) {
+        valid_binding_actions +=
+            loaded.bindings.bindings[action].action == (BindableAction)action;
+    }
+    if ( valid_binding_actions < Action_COUNT - Action_FIRST - 4 ) {
+        milton_log("Rejecting settings with an invalid binding layout.\n");
+        return false;
+    }
+    loaded.ffmpeg_path[array_count(loaded.ffmpeg_path) - 1] = 0;
+    if ( !(loaded.perspective_gradient_transparency >= 0.0f
+           && loaded.perspective_gradient_transparency <= 1.0f) ) {
+        loaded.perspective_gradient_transparency = 0.125f;
+    }
+    *settings = loaded;
+    return true;
+}
+
+b32
+milton_settings_load(MiltonSettings* settings)
+{
+    PATH_CHAR settings_fname[MAX_PATH] = TO_PATH_STR("user_settings.bin"); {
+        platform_fname_at_config(settings_fname, MAX_PATH);
+    }
+
+    b32 ok = false;
+    auto* fd = platform_fopen(settings_fname, TO_PATH_STR("rb"));
+    if ( fd ) {
+        ok = read_milton_settings(settings, fd);
+        fclose(fd);
+    }
+    if ( !ok ) {
+        milton_log("Warning: Failed to read settings file\n");
+    }
+
+    return ok;
+}
+
+void milton_settings_save(MiltonSettings* settings)
+{
+    PATH_CHAR settings_fname[MAX_PATH] = TO_PATH_STR("user_settings.bin"); {
+        platform_fname_at_config(settings_fname, MAX_PATH);
+    }
+
+    b32 ok = false;
+    auto* fd = platform_fopen(settings_fname, TO_PATH_STR("wb"));
+    if ( fd ) {
+        mlt_assert( sizeof(*settings) < 1<<16 );
+        u16 sz = sizeof(*settings);
+        if ( fwrite(&sz, sizeof(sz), 1, fd) ) {
+            if ( fwrite(settings, sizeof(*settings), 1, fd) ) {
+                ok = true;
+            }
+        }
+        if ( fclose(fd) != 0 ) { ok = false; }
+    }
+    if ( !ok ) {
+        milton_log("Warning: could not correctly save settings file\n");
+    }
+}

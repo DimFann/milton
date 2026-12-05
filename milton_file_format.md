@@ -5,7 +5,8 @@ The MLT header stores a magic number and a format version. The version is
 normally the Milton minor version; experimental readers can support a newer
 format without making it the default for new files.
 
-The files src/persist.(c|h), functions `milton_save` and `milton_load` serve as
+The files under `src/persistence/` and `src/persistence/persist.h`, specifically
+the `milton_save` and `milton_load` functions, serve as
 documentation for the file format. If this is not enough, please contact me at
 bigmonachus@gmail.com
 

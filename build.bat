@@ -52,7 +52,7 @@ if errorlevel 1 (
 )
 
 set warnFlags=-FC
-set includeFlags=-I..\third_party\SDL2-2.0.8\include -I..\third_party\imgui\ -I..\third_party
+set includeFlags=-I..\src -I..\src\app -I..\src\canvas -I..\src\persistence -I..\src\platform -I..\src\render -I..\src\support -I..\src\ui -I..\third_party\SDL2-2.0.8\include -I..\third_party\imgui\ -I..\third_party
 
 if not exist build mkdir build
 if errorlevel 1 exit /b 1
@@ -102,7 +102,7 @@ if errorlevel 1 (
 set compiler_flags=/O2 /MTd /Zi %includeFlags% %warnFlags% /Femilton.exe /wd4217 /link ..\third_party\bin\%platform%\SDL2.lib OpenGL32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib oleAut32.lib winmm.lib advapi32.lib version.lib dxgi.lib pdh.lib psapi.lib
 
 if /i "%~1"=="test" (
-   cl ..\src\unity_tests.cc %compiler_flags /SUBSYSTEM:Console
+   cl ..\src\unity_tests.cc %compiler_flags% /SUBSYSTEM:Console
 ) else (
    cl Milton.res ..\src\unity.cc %compiler_flags%
 )

@@ -1,0 +1,619 @@
+test_background_picker_deferred()
+{
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    io.DisplaySize = ImVec2(600, 500);
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+    Milton milton = {};
+    milton_init(&milton, 600, 500, 1, TO_PATH_STR("background-picker-test.mlt"), MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    bool passed = true;
+    auto check = [&](bool ok, const char* message) {
+        if ( !ok ) { fprintf(stderr, "Background picker FAILED: %s\n", message); passed = false; }
+    };
+    for ( int source = BackgroundPickerSource_SWATCH; source <= BackgroundPickerSource_MENU; ++source ) {
+        milton_set_background_color(&milton, v3f{0.7f, 0.3f, 0.2f});
+        v3f original = milton.view->background_color;
+        ImVec2 pos = {};
+        auto frame = [&](ImVec2 mouse, bool down, bool show = true) {
+            io.MousePos = mouse;
+            io.MouseDown[0] = down;
+            ImGui::NewFrame();
+            milton.gui->background_picker_active = false;
+            MiltonInput input = {};
+            ImGui::SetNextWindowPos(ImVec2(20, 20));
+            ImGui::SetNextWindowSize(ImVec2(500, 450));
+            ImGui::Begin("##background-test", NULL, ImGuiWindowFlags_NoDecoration);
+            ImGui::PushItemWidth(200);
+            pos = ImGui::GetCursorScreenPos();
+            if ( show ) { gui_background_picker(&milton, (BackgroundPickerSource)source); }
+            ImGui::PopItemWidth();
+            gui_commit_background_picker(&input, &milton);
+            ImGui::End();
+            ImGui::Render();
+            return input.flags;
+        };
+        frame(ImVec2(0, 0), false);
+        ImVec2 start = source == BackgroundPickerSource_SWATCH
+                       ? ImVec2(pos.x + 45, pos.y + 45) : ImVec2(pos.x + 30, pos.y + 10);
+        frame(start, true);
+        int flags = frame(ImVec2(start.x + 35, start.y + 12), true);
+        check(milton.gui->background_picker_source == source, "drag must retain a pending color");
+        check(milton.view->background_color == original && !(flags & MiltonInputFlags_FULL_REFRESH),
+              "drag must not change the canvas or request reconstruction");
+        check(milton.renderer->background_color == original, "renderer background must remain unchanged during drag");
+        check(milton.renderer->preview_background, "drag must show a live canvas preview");
+        v3f pending = milton.gui->pending_background_color;
+        check(pending != original, "drag must update the picker preview");
+        flags = frame(ImVec2(start.x + 35, start.y + 12), false);
+        check(milton.view->background_color == pending && (flags & MiltonInputFlags_FULL_REFRESH)
+              && (flags & MiltonInputFlags_BACKGROUND_CHANGED)
+              && milton.gui->background_picker_source == BackgroundPickerSource_NONE
+              && !milton.renderer->preview_background,
+              "release must apply the final color once");
+        check(milton.canvas->history.count > 0
+              && peek(&milton.canvas->history)->type == HistoryElement_BACKGROUND_COLOR,
+              "completed adjustment must create a background undo entry");
+        flags = frame(ImVec2(0, 0), false);
+        check(!(flags & MiltonInputFlags_FULL_REFRESH), "idle frames must not request another refresh");
+        original = milton.view->background_color;
+        frame(start, true);
+        frame(ImVec2(start.x + 20, start.y + 10), true);
+        pending = milton.gui->pending_background_color;
+        frame(ImVec2(start.x + 20, start.y + 10), true, false);
+        check(milton.view->background_color == original, "closing while held must not apply before release");
+        flags = frame(ImVec2(start.x + 20, start.y + 10), false, false);
+        check(milton.view->background_color == pending && (flags & MiltonInputFlags_FULL_REFRESH),
+              "closing the picker must commit the pending color on release");
+        milton.gui->pending_background_color = milton.view->background_color;
+        milton.gui->background_picker_source = source;
+        flags = frame(ImVec2(0, 0), false, false);
+        check(!(flags & MiltonInputFlags_FULL_REFRESH), "unchanged color must not trigger reconstruction");
+    }
+    const f32 scales[] = {0.5f, 0.75f, 1.0f, 1.5f, 2.0f};
+    for ( f32 scale : scales ) {
+        milton.gui->scale = scale;
+        io.FontGlobalScale = scale;
+        io.DisplaySize = ImVec2(max(400.0f, scale*600), max(320.0f, scale*500));
+        gui_anchor_picker_top_right(milton.gui, (i32)io.DisplaySize.x);
+        ImGuiWindow* popup = NULL;
+        for ( int frame = 0; frame < 4; ++frame ) {
+            io.MousePos = ImVec2(0, 0);
+            io.MouseDown[0] = false;
+            ImGui::NewFrame();
+            ImGui::Begin("##background-layout");
+            if ( frame == 0 ) { ImGui::OpenPopup("bg_picker"); }
+            gui_background_picker_popup(&milton);
+            if ( GImGui->OpenPopupStack.Size > 0 ) {
+                popup = GImGui->OpenPopupStack.back().Window;
+            }
+            ImGui::End();
+            ImGui::Render();
+        }
+        check(popup != NULL, "anchored picker must open");
+        if ( popup ) {
+            check(fabsf(popup->Pos.x + popup->Size.x - (milton.gui->picker.panel_left - scale*6)) <= 1.0f,
+                  "picker must sit just left of the colour panel");
+            check(fabsf(popup->Pos.y - scale*6) <= 1.0f,
+                  "picker must stay pinned to the top margin");
+            check(fabsf(popup->Size.x - scale*230) <= 1.0f,
+                  "picker must be no wider than Tool Options");
+            check(popup->Pos.y >= 0 && popup->Pos.x + popup->Size.x <= io.DisplaySize.x,
+                  "picker must fit entirely inside the canvas viewport");
+            check(popup->SizeContents.x <= popup->Size.x + 1.0f,
+                  "picker controls and hint must not overflow at small scales");
+        }
+    }
+    {
+        // Clicking the wheel's bottom-left background swatch requests the popup; elsewhere it doesn't.
+        milton.gui->visible = true;
+        milton.gui->picker_collapsed = false;
+        gui_anchor_picker_top_right(milton.gui, (i32)io.DisplaySize.x);
+        const ColorPicker& picker = milton.gui->picker;
+        const f32 r = (f32)picker.bounds_radius_px;
+        auto click = [&](f32 nx, f32 ny) {
+            if ( GImGui->OpenPopupStack.Size > 0 ) { ImGui::ClosePopupToLevel(0, false); }
+            milton.gui->background_picker_requested = false;
+            gui_deactivate(milton.gui);
+            const v2i point = { (i32)(picker.center.x + nx*r), (i32)(picker.center.y + ny*r) };
+            gui_background_picker_press(milton.gui, point, true);
+            const b32 requested = milton.gui->background_picker_requested;
+            milton.gui->background_picker_requested = false;
+            MiltonInput input = {};
+            input.input_count = 1;
+            input.points[0] = v2l{ point.x, point.y };
+            gui_consume_input(milton.gui, &input);
+            return requested && !milton.gui->background_picker_requested;
+        };
+        const v3f hsv = milton.gui->picker.data.hsv;
+        check(click(-0.80f, 0.80f) && milton.gui->picker.data.hsv == hsv,
+              "pressing the background swatch must request the popup once without changing the colour");
+        check(!click(0.80f, 0.80f) && !click(-0.80f, -0.80f),
+              "clicks away from the background swatch must not open the popup");
+
+        // A press on the wheel while the popup is open closes it right away and reaches the wheel.
+        auto open_frame = [&](ImVec2 mouse, bool down) {
+            io.MousePos = mouse;
+            io.MouseDown[0] = down;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2(20, 20));
+            ImGui::Begin("##picker_hsv_test", NULL, ImGuiWindowFlags_NoDecoration);
+            if ( milton.gui->background_picker_requested ) {
+                milton.gui->background_picker_requested = false;
+                ImGui::OpenPopup("bg_picker");
+                milton.gui->background_picker_popup_id = ImGui::GetID("bg_picker");
+            }
+            gui_background_picker_popup(&milton);
+            ImGui::End();
+            ImGui::Render();
+        };
+        milton.gui->background_picker_requested = true;
+        open_frame(ImVec2(0, 0), false);
+        open_frame(ImVec2(0, 0), false);
+        ImGuiWindow* popup = GImGui->OpenPopupStack.Size ? GImGui->OpenPopupStack.back().Window : NULL;
+        check(popup != NULL, "background popup must open");
+        const v2i wheel = { (i32)picker.center.x, (i32)(picker.center.y - 0.85f*r) };
+        const v2i canvas_point = { 5, (i32)io.DisplaySize.y - 5 };
+        if ( popup ) {
+            const v2i inside = { (i32)(popup->Pos.x + popup->Size.x*0.5f), (i32)(popup->Pos.y + popup->Size.y*0.5f) };
+            check(!gui_background_picker_press(milton.gui, inside, true)
+                  && !gui_background_picker_press(milton.gui, canvas_point, true)
+                  && GImGui->OpenPopupStack.Size == 1,
+                  "presses inside the popup or on the canvas must leave it to ImGui");
+        }
+        check(gui_background_picker_press(milton.gui, wheel, true) && GImGui->OpenPopupStack.Size == 0,
+              "a press on the wheel must close the popup immediately");
+        open_frame(ImVec2((f32)wheel.x, (f32)wheel.y), true);
+        check(!io.WantCaptureMouse, "the closing press must not be captured by ImGui");
+        open_frame(ImVec2((f32)wheel.x, (f32)wheel.y), false);
+        check(!gui_background_picker_press(milton.gui, wheel, true) && !milton.gui->background_picker_requested,
+              "a closed popup must not be closed again");
+
+        // Swatch presses toggle the popup at press time, with no frames needed in between (Milton only
+        // renders on events, and a quick click's points never reach gui_consume_input).
+        const v2i swatch = { (i32)(picker.center.x - 0.80f*r), (i32)(picker.center.y + 0.80f*r) };
+        for ( int i = 0; i < 3; ++i ) {
+            check(!gui_background_picker_press(milton.gui, swatch, true) && milton.gui->background_picker_requested,
+                  "a swatch press must open the closed popup");
+            open_frame(ImVec2(0, 0), false);
+            check(GImGui->OpenPopupStack.Size == 1, "background popup must reopen");
+            check(gui_background_picker_press(milton.gui, swatch, true) && GImGui->OpenPopupStack.Size == 0
+                  && !milton.gui->background_picker_requested,
+                  "a swatch press must close the open popup without reopening it");
+        }
+        check(!gui_background_picker_press(milton.gui, swatch, false) && !milton.gui->background_picker_requested,
+              "an Alt press on the swatch must not open the popup");
+    }
+    arena_free(&milton.root_arena);
+    ImGui::DestroyContext();
+    fprintf(passed ? stdout : stderr, "Background picker deferred swatch/menu drag and close: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_picker_slider_input()
+{
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    io.DisplaySize = ImVec2(320, 160);
+    io.KeyMap[ImGuiKey_Enter] = 13;
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+    v3f hsv = {240.0f, 0.0f, 1.0f};
+    ImVec2 track = {}, field = {};
+    auto frame = [&](ImVec2 mouse, bool down, bool enter = false) {
+        io.MousePos = mouse;
+        io.MouseDown[0] = down;
+        io.KeysDown[13] = enter;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(5, 5));
+        ImGui::SetNextWindowSize(ImVec2(300, 140));
+        ImGui::Begin("##test_picker_slider", NULL, ImGuiWindowFlags_NoDecoration);
+        const auto& style = ImGui::GetStyle();
+        const ImVec2 start = ImGui::GetCursorScreenPos();
+        const f32 y = start.y + ImGui::GetFrameHeight() * 0.5f;
+        const f32 x = start.x + ImGui::CalcTextSize("S").x + style.ItemSpacing.x;
+        track = ImVec2(x + 50, y);
+        field = ImVec2(x + 100 + style.ItemSpacing.x + 15, y);
+        gui_picker_slider_row("S", "%", &hsv, 1, 100, 30);
+        ImGui::End();
+        ImGui::Render();
+    };
+    frame(ImVec2(0, 0), false);
+    frame(track, true);
+    bool passed = fabsf(hsv.s - 0.5f) < 0.01f;
+    frame(track, false);
+    frame(field, true);
+    frame(field, false);
+    io.AddInputCharactersUTF8("75");
+    frame(field, false);
+    frame(field, false, true);
+    passed = passed && fabsf(hsv.s - 0.75f) < 0.01f && hsv.h == 240.0f && hsv.v == 1.0f;
+    ImGui::DestroyContext();
+    if ( !passed ) {
+        fprintf(stderr, "HSV slider did not respond to dragging or typed input\n");
+    }
+    return passed;
+}
+
+static bool
+test_hud_picker()
+{
+    MiltonGui gui = {};
+    gui.scale = 1.0f;
+    gui.picker.data.hsv = {0.0f, 1.0f, 1.0f};
+    v2i screen = {800, 600};
+
+    // The HUD stays centred on the cursor, even near a corner.
+    gui_hud_picker_open(&gui, v2i{5, 5}, screen);
+    bool passed = gui.hud_visible && gui.hud.center.x == 5 && gui.hud.center.y == 5;
+
+    gui_hud_picker_open(&gui, v2i{400, 300}, screen);
+    passed = passed && gui_point_hovers(&gui, v2i{0, 0}) && gui.hud.data.hsv.s == 1.0f;
+
+    // Dragging on the top of the wheel picks hue 90 and writes it through to the main picker.
+    MiltonInput input = {};
+    input.input_count = 1;
+    input.points[0] = v2l{400, 300 - (i64)gui.hud.wheel_radius};
+    passed = passed && gui_consume_input(&gui, &input) && gui.owns_user_input;
+    passed = passed && fabsf(gui.picker.data.hsv.h - 90.0f) < 1.0f && gui.picker.data.hsv.s == 1.0f;
+
+    // Releasing the chord mid-drag still swallows the rest of the stroke without changing colour.
+    gui_hud_picker_close(&gui);
+    input.points[0] = v2l{400 + (i64)gui.hud.wheel_radius, 300};
+    passed = passed && !gui_point_hovers(&gui, v2i{0, 0}) && gui_consume_input(&gui, &input);
+    passed = passed && fabsf(gui.picker.data.hsv.h - 90.0f) < 1.0f;
+    gui_deactivate(&gui);
+    passed = passed && !gui.hud_owns_input && !gui.owns_user_input;
+    if ( !passed ) {
+        fprintf(stderr, "Shift+Alt HUD picker did not place, pick, or release correctly\n");
+    }
+    return passed;
+}
+
+static bool
+test_eyedropper_preview()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+        fprintf(stderr, "Cannot initialize eyedropper cursor test: %s\n", SDL_GetError());
+        return false;
+    }
+    SDL_Window* window = SDL_CreateWindow("Eyedropper cursor test", 0, 0, 64, 64, SDL_WINDOW_HIDDEN);
+    if ( !window ) {
+        fprintf(stderr, "Cannot create eyedropper test window: %s\n", SDL_GetError());
+        SDL_Quit();
+        return false;
+    }
+    MiltonGui gui = {};
+    PlatformState platform = {};
+    gui.picker.bounds_radius_px = 40;
+    platform.cursor_pick = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
+    if ( !platform.cursor_pick ) {
+        fprintf(stderr, "Cannot create eyedropper test crosshair: %s\n", SDL_GetError());
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return false;
+    }
+    SDL_SetCursor(platform.cursor_pick);
+    u32 pixels[4] = {};
+    Eyedropper eyedropper = {};
+    eyedropper.buffer = (u8*)pixels;
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Eyedropper preview FAILED: %s\n", message); passed = false; }
+    };
+    const v4i colors[] = {{0, 0, 255, 255}, {255, 0, 0, 255},
+                          {23, 147, 211, 255}, {102, 102, 102, 255}};
+    for ( int unit = 1; unit <= 2; ++unit ) {
+        for ( v4i color : colors ) {
+            pixels[3] = (u32)color.r | ((u32)color.g << 8) | ((u32)color.b << 16) | (255u << 24);
+            eyedropper_input(&eyedropper, &gui, 2, 2, v2i{1, 1});
+            const v3f selected = gui_get_picker_rgb(&gui);
+            check((i32)roundf(selected.r * 255) == color.r && (i32)roundf(selected.g * 255) == color.g
+                  && (i32)roundf(selected.b * 255) == color.b, "resulting HSV must preserve the sampled RGB channels");
+            platform_update_eyedropper_cursor(&platform, gui_get_picker_rgb(&gui), (f32)unit);
+            check(platform.cursor_eyedropper && SDL_GetCursor() == platform.cursor_eyedropper,
+                  "sampled color must install a native cursor without presenting a GPU frame");
+            SDL_Cursor* cursor = platform.cursor_eyedropper;
+            platform.pointer = {319, 199};
+            platform_update_eyedropper_cursor(&platform, gui_get_picker_rgb(&gui), (f32)unit);
+            check(platform.cursor_eyedropper == cursor, "cursor movement must not rebuild swatch resources");
+            SDL_Surface* surface = pick_cursor_surface(unit, true, platform.cursor_eyedropper_color);
+            check(surface != NULL, "native cursor pixels must be available");
+            if ( surface ) {
+                auto pixel = [&](int x, int y) {
+                    return ((u32*)((u8*)surface->pixels + y * unit * surface->pitch))[x * unit];
+                };
+                check(pixel(35, 35) == SDL_MapRGBA(surface->format, (u8)color.r, (u8)color.g, (u8)color.b, 255)
+                      && pixel(33, 33) == SDL_MapRGBA(surface->format, 0, 0, 0, 255)
+                      && pixel(34, 34) == SDL_MapRGBA(surface->format, 255, 255, 255, 255),
+                      "native swatch must preserve the sampled color and contrasting borders");
+                check(pixel(15, 15) == 0, "native swatch must not cover the sampling hotspot");
+                SDL_FreeSurface(surface);
+            }
+            pixels[0] = color_v4f_to_u32(v4f{0, 1, 0, 1});
+            eyedropper_input(&eyedropper, &gui, 2, 2, v2i{0, 0});
+            check(gui_get_picker_rgb(&gui) == v3f{0, 1, 0}, "top-left pixel must be sampled using zero-based bounds");
+            eyedropper_input(&eyedropper, &gui, 2, 2, v2i{2, 2});
+            check(gui_get_picker_rgb(&gui) == v3f{0, 1, 0}, "out-of-bounds tablet coordinates must not read past the sample image");
+            pixels[1] = color_v4f_to_u32(v4f{0, 0, 1, 1});
+            eyedropper.sample_view.scale = 100;
+            eyedropper.sample_view.screen_size = {2, 2};
+            eyedropper.sample_view.zoom_center = {1, 1};
+            CanvasView transformed = eyedropper.sample_view;
+            transformed.pan_center.x = 100;
+            eyedropper_input(&eyedropper, &gui, 2, 2, v2i{0, 0}, &transformed);
+            check(gui_get_picker_rgb(&gui) == v3f{0, 0, 1}, "sampling a cached frame must account for a newer camera pan");
+            transformed = eyedropper.sample_view;
+            transformed.flipped = true;
+            eyedropper_input(&eyedropper, &gui, 2, 2, v2i{0, 0}, &transformed);
+            check(gui_get_picker_rgb(&gui) == v3f{0, 0, 1}, "sampling a cached frame must account for a flipped camera");
+        }
+    }
+    Milton mode = {};
+    Eyedropper empty = {};
+    mode.current_mode = MiltonMode::EYEDROPPER;
+    mode.eyedropper = &empty;
+    mode.platform = &platform;
+    milton_leave_mode(&mode);
+    check(SDL_GetCursor() == platform.cursor_pick, "leaving eyedropper mode must remove the color swatch immediately");
+    SDL_SetCursor(SDL_GetDefaultCursor());
+    platform_update_eyedropper_cursor(&platform, v3f{0, 1, 0}, 1);
+    check(SDL_GetCursor() == SDL_GetDefaultCursor(), "color updates must not replace the normal UI cursor");
+    if ( platform.cursor_eyedropper ) { SDL_FreeCursor(platform.cursor_eyedropper); }
+    SDL_FreeCursor(platform.cursor_pick);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    fprintf(passed ? stdout : stderr, "Native eyedropper color, DPI and pointer-independent caching: %s\n",
+            passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_blur_tool_ui()
+{
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    io.DisplaySize = ImVec2(1000, 800);
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+    Milton milton = {};
+    milton_init(&milton, 1000, 800, 1, NULL, MiltonInit_FOR_TEST);
+    milton.current_mode = MiltonMode::BLUR;
+    milton.brushes[BrushEnum_BLUR].alpha = 0.9f;
+    MiltonInput input = {};
+    input.mode_to_set = MiltonMode::MODE_COUNT;
+    auto frame = [&](ImVec2 mouse, bool down) {
+        io.MousePos = mouse;
+        io.MouseDown[0] = down;
+        ImGui::NewFrame();
+        gui_brush_window(&input, nullptr, &milton, nullptr, false);
+        ImGui::Render();
+    };
+    frame(ImVec2(900, 700), false);
+    frame(ImVec2(900, 700), false);
+    ImGuiWindow* tools = ImGui::FindWindowByName("Tools");
+    ImGuiWindow* options = ImGui::FindWindowByName("Tool Options (Blur)###brush_options");
+    bool passed = tools && options;
+    if ( passed ) {
+        ImVec2 strength(options->Pos.x + 6 + 55,
+                        options->Pos.y + options->TitleBarHeight() + 4 + ImGui::GetFrameHeight() * 0.5f);
+        frame(strength, true);
+        frame(strength, false);
+        passed = milton.brushes[BrushEnum_BLUR].alpha > 0.4f
+                 && milton.brushes[BrushEnum_BLUR].alpha < 0.6f;
+        ImVec2 blur_button(tools->Pos.x + 4 + 15,
+                           tools->Pos.y + 4 + 2 * (30 + ImGui::GetStyle().ItemSpacing.y) + 15);
+        frame(blur_button, true);
+        frame(blur_button, false);
+        passed = passed && input.mode_to_set == MiltonMode::BLUR;
+    }
+    if ( !passed ) {
+        fprintf(stderr, "Blur UI: tools=%p options=%p alpha=%f mode=%d scale=%f\n",
+                tools, options, milton.brushes[BrushEnum_BLUR].alpha, (int)input.mode_to_set, milton.gui->scale);
+    }
+    fprintf(passed ? stdout : stderr, "Blur toolbar, tool-pane title and strength slider: %s\n", passed ? "passed" : "FAILED");
+    arena_free(&milton.root_arena);
+    ImGui::DestroyContext();
+    return passed;
+}
+
+static bool
+test_navigation_preview()
+{
+    RenderSettings settings = {};
+    CanvasView view = {};
+    view.scale = 512;
+    auto update = [&](bool navigating, bool drawing, u32 now) {
+        return update_navigation_preview(&settings, view, view.scale, navigating, drawing, now);
+    };
+    bool passed = !update(false, false, 0);
+    view.pan_center.x = 100;
+    passed = passed && update(false, false, 100);
+    settings.do_full_redraw = false;
+    passed = passed && update(false, false, 219);
+    passed = passed && !update(false, false, 220)
+             && settings.do_full_redraw;
+    settings.do_full_redraw = false;
+    passed = passed && !update(false, false, 221)
+             && !settings.do_full_redraw;
+    view.scale /= 2;
+    passed = passed && update(false, false, 230);
+    passed = passed && !update(false, true, 231);
+
+    passed = passed && update(true, false, 300);
+    passed = passed && update(true, false, 5300);
+    passed = passed && update(true, true, 10300);
+    passed = passed && update(false, false, 10301);
+    view.angle = 0.05f;
+    passed = passed && update(false, false, 10400);
+    passed = passed && update(false, false, 10519);
+    passed = passed && !update(false, false, 10520);
+    passed = passed && update(true, false, 10600);
+    passed = passed && !update(false, true, 10601);
+
+    view.angle = 0.1f;
+    passed = passed && update(true, false, 0xFFFFFFD0u);
+    passed = passed && update(false, false, 20);
+    passed = passed && !update(false, false, 80);
+    passed = passed && update(true, false, 200);
+    passed = passed && update(false, false, 319);
+    passed = passed && !update(false, false, 320);
+
+    Selection selection = {};
+    Milton milton = {};
+    milton.selection = &selection;
+    auto selection_preview = [&](u32 now) {
+        return update(selection_is_dragging(&milton), false, now);
+    };
+    selection.armed = true;
+    selection.state = SelState_LASSO;
+    passed = passed && !selection_preview(400);
+    selection.state = SelState_MOVE;
+    passed = passed && selection_preview(500) && selection_preview(5500);
+    selection.state = SelState_IDLE;
+    passed = passed && selection_preview(5619) && !selection_preview(5620);
+    selection.xform_mode = true;
+    passed = passed && !selection_preview(5700);
+    selection.state = SelState_XFORM_DRAG;
+    passed = passed && selection_preview(5800) && selection_preview(10800);
+    selection.state = SelState_IDLE;
+    passed = passed && selection_preview(10919) && !selection_preview(10920);
+    fprintf(passed ? stdout : stderr, "Navigation preview held controls, settling, redraw, drawing cancellation and timer wrap: %s\n",
+            passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_input_priority()
+{
+    if ( SDL_Init(SDL_INIT_EVENTS) != 0 ) {
+        fprintf(stderr, "Input priority: cannot initialize SDL events: %s\n", SDL_GetError());
+        return false;
+    }
+    ImGui::CreateContext();
+    SDL_SetModState(KMOD_NONE);
+    SDL_Event key = {};
+    key.type = SDL_KEYDOWN;
+    key.key.keysym.sym = SDLK_z;
+    key.key.keysym.scancode = SDL_SCANCODE_Z;
+    key.key.keysym.mod = KMOD_LCTRL;
+    bool passed = SDL_PushEvent(&key) == 1;
+    CanvasTileCache cache = {};
+    cache.can_build = true;
+    cache.deadline = ~0ULL;
+    passed = passed && !tile_time_available(&cache) && !cache.can_build;
+    cache.can_build = true;
+    cache.jobs = 1;
+    passed = passed && !tile_time_available(&cache) && !cache.can_build;
+    SDL_Event queued = {};
+    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_KEYDOWN, SDL_KEYDOWN) == 1
+             && queued.key.keysym.sym == SDLK_z && queued.key.keysym.mod == KMOD_LCTRL;
+    cache.can_build = true;
+    passed = passed && tile_time_available(&cache);
+    SDL_Event mouse = {};
+    mouse.type = SDL_MOUSEMOTION;
+    passed = passed && SDL_PushEvent(&mouse) == 1 && tile_time_available(&cache);
+    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) == 1;
+    mouse.type = SDL_MOUSEWHEEL;
+    passed = passed && SDL_PushEvent(&mouse) == 1
+             && !tile_time_available(&cache) && !cache.can_build;
+    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_MOUSEWHEEL, SDL_MOUSEWHEEL) == 1;
+
+    Milton milton = {};
+    MiltonSettings settings = {};
+    PlatformState platform = {};
+    MiltonInput input = {};
+    milton.settings = &settings;
+    set_default_bindings(&settings.bindings);
+    shortcut_handle_key(&milton, &platform, &key, &input, false);
+    passed = passed && (input.flags & MiltonInputFlags_UNDO);
+    SDL_SetModState(KMOD_LCTRL);
+    key.key.keysym.mod = KMOD_NONE;
+    input.flags = 0;
+    shortcut_handle_key(&milton, &platform, &key, &input, false);
+    passed = passed && !(input.flags & MiltonInputFlags_UNDO);
+
+    SDL_SetModState(KMOD_NONE);
+    binding(&settings.bindings, Modifier_SPACE, 'z', Action_UNDO);
+    platform.is_space_down = true;
+    shortcut_handle_key(&milton, &platform, &key, &input, false);
+    passed = passed && (input.flags & MiltonInputFlags_UNDO);
+    ImGui::GetIO().WantCaptureKeyboard = true;
+    key.key.keysym.mod = KMOD_LALT;
+    shortcut_handle_key(&milton, &platform, &key, &input, false);
+    passed = passed && ImGui::GetIO().KeyAlt && !ImGui::GetIO().KeyCtrl;
+    ImGui::DestroyContext();
+    SDL_Quit();
+    fprintf(passed ? stdout : stderr,
+            "Input priority: queued keys preempt first/subsequent tile jobs without consumption; event-time shortcut modifiers: %s\n",
+            passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_brush_resize_by_distance()
+{
+    MiltonDragBrush drag = {};
+    drag.outline_point = v2i{100, 100};
+    i32 radius = 7;
+    // A tap that never moves keeps the size; any drag, even a short one, sizes the diameter to the
+    // screen distance in any direction, including after coming back near the start.
+    bool passed = !drag_brush_distance_radius(&drag, v2i{100, 100}, &radius) && radius == 7;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{103, 100}, &radius) && radius == 2;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{100, 110}, &radius) && radius == 5;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{70, 60}, &radius) && radius == 25;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{101, 100}, &radius) && radius == 1;
+    passed = passed && drag_brush_distance_radius(&drag, v2i{2000, 100}, &radius) && radius == MILTON_MAX_BRUSH_SIZE;
+    if ( !passed ) { fprintf(stderr, "Ctrl+Alt distance brush resize did not size correctly\n"); }
+    return passed;
+}
+
+static bool
+test_brush_resize_priority()
+{
+    Milton milton = {};
+    MiltonGui gui = {};
+    CanvasView view = {};
+    MiltonDragBrush drag = {};
+    view.scale = 1024;
+    milton.gui = &gui;
+    milton.view = &view;
+    milton.drag_brush = &drag;
+    milton.current_mode = MiltonMode::PEN;
+    milton.brush_sizes[BrushEnum_PEN] = 20;
+    bool passed = !brush_resize_active(&milton, 0);
+    milton_increase_brush_size(&milton);
+    u32 changed_at = milton.render_settings.brush_resize_changed_at;
+    passed = passed && milton_get_brush_radius(&milton) == 21
+             && brush_resize_active(&milton, changed_at)
+             && brush_resize_active(&milton, changed_at + 119)
+             && !brush_resize_active(&milton, changed_at + 120);
+    milton.current_mode = MiltonMode::DRAG_BRUSH_SIZE;
+    drag.brush_idx = BrushEnum_PEN;
+    passed = passed && brush_resize_active(&milton, 1000) && brush_resize_active(&milton, 6000);
+    milton.brushes[BrushEnum_PEN].shape = BrushShape_RECTANGLE;
+    milton.brushes[BrushEnum_PEN].shape_aspect = 0.25f;
+    i32 shape = 0;
+    f32 aspect = 1, angle = 0;
+    get_outline_shape(&milton, &shape, &aspect, &angle);
+    passed = passed && shape == BrushShape_RECTANGLE && aspect == 0.25f;
+    milton.current_mode = MiltonMode::PEN;
+    passed = passed && brush_resize_active(&milton, 6119) && !brush_resize_active(&milton, 6120);
+    gui.flags |= MiltonGuiFlags_SHOWING_PREVIEW;
+    passed = passed && brush_resize_active(&milton, 7000) && brush_resize_active(&milton, 12000);
+    milton.working_stroke.num_points = 1;
+    passed = passed && !brush_resize_active(&milton, 12001);
+    milton.working_stroke.num_points = 0;
+    gui.flags &= ~MiltonGuiFlags_SHOWING_PREVIEW;
+    passed = passed && !brush_resize_active(&milton, 12002);
+    fprintf(passed ? stdout : stderr, "Brush resizing: keyboard, held scrub, slider, shape, settling and drawing priority: %s\n",
+            passed ? "passed" : "FAILED");
+    return passed;
+}
+

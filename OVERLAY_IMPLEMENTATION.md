@@ -5,14 +5,14 @@ Added support for rendering a draggable overlay icon on the canvas that maintain
 
 ## Changes Made
 
-### 1. `src/renderer.h`
+### 1. `src/render/renderer.h`
 - Added `OverlayIcon` struct with fields:
   - `canvas_position`: Position in canvas coordinates (maintains position with transforms)
   - `size`: Size in canvas units
   - `color`: RGBA color of the icon
   - `visible`: Whether the icon is rendered
 
-### 2. `src/renderer.cc`
+### 2. `src/render/renderer_frame.cc`
 - Added `overlay_icon` field to `RenderBackend` structure
 - Added `view_rotation` and `view_zoom_center` fields to store view state needed for overlay transform
 - Implemented overlay icon rendering in `gpu_render()` function:

@@ -1,0 +1,296 @@
+gpu_needs_navigation_preview(RenderBackend* r)
+{
+    for ( const RenderElement& element : r->clip_array ) {
+        if ( element.flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH) ) {
+            return true;
+        }
+        if ( element.flags & RenderElementFlags_LAYER ) {
+            for ( LayerEffect* effect = element.effects; effect; effect = effect->next ) {
+                if ( effect->enabled && effect->type == LayerEffectType_BLUR ) { return true; }
+            }
+        }
+    }
+    return false;
+}
+
+static bool
+gpu_stroke_far_from_view(Rect bounds, Rect screen_bounds)
+{
+    double width = canvas_coordinate_difference(screen_bounds.right, screen_bounds.left);
+    double height = canvas_coordinate_difference(screen_bounds.bottom, screen_bounds.top);
+    return canvas_coordinate_difference(screen_bounds.left, bounds.right) > 4.0 * width
+           || canvas_coordinate_difference(bounds.left, screen_bounds.right) > 4.0 * width
+           || canvas_coordinate_difference(screen_bounds.top, bounds.bottom) > 4.0 * height
+           || canvas_coordinate_difference(bounds.top, screen_bounds.bottom) > 4.0 * height;
+}
+
+void
+gpu_clip_strokes_and_update(Arena* arena,
+                            RenderBackend* r,
+                            CanvasView* view,
+                            i64 scale,
+                            Layer* root_layer, Stroke* working_stroke,
+                            i32 x, i32 y, i32 w, i32 h, ClipFlags flags)
+{
+    r->tile_arena = arena;
+    r->tile_root = root_layer;
+    r->tile_working = working_stroke;
+    r->tile_view = *view;
+    r->tile_view.scale = scale;
+    if ( r->preview_background && (flags & ClipFlags_TILE_SCENE) ) { return; }
+    DArray<RenderElement>* clip_array = &r->clip_array;
+
+    RenderElement layer_element = {};
+    layer_element.flags |= RenderElementFlags_LAYER;
+
+    Rect screen_bounds = raster_to_canvas_bounding_rect(view, x, y, w, h, scale);
+    CanvasView render_view = *view;
+    render_view.scale = scale;
+
+    reset(clip_array);
+    r->cook_pending = 0;
+    if ( r->canvas_worker && (flags & ClipFlags_TILE_SCENE) ) {
+        // The worker owns scene traversal; presentation only needs the references above.
+        r->cook_burst_done = 0;
+        return;
+    }
+    i64 cooked_this_pass = 0;
+
+    if (screen_bounds.left != screen_bounds.right &&
+        screen_bounds.top != screen_bounds.bottom) {
+        #if MILTON_ENABLE_PROFILING
+        {
+            r->clipped_count = 0;
+        }
+        #endif
+        for ( Layer* l = root_layer;
+              l != NULL;
+              l = l->next ) {
+            if ( !(l->flags & LayerFlags_VISIBLE) ) {
+                // Skip invisible layers.
+                continue;
+            }
+            i64 layer_start = clip_array->count;
+
+            StrokeBucket* bucket = &l->strokes.root;
+            i64 bucket_i = 0;
+
+            while ( bucket ) {
+                i64 count = 0;
+                if ( l->strokes.count < bucket_i * STROKELIST_BUCKET_COUNT ) {
+                    // There is an allocated bucket but we have already iterated
+                    // through all the actual strokes.
+                    break;
+                }
+                if ( l->strokes.count - bucket_i*STROKELIST_BUCKET_COUNT >= STROKELIST_BUCKET_COUNT ) {
+                    count = STROKELIST_BUCKET_COUNT;
+                } else {
+                    count = l->strokes.count % STROKELIST_BUCKET_COUNT;
+                }
+
+                Rect bbox = bucket->bounding_rect;
+
+                b32 bucket_outside =   screen_bounds.left   > bbox.right
+                                    || screen_bounds.top    > bbox.bottom
+                                    || screen_bounds.right  < bbox.left
+                                    || screen_bounds.bottom < bbox.top;
+
+                if ( !bucket_outside ) {
+                    for ( i64 i = 0; i < count; ++i ) {
+                        Stroke* s = &bucket->data[i];
+
+                        if ( s != NULL ) {
+                            Rect bounds = s->bounding_rect;
+
+                            b32 stroke_outside =   screen_bounds.left   > bounds.right
+                                                || screen_bounds.top    > bounds.bottom
+                                                || screen_bounds.right  < bounds.left
+                                                || screen_bounds.bottom < bounds.top;
+
+                            if ( !stroke_outside && bounds.left != bounds.right && bounds.top != bounds.bottom ) {
+                                if ( flags & ClipFlags_TILE_SCENE ) {
+                                    RenderElement element = {};
+                                    if ( s->flags & StrokeFlag_BLUR ) { element.flags |= RenderElementFlags_BLUR; }
+                                    if ( s->flags & StrokeFlag_OPACITY_SMOOTH ) {
+                                        element.flags |= RenderElementFlags_OPACITY_SMOOTH;
+                                    }
+                                    element.group_id = s->group_id;
+                                    push(clip_array, element);
+                                    continue;
+                                }
+                                if ( (flags & ClipFlags_NAVIGATION_PREVIEW)
+                                     && (s->flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH)) ) {
+                                    // Retain visibility metadata without preparing invisible blur geometry.
+                                    RenderElement element = {};
+                                    element.flags = RenderElementFlags_BLUR;
+                                    if ( s->flags & StrokeFlag_OPACITY_SMOOTH ) {
+                                        element.flags |= RenderElementFlags_OPACITY_SMOOTH;
+                                    }
+                                    element.group_id = s->group_id;
+                                    push(clip_array, element);
+                                    continue;
+                                }
+                                RenderElement* existing = (RenderElement*)s->render_handle;
+                                b32 needs_cook = gpu_stroke_needs_cook(existing, r, s);
+                                if ( needs_cook && r->cook_deadline != 0 && cooked_this_pass > 0 && perf_counter() > r->cook_deadline ) {
+                                    r->cook_pending++;
+                                    continue;
+                                }
+                                if ( needs_cook ) { cooked_this_pass++; r->cook_burst_done++; }
+                                gpu_cook_stroke(arena, r, s);
+                                RenderElement element = *get_render_element(s->render_handle);
+                                element.group_id = s->group_id;
+                                element.raster_bounds = canvas_to_raster_bounding_rect(&render_view, s->bounding_rect);
+                                push(clip_array, element);
+                            }
+                            else if ( stroke_outside && ( flags & ClipFlags_UPDATE_GPU_DATA ) ) {
+                                if ( gpu_stroke_far_from_view(bounds, screen_bounds) ) {
+                                    gpu_free_strokes(s, 1, r, false);
+                                }
+                            }
+                        }
+                    }
+                }
+                else {
+                    if ( flags & ClipFlags_UPDATE_GPU_DATA ) { gpu_free_strokes(bucket->data, count, r, false); }
+                }
+                #if MILTON_ENABLE_PROFILING
+                {
+                    for ( i64 i = 0; i < count; ++i ) {
+                        Stroke* s = &bucket->data[i];
+                        RenderElement* re = get_render_element(s->render_handle);
+                        if ( re && re->vbo_stroke != 0 ) {
+                            r->clipped_count++;
+                        }
+                    }
+                }
+                #endif
+                bucket = bucket->next;
+                bucket_i += 1;
+            }
+
+            // Add the working stroke on the current layer.
+            if ( working_stroke->layer_id == l->id ) {
+                if ( working_stroke->num_points > 0 && !(working_stroke->flags & StrokeFlag_CUT) ) {
+                    RenderElement element = {};
+                    if ( flags & ClipFlags_TILE_SCENE ) {
+                        if ( working_stroke->flags & StrokeFlag_BLUR ) { element.flags |= RenderElementFlags_BLUR; }
+                        if ( working_stroke->flags & StrokeFlag_OPACITY_SMOOTH ) {
+                            element.flags |= RenderElementFlags_OPACITY_SMOOTH;
+                        }
+                    } else if ( (flags & ClipFlags_NAVIGATION_PREVIEW)
+                                && (working_stroke->flags
+                                    & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH)) ) {
+                        element.flags = RenderElementFlags_BLUR;
+                        if ( working_stroke->flags & StrokeFlag_OPACITY_SMOOTH ) {
+                            element.flags |= RenderElementFlags_OPACITY_SMOOTH;
+                        }
+                    } else {
+                        gpu_cook_stroke(arena, r, working_stroke, CookStroke_UPDATE_WORKING_STROKE);
+                        element = *get_render_element(working_stroke->render_handle);
+                    }
+                    element.flags |= RenderElementFlags_WORKING;
+                    element.raster_bounds = canvas_to_raster_bounding_rect(&render_view, bounding_box_for_stroke(working_stroke));
+                    push(clip_array, element);
+                }
+            }
+
+            if ( l->groups ) {
+                DArray<RenderElement> strokes = {};
+                for ( i64 i = layer_start; i < clip_array->count; ++i ) { push(&strokes, (*clip_array)[i]); }
+                clip_array->count = layer_start;
+                auto emit = [&](auto&& self, LayerGroup* children, i32 group_id, float alpha, LayerEffect* effects) -> void {
+                    if ( children ) {
+                        RenderElement begin = {};
+                        begin.flags = RenderElementFlags_GROUP_BEGIN;
+                        push(clip_array, begin);
+                        for ( LayerGroup* child = children; child; child = child->next ) {
+                            self(self, child->children, child->id, child->alpha, child->effects);
+                        }
+                        RenderElement resume = {};
+                        resume.flags = RenderElementFlags_GROUP_RESUME;
+                        push(clip_array, resume);
+                    }
+                    i64 own_strokes = 0;
+                    for ( const RenderElement& stroke : strokes ) {
+                        if ( stroke.group_id == group_id ) { push(clip_array, stroke); ++own_strokes; }
+                    }
+                    RenderElement marker = layer_element;
+                    marker.layer_alpha = alpha;
+                    marker.effects = effects;
+                    if ( children && !own_strokes && alpha == 1 && !effects ) {
+                        marker.flags |= RenderElementFlags_GROUP_COMPOSITE;
+                    }
+                    push(clip_array, marker);
+                };
+                emit(emit, l->groups, 0, l->alpha, l->effects);
+                release(&strokes);
+            } else {
+                push(clip_array, layer_element);
+            }
+            auto* p = &(*clip_array)[clip_array->count - 1];
+            p->layer_alpha = l->alpha;
+            p->effects = l->effects;
+            if ( l->id == view->working_layer_id ) { p->flags |= RenderElementFlags_ACTIVE_LAYER; }
+        }
+    }
+    if ( r->cook_pending == 0 ) { r->cook_burst_done = 0; }
+}
+
+static void
+gpu_fill_with_texture(RenderBackend* r, float alpha = 1.0f)
+{
+    // Assumes that texture object is already bound.
+    gl::use_program(r->texture_fill_program);
+    gl::set_uniform_f(r->texture_fill_program, "u_alpha", alpha);
+    {
+        GLint t_loc = glGetAttribLocation(r->texture_fill_program, "a_position");
+        if ( t_loc >= 0 ) {
+            glBindBuffer(GL_ARRAY_BUFFER, r->vbo_screen_quad);
+            glEnableVertexAttribArray((GLuint)t_loc);
+            glVertexAttribPointer(/*attrib location*/ (GLuint)t_loc,
+                                  /*size*/ 2, GL_FLOAT, /*normalize*/ GL_FALSE,
+                                  /*stride*/ 0, /*ptr*/ 0);
+            glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        }
+    }
+}
+
+enum BoxFilterPass
+{
+    BoxFilterPass_VERTICAL = 0,
+    BoxFilterPass_HORIZONTAL = 1,
+};
+
+static i64
+layer_blur_kernel_size(const LayerEffect* effect, i32 scale)
+{
+    return (i64)effect->blur.kernel_size * effect->blur.original_scale / scale;
+}
+
+static void
+box_filter_pass(RenderBackend* r, i64 kernel_size, int direction, bool large_kernel)
+{
+    gl::use_program(r->blur_program);
+    gl::set_uniform_i(r->blur_program, "u_kernel_size", large_kernel || kernel_size <= 1 ? 0 : (i32)kernel_size);
+    gl::set_uniform_i(r->blur_program, "u_large_kernel", large_kernel);
+    if ( large_kernel ) {
+        gl::set_uniform_i(r->blur_program, "u_large_odd", (i32)(kernel_size % 2));
+        gl::set_uniform_f(r->blur_program, "u_large_inverse", (f32)(1.0 / (double)kernel_size));
+        gl::set_uniform_f(r->blur_program, "u_large_half_weight", (f32)((double)(kernel_size / 2) / (double)kernel_size));
+    }
+    GLint t_loc = glGetAttribLocation(r->blur_program, "a_position");
+    if ( t_loc >= 0 ) {
+        gl::set_uniform_i(r->blur_program, "u_direction", direction);
+        {
+            glBindBuffer(GL_ARRAY_BUFFER, r->vbo_screen_quad);
+            glEnableVertexAttribArray((GLuint)t_loc);
+            glVertexAttribPointer(/*attrib location*/ (GLuint)t_loc,
+                                  /*size*/ 2, GL_FLOAT, /*normalize*/ GL_FALSE,
+                                  /*stride*/ 0, /*ptr*/ 0);
+            glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        }
+    }
+}
+
+static void
