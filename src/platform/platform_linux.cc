@@ -135,7 +135,7 @@ linux_set_GTK_filter(GtkFileChooser* chooser, GtkFileFilter* filter, FileKind ki
 }
 
 void
-platform_dialog(char* info, char* title)
+platform_dialog(const char* info, const char* title)
 {
     platform_cursor_show();
     GtkWidget *dialog = gtk_message_dialog_new(
@@ -153,7 +153,7 @@ platform_dialog(char* info, char* title)
 }
 
 b32
-platform_dialog_yesno(char* info, char* title)
+platform_dialog_yesno(const char* info, const char* title)
 {
     platform_cursor_show();
     GtkWidget *dialog = gtk_message_dialog_new(
@@ -175,7 +175,7 @@ platform_dialog_yesno(char* info, char* title)
 }
 
 YesNoCancelAnswer
-platform_dialog_yesnocancel(char* info, char* title)
+platform_dialog_yesnocancel(const char* info, const char* title)
 {
     platform_cursor_show();
     GtkWidget *dialog = gtk_message_dialog_new(

@@ -113,7 +113,7 @@ mac_alert(const char* info, const char* title)
 }
 
 void
-platform_dialog_mac(char* info, char* title)
+platform_dialog_mac(const char* info, const char* title)
 {
     @autoreleasepool {
         [mac_alert(info, title) runModal];
@@ -121,7 +121,7 @@ platform_dialog_mac(char* info, char* title)
 }
 
 int32_t
-platform_dialog_yesno_mac(char* info, char* title)
+platform_dialog_yesno_mac(const char* info, const char* title)
 {
     @autoreleasepool {
         NSAlert *alert = mac_alert(info, title);
@@ -132,7 +132,7 @@ platform_dialog_yesno_mac(char* info, char* title)
 }
 
 YesNoCancelAnswer
-platform_dialog_yesnocancel(char* info, char* title)
+platform_dialog_yesnocancel(const char* info, const char* title)
 {
     @autoreleasepool {
         NSAlert *alert = mac_alert(info, title);
@@ -283,17 +283,17 @@ platform_delete_file_at_config(PATH_CHAR* fname, int error_tolerance)
 }
 
 void
-platform_dialog(char* info, char* title)
+platform_dialog(const char* info, const char* title)
 {
-    extern void platform_dialog_mac(char*, char*);
+    extern void platform_dialog_mac(const char*, const char*);
     platform_dialog_mac(info, title);
     return;
 }
 
 b32
-platform_dialog_yesno(char* info, char* title)
+platform_dialog_yesno(const char* info, const char* title)
 {
-    extern b32 platform_dialog_yesno_mac(char*, char*);
+    extern b32 platform_dialog_yesno_mac(const char*, const char*);
     platform_dialog_yesno_mac(info, title);
     return false;
 }

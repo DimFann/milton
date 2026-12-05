@@ -55,7 +55,7 @@ message(STATUS "Building ${CMAKE_BUILD_TYPE}")
 
 if(UNIX)
   set(UnixCFlags
-    -std=c++11
+    -std=c++14
     -Wno-missing-braces
     -Wno-unused-function
     -Wno-unused-variable

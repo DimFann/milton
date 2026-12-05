@@ -149,7 +149,7 @@ void    platform_pixel_to_point(PlatformState* ps, v2l* inout);
 
 #define milton_log platform_milton_log
 #define milton_log_args platform_milton_log_args
-void    milton_fatal(char* message);
+void    milton_fatal(const char* message);
 void    milton_die_gracefully(char* message);
 
 int platform_titlebar_height(PlatformState* p);
@@ -214,8 +214,8 @@ FILE*   platform_fopen(const PATH_CHAR* fname, const PATH_CHAR* mode);
 PATH_CHAR*   platform_open_dialog(FileKind kind);
 PATH_CHAR*   platform_save_dialog(FileKind kind);
 
-void    platform_dialog(char* info, char* title);
-b32     platform_dialog_yesno(char* info, char* title);
+void    platform_dialog(const char* info, const char* title);
+b32     platform_dialog_yesno(const char* info, const char* title);
 b32     platform_ffmpeg_verify(const char* executable_path, char* version, size_t version_size);
 void*   platform_process_start(const char* command);
 b32     platform_process_poll(void* process, b32* finished, int* exit_code);
@@ -231,7 +231,7 @@ enum YesNoCancelAnswer
     NO_,
     CANCEL_,
 };
-YesNoCancelAnswer platform_dialog_yesnocancel(char* info, char* title);
+YesNoCancelAnswer platform_dialog_yesnocancel(const char* info, const char* title);
 
 void*   platform_get_gl_proc(char* name);
 void    platform_load_gl_func_pointers();

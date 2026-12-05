@@ -607,7 +607,7 @@ void    platform_pixel_to_point(PlatformState* ps, v2l* inout)
 }
 
 void
-win32_log(char *format, ...)
+win32_log(const char *format, ...)
 {
     va_list args;
     va_start(args, format);
@@ -618,7 +618,7 @@ win32_log(char *format, ...)
 }
 
 void
-win32_log_args(char* format, va_list args)
+win32_log_args(const char* format, va_list args)
 {
     char message[ 4096 ];
 
@@ -638,7 +638,7 @@ win32_log_args(char* format, va_list args)
 }
 
 void
-milton_fatal(char* message)
+milton_fatal(const char* message)
 {
     milton_log("*** [FATAL] ***: \n\t");
     milton_log(message);

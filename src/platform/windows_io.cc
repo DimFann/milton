@@ -106,7 +106,7 @@ platform_open_dialog(FileKind kind)
 }
 
 b32
-platform_dialog_yesno(char* info, char* title)
+platform_dialog_yesno(const char* info, const char* title)
 {
     HWND owner = win32_prepare_dialog();
     i32 yes = MessageBoxA(owner, //_In_opt_ HWND    hWnd,
@@ -118,7 +118,7 @@ platform_dialog_yesno(char* info, char* title)
 }
 
 YesNoCancelAnswer
-platform_dialog_yesnocancel(char* info, char* title)
+platform_dialog_yesnocancel(const char* info, const char* title)
 {
     HWND owner = win32_prepare_dialog();
     i32 answer = MessageBoxA(owner, //_In_opt_ HWND    hWnd,
@@ -134,7 +134,7 @@ platform_dialog_yesnocancel(char* info, char* title)
 }
 
 void
-platform_dialog(char* info, char* title)
+platform_dialog(const char* info, const char* title)
 {
     HWND owner = win32_prepare_dialog();
     MessageBoxA( owner, //_In_opt_ HWND    hWnd,

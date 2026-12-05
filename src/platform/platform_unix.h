@@ -56,8 +56,8 @@
 #define platform_milton_log unix_log
 #define platform_milton_log_args unix_log_args
 
-void unix_log(char* format, ...);
-void unix_log_args(char* format, va_list args);
+void unix_log(const char* format, ...);
+void unix_log_args(const char* format, va_list args);
 
 #if defined(__MACH__)
 // Include header for our SDL hook.

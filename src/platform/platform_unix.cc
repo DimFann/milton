@@ -12,7 +12,7 @@
 static FILE* g_unix_logfile;
 
 void
-unix_log_args(char* format, va_list args)
+unix_log_args(const char* format, va_list args)
 {
     char message [ 4096] = {0};
     int num_bytes_written = 0;
@@ -37,7 +37,7 @@ unix_log_args(char* format, va_list args)
 }
 
 void
-unix_log(char* format, ...)
+unix_log(const char* format, ...)
 {
     char message[ 4096 ];
 
@@ -55,7 +55,7 @@ unix_log(char* format, ...)
 }
 
 void
-milton_fatal(char* message)
+milton_fatal(const char* message)
 {
     milton_log("*** [FATAL] ***: \n\t");
     puts(message);
