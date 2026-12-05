@@ -1,6 +1,7 @@
 #!/bin/sh
 
-cd third_party/
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+cd "$SCRIPT_DIR/third_party" || exit 1
 
 echo "==== Installing dependencies ===="
 
@@ -11,6 +12,6 @@ fi
 cd build
 cmake ../SDL2-2.0.8
 make -j
-cd ../..
+cd "$SCRIPT_DIR" || exit 1
 
 

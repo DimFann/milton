@@ -26,9 +26,10 @@
   test aggregator there rather than adding project test code to the production
   tree or directly to `src/unity.cc`.
 - Build-path changes must update every entry point that consumes a moved file:
-  local unity aggregators, `src/unity.cc`, `CMakeLists.txt`, and `build.bat` as
-  applicable. Verify with the targeted test command and a normal application
-  build.
+  local unity aggregators, `src/unity.cc`, `CMakeLists.txt`, build scripts,
+  release scripts, and cleanup scripts as applicable. Keep scripts anchored to
+  the repository root. Verify with the targeted test command and a normal
+  application build.
 - When reorganizing code, move complete functions and preserve their original
   unity order. Do not mix a refactor with behavior changes unless the behavior
   change is covered by focused tests.
