@@ -1,0 +1,608 @@
+write_data(void* address, size_t size, size_t count, FILE* fd)
+{
+    bool ok = true;
+    size_t written = fwrite(address, size, count, fd);
+    if ( written != count ) {
+        ok = false;
+    }
+    else {
+        g_bytes_written += written * size;
+    }
+    return ok;
+}
+
+static bool
+write_layer_groups(LayerGroup* groups, i32 parent_id, FILE* fd)
+{
+    for ( LayerGroup* group = groups; group; group = group->next ) {
+        i64 count = 0;
+        for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) { ++count; }
+        if ( !write_data(&group->id, sizeof(group->id), 1, fd)
+             || !write_data(&parent_id, sizeof(parent_id), 1, fd)
+             || !write_data(&group->alpha, sizeof(group->alpha), 1, fd)
+             || !write_data(&count, sizeof(count), 1, fd) ) { return false; }
+        for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) {
+            if ( !write_data(&effect->type, sizeof(effect->type), 1, fd)
+                 || !write_data(&effect->enabled, sizeof(effect->enabled), 1, fd)
+                 || effect->type != LayerEffectType_BLUR
+                 || !write_data(&effect->blur.original_scale, sizeof(i32), 1, fd)
+                 || !write_data(&effect->blur.kernel_size, sizeof(i32), 1, fd) ) { return false; }
+        }
+        if ( !write_layer_groups(group->children, group->id, fd) ) { return false; }
+    }
+    return true;
+}
+
+static void
+stroke_masks_add_unique(DArray<StrokeMask*>* unique, StrokeMask* mask)
+{
+    for ( i64 u = 0; u < unique->count; ++u ) { if ( (*unique)[u] == mask ) { return; } }
+    // Parents come first so the reader can resolve them by index.
+    if ( mask->parent ) { stroke_masks_add_unique(unique, mask->parent); }
+    push(unique, mask);
+}
+
+static i32
+stroke_masks_index(DArray<StrokeMask*>* unique, StrokeMask* mask)
+{
+    i32 index = 0;
+    while ( (*unique)[index] != mask ) { ++index; }
+    return index;
+}
+
+// MSK2: unique masks (point count, parent index or -1, flags (1 = inverted), points),
+// then (layer id, stroke index, mask index) per masked stroke.
+static bool
+write_stroke_masks_footer(CanvasState* canvas, FILE* fd)
+{
+    DArray<StrokeMask*> unique = {};
+    i64 entry_count = 0;
+    for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
+        StrokeMask* last = NULL;
+        for ( i64 i = 0; i < layer->strokes.count; ++i ) {
+            StrokeMask* mask = get(&layer->strokes, i)->mask;
+            if ( !mask ) { continue; }
+            ++entry_count;
+            if ( mask == last ) { continue; }
+            last = mask;
+            stroke_masks_add_unique(&unique, mask);
+        }
+    }
+    bool ok = true;
+    if ( entry_count > 0 ) {
+        u32 magic = STROKE_MASK_CHAINS_FOOTER_MAGIC;
+        i32 mask_count = (i32)unique.count;
+        ok = write_data(&magic, sizeof(magic), 1, fd) && write_data(&mask_count, sizeof(mask_count), 1, fd);
+        for ( i64 u = 0; ok && u < unique.count; ++u ) {
+            StrokeMask* mask = unique[u];
+            i32 parent = mask->parent ? stroke_masks_index(&unique, mask->parent) : -1;
+            u32 flags = mask->inverted ? 1u : 0u;
+            ok = write_data(&mask->count, sizeof(i32), 1, fd)
+                && write_data(&parent, sizeof(parent), 1, fd)
+                && write_data(&flags, sizeof(flags), 1, fd)
+                && write_data(mask->points, sizeof(v2l), (size_t)mask->count, fd);
+        }
+        ok = ok && write_data(&entry_count, sizeof(entry_count), 1, fd);
+        for ( Layer* layer = canvas->root_layer; ok && layer; layer = layer->next ) {
+            StrokeMask* last = NULL;
+            i32 index = 0;
+            for ( i64 i = 0; ok && i < layer->strokes.count; ++i ) {
+                StrokeMask* mask = get(&layer->strokes, i)->mask;
+                if ( !mask ) { continue; }
+                if ( mask != last ) { index = stroke_masks_index(&unique, mask); last = mask; }
+                ok = write_data(&layer->id, sizeof(layer->id), 1, fd)
+                    && write_data(&i, sizeof(i), 1, fd)
+                    && write_data(&index, sizeof(index), 1, fd);
+            }
+        }
+    }
+    release(&unique);
+    return ok;
+}
+
+void
+begin_data_tracking()
+{
+    g_bytes_written = 0;
+}
+
+u64
+end_data_tracking()
+{
+    return g_bytes_written;
+}
+
+u64
+milton_save(Milton* milton)
+{
+    begin_data_tracking();
+    // Declaring variables here to silence compiler warnings about GOTO jumping declarations.
+    i32 history_count = 0;
+    u32 milton_binary_version = 0;
+    milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
+
+    if ( milton->persist->mlt_binary_version > MLT_VERSION_WIDE_BRUSH
+         || (milton->persist->coordinate_resolution != MLT_RESOLUTION_LEGACY
+             && !(milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
+                  && milton->persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH)) ) {
+        milton_log("Cannot save an unsupported canvas version or coordinate resolution.\n");
+        platform_dialog("This canvas has an unsupported coordinate resolution or file version.", "Save error.");
+        return end_data_tracking();
+    }
+
+    int pid = (int)getpid();
+    PATH_CHAR tmp_fname[MAX_PATH] = {};
+    PATH_SNPRINTF(tmp_fname, MAX_PATH, TO_PATH_STR("%s.mlt_tmp_%d"), milton->persist->mlt_file_path, pid);
+
+    FILE* fd = platform_fopen(tmp_fname, TO_PATH_STR("wb"));
+
+    b32 could_write_milton_state = false;
+
+    if ( fd ) {
+        u32 milton_magic = MILTON_MAGIC_NUMBER;
+
+        if ( write_data(&milton_magic, sizeof(u32), 1, fd) ) {
+            milton_binary_version = milton->persist->mlt_binary_version;
+            i32 num_layers = layer::number_of_layers(milton->canvas->root_layer);
+
+            mlt_assert(sizeof(CanvasView) == milton->view->size);
+
+            if ( write_data(&milton_binary_version, sizeof(u32), 1, fd) &&
+                 (milton_binary_version < MLT_VERSION_WIDE_BRUSH
+                  || write_data(&milton->persist->coordinate_resolution, sizeof(u32), 1, fd)) &&
+                 write_data(milton->view, sizeof(CanvasView), 1, fd) &&
+                 write_data(&num_layers, sizeof(i32), 1, fd) &&
+                 write_data(&milton->canvas->layer_guid, sizeof(i32), 1, fd) ) {
+
+                //
+                // Layer contents
+                //
+
+                bool could_write_layer_contents = true;
+
+                for ( Layer* layer = milton->canvas->root_layer;
+                      could_write_layer_contents && layer;
+                      layer=layer->next  ) {
+                    if ( layer->strokes.count > INT_MAX ) {
+                        milton_die_gracefully("FATAL. Number of strokes in layer greater than can be stored in file format. ");
+                    }
+                    i32 num_strokes = (i32)layer->strokes.count;
+                    char* name = layer->name;
+                    i32 len = (i32)(strlen(name) + 1);
+
+                    bool could_write_strokes = true;
+                    bool could_write_effects = true;
+
+                    if ( write_data(&len, sizeof(i32), 1, fd) &&
+                         write_data(name, sizeof(char), (size_t)len, fd) &&
+                         write_data(&layer->id, sizeof(i32), 1, fd) &&
+                         write_data(&layer->flags, sizeof(layer->flags), 1, fd) &&
+                         write_data(&num_strokes, sizeof(i32), 1, fd) ) {
+                        for ( i32 stroke_i = 0;
+                              could_write_strokes && stroke_i < num_strokes;
+                              ++stroke_i ) {
+                            Stroke* stroke = get(&layer->strokes, stroke_i);
+                            mlt_assert(stroke->num_points > 0);
+                            if ( stroke->num_points > 0 && stroke->num_points <= STROKE_MAX_POINTS ) {
+                                if ( !write_brushes(&stroke->brush, 1, fd, milton_binary_version) ||
+                                     !write_data(&stroke->flags, sizeof(stroke->flags), 1, fd) ||
+                                     !write_data(&stroke->num_points, sizeof(i32), 1, fd) ||
+                                     !write_data(stroke->points, sizeof(v2l), (size_t)stroke->num_points, fd) ||
+                                     !write_data(stroke->pressures, sizeof(f32), (size_t)stroke->num_points, fd) ||
+                                     !write_data(&stroke->layer_id, sizeof(i32), 1, fd) ) {
+                                    could_write_strokes = false;
+                                    break;
+                                }
+                                if ( milton_binary_version >= 13 ) {
+                                    i32 angle_count = stroke->angles ? stroke->num_points : 0;
+                                    if ( !write_data(&angle_count, sizeof(angle_count), 1, fd)
+                                         || (angle_count && !write_data(stroke->angles, sizeof(f32), (size_t)angle_count, fd)) ) {
+                                        could_write_strokes = false;
+                                        break;
+                                    }
+                                }
+                            } else {
+                                milton_log("WARNING: Trying to write a stroke of size %d\n", stroke->num_points);
+                            }
+                        }
+                    } else {
+                        could_write_strokes = false;
+                    }
+
+                    if ( !could_write_strokes ) {
+                        could_write_effects = false;
+                    }
+                    else {
+                        i64 num_effects = 0;
+                        for ( LayerEffect* e = layer->effects; e != NULL; e = e->next ) {
+                            ++num_effects;
+                        }
+                        if ( write_data(&num_effects, sizeof(num_effects), 1, fd) ) {
+                            for ( LayerEffect* e = layer->effects; e != NULL; e = e->next ) {
+                                if ( write_data(&e->type, sizeof(e->type), 1, fd) &&
+                                     write_data(&e->enabled, sizeof(e->enabled), 1, fd) ) {
+                                    switch (e->type) {
+                                        case LayerEffectType_BLUR: {
+                                            if ( !write_data(&e->blur.original_scale, sizeof(e->blur.original_scale), 1, fd) ||
+                                                 !write_data(&e->blur.kernel_size, sizeof(e->blur.kernel_size), 1, fd) ) {
+                                                could_write_effects = false;
+                                            }
+                                        } break;
+                                    }
+                                }
+                                else {
+                                    could_write_effects = false;
+                                }
+                            }
+                        }
+                    }
+                    if ( could_write_strokes && could_write_effects && milton_binary_version >= 11 ) {
+                        i32 count = layer::group_count(layer->groups);
+                        could_write_effects = write_data(&count, sizeof(count), 1, fd)
+                                              && write_layer_groups(layer->groups, 0, fd);
+                        for ( i64 i = 0; could_write_effects && i < layer->strokes.count; ++i ) {
+                            Stroke* stroke = get(&layer->strokes, i);
+                            could_write_effects = write_data(&stroke->group_id, sizeof(stroke->group_id), 1, fd);
+                        }
+                    }
+                    if (!could_write_strokes || !could_write_effects) {
+                        could_write_layer_contents = false;
+                    }
+                }
+
+                if ( could_write_layer_contents ) {
+                    b32 could_write_picker = true;
+                    if ( milton_binary_version >= 5 ) {
+                        v3f rgb = gui_get_picker_rgb(milton->gui);
+                        could_write_picker = write_data(&rgb, sizeof(rgb), 1, fd);
+                    }
+                    else {
+                        could_write_picker = write_data(&milton->gui->picker.data, sizeof(PickerData), 1, fd);
+                    }
+
+                    //
+                    // Buttons
+                    //
+                    b32 could_write_buttons = true;
+
+                    if ( could_write_picker ) {
+                        i32 button_count = LEGACY_PICKER_HISTORY_COUNT;
+                        MiltonGui* gui = milton->gui;
+                        // Write
+                        could_write_buttons = write_data(&button_count, sizeof(i32), 1, fd);
+                        ColorButton* b = gui->picker.color_buttons;
+                        for ( i32 i = 0; could_write_buttons && i < button_count; ++i, b = b->next ) {
+                            could_write_buttons = write_data(&b->rgba, sizeof(v4f), 1, fd);
+                        }
+                    }
+                    else {
+                        could_write_buttons = false;
+                    }
+
+                    if ( could_write_buttons ) {
+
+                        //
+                        // Brush
+                        //
+                        b32 could_write_brushes = true;
+
+                        u16 num_brushes = milton_binary_version >= MLT_VERSION_WIDE_BRUSH ? BrushEnum_COUNT : 3;
+                        if ( !write_data(&num_brushes, sizeof(num_brushes), 1, fd) ||
+                             !write_brushes(milton->brushes, num_brushes, fd, milton_binary_version) ) {
+                            could_write_brushes = false;
+                        }
+                        if ( could_write_brushes && !write_data(&milton->brush_sizes, sizeof(i32), num_brushes, fd) ) {
+                            could_write_brushes = false;
+                        }
+
+                        if ( could_write_brushes ) {
+                            history_count = (i32)milton->canvas->history.count;
+                            if ( milton->canvas->history.count > INT_MAX ) {
+                                history_count = 0;
+                            }
+
+                            //
+                            // Undo history
+                            //
+
+                            if ( write_data(&history_count, sizeof(history_count), 1, fd) &&
+                                 write_data(milton->canvas->history.data, sizeof(*milton->canvas->history.data), (size_t)history_count, fd) ) {
+
+                                //
+                                // Layer alpha
+                                //
+                                b32 could_write_layer_alpha = true;
+
+                                if ( milton_binary_version >= 3 ) {
+                                    Layer* l = milton->canvas->root_layer;
+                                    for ( i64 i = 0;
+                                          could_write_layer_alpha && i < num_layers;
+                                          ++i ) {
+                                        mlt_assert(l);
+                                        if ( !write_data(&l->alpha, sizeof(l->alpha), 1, fd) ) {
+                                            could_write_layer_alpha = false;
+                                        }
+                                        l = l->next;
+                                    }
+                                }
+
+                                if ( could_write_layer_alpha ) {
+
+                                  //
+                                  // Grid Sizes
+                                  //
+
+                                  b32 could_write_grid_sizes = true;
+
+                                  if ( milton_binary_version >= 10 ) {
+                                    if ( !write_data(&milton->grid_rows, sizeof(milton->grid_rows), 1, fd) ||
+                                         !write_data(&milton->grid_columns, sizeof(milton->grid_columns), 1, fd) ) {
+                                      could_write_grid_sizes = false;
+                                    }
+                                  }
+
+                                  //
+                                  // Done.
+                                  //
+                                  if ( could_write_grid_sizes ) {
+                                    u32 magic = PICKER_HISTORY_FOOTER_MAGIC;
+                                    bool wrote_history = write_data(&magic, sizeof(magic), 1, fd);
+                                    ColorButton* extra = milton->gui->picker.color_buttons;
+                                    for ( i32 i = 0; i < LEGACY_PICKER_HISTORY_COUNT; ++i ) { extra = extra->next; }
+                                    for ( ; wrote_history && extra; extra = extra->next ) {
+                                        wrote_history = write_data(&extra->rgba, sizeof(v4f), 1, fd);
+                                    }
+                                    if ( wrote_history && milton_binary_version >= 12 ) {
+                                        u32 background_magic = BACKGROUND_HISTORY_FOOTER_MAGIC;
+                                        if ( milton->canvas->background_changes.count > MAX_BACKGROUND_HISTORY ) {
+                                            milton_log("Too many background color history entries to save.\n");
+                                            wrote_history = false;
+                                        } else {
+                                            i32 count = (i32)milton->canvas->background_changes.count;
+                                            wrote_history = write_data(&background_magic, sizeof(background_magic), 1, fd)
+                                                && write_data(&count, sizeof(count), 1, fd)
+                                                && write_data(milton->canvas->background_changes.data,
+                                                              sizeof(BackgroundColorChange), (size_t)count, fd);
+                                        }
+                                        i64 bookmark_count = milton->canvas->bookmarks.count;
+                                        if ( wrote_history && bookmark_count > 0 ) {
+                                            u32 bookmark_magic = VIEW_BOOKMARKS_FOOTER_MAGIC;
+                                            i32 n = (i32)min(bookmark_count, (i64)MAX_VIEW_BOOKMARKS);
+                                            wrote_history = write_data(&bookmark_magic, sizeof(bookmark_magic), 1, fd)
+                                                && write_data(&n, sizeof(n), 1, fd)
+                                                && write_data(milton->canvas->bookmarks.data,
+                                                              sizeof(ViewBookmark), (size_t)n, fd);
+                                        }
+                                        if ( wrote_history ) {
+                                            wrote_history = write_stroke_masks_footer(milton->canvas, fd);
+                                        }
+                                        if ( wrote_history && milton->canvas->flight_path.count > 0 ) {
+                                            if ( milton->canvas->flight_path.count > MAX_FLIGHT_PATH_KEYFRAMES
+                                                 || !isfinite(milton->flight_path->duration)
+                                                 || milton->flight_path->duration < 0.0
+                                                 || milton->flight_path->duration > 3600.0 ) {
+                                                milton_log("Invalid flight path state while saving.\n");
+                                                wrote_history = false;
+                                            } else {
+                                                u32 flight_path_magic = FLIGHT_PATH_V3_FOOTER_MAGIC;
+                                                i32 count = (i32)milton->canvas->flight_path.count;
+                                                wrote_history = write_data(&flight_path_magic, sizeof(flight_path_magic), 1, fd)
+                                                    && write_data(&count, sizeof(count), 1, fd)
+                                                    && write_data(&milton->flight_path->duration,
+                                                                  sizeof(milton->flight_path->duration), 1, fd)
+                                                    && write_data(&milton->flight_path->loop,
+                                                                  sizeof(milton->flight_path->loop), 1, fd);
+                                                for ( i32 i = 0; wrote_history && i < count; ++i ) {
+                                                    PersistFlightPathKeyframeV3 saved =
+                                                        persist_flight_path_keyframe(
+                                                            milton->canvas->flight_path[i]);
+                                                    wrote_history = write_data(&saved, sizeof(saved), 1, fd);
+                                                }
+                                            }
+                                        }
+                                        if ( wrote_history ) {
+                                            u32 perspective_magic = PERSPECTIVE_V12_FOOTER_MAGIC;
+                                            PerspectiveState mode_states[PerspectiveMode_COUNT];
+                                            memcpy(mode_states, milton->canvas->perspective_mode_states,
+                                                   sizeof(mode_states));
+                                            mode_states[milton->canvas->perspective.mode] =
+                                                milton->canvas->perspective;
+                                            i32 guide_count =
+                                                (i32)min(milton->canvas->perspective_guides.count,
+                                                         (i64)MAX_PERSPECTIVE_GUIDES);
+                                            wrote_history = write_data(&perspective_magic,
+                                                                       sizeof(perspective_magic), 1, fd)
+                                                && write_data(&milton->canvas->perspective,
+                                                              sizeof(milton->canvas->perspective), 1, fd)
+                                                && write_data(mode_states, sizeof(PerspectiveState),
+                                                              PerspectiveMode_COUNT, fd)
+                                                && write_data(&guide_count, sizeof(guide_count), 1, fd)
+                                                && write_data(milton->canvas->perspective_guides.data,
+                                                              sizeof(PerspectiveGuide),
+                                                              (size_t)guide_count, fd);
+                                        }
+                                    }
+                                    could_write_milton_state = wrote_history;
+                                  }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        int file_error = ferror(fd);
+        if ( file_error == 0 ) {
+            int close_ret = fclose(fd);
+            if ( close_ret == 0 ) {
+                if ( !could_write_milton_state ) {
+                    platform_dialog("Milton failed to write to the file!", "Save error.");
+                }
+                else {
+                    if ( platform_move_file(tmp_fname, milton->persist->mlt_file_path) ) {
+                        //  \o/
+                        milton_save_postlude(milton);
+                    }
+                    else {
+                        milton_log("Could not move file. Moving on. Avoiding this save.\n");
+                        milton->flags |= MiltonStateFlags_MOVE_FILE_FAILED;
+                    }
+                }
+            }
+            else {
+                milton_log("File error when closing handle. Error code %d. \n", close_ret);
+            }
+        }
+        else {
+            milton_log("File IO error. Error code %d. \n", file_error);
+        }
+
+
+    }
+    else {
+        milton_die_gracefully("Could not create file for saving! ");
+    }
+    u64 bytes_written = end_data_tracking();
+    return bytes_written;
+}
+
+PATH_CHAR*
+milton_get_last_canvas_fname()
+{
+    PATH_CHAR* last_fname = (PATH_CHAR*)mlt_calloc(MAX_PATH, sizeof(PATH_CHAR), "Strings");
+
+    PATH_CHAR full[MAX_PATH] = {};
+
+    PATH_STRCPY(full, TO_PATH_STR("saved_path"));
+    platform_fname_at_config(full, MAX_PATH);
+    FILE* fd = platform_fopen(full, TO_PATH_STR("rb+"));
+
+    if ( fd ) {
+        u64 len = 0;
+        fread(&len, sizeof(len), 1, fd);
+        if ( len < MAX_PATH ) {
+            fread(last_fname, sizeof(PATH_CHAR), len, fd);
+            // If the read fails, or if the file doesn't exist, milton_load
+            // will fail gracefully and load a default canvas.
+            fclose(fd);
+        }
+    } else {
+        mlt_free(last_fname, "Strings");
+    }
+
+    return last_fname;
+
+}
+
+void
+milton_set_last_canvas_fname(PATH_CHAR* last_fname)
+{
+    //PATH_CHAR* full = (PATH_CHAR*)mlt_calloc(MAX_PATH, sizeof(char));
+    //wcscpy(full, "last_canvas_fname");
+    PATH_CHAR full[MAX_PATH] = { TO_PATH_STR("saved_path") };
+    platform_fname_at_config(full, MAX_PATH);
+    FILE* fd = platform_fopen(full, TO_PATH_STR("wb"));
+    if ( fd ) {
+        u64 len = PATH_STRLEN(last_fname)+1;
+        fwrite(&len, sizeof(len), 1, fd);
+        fwrite(last_fname, sizeof(*last_fname), len, fd);
+        fclose(fd);
+    }
+}
+
+// Called by stb_image
+static void
+write_func(void* context, void* data, int size)
+{
+    FILE* fd = *(FILE**)context;
+
+    if ( fd ) {
+        size_t written = fwrite(data, (size_t)size, 1, fd);
+        if ( written != 1 ) {
+            fclose(fd);
+            *(FILE**)context = NULL;
+        }
+    }
+}
+
+void
+milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h)
+{
+    int len = 0;
+    {
+        size_t sz = PATH_STRLEN(fname);
+        if ( sz > ((1u << 31) -1) ) {
+            milton_die_gracefully("A really, really long file name. This shouldn't happen.");
+        }
+        len = (int)sz;
+    }
+    size_t ext_sz = ( len+1 ) * sizeof(PATH_CHAR);
+    PATH_CHAR* fname_copy = (PATH_CHAR*)mlt_calloc(ext_sz, 1, "Strings");
+    fname_copy[0] = '\0';
+    PATH_STRCPY(fname_copy, fname);
+
+    // NOTE: This should work with unicode.
+    int ext_len = 0;
+    PATH_CHAR* ext = fname_copy + len;
+    b32 found = false;
+    {
+        int safety = len;
+        while ( *--ext != '.' ) {
+            if( safety-- == 0 ) {
+                break;
+            }
+        }
+        if ( safety > 0 ) {
+            found = true;
+            ext_len = len - safety;
+            ++ext;
+        }
+    }
+
+    if ( found ) {
+        for ( int i = 0; i < ext_len; ++i ) {
+            PATH_CHAR c = ext[i];
+            ext[i] = PATH_TOLOWER(c);
+        }
+
+        FILE* fd = NULL;
+
+        fd = platform_fopen(fname, TO_PATH_STR("wb"));
+
+        if ( fd ) {
+            if ( !PATH_STRCMP(ext, TO_PATH_STR("png")) ) {
+                stbi_write_png_to_func(write_func, &fd, w, h, 4, buffer, 0);
+            }
+            else if ( !PATH_STRCMP(ext, TO_PATH_STR("jpg")) || !PATH_STRCMP(ext, TO_PATH_STR("jpeg")) ) {
+                tje_encode_with_func(write_func, &fd, 3, w, h, 4, buffer);
+            }
+            else {
+                platform_dialog("File extension not handled by Milton\n", "Info");
+            }
+
+            // !! fd might have been set to NULL if write_func failed.
+            if ( fd ) {
+                if ( ferror(fd) ) {
+                    platform_dialog("Unknown error when writing to file :(", "Unknown error");
+                }
+                else {
+                    platform_dialog("Image exported successfully!", "Success");
+                }
+                fclose(fd);
+            }
+            else {
+                platform_dialog("File created, but there was an error writing to it.", "Error");
+            }
+        }
+        else {
+            platform_dialog ( "Could not open file", "Error" );
+        }
+    }
+    else {
+        platform_dialog("File name missing extension!\n", "Error");
+    }
+    mlt_free(fname_copy, "Strings");
+}
+
+b32

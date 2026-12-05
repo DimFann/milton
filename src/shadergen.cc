@@ -251,28 +251,28 @@ main(int argc, char** argv)
 
     FILE* outfd = fopen("src/shaders.gen.h", "w");
     if ( outfd ) {
-        output_shader(outfd, "src/picker.v.glsl");
-        output_shader(outfd, "src/picker.f.glsl");
-        output_shader(outfd, "src/layer_blend.v.glsl");
-        output_shader(outfd, "src/layer_blend.f.glsl");
-        output_shader(outfd, "src/simple.v.glsl");
-        output_shader(outfd, "src/simple.f.glsl");
-        output_shader(outfd, "src/outline.v.glsl");
-        output_shader(outfd, "src/outline.f.glsl");
-        output_shader(outfd, "src/stroke_raster.v.glsl", "src/common.glsl");
-        output_shader(outfd, "src/stroke_raster.f.glsl", "src/common.glsl");
-        output_shader(outfd, "src/stroke_eraser.f.glsl", "src/common.glsl");
-        output_shader(outfd, "src/stroke_info.f.glsl", "src/common.glsl");
-        output_shader(outfd, "src/stroke_fill.f.glsl", "src/common.glsl");
-        output_shader(outfd, "src/stroke_clear.f.glsl", "src/common.glsl");
-        output_shader(outfd, "src/stroke_debug.f.glsl", "src/common.glsl");
-        output_shader(outfd, "src/exporter_rect.f.glsl");
-        output_shader(outfd, "src/texture_fill.f.glsl");
-        output_shader(outfd, "src/quad.v.glsl");
-        output_shader(outfd, "src/quad.f.glsl");
-        output_shader(outfd, "src/postproc.f.glsl", "third_party/Fxaa3_11.f.glsl");
-        output_shader(outfd, "src/blur.f.glsl");
-        output_shader(outfd, "src/blur_brush.f.glsl");
+        output_shader(outfd, "src/shaders/ui/picker.v.glsl");
+        output_shader(outfd, "src/shaders/ui/picker.f.glsl");
+        output_shader(outfd, "src/shaders/ui/layer_blend.v.glsl");
+        output_shader(outfd, "src/shaders/ui/layer_blend.f.glsl");
+        output_shader(outfd, "src/shaders/ui/simple.v.glsl");
+        output_shader(outfd, "src/shaders/ui/simple.f.glsl");
+        output_shader(outfd, "src/shaders/ui/outline.v.glsl");
+        output_shader(outfd, "src/shaders/ui/outline.f.glsl");
+        output_shader(outfd, "src/shaders/stroke/stroke_raster.v.glsl", "src/shaders/stroke/common.glsl");
+        output_shader(outfd, "src/shaders/stroke/stroke_raster.f.glsl", "src/shaders/stroke/common.glsl");
+        output_shader(outfd, "src/shaders/stroke/stroke_eraser.f.glsl", "src/shaders/stroke/common.glsl");
+        output_shader(outfd, "src/shaders/stroke/stroke_info.f.glsl", "src/shaders/stroke/common.glsl");
+        output_shader(outfd, "src/shaders/stroke/stroke_fill.f.glsl", "src/shaders/stroke/common.glsl");
+        output_shader(outfd, "src/shaders/stroke/stroke_clear.f.glsl", "src/shaders/stroke/common.glsl");
+        output_shader(outfd, "src/shaders/stroke/stroke_debug.f.glsl", "src/shaders/stroke/common.glsl");
+        output_shader(outfd, "src/shaders/export/exporter_rect.f.glsl");
+        output_shader(outfd, "src/shaders/effects/texture_fill.f.glsl");
+        output_shader(outfd, "src/shaders/ui/quad.v.glsl");
+        output_shader(outfd, "src/shaders/ui/quad.f.glsl");
+        output_shader(outfd, "src/shaders/effects/postproc.f.glsl", "third_party/Fxaa3_11.f.glsl");
+        output_shader(outfd, "src/shaders/effects/blur.f.glsl");
+        output_shader(outfd, "src/shaders/effects/blur_brush.f.glsl");
 
         fclose(outfd);
     }

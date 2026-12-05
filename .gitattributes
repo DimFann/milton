@@ -1,2 +1,26 @@
-*.h text=lf
-*.c text=lf
+# Repository default: detect text files and store/check them out as LF.
+* text=auto eol=lf
+
+# Keep shell and cross-platform build files in LF.
+*.sh text eol=lf
+*.py text eol=lf
+CMakeLists.txt text eol=lf
+*.cmake text eol=lf
+Makefile text eol=lf
+
+# Windows scripts use their native line endings.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Project-owned source and documentation files use LF.
+*.c text eol=lf
+*.cc text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.inl text eol=lf
+*.mm text eol=lf
+*.glsl text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf

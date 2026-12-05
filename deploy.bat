@@ -1,31 +1,47 @@
-if exist OUTPUT goto OUTPUT_EXISTS
+@echo off
+setlocal
+pushd "%~dp0"
+if errorlevel 1 exit /b 1
 
-set builddir=build
-set sdlbindir=third_party\bin
+if exist "OUTPUT" goto OUTPUT_EXISTS
 
-mkdir OUTPUT
-copy %builddir%\Milton.exe OUTPUT\Milton.exe
-copy %builddir%\Milton.pdb OUTPUT\Milton.pdb
-copy Milton.iss OUTPUT\Milton.iss
-copy %sdlbindir%\SDL2.lib OUTPUT\SDL2.lib
-copy %sdlbindir%\SDL2.pdb OUTPUT\SDL2.pdb
-copy milton_icon.ico OUTPUT\milton_icon.ico
-copy LICENSE.txt OUTPUT\LICENSE.txt
-copy %builddir%\Carlito.LICENSE OUTPUT\Carlito.LICENSE
-copy %builddir%\Carlito.ttf OUTPUT\Carlito.ttf
+set "builddir=build"
+set "sdlbindir=third_party\bin\x64"
 
-mkdir OUTPUT\Standalone
-copy OUTPUT\Milton.exe OUTPUT\Standalone\
-copy OUTPUT\milton_icon.ico OUTPUT\Standalone\
-copy OUTPUT\LICENSE.txt OUTPUT\Standalone\
-copy OUTPUT\Carlito.ttf OUTPUT\Standalone\
-copy OUTPUT\Carlito.LICENSE OUTPUT\Standalone\
+for %%F in ("%builddir%\milton.exe" "%builddir%\milton.pdb" "%builddir%\Carlito.ttf" "%builddir%\Carlito.LICENSE" "%sdlbindir%\SDL2.lib" "%sdlbindir%\SDL2.pdb" "Milton.iss" "milton_icon.ico" "LICENSE.txt") do (
+    if not exist "%%~F" (
+        echo ERROR: Required package file %%~F does not exist. Build Milton for x64 first.
+        goto failed
+    )
+)
 
+mkdir "OUTPUT"
+copy /y "%builddir%\milton.exe" "OUTPUT\Milton.exe" >nul
+copy /y "%builddir%\milton.pdb" "OUTPUT\Milton.pdb" >nul
+copy /y "Milton.iss" "OUTPUT\Milton.iss" >nul
+copy /y "%sdlbindir%\SDL2.lib" "OUTPUT\SDL2.lib" >nul
+copy /y "%sdlbindir%\SDL2.pdb" "OUTPUT\SDL2.pdb" >nul
+copy /y "milton_icon.ico" "OUTPUT\milton_icon.ico" >nul
+copy /y "LICENSE.txt" "OUTPUT\LICENSE.txt" >nul
+copy /y "%builddir%\Carlito.LICENSE" "OUTPUT\Carlito.LICENSE" >nul
+copy /y "%builddir%\Carlito.ttf" "OUTPUT\Carlito.ttf" >nul
 
-goto end
+mkdir "OUTPUT\Standalone"
+copy /y "OUTPUT\Milton.exe" "OUTPUT\Standalone\" >nul
+copy /y "OUTPUT\milton_icon.ico" "OUTPUT\Standalone\" >nul
+copy /y "OUTPUT\LICENSE.txt" "OUTPUT\Standalone\" >nul
+copy /y "OUTPUT\Carlito.ttf" "OUTPUT\Standalone\" >nul
+copy /y "OUTPUT\Carlito.LICENSE" "OUTPUT\Standalone\" >nul
+
+popd
+exit /b 0
 
 :OUTPUT_EXISTS
-echo "Error: Output exists."
+echo ERROR: OUTPUT already exists. Run clean.bat first.
+popd
 exit /b 1
-:end
-exit /b 0
+
+:failed
+if exist "OUTPUT" rmdir /s /q "OUTPUT"
+popd
+exit /b 1
