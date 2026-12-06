@@ -1,54 +1,28 @@
-Contributing to Milton
-======================
+# Contributing to Milton (this fork)
 
 Thank you for taking the time to contribute to Milton! :)
 
+## How can I contribute?
 
-How can I contribute?
----------------------
+### Submitting bug reports.
 
-- Submitting bug reports.
+- Whenever possible, include a way to reproduce the bug and a thorough text description.
+- Pictures, videos, crash dumps, and if relevant, MLT files, are all helpful.
 
-    Whenever possible, Include a way to reproduce the bug. A good
-description is always good. If it's relevant, the MLT file might be helpful.
+### Submitting feature/change requests.
 
-- Issues
+- If you have ideas that would believe would fit well in this for feel free to submit an issue describing the idea and how you'd expect it to work. If it's a good fit for what I'm trying to accomplish with my own changes I'll look into including it.
 
-    The project is young. If you are using Milton and have an itch that needs
-scratching, submit an issue.
+## Code contributions?
 
-    I may become more draconic with what issues are accepted after the project
-matures.
+- For this fork, this may not be possible.
+- While this fork is now approaching something that I might use on a daily basis there's still room for me to make sweeping changes that make accepting code contributions difficult.
+- You can submit them, and I will review them, but if they conflict with any pending changes I have, or don't quite fit in with what I'm trying to do I can't guarantee that won't be lost effort.
 
-- Write code
-
-    Patches are welcome. Please submit code with style consistent with the
-project. If you want to write a big change, let's talk about it on an open
-channel (github issues?)
-
-- Art
-
-    If you are reading this and you are producing art with Milton, please let
-me know! It's the whole reason that this thing exists. Even better: if you like
-Milton, let others know about it. That would be a great contribution.
+---
 
 
-Windows diagnostics and tests
------------------------------
-
-Run `build.bat test`, then `build\milton_tests.exe --preserve-opacity-settings`
-for settings compatibility and persistence tests. Test configuration is isolated
-in `%APPDATA%\MiltonPaint\tests`; the application uses `%APPDATA%\MiltonPaint\data`.
-The test build does not replace or terminate the application.
-
-Windows fatal errors display a message before exiting. Unexpected exceptions
-attempt to write `milton-crash.dmp` beside `milton.log` in the application
-configuration folder, and display the diagnostic paths. Unreadable user settings
-are preserved as `user_settings.invalid.bin` before defaults are saved.
-
-Code of Conduct
----------------
-
-    1. Put yourself in the shoes of others.
-    2. Be respectful.
-    3. Don't take yourself too seriously.
+# Code of Conduct
+1. Put yourself in the shoes of others.
+2. Be respectful.
+3. Don't take yourself too seriously.
