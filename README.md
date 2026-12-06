@@ -1,3 +1,9 @@
+# Milton
+Milton is a vector-based drawing & painting application designed to feel like raster based art software.
+
+The application enables deep zoom in and out, and virtually infinite canvas space.
+
+
 # Fork Info
 This fork adds some quality of life features I've been wanting for years, as well as some rendering & functionality improvements.
 
@@ -38,6 +44,9 @@ This fork adds some quality of life features I've been wanting for years, as wel
     * Hold Shift to lock cursor movement on X or Y axis.
 * Tiled loading/rendering, and snapshot-based navigation to smooth out navigation for stroke heavy files.
 * Layer merging/collapsing.
+* 1,2,3, and 5 point perspective guides with stroke snapping
+* Flight path recording with render-to-video.
+
 
 ### Current Limitations
 * Untested with Wacom/Huion/XP-Pen manufacturer-provided drivers, only tested with OpenTabletDriver using Windows Ink.
