@@ -39,9 +39,9 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Tiled loading/rendering, and snapshot-based navigation to smooth out navigation for stroke heavy files.
 * Layer merging/collapsing.
 
-### Current Issues
+### Current Limitations
 * Untested with Wacom/Huion/XP-Pen manufacturer-provided drivers, only tested with OpenTabletDriver using Windows Ink.
-* Untested on Linux.
+* Builds and runs on linux, have not validated all features & tablet functions.
 * No MacOS support, I have no way to validate this.
 
 ### Building - Windows
