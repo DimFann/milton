@@ -11,6 +11,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
     s->pending = SelCmd_NONE;
     switch ( cmd ) {
         case SelCmd_ARM_LASSO: {
+            if ( milton->current_mode == MiltonMode::MAGIC_WAND ) { milton_leave_mode(milton); }
             if ( s->xform_mode ) {
                 s->resume_lasso = false;
                 sel_deselect(milton);
@@ -91,7 +92,8 @@ selection_tick(Milton* milton, MiltonInput const* input)
                   || milton->current_mode == MiltonMode::TRANSFORM
                   || milton->current_mode == MiltonMode::EYEDROPPER
                   || milton->current_mode == MiltonMode::EXPORTING
-                  || milton->current_mode == MiltonMode::PEEK_OUT;
+                  || milton->current_mode == MiltonMode::PEEK_OUT
+                  || milton->current_mode == MiltonMode::MAGIC_WAND;
 
     // Ctrl+drag on an area starts a Ctrl+T transform and drags its gizmo right away.
     SDL_Keymod press_mods = SDL_GetModState();

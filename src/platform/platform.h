@@ -80,6 +80,7 @@ struct PlatformState
     SDL_Cursor* cursor_crosshair;
     SDL_Cursor* cursor_pick;  // High-contrast crosshair for the eyedropper and lasso.
     SDL_Cursor* cursor_eyedropper;
+    SDL_Cursor* cursor_magic_wand;
     u32 cursor_eyedropper_color;
     i32 cursor_eyedropper_scale;
     SDL_Cursor* cursor_sizeall;
@@ -209,6 +210,10 @@ struct PlatformSettings
     i32 pane_side[3];
     i32 pane_x[3];
     i32 pane_y[3];
+    // Tool Options and Perspective. Zero side means attached to the toolbar.
+    i32 tool_pane_side[2];
+    i32 tool_pane_x[2];
+    i32 tool_pane_y[2];
 };
 
 // Defined in platform_windows.cc

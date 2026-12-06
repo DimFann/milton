@@ -1,4 +1,5 @@
 // Unity fragment group; keep includes in this order.
+#include "gui_docking.cc"
 #include "gui_widgets.cc"
 #include "gui_perspective.cc"
 #include "gui_flight_path.cc"

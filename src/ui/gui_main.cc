@@ -282,9 +282,16 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         loaded_layout_state = true;
         gui->tool_options_collapsed = prefs->tool_options_collapsed != 0;
         gui->toolbar_on_right = prefs->toolbar_on_right != 0;
-        for ( int i = 0; i < GuiPane_COUNT; ++i ) {
+        for ( int i = 0; i < GuiPane_TOOL_OPTIONS; ++i ) {
             gui->panes[i].side = (GuiDockSide)clamp(prefs->pane_side[i], (i32)GuiDock_RIGHT, (i32)GuiDock_OUTER_RIGHT);
             gui->panes[i].position = {(f32)prefs->pane_x[i], (f32)prefs->pane_y[i]};
+        }
+        for ( int i = GuiPane_TOOL_OPTIONS; i < GuiPane_COUNT; ++i ) {
+            const int index = i - GuiPane_TOOL_OPTIONS;
+            const int side = prefs->tool_pane_side[index];
+            gui->panes[i].side = side >= 1 && side <= GuiDock_OUTER_RIGHT + 1
+                                 ? (GuiDockSide)(side - 1) : GuiDock_TOOLBAR;
+            gui->panes[i].position = {(f32)prefs->tool_pane_x[index], (f32)prefs->tool_pane_y[index]};
         }
         gui->perspective_collapsed = prefs->perspective_collapsed != 0;
         gui->show_perspective = prefs->perspective_visible != 0;
@@ -295,6 +302,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         gui->toolbar_on_right = false;
         gui->toolbar_dragging = false;
         for ( GuiPanePlacement& pane : gui->panes ) { pane = {}; }
+        gui->panes[GuiPane_TOOL_OPTIONS].side = GuiDock_TOOLBAR;
+        gui->panes[GuiPane_PERSPECTIVE].side = GuiDock_TOOLBAR;
         gui->perspective_collapsed = false;
     }
     prefs->perspective_visible = gui->show_perspective;
@@ -411,12 +420,22 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         milton->current_mode = real_mode;
 
         prefs->toolbar_on_right = gui->toolbar_on_right;
-        gui_layer_window(input, platform, milton, prefs, reset_gui);
-
         if ( gui->show_perspective ) {
             const f32 menu_top = gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
-            gui_perspective_window(milton, input,
-                                   menu_top + ui_scale*12.0f + (f32)brush_window_height, prefs);
+            const bool options_attached = gui->panes[GuiPane_TOOL_OPTIONS].side == GuiDock_TOOLBAR;
+            gui_perspective_window(milton, input, platform,
+                                   menu_top + ui_scale*12.0f + (options_attached ? (f32)brush_window_height : 0.0f),
+                                   prefs);
+        } else {
+            gui->panes[GuiPane_PERSPECTIVE].height = 0.0f;
+        }
+        gui_layer_window(input, platform, milton, prefs, reset_gui);
+        for ( int i = GuiPane_TOOL_OPTIONS; i < GuiPane_COUNT; ++i ) {
+            const int index = i - GuiPane_TOOL_OPTIONS;
+            const GuiPanePlacement& pane = gui->panes[i];
+            prefs->tool_pane_side[index] = pane.side == GuiDock_TOOLBAR ? 0 : pane.side + 1;
+            prefs->tool_pane_x[index] = (i32)pane.position.x;
+            prefs->tool_pane_y[index] = (i32)pane.position.y;
         }
 
         if ( gui->show_flight_path ) {

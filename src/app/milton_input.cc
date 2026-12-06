@@ -712,7 +712,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     MiltonMode current_mode = milton->current_mode;
     if ( input->mode_to_set == MiltonMode::PEN || input->mode_to_set == MiltonMode::ERASER
          || input->mode_to_set == MiltonMode::BLUR || input->mode_to_set == MiltonMode::FILL
-         || mode_is_for_primitives(input->mode_to_set) ) {
+         || input->mode_to_set == MiltonMode::MAGIC_WAND || mode_is_for_primitives(input->mode_to_set) ) {
         selection_disarm_lasso(milton);
     }
     if ( input->mode_to_set < MiltonMode::MODE_COUNT ) {
@@ -741,7 +741,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         }
         // Change the current mode if it's different from the mode to set
         else {
-            if ( mode_is_for_drawing(input->mode_to_set) || input->mode_to_set == MiltonMode::FILL ) {
+            if ( mode_is_for_drawing(input->mode_to_set) || input->mode_to_set == MiltonMode::FILL
+                 || input->mode_to_set == MiltonMode::MAGIC_WAND ) {
                 milton_update_brushes(milton);
 
                 // There is no way of leaving a drawing mode to some previous

@@ -249,17 +249,21 @@ gui_perspective_select_mode(Milton* milton, i32 mode)
 }
 
 static void
-gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSettings* prefs)
+gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platform, f32 attached_top, PlatformSettings* prefs)
 {
     static i64 renaming_index = -1;
     static bool focus_rename = false;
     static char rename_buffer[PERSPECTIVE_GUIDE_NAME_LEN] = {};
     MiltonGui* gui = milton->gui;
     PerspectiveState* perspective = &milton->canvas->perspective;
-    const f32 x = gui_tool_options_x(gui, ImGui::GetIO().DisplaySize.x);
-    if ( gui_begin_docked_panel("Perspective", ImVec2(x, top),
-                                ImVec2(gui->scale * GUI_TOOL_OPTIONS_WIDTH, 0),
-                                &gui->perspective_collapsed, true) ) {
+    GuiPanePlacement& placement = gui->panes[GuiPane_PERSPECTIVE];
+    const ImRect rect = gui_tool_pane_rect(gui, GuiPane_PERSPECTIVE, (f32)gui_menu_bar_height(gui->scale), attached_top);
+    const bool open = gui_begin_docked_panel("Perspective", rect.Min, rect.GetSize(), &gui->perspective_collapsed,
+                                             true, gui, GuiPane_PERSPECTIVE, platform);
+    const f32 height = ImGui::GetWindowHeight();
+    if ( placement.height != height && platform ) { platform->force_next_frame = true; }
+    placement.height = height;
+    if ( open ) {
         bool enabled = perspective->enabled != 0;
         if ( ImGui::Checkbox("Enabled", &enabled) ) {
             perspective->enabled = enabled;

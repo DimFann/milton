@@ -49,7 +49,8 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         if ( layers_side == color_side ) { below_min += gui->layers_collapsed ? title_h : layers_min; }
         if ( bookmarks_side == color_side ) { below_min += gui->bookmarks_collapsed ? title_h : bookmarks_min; }
     }
-    gui->picker_max_size = max(display.y - panel_top - title_h - extra - below_min, 1.0f);
+    const f32 picker_top = color_side == GuiDock_FLOATING ? panel_top : (f32)gui->picker_title_y;
+    gui->picker_max_size = max(display.y - picker_top - title_h - extra - below_min, 1.0f);
     if ( gui->picker_max_size != old_max_size ) {
         gui_anchor_picker_top_right(gui, milton->view->screen_size.w);
         pbounds = get_bounds_for_picker_and_colors(&picker);
@@ -82,7 +83,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         const bool has_layers = layers_side == side;
         const bool has_bookmarks = bookmarks_side == side;
         const f32 x = gui_dock_pane_x(gui, side, display.x, width);
-        const f32 y = color_side == side ? picker_bottom : panel_top;
+        const f32 y = color_side == side ? picker_bottom : gui_dock_contents_top(gui, side, panel_top);
         const f32 available = max(display.y - y, (has_layers && has_bookmarks ? 2 : 1)*title_h);
         f32 layers_h = has_layers && gui->layers_collapsed ? title_h : 0.0f;
         f32 bookmarks_h = has_bookmarks && gui->bookmarks_collapsed ? title_h : 0.0f;
@@ -104,7 +105,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             pane_height[GuiPane_BOOKMARKS] = bookmarks_h;
         }
     }
-    for ( int pane = GuiPane_LAYERS; pane < GuiPane_COUNT; ++pane ) {
+    for ( int pane = GuiPane_LAYERS; pane < GuiPane_TOOL_OPTIONS; ++pane ) {
         const GuiPanePlacement& placement = gui->panes[pane];
         if ( placement.side != GuiDock_FLOATING ) { continue; }
         const bool layers = pane == GuiPane_LAYERS;
@@ -128,9 +129,12 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     ImVec2 delta = {};
     bool resized = false;
     for ( GuiDockSide side : dock_sides ) {
-        f32 bottom = panel_top;
+        f32 bottom = gui_dock_contents_top(gui, side, panel_top);
         int pane_count = 0;
-        for ( int i = 0; i < GuiPane_COUNT; ++i ) {
+        for ( int i = GuiPane_TOOL_OPTIONS; i < GuiPane_COUNT; ++i ) {
+            if ( gui_pane_visible(gui, i) && gui_dock_column(gui, gui->panes[i].side) == side ) { ++pane_count; }
+        }
+        for ( int i = 0; i < GuiPane_TOOL_OPTIONS; ++i ) {
             if ( gui_dock_column(gui, gui->panes[i].side) == side ) {
                 ++pane_count;
                 bottom = max(bottom, pane_pos[i].y + pane_height[i]);
@@ -467,7 +471,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     prefs->bookmarks_height = (i32)gui->bookmarks_height;
     prefs->panel_collapsed = (gui->picker_collapsed ? 1 : 0) | (gui->layers_collapsed ? 2 : 0)
                              | (gui->bookmarks_collapsed ? 4 : 0);
-    for ( int i = 0; i < GuiPane_COUNT; ++i ) {
+    for ( int i = 0; i < GuiPane_TOOL_OPTIONS; ++i ) {
         const GuiPanePlacement& pane = gui->panes[i];
         prefs->pane_side[i] = pane.side;
         prefs->pane_x[i] = (i32)pane.position.x;

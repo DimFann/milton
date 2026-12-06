@@ -112,6 +112,7 @@ enum GuiDockSide
     GuiDock_FLOATING,
     GuiDock_OUTER_LEFT,
     GuiDock_OUTER_RIGHT,
+    GuiDock_TOOLBAR,
 };
 
 enum GuiPane
@@ -119,6 +120,8 @@ enum GuiPane
     GuiPane_COLOR,
     GuiPane_LAYERS,
     GuiPane_BOOKMARKS,
+    GuiPane_TOOL_OPTIONS,
+    GuiPane_PERSPECTIVE,
     GuiPane_COUNT,
 };
 
@@ -128,6 +131,7 @@ struct GuiPanePlacement
     v2f position;  // Floating top-left, in screen pixels.
     v2f grab_offset;
     bool dragging;
+    f32 height; // Last rendered height of an auto-sized pane. Zero when hidden.
 };
 
 struct MiltonGui

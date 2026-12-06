@@ -37,7 +37,7 @@ test_panel_docking()
 
     frame(500, 200, false);
     frame(500, 200, true);
-    // The left dock is inset by the toolbar and options. Neither the pointer nor the pane
+    // The left dock is inset by the toolbar. Neither the pointer nor the pane
     // needs to reach the outside of the application.
     const f32 left_drop = gui_dock_pane_x(&gui, GuiDock_LEFT, io.DisplaySize.x, 240) + 40 + 20;
     passed = frame(left_drop, 200, true) && passed;
@@ -72,10 +72,25 @@ test_panel_docking()
     passed = passed && gui.toolbar_on_right && !gui.toolbar_dragging;
 
     gui.panel_width = 240;
+    passed = passed && gui_dock_pane_x(&gui, GuiDock_RIGHT, io.DisplaySize.x, 240)
+                       + 240 == gui_toolbar_x(&gui, io.DisplaySize.x);
+    toolbar_frame(980, false);
+    toolbar_frame(980, true);
+    toolbar_frame(745, true);
+    toolbar_frame(745, false);
+    passed = passed && gui.toolbar_on_right && gui.panes[GuiPane_LAYERS].side == GuiDock_OUTER_RIGHT
+             && gui_toolbar_x(&gui, io.DisplaySize.x) + kToolsPanelWidth == 760;
+    toolbar_frame(740, false);
+    toolbar_frame(740, true);
+    toolbar_frame(980, true);
+    toolbar_frame(980, false);
+    passed = passed && gui.panes[GuiPane_LAYERS].side == GuiDock_RIGHT
+             && gui_toolbar_x(&gui, io.DisplaySize.x) == io.DisplaySize.x - kToolsPanelWidth;
     gui_anchor_picker_top_right(&gui, (i32)io.DisplaySize.x);
     passed = passed && gui.picker.panel_left == 0 && gui.picker.panel_right == 240;
     const f32 options_x = gui_tool_options_x(&gui, io.DisplaySize.x);
-    passed = passed && options_x + GUI_TOOL_OPTIONS_WIDTH + 6 == io.DisplaySize.x - kToolsPanelWidth;
+    passed = passed && options_x + GUI_TOOL_OPTIONS_WIDTH + 6
+                       == gui_dock_pane_x(&gui, GuiDock_RIGHT, io.DisplaySize.x, 240);
     gui.visible = true;
     gui.picker.controls_height = 80;
     ColorButton swatch = {};
@@ -123,24 +138,48 @@ test_panel_docking()
     pane.side = GuiDock_RIGHT;
     frame(800, 8, false);
     frame(800, 8, true);
-    passed = frame(65, 100, true) && passed;
-    frame(65, 100, false);
+    passed = frame(55, 100, true) && passed;
+    frame(55, 100, false);
     passed = passed && pane.side == GuiDock_OUTER_LEFT
              && gui_dock_pane_x(&gui, pane.side, io.DisplaySize.x, 240) == 0
              && gui_toolbar_x(&gui, io.DisplaySize.x) == 240
              && gui_tool_options_x(&gui, io.DisplaySize.x) == 240 + kToolsPanelWidth + 6;
 
+    gui.panes[GuiPane_LAYERS].side = GuiDock_LEFT;
+    const f32 left_inner = gui_dock_pane_x(&gui, GuiDock_LEFT, io.DisplaySize.x, 240);
+    passed = passed && left_inner == 240 + kToolsPanelWidth
+             && gui_tool_options_x(&gui, io.DisplaySize.x) == left_inner + 240 + 6;
+    gui.panes[GuiPane_LAYERS].side = GuiDock_RIGHT;
+
     gui.toolbar_on_right = true;
     passed = passed && gui_dock_column(&gui, pane.side) == GuiDock_LEFT;
+    gui.panes[GuiPane_LAYERS].side = GuiDock_FLOATING;
+    gui.panes[GuiPane_BOOKMARKS].side = GuiDock_FLOATING;
     frame(40, 8, false);
     frame(40, 8, true);
-    passed = frame(775, 100, true) && passed;
-    frame(775, 100, false);
+    passed = frame(785, 100, true) && passed;
+    frame(785, 100, false);
     const f32 toolbar_x = gui_toolbar_x(&gui, io.DisplaySize.x);
     passed = passed && pane.side == GuiDock_OUTER_RIGHT
              && gui_dock_pane_x(&gui, pane.side, io.DisplaySize.x, 240) == 760
              && toolbar_x + kToolsPanelWidth == 760
              && gui_tool_options_x(&gui, io.DisplaySize.x) + GUI_TOOL_OPTIONS_WIDTH + 6 == toolbar_x;
+
+    gui.panes[GuiPane_LAYERS].side = GuiDock_RIGHT;
+    const f32 right_inner = gui_dock_pane_x(&gui, GuiDock_RIGHT, io.DisplaySize.x, 240);
+    passed = passed && right_inner + 240 == toolbar_x
+             && gui_tool_options_x(&gui, io.DisplaySize.x) + GUI_TOOL_OPTIONS_WIDTH + 6 == right_inner;
+
+    pane.side = GuiDock_FLOATING;
+    pane.position = {15, 250};
+    gui.panes[GuiPane_LAYERS].side = GuiDock_LEFT;
+    gui_dock_toolbar(&gui, 255, io.DisplaySize.x);
+    passed = passed && !gui.toolbar_on_right && pane.side == GuiDock_OUTER_LEFT
+             && gui.panes[GuiPane_LAYERS].side == GuiDock_OUTER_LEFT
+             && gui_toolbar_x(&gui, io.DisplaySize.x) == 240;
+    gui_dock_toolbar(&gui, 15, io.DisplaySize.x);
+    passed = passed && pane.side == GuiDock_LEFT
+             && gui_dock_pane_x(&gui, GuiDock_LEFT, io.DisplaySize.x, 240) == kToolsPanelWidth;
 
     ImGui::DestroyContext();
     fprintf(passed ? stdout : stderr, "Panel docking: %s\n", passed ? "passed" : "FAILED");
@@ -562,6 +601,41 @@ test_blur_tool_ui()
         frame(blur_button, true);
         frame(blur_button, false);
         passed = passed && input.mode_to_set == MiltonMode::BLUR;
+
+        const ImVec2 title = options->Pos + ImVec2(30, options->TitleBarHeight()*0.5f);
+        const ImVec2 floating(500, 120);
+        frame(title, false);
+        frame(title, true);
+        frame(floating, true);
+        frame(floating, false);
+        const auto& placement = milton.gui->panes[GuiPane_TOOL_OPTIONS];
+        passed = passed && placement.side == GuiDock_FLOATING && !milton.gui->tool_options_collapsed;
+        frame(floating, false);
+        frame(floating, true);
+        frame(ImVec2(795, 120), true);
+        frame(ImVec2(795, 120), false);
+        frame(ImVec2(795, 120), false);
+        gui_anchor_picker_top_right(milton.gui, 1000);
+        passed = passed && placement.side == GuiDock_RIGHT
+                 && milton.gui->picker_title_y >= options->Pos.y + options->Size.y;
+
+        PlatformSettings prefs = {};
+        auto perspective_frame = [&](ImVec2 mouse, bool down) {
+            io.MousePos = mouse;
+            io.MouseDown[0] = down;
+            ImGui::NewFrame();
+            gui_perspective_window(&milton, &input, nullptr, 20.0f, &prefs);
+            ImGui::Render();
+        };
+        perspective_frame(ImVec2(500, 120), false);
+        ImGuiWindow* perspective = ImGui::FindWindowByName("Perspective");
+        const ImVec2 perspective_title = perspective->Pos + ImVec2(30, perspective->TitleBarHeight()*0.5f);
+        perspective_frame(perspective_title, false);
+        perspective_frame(perspective_title, true);
+        perspective_frame(floating, true);
+        perspective_frame(floating, false);
+        passed = passed && milton.gui->panes[GuiPane_PERSPECTIVE].side == GuiDock_FLOATING
+                 && placement.side == GuiDock_RIGHT;
     }
     if ( !passed ) {
         fprintf(stderr, "Blur UI: tools=%p options=%p alpha=%f mode=%d scale=%f\n",

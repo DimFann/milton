@@ -20,6 +20,39 @@ cursor_set_and_show(SDL_Cursor* cursor)
     platform_cursor_show();
 }
 
+static SDL_Cursor*
+create_magic_wand_cursor()
+{
+    int width = 0, height = 0;
+    u8* icon = stbi_load_from_memory(g_icon_magicwand_png, (int)sizeof(g_icon_magicwand_png),
+                                     &width, &height, NULL, 4);
+    if ( !icon ) { return NULL; }
+
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width + 2, height + 2, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Cursor* cursor = NULL;
+    if ( surface ) {
+        auto alpha_at = [&](int x, int y) -> u8 {
+            return x >= 0 && x < width && y >= 0 && y < height ? icon[(y*width + x)*4 + 3] : 0;
+        };
+        for ( int y = -1; y <= height; ++y ) {
+            u32* row = (u32*)((u8*)surface->pixels + (y + 1)*surface->pitch);
+            for ( int x = -1; x <= width; ++x ) {
+                const u8 alpha = alpha_at(x, y);
+                // Give the white glyph a dark outline so it reads on a white canvas.
+                const u8 coverage = max(alpha, max(max(alpha_at(x - 1, y), alpha_at(x + 1, y)),
+                                                   max(alpha_at(x, y - 1), alpha_at(x, y + 1))));
+                const u8 value = coverage ? (u8)(255*alpha / coverage) : 0;
+                row[x + 1] = SDL_MapRGBA(surface->format, value, value, value, coverage);
+            }
+        }
+        // The star at the wand's tip is the point that clicks.
+        cursor = SDL_CreateColorCursor(surface, 1 + width*3/4, 1 + height/4);
+        SDL_FreeSurface(surface);
+    }
+    stbi_image_free(icon);
+    return cursor;
+}
+
 static SDL_Surface*
 pick_cursor_surface(i32 unit, bool swatch, u32 color)
 {

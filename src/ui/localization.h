@@ -103,6 +103,8 @@ enum Texts
     TXT_grid_rows,
 
     // Actions
+    TXT_magic_wand,
+
     TXT_Action_FIRST,
     TXT_Action_DECREASE_BRUSH_SIZE = TXT_Action_FIRST,
     TXT_Action_INCREASE_BRUSH_SIZE,

@@ -92,6 +92,34 @@ gui_pressure_curve_editor(MiltonSettings* s, f32 ui_scale)
 }
 
 static void
+gui_dock_toolbar(MiltonGui* gui, f32 mouse_x, f32 screen_width)
+{
+    gui->toolbar_on_right = mouse_x >= screen_width*0.5f;
+    const GuiDockSide inner = gui->toolbar_on_right ? GuiDock_RIGHT : GuiDock_LEFT;
+    const GuiDockSide outer = gui->toolbar_on_right ? GuiDock_OUTER_RIGHT : GuiDock_OUTER_LEFT;
+    const f32 pane_width = gui_docked_pane_width(gui, screen_width);
+    const f32 toolbar_left = mouse_x - gui->toolbar_grab_offset;
+    const f32 edge_distance = gui->toolbar_on_right
+                              ? screen_width - toolbar_left - gui->scale*kToolsPanelWidth
+                              : toolbar_left;
+    const bool behind = edge_distance >= pane_width*0.5f;
+    const bool has_outer = gui_toolbar_inset(gui, screen_width, pane_width) > 0.0f;
+    for ( int i = 0; i < GuiPane_COUNT; ++i ) {
+        if ( !gui_pane_visible(gui, i) ) { continue; }
+        GuiPanePlacement& pane = gui->panes[i];
+        if ( !behind && pane.side == outer ) {
+            pane.side = inner;
+        } else if ( behind && !has_outer && pane.side == inner ) {
+            pane.side = outer;
+        } else if ( behind && pane.side == GuiDock_FLOATING ) {
+            const f32 pane_edge_distance = gui->toolbar_on_right ? screen_width - pane.position.x - pane_width
+                                                                 : pane.position.x;
+            if ( pane_edge_distance <= gui->scale*40 ) { pane.side = outer; }
+        }
+    }
+}
+
+static void
 gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
 {
     const f32 s = milton->gui->scale;
@@ -103,7 +131,7 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
     const f32 right = max(0.0f, display.x - width);
     const ImVec2 mouse = ImGui::GetMousePos();
     if ( gui->toolbar_dragging && !ImGui::IsMouseDown(0) ) {
-        if ( ImGui::IsMousePosValid() ) { gui->toolbar_on_right = mouse.x >= display.x*0.5f; }
+        if ( ImGui::IsMousePosValid() ) { gui_dock_toolbar(gui, mouse.x, display.x); }
         gui->toolbar_dragging = false;
         if ( platform ) { platform->force_next_frame = true; }
     }
@@ -129,7 +157,7 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
         }
         if ( held || hovered ) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-            if ( hovered && !held ) { ImGui::SetTooltip("Drag toolbar to the left or right edge"); }
+            if ( hovered && !held ) { ImGui::SetTooltip("Drag to an edge or just inside the docked panes"); }
         }
         ImDrawList* draw = ImGui::GetWindowDrawList();
         const f32 center = grip_pos.x + s*kToolButtonSize*0.5f;
@@ -148,6 +176,7 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
             { TXT_switch_to_primitive_rectangle, Action_MODE_PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_RECTANGLE, "Rect",   GuiIcon_RECT  },
             { TXT_switch_to_primitive_grid,      Action_MODE_PRIMITIVE_GRID,      MiltonMode::PRIMITIVE_GRID,      "Grid",   GuiIcon_GRID  },
             { TXT_Action_MODE_FILL,              Action_MODE_FILL,                MiltonMode::FILL,                "Fill",   GuiIcon_FILL  },
+            { TXT_magic_wand,                    Action_NONE,                     MiltonMode::MAGIC_WAND,          "Wand",   GuiIcon_MAGIC_WAND },
         };
         const ImVec2 button(s*kToolButtonSize, s*kToolButtonSize);
         const f32 tool_icon = s*24;
@@ -164,8 +193,12 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
                 char name[64];
                 char key[64];
                 loc_base_name(t.text, name, sizeof(name));
-                hotkey_label(&milton->settings->bindings.bindings[t.action], key, sizeof(key));
-                ImGui::SetTooltip("%s [%s]", name, key);
+                if ( t.action == Action_NONE ) {
+                    ImGui::SetTooltip("%s", name);
+                } else {
+                    hotkey_label(&milton->settings->bindings.bindings[t.action], key, sizeof(key));
+                    ImGui::SetTooltip("%s [%s]", name, key);
+                }
             }
         }
         {
@@ -483,22 +516,22 @@ gui_presets_section(Milton* milton, f32 s)
 i32
 gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, PlatformSettings* prefs, b32 reset_gui)
 {
-    if ( !current_mode_is_for_drawing(milton) && milton->current_mode != MiltonMode::FILL ) {
+    MiltonGui* gui = milton->gui;
+    GuiPanePlacement& placement = gui->panes[GuiPane_TOOL_OPTIONS];
+    const bool magic_wand = milton->current_mode == MiltonMode::MAGIC_WAND;
+    if ( !current_mode_is_for_drawing(milton) && milton->current_mode != MiltonMode::FILL && !magic_wand ) {
+        placement.height = 0.0f;
         return 0;
     }
-    MiltonGui* gui = milton->gui;
     const f32 s = gui->scale;
-    i32 window_height = 0;
-
     gui_tools_window(input, platform, milton);
+    if ( magic_wand ) {
+        placement.height = 0.0f;
+        return 0;
+    }
 
-    const f32 top = gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
-    ImGui::SetNextWindowPos(ImVec2(gui_tool_options_x(gui, ImGui::GetIO().DisplaySize.x), top + s*6));
-    ImGui::SetNextWindowSize(ImVec2(s*GUI_TOOL_OPTIONS_WIDTH, 0));
-
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
-                                   ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
-                                   ImGuiWindowFlags_NoSavedSettings;
+    const f32 menu_top = gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
+    const ImRect rect = gui_tool_pane_rect(gui, GuiPane_TOOL_OPTIONS, (f32)gui_menu_bar_height(s), menu_top + s*6);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s*6, s*4));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(s*6, s*3));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(s*4, s*2));
@@ -518,31 +551,16 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     char title_id[64];
     snprintf(title_id, sizeof(title_id), "%s###brush_options", title);
 
-    if ( ImGui::Begin(title_id, NULL, flags) ) {
-        ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
-        // Clicking the title bar toggles the panel's contents.
-        {
-            ImVec2 wp = ImGui::GetWindowPos();
-            ImVec2 mp = ImGui::GetIO().MousePos;
-            f32 title_h = ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.y * 2;
-            if ( ImGui::IsMouseClicked(0)
-                 && mp.x >= wp.x && mp.x < wp.x + ImGui::GetWindowWidth()
-                 && mp.y >= wp.y && mp.y < wp.y + title_h ) {
-                gui->tool_options_collapsed = !gui->tool_options_collapsed;
-            }
-        }
-        if ( gui->tool_options_collapsed ) {
-            window_height = (i32)ImGui::GetWindowSize().y;
-            if ( prefs ) { prefs->tool_options_collapsed = gui->tool_options_collapsed; }
-            ImGui::End();
-            ImGui::PopStyleVar(3);
-            return window_height;
-        }
+    const bool open = gui_begin_docked_panel(title_id, rect.Min, rect.GetSize(), &gui->tool_options_collapsed,
+                                             true, gui, GuiPane_TOOL_OPTIONS, platform);
+    placement.height = ImGui::GetWindowHeight();
+    const i32 window_height = (i32)placement.height;
+    if ( prefs ) { prefs->tool_options_collapsed = gui->tool_options_collapsed; }
+    if ( open ) {
         if ( selection_lasso_armed(milton) ) {
             bool whole = milton->settings->lasso_whole != 0;
             if ( ImGui::Checkbox("Select whole strokes", &whole) ) { milton->settings->lasso_whole = whole ? 1 : 0; milton_settings_save(milton->settings); }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Transform entire strokes instead of cutting them at the selection boundary"); }
-            window_height = (i32)ImGui::GetWindowSize().y;
             ImGui::End();
             ImGui::PopStyleVar(3);
             return window_height;
@@ -585,7 +603,6 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 ImGui::SetTooltip("Fill without exceeding the opacity already on the layer, "
                                   "unless the fill is more opaque");
             }
-            window_height = (i32)ImGui::GetWindowSize().y;
             ImGui::End();
             ImGui::PopStyleVar(3);
             return window_height;
@@ -760,7 +777,6 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
 
         ImVec2 pos  = ImGui::GetWindowPos();
         ImVec2 size_w = ImGui::GetWindowSize();
-        window_height = (i32)size_w.y;
         if ( gui->flags & MiltonGuiFlags_SHOWING_PREVIEW ) {
             gui->preview_pos = {
                 (i32)(pos.x + size_w.x + milton_get_brush_radius(milton)),
@@ -771,6 +787,5 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     ImGui::End();
     ImGui::PopStyleVar(3);
 
-    if ( prefs ) { prefs->tool_options_collapsed = gui->tool_options_collapsed; }
     return window_height;
 }

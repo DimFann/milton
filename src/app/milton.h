@@ -44,6 +44,7 @@ enum class MiltonMode
     TRANSFORM,  // Scale and rotate
     BLUR,
     FILL,       // Fill the selection area. Canvas input does nothing.
+    MAGIC_WAND, // Toolbar and cursor only.
 
     MODE_COUNT,
 };
