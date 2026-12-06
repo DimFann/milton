@@ -330,7 +330,7 @@ get_gui_visibility_index(Milton* milton)
     // Rotating with Alt is a temporary mode; it keeps the drawing UI.
     if (current_mode_is_for_drawing(milton) || milton->current_mode == MiltonMode::TRANSFORM
         || milton->current_mode == MiltonMode::EYEDROPPER || milton->current_mode == MiltonMode::FILL
-        || milton->current_mode == MiltonMode::MAGIC_WAND) {
+        || milton->current_mode == MiltonMode::MEMBRANE) {
         idx = Milton::GuiVisibleCategory_DRAWING;
     }
     else if (milton->current_mode == MiltonMode::EXPORTING) {

@@ -6,12 +6,17 @@ selection_tick(Milton* milton, MiltonInput const* input)
     Selection* s = milton->selection;
     PlatformState* platform = milton->platform;
 
+    const bool membrane_mode = milton->current_mode == MiltonMode::MEMBRANE;
+    const bool membrane_zooming = milton->current_mode == MiltonMode::DRAG_ZOOM && milton->n_mode_stack > 0
+                                 && milton->mode_stack[milton->n_mode_stack - 1] == MiltonMode::MEMBRANE;
+    if ( !membrane_mode && !membrane_zooming ) { membrane_cancel(s); }
+
     // Commands
     SelectionCommand cmd = s->pending;
     s->pending = SelCmd_NONE;
     switch ( cmd ) {
         case SelCmd_ARM_LASSO: {
-            if ( milton->current_mode == MiltonMode::MAGIC_WAND ) { milton_leave_mode(milton); }
+            if ( milton->current_mode == MiltonMode::MEMBRANE ) { milton_leave_mode(milton); }
             if ( s->xform_mode ) {
                 s->resume_lasso = false;
                 sel_deselect(milton);
@@ -50,6 +55,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
             sel_fill(milton);
         } break;
         case SelCmd_CANCEL: {
+            membrane_cancel(s);
             if ( s->xform_mode ) {
                 sel_cancel_xform(milton);
                 sel_free_items(milton);
@@ -57,6 +63,11 @@ selection_tick(Milton* milton, MiltonInput const* input)
                 s->armed = false;
             }
             s->state = SelState_IDLE;
+        } break;
+        case SelCmd_MEMBRANE_GROW:
+        case SelCmd_MEMBRANE_SHRINK: {
+            membrane_cancel(s);
+            membrane_adjust_region(milton, cmd == SelCmd_MEMBRANE_GROW);
         } break;
         default: break;
     }
@@ -72,6 +83,10 @@ selection_tick(Milton* milton, MiltonInput const* input)
     b32 pressed = down && !s->prev_down;
     b32 released = !down || (input->flags & MiltonInputFlags_END_STROKE);
     s->prev_down = down;
+    if ( membrane_zooming && (s->membrane_gesture || s->membrane_pending) ) {
+        if ( s->membrane_gesture && released ) { membrane_cancel(s); }
+        return true;
+    }
     if ( s->input_rejected ) {
         if ( released ) { s->input_rejected = false; }
         return true;
@@ -92,8 +107,11 @@ selection_tick(Milton* milton, MiltonInput const* input)
                   || milton->current_mode == MiltonMode::TRANSFORM
                   || milton->current_mode == MiltonMode::EYEDROPPER
                   || milton->current_mode == MiltonMode::EXPORTING
-                  || milton->current_mode == MiltonMode::PEEK_OUT
-                  || milton->current_mode == MiltonMode::MAGIC_WAND;
+                  || milton->current_mode == MiltonMode::PEEK_OUT;
+
+    if ( membrane_mode && milton->current_mode == MiltonMode::MEMBRANE && !s->xform_mode ) {
+        return membrane_tick(milton, input, blocked || platform->is_middle_button_down, released);
+    }
 
     // Ctrl+drag on an area starts a Ctrl+T transform and drags its gizmo right away.
     SDL_Keymod press_mods = SDL_GetModState();
@@ -254,10 +272,10 @@ sel_overlay_project(CanvasView* view, double dx, double dy, b32 truncate, SelOve
 }
 
 static b32
-sel_overlay_project_canvas(CanvasView* view, v2l canvas, SelOverlayPoint* point)
+sel_overlay_project_canvas(CanvasView* view, v2l canvas, SelOverlayPoint* point, b32 truncate = true)
 {
     return sel_overlay_project(view, canvas_coordinate_difference(canvas.x, view->pan_center.x),
-                               canvas_coordinate_difference(canvas.y, view->pan_center.y), true, point);
+                               canvas_coordinate_difference(canvas.y, view->pan_center.y), truncate, point);
 }
 
 static b32
@@ -298,10 +316,11 @@ sel_overlay_clip(CanvasView* view, SelOverlayPoint a, SelOverlayPoint b, double 
 }
 
 static SelOverlayClip
-sel_overlay_clip_canvas(CanvasView* view, v2l a, v2l b, double margin, ImVec2* out_a, ImVec2* out_b)
+sel_overlay_clip_canvas(CanvasView* view, v2l a, v2l b, double margin, ImVec2* out_a, ImVec2* out_b,
+                        b32 truncate = true)
 {
     SelOverlayPoint p, q;
-    if ( !sel_overlay_project_canvas(view, a, &p) || !sel_overlay_project_canvas(view, b, &q) ) {
+    if ( !sel_overlay_project_canvas(view, a, &p, truncate) || !sel_overlay_project_canvas(view, b, &q, truncate) ) {
         return SelOverlay_UNREPRESENTABLE;
     }
     return sel_overlay_clip(view, p, q, margin, out_a, out_b);
@@ -424,6 +443,8 @@ sel_overlay_masked_path(ImDrawList* dl, CanvasView* view, Stroke* st, i64 stride
 static void
 sel_overlay_ants(ImDrawList* dl, CanvasView* view, StrokeMask* mask, const u8* bridges, f32 ui, b32* limited)
 {
+    const ImDrawListFlags old_flags = dl->Flags;
+    dl->Flags |= ImDrawListFlags_AntiAliasedLines;
     const f32 dash = 4.0f * ui;
     const f32 period = 2.0f * dash;
     const f32 width = max(1.0f, ui);
@@ -432,7 +453,7 @@ sel_overlay_ants(ImDrawList* dl, CanvasView* view, StrokeMask* mask, const u8* b
     f32 travelled = 0;
     auto segment = [&](i64 i, i64 j) {
         ImVec2 p, q;
-        SelOverlayClip clip = sel_overlay_clip_canvas(view, mask->points[i], mask->points[j], width + 2.0, &p, &q);
+        SelOverlayClip clip = sel_overlay_clip_canvas(view, mask->points[i], mask->points[j], width + 2.0, &p, &q, false);
         if ( clip == SelOverlay_UNREPRESENTABLE ) { *limited = true; return; }
         if ( clip != SelOverlay_VISIBLE ) { return; }
         dl->AddLine(p, q, IM_COL32(0, 0, 0, 255), width);
@@ -462,6 +483,7 @@ sel_overlay_ants(ImDrawList* dl, CanvasView* view, StrokeMask* mask, const u8* b
             start = e + 1;
         }
     }
+    dl->Flags = old_flags;
 }
 
 void
@@ -518,7 +540,11 @@ selection_draw_overlay(Milton* milton)
         }
         if ( s->toast_until && (i32)(s->toast_until - SDL_GetTicks()) > 0 ) {
             char msg[64];
-            if ( s->toast_n == -10 ) {
+            if ( s->toast_n == -12 ) {
+                snprintf(msg, sizeof(msg), "Membrane needs a completed view of the canvas");
+            } else if ( s->toast_n == -11 ) {
+                snprintf(msg, sizeof(msg), "Membrane selection exceeds size or precision limits");
+            } else if ( s->toast_n == -10 ) {
                 snprintf(msg, sizeof(msg), "Cannot fill a hidden layer");
             } else if ( s->toast_n == -9 ) {
                 snprintf(msg, sizeof(msg), "Fill needs an active selection");

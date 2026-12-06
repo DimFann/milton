@@ -192,6 +192,11 @@ struct MiltonGui
     b32 toolbar_on_right;
     bool toolbar_dragging;
     f32 toolbar_grab_offset;
+    i32 membrane_gap;
+    i32 membrane_tension;
+    i32 membrane_outside_pressure;
+    i32 membrane_step;
+    i32 membrane_smoothness;
     i32 picker_title_y;
 
     // The pane column width is shared across both edges and floating panes.

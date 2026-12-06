@@ -716,6 +716,9 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--selection-wide-transform") == 0 ) {
         return test_selection_wide_transform() ? 0 : 1;
     }
+    if ( argc == 2 && (strcmp(argv[1], "--membrane") == 0 || strcmp(argv[1], "--magic-wand") == 0) ) {
+        return test_membrane() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--lasso-precision") == 0 ) {
         return test_lasso_precision() && test_selection_mask_region() ? 0 : 1;
     }

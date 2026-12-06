@@ -164,8 +164,8 @@ init_localization()
         EN(TXT_Action_TOGGLE_PRESERVE_OPACITY, "Toggle Preserve opacity");
         EN(TXT_Action_MODE_BLUR, "Blur brush");
         EN(TXT_Action_MODE_FILL, "Fill selection");
-        EN(TXT_magic_wand, "Magic Wand");
         EN(TXT_Action_TOGGLE_BLUR_OPACITY_SMOOTHING, "Toggle Blur opacity smoothing");
+        EN(TXT_Action_MODE_MEMBRANE, "Membrane");
     #if MILTON_ENABLE_PROFILING
         EN(TXT_Action_TOGGLE_DEBUG_WINDOW, "Toggle debug window");
     #endif

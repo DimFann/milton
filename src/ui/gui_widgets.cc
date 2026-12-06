@@ -16,7 +16,7 @@ extern "C" {
 // Keep in sync with output_icons() in shadergen.cc.
 enum GuiIcon
 {
-    GuiIcon_ADD, GuiIcon_BLUR, GuiIcon_BRUSH, GuiIcon_ERASE, GuiIcon_FILL, GuiIcon_GRID, GuiIcon_LASSO, GuiIcon_MAGIC_WAND,
+    GuiIcon_ADD, GuiIcon_BLUR, GuiIcon_BRUSH, GuiIcon_ERASE, GuiIcon_FILL, GuiIcon_GRID, GuiIcon_LASSO, GuiIcon_MEMBRANE,
     GuiIcon_LINE, GuiIcon_RECT, GuiIcon_RENAME, GuiIcon_SAVE, GuiIcon_TRASH, GuiIcon_WRENCH,
     GuiIcon_MERGE_DOWN, GuiIcon_EYE_OPEN, GuiIcon_EYE_CLOSED,
     GuiIcon_FLIP, GuiIcon_HOME, GuiIcon_NEAREST, GuiIcon_RESET_ROTATION, GuiIcon_RESET_ZOOM,
@@ -81,7 +81,7 @@ gui_load_icons()
     ICON(GuiIcon_FILL, fill);
     ICON(GuiIcon_GRID, grid);
     ICON(GuiIcon_LASSO, lasso);
-    ICON(GuiIcon_MAGIC_WAND, magicwand);
+    ICON(GuiIcon_MEMBRANE, membrane);
     ICON(GuiIcon_LINE, line);
     ICON(GuiIcon_RECT, rect);
     ICON(GuiIcon_RENAME, rename);

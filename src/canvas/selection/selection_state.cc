@@ -94,6 +94,14 @@ struct Selection
     v2f         last_lasso_raster;  // Filtered raster position of the last lasso point.
     SmoothFilter lasso_filter;      // Same position filter as brush strokes.
 
+    bool membrane_gesture;
+    bool membrane_pending;
+    bool membrane_has_drag;
+    u32 membrane_deadline;
+    v2l membrane_seed;
+    v2l membrane_last;
+    CanvasView membrane_view;
+
     // The marching-ants area. It clips new strokes and is the source for Ctrl+T and Delete.
     StrokeMask* region;         // Registered in CanvasState::masks, or one of 	emps during a transform.
     StrokeMask* region_orig;    // Region as of the last committed transform state.
@@ -150,7 +158,7 @@ b32
 selection_transform_active(Milton* milton)
 {
     Selection* s = milton->selection;
-    return s->xform_mode || s->armed;
+    return s->xform_mode || s->armed || s->membrane_gesture || s->membrane_pending;
 }
 
 b32

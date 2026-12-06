@@ -66,7 +66,8 @@ set_default_bindings(MiltonBindings* bs)
     binding(bs, Modifier_CTRL, 's', Action_SAVE);
     binding(bs, (ModifierFlags)(Modifier_CTRL | Modifier_SHIFT), 's', Action_SAVE_AS);
 
-    binding(bs, Modifier_NONE, 'm', Action_TOGGLE_MENU);
+    binding(bs, Modifier_NONE, Binding::UNBOUND, Action_TOGGLE_MENU);
+    binding(bs, Modifier_NONE, 'm', Action_MODE_MEMBRANE);
     binding(bs, Modifier_NONE, 'e', Action_MODE_ERASER);
     binding(bs, Modifier_NONE, 'b', Action_MODE_PEN);
     binding(bs, Modifier_NONE, 'i', Action_MODE_EYEDROPPER);
@@ -241,6 +242,9 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
         } break;
         case Action_MODE_BLUR: {
             input->mode_to_set = MiltonMode::BLUR;
+        } break;
+        case Action_MODE_MEMBRANE: {
+            input->mode_to_set = MiltonMode::MEMBRANE;
         } break;
         case Action_MODE_FILL: {
             // The hotkey fills the selection without leaving the current tool.

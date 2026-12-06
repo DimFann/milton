@@ -44,7 +44,7 @@ enum class MiltonMode
     TRANSFORM,  // Scale and rotate
     BLUR,
     FILL,       // Fill the selection area. Canvas input does nothing.
-    MAGIC_WAND, // Toolbar and cursor only.
+    MEMBRANE, // Select an area from visible pixels.
 
     MODE_COUNT,
 };
@@ -520,6 +520,8 @@ enum MiltonInputFlags
     MiltonInputFlags_OPEN_FILE           = 1 << 10,
     MiltonInputFlags_PERSPECTIVE_CHANGED = 1 << 11,
     MiltonInputFlags_CLICKUP             = 1 << 12,
+    MiltonInputFlags_PRIMARY_PRESS       = 1 << 13,
+    MiltonInputFlags_PRIMARY_RELEASE     = 1 << 14,
 };
 
 struct MiltonInput

@@ -799,6 +799,15 @@ test_input_priority()
     ImGui_ImplSDL2_ProcessEvent(&key);
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && io.KeysDown[SDL_SCANCODE_TAB] && milton.mode_gui_visibility[visibility];
+    MiltonGui gui = {};
+    gui.menu_visible = true;
+    milton.gui = &gui;
+    io.WantCaptureKeyboard = false;
+    key.key.keysym.sym = SDLK_m;
+    key.key.keysym.scancode = SDL_SCANCODE_M;
+    input.mode_to_set = MiltonMode::MODE_COUNT;
+    shortcut_handle_key(&milton, &platform, &key, &input, false);
+    passed = passed && input.mode_to_set == MiltonMode::MEMBRANE && gui.menu_visible;
     ImGui::DestroyContext();
     SDL_Quit();
     fprintf(passed ? stdout : stderr,

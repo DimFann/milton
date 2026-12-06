@@ -114,6 +114,7 @@ selection_reset(Milton* milton)
     s->input_rejected = false;
     s->overlay_precision_limited = false;
     s->pending = SelCmd_NONE;
+    s->membrane_gesture = s->membrane_pending = false;
     reset(&s->lasso);
 }
 

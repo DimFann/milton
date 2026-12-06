@@ -225,7 +225,7 @@ output_icons()
 {
     // Keep in sync with GuiIcon in gui.cc.
     const char* names[] = {
-        "add", "blur", "brush", "erase", "fill", "grid", "lasso", "magicwand",
+        "add", "blur", "brush", "erase", "fill", "grid", "lasso", "membrane",
         "line", "rect", "rename", "save", "trash", "wrench",
         "mergedown", "eye_open", "eye_closed",
         "flip", "home", "nearest", "reset_rotation", "reset_zoom",

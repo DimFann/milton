@@ -316,21 +316,23 @@ test_preserve_opacity_settings()
     binding(&saved.bindings, Modifier_NONE, 'g', Action_MODE_BLUR);
 
     // missing: how many of the previously newest press actions (PRESERVE_OPACITY, BLUR, FILL)
-    // the file predates. Every legacy fixture also predates the contextual blur toggle.
+    // the file predates. Positive counts also predate the contextual blur toggle and Membrane.
+    // A count of -1 omits only Membrane.
     // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
     auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded, bool pre_nav = false) {
         FILE* file = tmpfile();
         if ( !file ) { return false; }
         bool ok = false;
         if ( missing ) {
-            const int binding_missing = missing + 1;
+            const int binding_missing = missing < 0 ? 1 : missing + 2;
             MiltonSettings fixture = source;
             for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
                 fixture.bindings.bindings[i].action = (BindableAction)(i - binding_missing);
             }
             const int first = Action_COUNT - binding_missing;
             const size_t offset = offsetof(MiltonSettings, bindings) + first * sizeof(Binding);
-            const size_t end = missing == 1 ? (pre_nav ? offsetof(MiltonSettings, navigation_cache_mb)
+            const size_t end = missing < 0 ? sizeof(MiltonSettings)
+                               : missing == 1 ? (pre_nav ? offsetof(MiltonSettings, navigation_cache_mb)
                                                        : offsetof(MiltonSettings, fill_opacity))
                                             : offsetof(MiltonSettings, navigation_cache_mb);
             const u16 size = (u16)(end - binding_missing * sizeof(Binding));
@@ -430,7 +432,7 @@ test_preserve_opacity_settings()
         MiltonSettings gradient_loaded = {};
         settings_init(&gradient_loaded);
         MiltonSettings gradient_fixture = saved;
-        constexpr int binding_missing = 1;
+        constexpr int binding_missing = 2;
         for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
             gradient_fixture.bindings.bindings[i].action =
                 (BindableAction)(i - binding_missing);
@@ -478,6 +480,26 @@ test_preserve_opacity_settings()
               && legacy_loaded.perspective_gradient_transparency
                  == legacy_defaults.perspective_gradient_transparency;
     }
+    const Binding& membrane = loaded.bindings.bindings[Action_MODE_MEMBRANE];
+    const Binding& menu = loaded.bindings.bindings[Action_TOGGLE_MENU];
+    passed = passed && saved.bindings.bindings[Action_MODE_MEMBRANE].bound_key == 'm'
+             && saved.bindings.bindings[Action_TOGGLE_MENU].bound_key == Binding::UNBOUND;
+    MiltonSettings before_membrane = saved;
+    binding(&before_membrane.bindings, Modifier_NONE, 'm', Action_TOGGLE_MENU);
+    passed = passed && round_trip(before_membrane, -1, &loaded)
+             && menu.bound_key == Binding::UNBOUND && membrane.bound_key == 'm'
+             && membrane.action == Action_MODE_MEMBRANE && release.action == ActionRelease_PEEK_OUT
+             && loaded.perspective_upward_bias == saved.perspective_upward_bias;
+    binding(&before_membrane.bindings, Modifier_CTRL, 'm', Action_TOGGLE_MENU);
+    binding(&before_membrane.bindings, Modifier_NONE, 'm', Action_MODE_PEN);
+    passed = passed && round_trip(before_membrane, -1, &loaded)
+             && membrane.bound_key == Binding::UNBOUND
+             && menu.bound_key == 'm' && menu.modifiers == Modifier_CTRL
+             && loaded.bindings.bindings[Action_MODE_PEN].bound_key == 'm';
+    binding(&before_membrane.bindings, Modifier_NONE, 'j', Action_MODE_MEMBRANE);
+    passed = passed && round_trip(before_membrane, 0, &loaded)
+             && membrane.bound_key == 'j' && menu.modifiers == Modifier_CTRL;
+
     MiltonSettings corrupt = saved;
     memset(corrupt.bindings.bindings, 0, sizeof(corrupt.bindings.bindings));
     FILE* corrupt_file = tmpfile();

@@ -21,10 +21,10 @@ cursor_set_and_show(SDL_Cursor* cursor)
 }
 
 static SDL_Surface*
-magic_wand_cursor_surface()
+membrane_cursor_surface()
 {
     int source_width = 0, source_height = 0;
-    u8* icon = stbi_load_from_memory(g_icon_magicwand_png, (int)sizeof(g_icon_magicwand_png),
+    u8* icon = stbi_load_from_memory(g_icon_membrane_png, (int)sizeof(g_icon_membrane_png),
                                      &source_width, &source_height, NULL, 4);
     if ( !icon ) { return NULL; }
 
@@ -70,12 +70,12 @@ magic_wand_cursor_surface()
 }
 
 static SDL_Cursor*
-create_magic_wand_cursor()
+create_membrane_cursor()
 {
-    SDL_Surface* surface = magic_wand_cursor_surface();
+    SDL_Surface* surface = membrane_cursor_surface();
     if ( !surface ) { return NULL; }
-    // The hotspot stays at the star near the wand's tip.
-    SDL_Cursor* cursor = SDL_CreateColorCursor(surface, 1 + (surface->w - 2)*3/4, 1 + (surface->h - 2)/4);
+    // The membrane glyph is centered around the sampling point.
+    SDL_Cursor* cursor = SDL_CreateColorCursor(surface, surface->w/2, surface->h/2);
     SDL_FreeSurface(surface);
     return cursor;
 }
@@ -573,6 +573,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                                        && !selection_lasso_armed(milton);
                     if ( taking_pen_input ) {
                         if ( !bit_touch_old ) {
+                            milton_input.flags |= MiltonInputFlags_PRIMARY_PRESS;
                             v2i press = platform->pointer;
                             if ( !ink_event && EasyTab->NumPackets > 0 ) {
                                 press = { EasyTab->PosX[0], EasyTab->PosY[0] };
@@ -620,6 +621,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                         pointer_up = true;  // Wacom does not seem to send button-up messages after
                                             // using stylus buttons while stroking.
                         ink_stroke_ended = ink_event;
+                        milton_input.flags |= MiltonInputFlags_PRIMARY_RELEASE;
                     }
 
 
@@ -704,6 +706,9 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                         }
                         else if ( !platform->is_panning && point.x >= 0 && point.y > 0 ) {
                             milton_input.click = point;
+                            if ( event.button.button == SDL_BUTTON_LEFT ) {
+                                milton_input.flags |= MiltonInputFlags_PRIMARY_PRESS;
+                            }
 
                             platform->is_pointer_down = true;
                             platform->pointer = point;
@@ -733,6 +738,9 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                         break;  // Releasing RMB ends the brush scrub, not a stroke.
                     }
                 }
+                if ( milton->current_mode == MiltonMode::MEMBRANE && event.button.button == SDL_BUTTON_RIGHT ) {
+                    break;
+                }
                 if ( event.button.button == SDL_BUTTON_LEFT
                      || event.button.button == SDL_BUTTON_MIDDLE
                      || event.button.button == SDL_BUTTON_RIGHT ) {
@@ -744,6 +752,9 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                         platform->force_next_frame = true;
                     }
                     pointer_up = true;
+                    if ( event.button.button == SDL_BUTTON_LEFT ) {
+                        milton_input.flags |= MiltonInputFlags_PRIMARY_RELEASE;
+                    }
                     milton_input.flags |= MiltonInputFlags_CLICKUP;
                     milton_input.flags |= MiltonInputFlags_END_STROKE;
                 }
@@ -902,7 +913,8 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
         }
         platform->is_pointer_down = false;
 
-        if ( !ink_stroke_ended || platform->imgui_pointer_captured ) {
+        if ( (!ink_stroke_ended && milton->current_mode != MiltonMode::MEMBRANE)
+             || platform->imgui_pointer_captured ) {
             platform->num_point_results = 0;
         }
         platform->imgui_pointer_captured = false;

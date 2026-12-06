@@ -509,6 +509,10 @@ gui_init(Arena* root_arena, MiltonGui* gui, f32 ui_scale)
     gui->background_picker_active = false;
     gui->panes[GuiPane_TOOL_OPTIONS].side = GuiDock_TOOLBAR;
     gui->panes[GuiPane_PERSPECTIVE].side = GuiDock_TOOLBAR;
+    gui->membrane_tension = 0;
+    gui->membrane_outside_pressure = 10;
+    gui->membrane_step = 1;
+    gui->membrane_smoothness = 50;
     gui->panel_width = ui_scale*240;
     gui->picker_size = 0;
     gui->bookmarks_height = 0;

@@ -7,4 +7,6 @@
 #include "selection_lasso.cc"
 #include "selection_region.cc"
 #include "selection_transform.cc"
+#include "selection_membrane.cc"
+#include "selection_membrane_outline.cc"
 #include "selection_frame.cc"

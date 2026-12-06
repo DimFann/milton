@@ -80,7 +80,7 @@ struct PlatformState
     SDL_Cursor* cursor_crosshair;
     SDL_Cursor* cursor_pick;  // High-contrast crosshair for the eyedropper and lasso.
     SDL_Cursor* cursor_eyedropper;
-    SDL_Cursor* cursor_magic_wand;
+    SDL_Cursor* cursor_membrane;
     u32 cursor_eyedropper_color;
     i32 cursor_eyedropper_scale;
     SDL_Cursor* cursor_sizeall;

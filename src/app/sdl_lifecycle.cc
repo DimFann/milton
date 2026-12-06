@@ -218,7 +218,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
     i32 display_hz = platform_monitor_refresh_hz();
 
     platform_setup_cursor(&milton->root_arena, &platform);
-    platform.cursor_magic_wand = create_magic_wand_cursor();
+    platform.cursor_membrane = create_membrane_cursor();
 
     // Sometimes SDL sets the window position such that it's impossible to move
     // without using Windows shortcuts that not everyone knows. Check if this
@@ -538,8 +538,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
                               && is_inside_rect_scalar(get_bounds_for_picker_and_colors(&milton->gui->picker), x,y) ) {
                         cursor_set_and_show(platform.cursor_default);
                     }
-                    else if ( milton->current_mode == MiltonMode::MAGIC_WAND ) {
-                        cursor_set_and_show(platform.cursor_magic_wand ? platform.cursor_magic_wand
+                    else if ( milton->current_mode == MiltonMode::MEMBRANE ) {
+                        cursor_set_and_show(platform.cursor_membrane ? platform.cursor_membrane
                                                                       : platform.cursor_crosshair);
                     }
                     else if ( current_mode_is_for_drawing(milton) && selection_cursor(milton) == 1 ) {
@@ -838,9 +838,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
         SDL_FreeCursor(platform.cursor_brush_outline);
     }
 #endif
-    if ( platform.cursor_magic_wand ) {
+    if ( platform.cursor_membrane ) {
         SDL_SetCursor(platform.cursor_default);
-        SDL_FreeCursor(platform.cursor_magic_wand);
+        SDL_FreeCursor(platform.cursor_membrane);
     }
     platform_deinit(&platform);
 

@@ -287,8 +287,8 @@ drag_brush_size_tick(Milton* milton, MiltonInput const* input)
 void
 drag_zoom_start(Milton* milton, v2i pointer)
 {
-    if ( milton->current_mode != MiltonMode::DRAG_ZOOM &&
-         current_mode_is_for_drawing(milton) ) {
+    if ( milton->current_mode != MiltonMode::DRAG_ZOOM
+         && (current_mode_is_for_drawing(milton) || milton->current_mode == MiltonMode::MEMBRANE) ) {
         i64 size = milton->view->scale;
         milton->drag_zoom->start_point = platform_cursor_get_position(milton->platform);
         milton->drag_zoom->start_size = size;

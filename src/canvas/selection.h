@@ -19,6 +19,8 @@ enum SelectionCommand
     SelCmd_CANCEL,          // Esc: revert the free transform
     SelCmd_CLEANUP,         // Remove strokes on the current layer that opaque erasers fully cover
     SelCmd_FILL,            // Paint the area on the working layer with the current colour
+    SelCmd_MEMBRANE_GROW,
+    SelCmd_MEMBRANE_SHRINK,
 };
 
 struct Selection;

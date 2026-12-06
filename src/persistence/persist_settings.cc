@@ -60,22 +60,28 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     u16 struct_size = 0;
     if ( fread(&struct_size, sizeof(struct_size), 1, fd) != 1 ) { return false; }
 
-    // Historical binding-layout cutoffs must not grow with appended settings.
-    // TOGGLE_PRESERVE_OPACITY, MODE_BLUR, MODE_FILL and the contextual blur-mode
-    // toggle were added in that order as the last press actions.
-    constexpr size_t pre_fill_max_size = offsetof(MiltonSettings, fill_opacity) - sizeof(Binding);
-    constexpr size_t pre_blur_max_size = offsetof(MiltonSettings, navigation_cache_mb) - 2 * sizeof(Binding);
+    // Express the cutoffs in the file layouts before the trailing press actions were added.
+    constexpr size_t pre_fill_max_size = offsetof(MiltonSettings, fill_opacity) - 2 * sizeof(Binding);
+    constexpr size_t pre_blur_max_size = offsetof(MiltonSettings, navigation_cache_mb) - 3 * sizeof(Binding);
     constexpr size_t legacy_max_size = pre_blur_max_size - sizeof(Binding);
+    constexpr size_t pre_contextual_max_size = offsetof(MiltonSettings, perspective_upward_bias) - 2 * sizeof(Binding);
+    constexpr size_t pre_membrane_max_size = sizeof(MiltonSettings) - sizeof(Binding);
     constexpr size_t bindings_end = offsetof(MiltonSettings, pressure_smoothing);
     int missing = struct_size < legacy_max_size ? 3
                 : struct_size < pre_blur_max_size ? 2
                 : struct_size < pre_fill_max_size ? 1 : 0;
-    // The newest action was appended after MODE_FILL, so every older settings
-    // layout omits one additional Binding.
-    // The horizon gradient field existed in the last layout before this action.
-    // Its old byte size therefore includes the float but omits one Binding.
-    constexpr size_t pre_tuning_size = offsetof(MiltonSettings, perspective_upward_bias);
-    if ( struct_size <= pre_tuning_size - sizeof(Binding) ) { ++missing; }
+    if ( struct_size <= pre_contextual_max_size ) {
+        missing += 2;  // Contextual blur toggle and Membrane.
+    } else if ( struct_size <= pre_membrane_max_size ) {
+        // Older full settings and newer settings missing optional tail fields can
+        // overlap in size. The previous layout has its action sentinel in this slot.
+        const long start = ftell(fd);
+        constexpr long slot = offsetof(MiltonSettings, bindings) + Action_MODE_MEMBRANE * sizeof(Binding);
+        Binding entry = {};
+        if ( start < 0 || fseek(fd, slot, SEEK_CUR) != 0 || fread(&entry, sizeof(entry), 1, fd) != 1
+             || fseek(fd, start, SEEK_SET) != 0 ) { return false; }
+        if ( entry.action != Action_MODE_MEMBRANE ) { ++missing; }
+    }
     const BindableAction first_new = (BindableAction)(Action_COUNT - missing);
     const size_t new_binding_offset = offsetof(MiltonSettings, bindings) + first_new * sizeof(Binding);
     if ( struct_size < bindings_end - missing * sizeof(Binding) ) { return false; }
@@ -99,6 +105,17 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         }
 
         for ( int action = first_new; action < Action_COUNT; ++action ) {
+            if ( action == Action_MODE_MEMBRANE ) {
+                Binding& menu = loaded.bindings.bindings[Action_TOGGLE_MENU];
+                if ( menu.bound_key == 'm' && menu.modifiers == Modifier_NONE ) { menu.bound_key = Binding::UNBOUND; }
+                bool in_use = loaded.rotate_key == 'm';
+                for ( int i = Action_FIRST; i < Action_MODE_MEMBRANE; ++i ) {
+                    const Binding& existing = loaded.bindings.bindings[i];
+                    in_use |= existing.bound_key == 'm' && existing.modifiers == Modifier_NONE;
+                }
+                binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : 'm', Action_MODE_MEMBRANE);
+                continue;
+            }
             if ( action == Action_TOGGLE_BLUR_OPACITY_SMOOTHING ) {
                 binding(&loaded.bindings, Modifier_NONE, 'a',
                         Action_TOGGLE_BLUR_OPACITY_SMOOTHING);

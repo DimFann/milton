@@ -176,7 +176,7 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
             { TXT_switch_to_primitive_rectangle, Action_MODE_PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_RECTANGLE, "Rect",   GuiIcon_RECT  },
             { TXT_switch_to_primitive_grid,      Action_MODE_PRIMITIVE_GRID,      MiltonMode::PRIMITIVE_GRID,      "Grid",   GuiIcon_GRID  },
             { TXT_Action_MODE_FILL,              Action_MODE_FILL,                MiltonMode::FILL,                "Fill",   GuiIcon_FILL  },
-            { TXT_magic_wand,                    Action_NONE,                     MiltonMode::MAGIC_WAND,          "Wand",   GuiIcon_MAGIC_WAND },
+            { TXT_Action_MODE_MEMBRANE,          Action_MODE_MEMBRANE,            MiltonMode::MEMBRANE,          "Membrane", GuiIcon_MEMBRANE },
         };
         const ImVec2 button(s*kToolButtonSize, s*kToolButtonSize);
         const f32 tool_icon = s*24;
@@ -193,12 +193,8 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
                 char name[64];
                 char key[64];
                 loc_base_name(t.text, name, sizeof(name));
-                if ( t.action == Action_NONE ) {
-                    ImGui::SetTooltip("%s", name);
-                } else {
-                    hotkey_label(&milton->settings->bindings.bindings[t.action], key, sizeof(key));
-                    ImGui::SetTooltip("%s [%s]", name, key);
-                }
+                hotkey_label(&milton->settings->bindings.bindings[t.action], key, sizeof(key));
+                ImGui::SetTooltip("%s [%s]", name, key);
             }
         }
         {
@@ -518,8 +514,8 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
 {
     MiltonGui* gui = milton->gui;
     GuiPanePlacement& placement = gui->panes[GuiPane_TOOL_OPTIONS];
-    const bool magic_wand = milton->current_mode == MiltonMode::MAGIC_WAND;
-    if ( !current_mode_is_for_drawing(milton) && milton->current_mode != MiltonMode::FILL && !magic_wand ) {
+    const bool membrane = milton->current_mode == MiltonMode::MEMBRANE;
+    if ( !current_mode_is_for_drawing(milton) && milton->current_mode != MiltonMode::FILL && !membrane ) {
         placement.height = 0.0f;
         return 0;
     }
@@ -540,7 +536,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         case MiltonMode::PRIMITIVE_RECTANGLE: title = "Tool Options (Rect)";   break;
         case MiltonMode::PRIMITIVE_GRID:      title = "Tool Options (Grid)";   break;
         case MiltonMode::FILL:                title = "Tool Options (Fill)";   break;
-        case MiltonMode::MAGIC_WAND:          title = "Tool Options (Magic Wand)"; break;
+        case MiltonMode::MEMBRANE:          title = "Tool Options (Membrane)"; break;
         default: break;
     }
     if ( selection_lasso_armed(milton) ) { title = "Tool Options (Lasso)"; }
@@ -553,12 +549,39 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     const i32 window_height = (i32)placement.height;
     if ( prefs ) { prefs->tool_options_collapsed = gui->tool_options_collapsed; }
     if ( open ) {
-        if ( magic_wand ) {
+        if ( membrane ) {
             const f32 gap = ImGui::GetStyle().ItemSpacing.x;
             const f32 width = floorf((ImGui::GetContentRegionAvail().x - gap)*0.5f);
-            ImGui::Button("Grow", ImVec2(width, 0));
+            if ( ImGui::Button("Grow", ImVec2(width, 0)) ) { selection_command(milton, SelCmd_MEMBRANE_GROW); }
             ImGui::SameLine();
-            ImGui::Button("Shrink", ImVec2(width, 0));
+            if ( ImGui::Button("Shrink", ImVec2(width, 0)) ) { selection_command(milton, SelCmd_MEMBRANE_SHRINK); }
+            ImGui::PushItemWidth(-FLT_MIN);
+            ImGui::TextUnformatted("Wrap tension");
+            ImGui::SliderInt("##membrane_tension", &gui->membrane_tension, 0, 100, "%d%%");
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Higher tension bridges more valleys between strokes when you drag a loop. Zero follows the artwork closely.");
+            }
+            ImGui::TextUnformatted("Outside pressure");
+            ImGui::SliderInt("##membrane_outside_pressure", &gui->membrane_outside_pressure, 0, 100, "%d%%");
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Seal narrow breaks in the ink. Higher settings also round the outer edge after wrapping.");
+            }
+            ImGui::TextUnformatted("Result smoothness");
+            ImGui::SliderInt("##membrane_smoothness", &gui->membrane_smoothness, 0, 100, "%d%%");
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Fit a smoother vector outline to the next selection or offset. Zero keeps the exact raster contour.");
+            }
+            ImGui::TextUnformatted("Click gap");
+            ImGui::SliderInt("##membrane_gap", &gui->membrane_gap, 0, 24, "%d px");
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Close small gaps when clicking an enclosed area. Zero keeps gaps open.");
+            }
+            ImGui::TextUnformatted("Offset");
+            ImGui::SliderInt("##membrane_step", &gui->membrane_step, 1, 16, "%d px");
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Grow or shrink by this many screen pixels at the current zoom.");
+            }
+            ImGui::PopItemWidth();
             ImGui::End();
             ImGui::PopStyleVar(3);
             return window_height;

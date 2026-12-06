@@ -256,8 +256,13 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg,  color_buttons_active); ++color_stack;
     ImGui::PushStyleColor(ImGuiCol_FrameBg,      frame_background); ++color_stack;
 
-    ImGui::PushStyleColor(ImGuiCol_SliderGrab,      color_buttons); ++color_stack;
-    ImGui::PushStyleColor(ImGuiCol_SliderGrabActive,      color_buttons_active); ++color_stack;
+    const bool light_theme = milton->settings->light_theme != 0;
+    const ImVec4 slider_grab = light_theme ? ImVec4(0.10f, 0.32f, 0.63f, 1.0f)
+                                          : ImVec4(0.43f, 0.76f, 0.99f, 1.0f);
+    const ImVec4 slider_grab_active = light_theme ? ImVec4(0.06f, 0.22f, 0.48f, 1.0f)
+                                                 : ImVec4(0.66f, 0.88f, 1.0f, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_SliderGrab,       slider_grab); ++color_stack;
+    ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, slider_grab_active); ++color_stack;
 
     ImGui::PushStyleColor(ImGuiCol_Button,          color_buttons); ++color_stack;
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,      color_buttons_hovered); ++color_stack;

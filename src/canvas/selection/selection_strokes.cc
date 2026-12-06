@@ -138,6 +138,7 @@ sel_push_region_op(Milton* milton, StrokeMask* old_region)
     op.kind = SelOp_REGION;
     op.layer_id = -1;
     op.old_region = old_region;
+    op.new_region = s->region;
     sel_push_op(milton, op);
 }
 

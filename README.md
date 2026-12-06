@@ -30,6 +30,8 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Selection:
     * Arm with S and drag to outline an area; drawing is clipped to it. The tool stays active:
       Shift+drag adds to the area, Alt+drag removes from it.
+    * Press M for Membrane. Click to select enclosed areas or draw a loop around visible strokes.
+      Wrap tension bridges valleys. Outside pressure seals narrow breaks and rounds exterior creases. Result smoothness fits a subpixel vector outline. Grow and Shrink use the Offset at the current zoom.
     * D to delete the strokes inside it
     * Ctrl+T (or Ctrl+drag) to transform the strokes inside it
     * Shift+F (or the Fill tool's button) fills it with the current color at the chosen opacity, without changing tools.
