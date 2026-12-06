@@ -274,7 +274,7 @@ layer_reorder(CanvasState* canvas, Layer* src, Layer* dst)
     canvas->root_layer = root;
 }
 
-// Fill the space beneath a lone pane without intercepting canvas or pane input.
+// Fill the space below a dock column without intercepting canvas or pane input.
 static void
 gui_draw_dock_background(GuiDockSide side, ImVec2 pos, ImVec2 size)
 {

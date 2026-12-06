@@ -20,36 +20,63 @@ cursor_set_and_show(SDL_Cursor* cursor)
     platform_cursor_show();
 }
 
+static SDL_Surface*
+magic_wand_cursor_surface()
+{
+    int source_width = 0, source_height = 0;
+    u8* icon = stbi_load_from_memory(g_icon_magicwand_png, (int)sizeof(g_icon_magicwand_png),
+                                     &source_width, &source_height, NULL, 4);
+    if ( !icon ) { return NULL; }
+
+    const int width = max(1, (int)roundf(source_width*0.75f));
+    const int height = max(1, (int)roundf(source_height*0.75f));
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width + 2, height + 2, 32, SDL_PIXELFORMAT_RGBA32);
+    if ( surface ) {
+        SDL_FillRect(surface, NULL, 0);
+        const u32 white = SDL_MapRGBA(surface->format, 255, 255, 255, 255);
+        const u32 black = SDL_MapRGBA(surface->format, 0, 0, 0, 255);
+        auto pixel = [&](int x, int y) -> u32& {
+            return ((u32*)((u8*)surface->pixels + y*surface->pitch))[x];
+        };
+        for ( int y = 0; y < height; ++y ) {
+            for ( int x = 0; x < width; ++x ) {
+                // Sample four points before thresholding so thin parts of the icon survive shrinking.
+                int alpha = 0;
+                for ( int dy = 1; dy <= 3; dy += 2 ) {
+                    for ( int dx = 1; dx <= 3; dx += 2 ) {
+                        const int sx = (4*x + dx)*source_width / (4*width);
+                        const int sy = (4*y + dy)*source_height / (4*height);
+                        alpha += icon[(sy*source_width + sx)*4 + 3];
+                    }
+                }
+                if ( alpha >= 4*96 ) { pixel(x + 1, y + 1) = white; }
+            }
+        }
+        // Outline the opaque white glyph in opaque black, including the diagonals.
+        for ( int y = 1; y <= height; ++y ) {
+            for ( int x = 1; x <= width; ++x ) {
+                if ( pixel(x, y) != white ) { continue; }
+                for ( int dy = -1; dy <= 1; ++dy ) {
+                    for ( int dx = -1; dx <= 1; ++dx ) {
+                        u32& neighbor = pixel(x + dx, y + dy);
+                        if ( neighbor == 0 ) { neighbor = black; }
+                    }
+                }
+            }
+        }
+    }
+    stbi_image_free(icon);
+    return surface;
+}
+
 static SDL_Cursor*
 create_magic_wand_cursor()
 {
-    int width = 0, height = 0;
-    u8* icon = stbi_load_from_memory(g_icon_magicwand_png, (int)sizeof(g_icon_magicwand_png),
-                                     &width, &height, NULL, 4);
-    if ( !icon ) { return NULL; }
-
-    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width + 2, height + 2, 32, SDL_PIXELFORMAT_RGBA32);
-    SDL_Cursor* cursor = NULL;
-    if ( surface ) {
-        auto alpha_at = [&](int x, int y) -> u8 {
-            return x >= 0 && x < width && y >= 0 && y < height ? icon[(y*width + x)*4 + 3] : 0;
-        };
-        for ( int y = -1; y <= height; ++y ) {
-            u32* row = (u32*)((u8*)surface->pixels + (y + 1)*surface->pitch);
-            for ( int x = -1; x <= width; ++x ) {
-                const u8 alpha = alpha_at(x, y);
-                // Give the white glyph a dark outline so it reads on a white canvas.
-                const u8 coverage = max(alpha, max(max(alpha_at(x - 1, y), alpha_at(x + 1, y)),
-                                                   max(alpha_at(x, y - 1), alpha_at(x, y + 1))));
-                const u8 value = coverage ? (u8)(255*alpha / coverage) : 0;
-                row[x + 1] = SDL_MapRGBA(surface->format, value, value, value, coverage);
-            }
-        }
-        // The star at the wand's tip is the point that clicks.
-        cursor = SDL_CreateColorCursor(surface, 1 + width*3/4, 1 + height/4);
-        SDL_FreeSurface(surface);
-    }
-    stbi_image_free(icon);
+    SDL_Surface* surface = magic_wand_cursor_surface();
+    if ( !surface ) { return NULL; }
+    // The hotspot stays at the star near the wand's tip.
+    SDL_Cursor* cursor = SDL_CreateColorCursor(surface, 1 + (surface->w - 2)*3/4, 1 + (surface->h - 2)/4);
+    SDL_FreeSurface(surface);
     return cursor;
 }
 

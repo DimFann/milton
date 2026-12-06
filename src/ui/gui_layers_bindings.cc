@@ -130,19 +130,15 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     bool resized = false;
     for ( GuiDockSide side : dock_sides ) {
         f32 bottom = gui_dock_contents_top(gui, side, panel_top);
-        int pane_count = 0;
-        for ( int i = GuiPane_TOOL_OPTIONS; i < GuiPane_COUNT; ++i ) {
-            if ( gui_pane_visible(gui, i) && gui_dock_column(gui, gui->panes[i].side) == side ) { ++pane_count; }
-        }
         for ( int i = 0; i < GuiPane_TOOL_OPTIONS; ++i ) {
             if ( gui_dock_column(gui, gui->panes[i].side) == side ) {
-                ++pane_count;
                 bottom = max(bottom, pane_pos[i].y + pane_height[i]);
             }
         }
-        if ( pane_count == 0 || bottom <= panel_top ) { continue; }
+        if ( bottom <= panel_top ) { continue; }
         const f32 x = gui_dock_pane_x(gui, side, display.x, width);
-        if ( pane_count == 1 && bottom < display.y ) {
+        const bool behind_toolbar = side == GuiDock_OUTER_LEFT || side == GuiDock_OUTER_RIGHT;
+        if ( behind_toolbar && bottom < display.y ) {
             gui_draw_dock_background(side, ImVec2(x, bottom), ImVec2(width, display.y - bottom));
         }
         const bool left = gui_dock_is_left(side);

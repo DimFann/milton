@@ -525,11 +525,6 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     }
     const f32 s = gui->scale;
     gui_tools_window(input, platform, milton);
-    if ( magic_wand ) {
-        placement.height = 0.0f;
-        return 0;
-    }
-
     const f32 menu_top = gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
     const ImRect rect = gui_tool_pane_rect(gui, GuiPane_TOOL_OPTIONS, (f32)gui_menu_bar_height(s), menu_top + s*6);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s*6, s*4));
@@ -545,6 +540,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         case MiltonMode::PRIMITIVE_RECTANGLE: title = "Tool Options (Rect)";   break;
         case MiltonMode::PRIMITIVE_GRID:      title = "Tool Options (Grid)";   break;
         case MiltonMode::FILL:                title = "Tool Options (Fill)";   break;
+        case MiltonMode::MAGIC_WAND:          title = "Tool Options (Magic Wand)"; break;
         default: break;
     }
     if ( selection_lasso_armed(milton) ) { title = "Tool Options (Lasso)"; }
@@ -557,6 +553,16 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     const i32 window_height = (i32)placement.height;
     if ( prefs ) { prefs->tool_options_collapsed = gui->tool_options_collapsed; }
     if ( open ) {
+        if ( magic_wand ) {
+            const f32 gap = ImGui::GetStyle().ItemSpacing.x;
+            const f32 width = floorf((ImGui::GetContentRegionAvail().x - gap)*0.5f);
+            ImGui::Button("Grow", ImVec2(width, 0));
+            ImGui::SameLine();
+            ImGui::Button("Shrink", ImVec2(width, 0));
+            ImGui::End();
+            ImGui::PopStyleVar(3);
+            return window_height;
+        }
         if ( selection_lasso_armed(milton) ) {
             bool whole = milton->settings->lasso_whole != 0;
             if ( ImGui::Checkbox("Select whole strokes", &whole) ) { milton->settings->lasso_whole = whole ? 1 : 0; milton_settings_save(milton->settings); }
