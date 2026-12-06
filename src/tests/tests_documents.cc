@@ -337,7 +337,7 @@ test_five_point_strokes()
                     PerspectiveState* perspective = &canvas.perspective;
                     perspective->enabled = perspective->snap = perspective->initialized = true;
                     perspective->mode = PerspectiveMode_5_POINT;
-                    perspective->snap_sample_index = sample_index;
+                    settings.perspective_snap_sample_index = sample_index;
                     perspective->points[0] = raster_to_canvas(&view, {400, 300});
                     perspective->five_point_radius = raster_to_canvas(&view, {1000, 300});
                     const v2l origin = raster_to_canvas(&view, {560, 460});

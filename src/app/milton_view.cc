@@ -185,6 +185,8 @@ settings_init(MiltonSettings* s)
     s->blur_opacity_smoothing = 0;
     s->brush_resize_by_distance = 1;
     s->perspective_gradient_transparency = 0.125f;
+    s->perspective_upward_bias = 0.5f;
+    s->perspective_snap_sample_index = 1;
 }
 
 void

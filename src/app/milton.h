@@ -216,8 +216,6 @@ struct PerspectiveState
     b32 axis_horizon_lock;
     b32 snap_all_tools;
     b32 snap_vertical;
-    float upward_bias;
-    i32 snap_sample_index;
     float horizontal_scalar; // -1 = center, 0 = radius, 1 = one diameter beyond radius
     float vertical_scalar;
     v2l five_point_radius;
@@ -307,6 +305,8 @@ struct MiltonSettings
     char  ffmpeg_path[MAX_PATH];   // UTF-8 path to an FFmpeg executable.
     u8    blur_opacity_smoothing;  // Blur tool normalizes nearby opacity instead of softening edges.
     float perspective_gradient_transparency;  // 0..1 alpha reduction for perspective horizon gradients.
+    float perspective_upward_bias; // Guide selection bias, 0 = down, 1 = up.
+    i32   perspective_snap_sample_index;
 };
 #pragma pack(pop)
 

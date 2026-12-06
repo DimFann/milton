@@ -72,8 +72,10 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
                 : struct_size < pre_fill_max_size ? 1 : 0;
     // The newest action was appended after MODE_FILL, so every older settings
     // layout omits one additional Binding.
-    constexpr size_t pre_gradient_size = offsetof(MiltonSettings, perspective_gradient_transparency);
-    if ( struct_size <= pre_gradient_size - sizeof(Binding) ) { ++missing; }
+    // The horizon gradient field existed in the last layout before this action.
+    // Its old byte size therefore includes the float but omits one Binding.
+    constexpr size_t pre_tuning_size = offsetof(MiltonSettings, perspective_upward_bias);
+    if ( struct_size <= pre_tuning_size - sizeof(Binding) ) { ++missing; }
     const BindableAction first_new = (BindableAction)(Action_COUNT - missing);
     const size_t new_binding_offset = offsetof(MiltonSettings, bindings) + first_new * sizeof(Binding);
     if ( struct_size < bindings_end - missing * sizeof(Binding) ) { return false; }
@@ -126,6 +128,10 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         size_t n = min((size_t)struct_size, sizeof(loaded));
         if ( fread(&loaded, 1, n, fd) != n ) { return false; }
     }
+    if ( struct_size <= offsetof(MiltonSettings, perspective_upward_bias) ) {
+        loaded.perspective_upward_bias = 0.5f;
+        loaded.perspective_snap_sample_index = 1;
+    }
     // Settings saved while Preserve opacity was retired left its slot cleared; restore A when free.
     if ( loaded.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY].action != Action_TOGGLE_PRESERVE_OPACITY ) {
         bool in_use = loaded.rotate_key == 'a';
@@ -163,6 +169,12 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
            && loaded.perspective_gradient_transparency <= 1.0f) ) {
         loaded.perspective_gradient_transparency = 0.125f;
     }
+    if ( !(loaded.perspective_upward_bias >= 0.0f
+           && loaded.perspective_upward_bias <= 1.0f) ) {
+        loaded.perspective_upward_bias = 0.5f;
+    }
+    loaded.perspective_snap_sample_index =
+        clamp(loaded.perspective_snap_sample_index, 0, 3);
     *settings = loaded;
     return true;
 }

@@ -36,6 +36,8 @@ static constexpr u32 PERSPECTIVE_V9_FOOTER_MAGIC = 0x39534E50;  // "PNS9"; adds 
 static constexpr u32 PERSPECTIVE_V10_FOOTER_MAGIC = 0x3A53504E; // "NPS:"; adds fisheye depth.
 static constexpr u32 PERSPECTIVE_V11_FOOTER_MAGIC = 0x3B53504E; // "NPS;"; adds fisheye radius handle.
 static constexpr u32 PERSPECTIVE_V12_FOOTER_MAGIC = 0x3C53504E; // "NPS<"; adds 5-point scalars.
+static constexpr u32 PERSPECTIVE_CURRENT_FOOTER_MAGIC = 0x3D534E50; // "PNS="; length-delimited.
+static constexpr u32 PERSPECTIVE_CURRENT_FORMAT_VERSION = 1;
 static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
 
 #pragma pack(push, 1)
@@ -197,6 +199,52 @@ struct PersistPerspectiveGuideV11
 #pragma pack(pop)
 
 #pragma pack(push, 1)
+struct PersistPerspectiveV12
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[3];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+    b32 snap_vertical;
+    float upward_bias;
+    i32 snap_sample_index;
+    float horizontal_scalar;
+    float vertical_scalar;
+    v2l five_point_radius;
+};
+struct PersistPerspectiveGuideV12
+{
+    char name[PERSPECTIVE_GUIDE_NAME_LEN];
+    PersistPerspectiveV12 state;
+};
+
+struct PersistPerspectiveCurrent
+{
+    b32 enabled;
+    b32 snap;
+    i32 mode;
+    b32 initialized;
+    v2l points[3];
+    i32 initialized_mode;
+    b32 axis_horizon_lock;
+    b32 snap_all_tools;
+    b32 snap_vertical;
+    float horizontal_scalar;
+    float vertical_scalar;
+    v2l five_point_radius;
+};
+struct PersistPerspectiveGuideCurrent
+{
+    char name[PERSPECTIVE_GUIDE_NAME_LEN];
+    PersistPerspectiveCurrent state;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 1)
 struct PersistPerspectiveV2
 {
     b32 enabled;
@@ -223,6 +271,44 @@ perspective_state_migrate_radius(Milton* milton, PerspectiveState* state)
     } else {
         state->five_point_radius = state->points[0];
     }
+}
+
+static PersistPerspectiveCurrent
+persist_perspective(const PerspectiveState& state)
+{
+    PersistPerspectiveCurrent saved = {};
+    saved.enabled = state.enabled;
+    saved.snap = state.snap;
+    saved.mode = state.mode;
+    saved.initialized = state.initialized;
+    memcpy(saved.points, state.points, sizeof(saved.points));
+    saved.initialized_mode = state.initialized_mode;
+    saved.axis_horizon_lock = state.axis_horizon_lock;
+    saved.snap_all_tools = state.snap_all_tools;
+    saved.snap_vertical = state.snap_vertical;
+    saved.horizontal_scalar = state.horizontal_scalar;
+    saved.vertical_scalar = state.vertical_scalar;
+    saved.five_point_radius = state.five_point_radius;
+    return saved;
+}
+
+static PerspectiveState
+restore_perspective(const PersistPerspectiveCurrent& saved)
+{
+    PerspectiveState state = {};
+    state.enabled = saved.enabled;
+    state.snap = saved.snap;
+    state.mode = saved.mode;
+    state.initialized = saved.initialized;
+    memcpy(state.points, saved.points, sizeof(state.points));
+    state.initialized_mode = saved.initialized_mode;
+    state.axis_horizon_lock = saved.axis_horizon_lock;
+    state.snap_all_tools = saved.snap_all_tools;
+    state.snap_vertical = saved.snap_vertical;
+    state.horizontal_scalar = saved.horizontal_scalar;
+    state.vertical_scalar = saved.vertical_scalar;
+    state.five_point_radius = saved.five_point_radius;
+    return state;
 }
 
 void save_debug_log(char* message, ...)
@@ -294,7 +380,7 @@ struct PersistBrushV14
 static_assert(sizeof(PersistBrushV14) == 68 && offsetof(PersistBrushV14, color) == 8
               && offsetof(PersistBrushV14, tilt_angle) == 64, "Unexpected wide brush layout");
 
-static bool write_data(void* address, size_t size, size_t count, FILE* fd);
+static bool write_data(const void* address, size_t size, size_t count, FILE* fd);
 
 static PersistBrushV14
 persist_brush_v14(const Brush& brush)

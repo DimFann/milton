@@ -595,6 +595,33 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     if ( ImGui::IsItemHovered() ) {
                         ImGui::SetTooltip("0%% is fully transparent; 100%% is fully opaque.");
                     }
+                    int perspective_sample =
+                        clamp(milton->settings->perspective_snap_sample_index, 0, 3);
+                    const char* perspective_sample_labels[] =
+                        {"32 px", "64 px", "128 px", "256 px"};
+                    if ( ImGui::SliderInt("Perspective guide sample", &perspective_sample,
+                                          0, 3,
+                                          perspective_sample_labels[perspective_sample]) ) {
+                        milton->settings->perspective_snap_sample_index =
+                            perspective_sample;
+                    }
+                    if ( ImGui::IsItemHovered() ) {
+                        ImGui::SetTooltip("Distance sampled before selecting a perspective guide.\n"
+                                          "Larger values ignore more starting contact motion.");
+                    }
+                    float perspective_upward_bias =
+                        clamp(milton->settings->perspective_upward_bias, 0.0f, 1.0f)
+                        * 100.0f;
+                    if ( ImGui::SliderFloat("Perspective upward bias",
+                                            &perspective_upward_bias,
+                                            0.0f, 100.0f, "%.0f%%") ) {
+                        milton->settings->perspective_upward_bias =
+                            perspective_upward_bias / 100.0f;
+                    }
+                    if ( ImGui::IsItemHovered() ) {
+                        ImGui::SetTooltip("50%% preserves the default tie-break.\n"
+                                          "Higher values favor upward guide rays.");
+                    }
                     {
                         bool vs = milton->settings->vsync_off == 0;
                         if ( ImGui::Checkbox("VSync", &vs) ) { milton->settings->vsync_off = vs ? 0 : 1; }

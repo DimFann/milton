@@ -205,8 +205,6 @@ gui_perspective_reset_to_view(Milton* milton)
             perspective->snap = true;
             perspective->snap_all_tools = false;
             perspective->snap_vertical = true;
-            perspective->snap_sample_index = 1;
-            perspective->upward_bias = 0.5f;
         }
     }
 }
@@ -259,10 +257,9 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
     MiltonGui* gui = milton->gui;
     PerspectiveState* perspective = &milton->canvas->perspective;
     const f32 x = gui->scale * (kToolsPanelWidth + 6);
-    const f32 height = gui->scale * 475;
     if ( gui_begin_docked_panel("Perspective", ImVec2(x, top),
-                                ImVec2(gui->scale * GUI_TOOL_OPTIONS_WIDTH, height),
-                                &gui->perspective_collapsed) ) {
+                                ImVec2(gui->scale * GUI_TOOL_OPTIONS_WIDTH, 0),
+                                &gui->perspective_collapsed, true) ) {
         bool enabled = perspective->enabled != 0;
         if ( ImGui::Checkbox("Enabled", &enabled) ) {
             perspective->enabled = enabled;
@@ -379,16 +376,18 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
             ImGui::Spacing();
             ImGui::Text("Guide Sample");
             const i32 sample_distances[] = {32, 64, 128, 256};
-            perspective->snap_sample_index = clamp(perspective->snap_sample_index, 0, 3);
-            int sample_index = perspective->snap_sample_index;
+            MiltonSettings* settings = milton->settings;
+            settings->perspective_snap_sample_index =
+                clamp(settings->perspective_snap_sample_index, 0, 3);
+            int sample_index = settings->perspective_snap_sample_index;
             ImGui::PushItemWidth(-1);
             const char* sample_labels[] = {"32 px", "64 px", "128 px", "256 px"};
             if ( ImGui::SliderInt("##guide_sample", &sample_index, 0, 3,
                                   sample_labels[sample_index]) ) {
-                perspective->snap_sample_index = sample_index;
-                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+                settings->perspective_snap_sample_index = sample_index;
             }
             ImGui::PopItemWidth();
+            if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(settings); }
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("Distance sampled before selecting a guide. Larger values ignore longer starting contact motion.");
             }
@@ -397,27 +396,29 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
              || perspective->mode == PerspectiveMode_3_POINT ) {
             ImGui::Spacing();
             ImGui::Text("Upward Bias");
-            if ( perspective->upward_bias < 0.0f || perspective->upward_bias > 1.0f ) {
-                perspective->upward_bias = 0.5f;
+            MiltonSettings* settings = milton->settings;
+            if ( settings->perspective_upward_bias < 0.0f
+                 || settings->perspective_upward_bias > 1.0f ) {
+                settings->perspective_upward_bias = 0.5f;
             }
-            float upward_bias = perspective->upward_bias * 100.0f;
+            float upward_bias = settings->perspective_upward_bias * 100.0f;
             const f32 upward_width = max(
                 1.0f, ImGui::GetContentRegionAvailWidth() - ImGui::GetFrameHeight()
                       - ImGui::GetStyle().ItemSpacing.x);
             ImGui::PushItemWidth(upward_width);
             if ( ImGui::SliderFloat("##upward_bias", &upward_bias, 0.0f, 100.0f, "%.0f%%") ) {
-                perspective->upward_bias = upward_bias / 100.0f;
-                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+                settings->perspective_upward_bias = upward_bias / 100.0f;
             }
             ImGui::PopItemWidth();
+            if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(settings); }
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("50%% preserves the default tie-break. Higher values favor upward guide rays.");
             }
             ImGui::SameLine();
             if ( gui_small_icon_button("reset_upward_bias",
                                        GuiIcon_RESET_ROTATION, "50%") ) {
-                perspective->upward_bias = 0.5f;
-                input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
+                settings->perspective_upward_bias = 0.5f;
+                milton_settings_save(settings);
             }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset upward bias to 50%."); }
         }
@@ -439,7 +440,11 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
         const f32 icon_w = ImGui::GetFrameHeight();
         i64 delete_index = -1;
         if ( renaming_index >= guides->count ) { renaming_index = -1; }
-        ImGui::BeginChild("perspective_guides", ImVec2(0, gui->scale * 105), true);
+        const i32 visible_rows = clamp((i32)guides->count, 1, 4);
+        const f32 guide_height =
+            visible_rows * (ImGui::GetFrameHeight() + style.ItemSpacing.y)
+            + style.WindowPadding.y * 2;
+        ImGui::BeginChild("perspective_guides", ImVec2(0, guide_height), true);
         for ( i64 i = 0; i < guides->count; ++i ) {
             PerspectiveGuide* guide = &(*guides)[i];
             ImGui::PushID((int)i);

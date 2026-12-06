@@ -108,14 +108,14 @@ test_tool_pressure_persistence()
         true,
         true,
         true,
-        0.5f,
-        2,
         0.0f,
         0.0f,
         {123456, -654321},
     };
     source.canvas->perspective_mode_states[PerspectiveMode_2_POINT] =
         source.canvas->perspective;
+    source.settings->perspective_upward_bias = 0.37f;
+    source.settings->perspective_snap_sample_index = 3;
     PerspectiveGuide saved_guide = {};
     snprintf(saved_guide.name, sizeof(saved_guide.name), "Architectural");
     saved_guide.state = source.canvas->perspective;
@@ -123,6 +123,8 @@ test_tool_pressure_persistence()
     push(&source.canvas->perspective_guides, saved_guide);
     source.persist->mlt_file_path = TO_PATH_STR("TEST_tool_pressure.mlt");
     restored.persist->mlt_file_path = source.persist->mlt_file_path;
+    restored.settings->perspective_upward_bias = 0.81f;
+    restored.settings->perspective_snap_sample_index = 0;
     Stroke stroke = {};
     stroke.brush = default_brush();
     stroke.brush.radius = source.view->scale * 10;
@@ -159,10 +161,10 @@ test_tool_pressure_persistence()
                  && restored.canvas->perspective.axis_horizon_lock
                  && restored.canvas->perspective.snap_all_tools
                  && restored.canvas->perspective.snap_vertical
-                 && restored.canvas->perspective.upward_bias == 0.5f
-                 && restored.canvas->perspective.snap_sample_index == 2
                  && restored.canvas->perspective.horizontal_scalar == 0.0f
                  && restored.canvas->perspective.vertical_scalar == 0.0f
+                 && restored.settings->perspective_upward_bias == 0.81f
+                 && restored.settings->perspective_snap_sample_index == 0
                  && restored.canvas->perspective.five_point_radius
                     == v2l{123456, -654321}
                  && restored.canvas->perspective_mode_states[PerspectiveMode_2_POINT].initialized
@@ -179,6 +181,31 @@ test_tool_pressure_persistence()
                  && loaded->brush.shape_aspect == 0.27f && loaded->brush.hardness == 3.5f
                  && loaded->brush.pressure_size_min == 0.35f && loaded->brush.tilt_angle == 1;
     }
+    FILE* unsupported_file =
+        platform_fopen(source.persist->mlt_file_path, TO_PATH_STR("r+b"));
+    bool unsupported_written = false;
+    if ( unsupported_file ) {
+        u32 word = 0;
+        for ( int byte = fgetc(unsupported_file);
+              byte != EOF; byte = fgetc(unsupported_file) ) {
+            word = (word >> 8) | ((u32)byte << 24);
+            if ( word != PERSPECTIVE_CURRENT_FOOTER_MAGIC ) { continue; }
+            const u32 unsupported_version = PERSPECTIVE_CURRENT_FORMAT_VERSION + 1;
+            unsupported_written =
+                fseek(unsupported_file, 0, SEEK_CUR) == 0
+                && fwrite(&unsupported_version, sizeof(unsupported_version), 1,
+                          unsupported_file) == 1;
+            break;
+        }
+        fclose(unsupported_file);
+    }
+    milton_load(&restored, false, false);
+    passed = passed && unsupported_written
+             && restored.canvas->working_layer->strokes.count == 1
+             && !restored.canvas->perspective.enabled
+             && restored.canvas->perspective_guides.count == 0
+             && restored.settings->perspective_upward_bias == 0.81f
+             && restored.settings->perspective_snap_sample_index == 0;
     source.persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH;
     saved_stroke->brush.radius = (i64)INT32_MAX + 12345;
     source.brushes[BrushEnum_PEN].radius = (i64)INT32_MAX + 300;
@@ -280,6 +307,9 @@ test_preserve_opacity_settings()
     saved.position_smoothing = 0.73f;
     saved.pressure_smoothing = 0.61f;
     saved.navigation_cache_mb = 768;
+    saved.perspective_upward_bias = 0.64f;
+    saved.perspective_snap_sample_index = 2;
+    saved.perspective_gradient_transparency = 0.71f;
     binding_with_release(&saved.bindings, Modifier_ALT, 'p', Action_PEEK_OUT, ActionRelease_PEEK_OUT);
     binding(&saved.bindings, Modifier_CTRL, 'k', Action_TOGGLE_PRESERVE_OPACITY);
     binding(&saved.bindings, Modifier_NONE, 'g', Action_MODE_BLUR);
@@ -334,13 +364,18 @@ test_preserve_opacity_settings()
              && release.bound_key == 'p' && release.on_release
              && loaded.position_smoothing == saved.position_smoothing
              && loaded.pressure_smoothing == saved.pressure_smoothing
+             && loaded.perspective_upward_bias == 0.5f
+             && loaded.perspective_snap_sample_index == 1
              && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT && fill.action == Action_MODE_FILL;
     binding(&saved.bindings, Modifier_NONE, 'a', Action_MODE_PEN);
     passed = passed && round_trip(saved, 3, &loaded) && preserve.bound_key == Binding::UNBOUND
              && loaded.bindings.bindings[Action_MODE_PEN].bound_key == 'a';
     passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == 'k' && preserve.modifiers == Modifier_CTRL
              && loaded.preserve_opacity == 1
-             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g';
+             && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g'
+             && loaded.perspective_upward_bias == saved.perspective_upward_bias
+             && loaded.perspective_snap_sample_index
+                == saved.perspective_snap_sample_index;
     // Settings saved while the action was retired have a cleared slot; A returns only when free.
     saved.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY] = {};
     passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == Binding::UNBOUND
@@ -387,6 +422,39 @@ test_preserve_opacity_settings()
     saved.fill_opacity = 0.4f;
     passed = passed && round_trip(saved, 0, &loaded) && loaded.navigation_cache_mb == 1536
              && loaded.fill_opacity == 0.4f;
+    {
+        FILE* gradient_file = tmpfile();
+        MiltonSettings gradient_loaded = {};
+        settings_init(&gradient_loaded);
+        MiltonSettings gradient_fixture = saved;
+        constexpr int binding_missing = 1;
+        for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
+            gradient_fixture.bindings.bindings[i].action =
+                (BindableAction)(i - binding_missing);
+        }
+        const int first = Action_COUNT - binding_missing;
+        const size_t offset = offsetof(MiltonSettings, bindings)
+                            + first * sizeof(Binding);
+        const u16 size =
+            (u16)(offsetof(MiltonSettings, perspective_upward_bias)
+                  - binding_missing * sizeof(Binding));
+        const auto* bytes = reinterpret_cast<const u8*>(&gradient_fixture);
+        bool gradient_ok = gradient_file
+                        && fwrite(&size, sizeof(size), 1, gradient_file) == 1
+                        && fwrite(bytes, 1, offset, gradient_file) == offset
+                        && fwrite(bytes + offset + binding_missing * sizeof(Binding),
+                                  1, size - offset, gradient_file)
+                           == size - offset;
+        if ( gradient_file ) {
+            rewind(gradient_file);
+            gradient_ok = gradient_ok
+                       && read_milton_settings(&gradient_loaded, gradient_file);
+            fclose(gradient_file);
+        }
+        passed = passed && gradient_ok
+              && gradient_loaded.perspective_gradient_transparency
+                 == saved.perspective_gradient_transparency;
+    }
     {
         FILE* legacy_file = tmpfile();
         MiltonSettings legacy_defaults = {};

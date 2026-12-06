@@ -1,4 +1,4 @@
-write_data(void* address, size_t size, size_t count, FILE* fd)
+write_data(const void* address, size_t size, size_t count, FILE* fd)
 {
     bool ok = true;
     size_t written = fwrite(address, size, count, fd);
@@ -401,25 +401,49 @@ milton_save(Milton* milton)
                                             }
                                         }
                                         if ( wrote_history ) {
-                                            u32 perspective_magic = PERSPECTIVE_V12_FOOTER_MAGIC;
+                                            const u32 perspective_magic =
+                                                PERSPECTIVE_CURRENT_FOOTER_MAGIC;
+                                            const u32 perspective_version =
+                                                PERSPECTIVE_CURRENT_FORMAT_VERSION;
+                                            const PersistPerspectiveCurrent state =
+                                                persist_perspective(milton->canvas->perspective);
                                             PerspectiveState mode_states[PerspectiveMode_COUNT];
                                             memcpy(mode_states, milton->canvas->perspective_mode_states,
                                                    sizeof(mode_states));
                                             mode_states[milton->canvas->perspective.mode] =
                                                 milton->canvas->perspective;
+                                            PersistPerspectiveCurrent saved_mode_states[PerspectiveMode_COUNT];
+                                            for ( i32 i = 0; i < PerspectiveMode_COUNT; ++i ) {
+                                                saved_mode_states[i] = persist_perspective(mode_states[i]);
+                                            }
                                             i32 guide_count =
                                                 (i32)min(milton->canvas->perspective_guides.count,
                                                          (i64)MAX_PERSPECTIVE_GUIDES);
+                                            const u32 payload_size =
+                                                (u32)(sizeof(state)
+                                                      + sizeof(saved_mode_states)
+                                                      + sizeof(guide_count)
+                                                      + (size_t)guide_count
+                                                        * sizeof(PersistPerspectiveGuideCurrent));
                                             wrote_history = write_data(&perspective_magic,
                                                                        sizeof(perspective_magic), 1, fd)
-                                                && write_data(&milton->canvas->perspective,
-                                                              sizeof(milton->canvas->perspective), 1, fd)
-                                                && write_data(mode_states, sizeof(PerspectiveState),
-                                                              PerspectiveMode_COUNT, fd)
+                                                && write_data(&perspective_version,
+                                                              sizeof(perspective_version), 1, fd)
+                                                && write_data(&payload_size,
+                                                              sizeof(payload_size), 1, fd)
+                                                && write_data(&state, sizeof(state), 1, fd)
+                                                && write_data(saved_mode_states,
+                                                              sizeof(saved_mode_states), 1, fd)
                                                 && write_data(&guide_count, sizeof(guide_count), 1, fd)
-                                                && write_data(milton->canvas->perspective_guides.data,
-                                                              sizeof(PerspectiveGuide),
-                                                              (size_t)guide_count, fd);
+                                                ;
+                                            for ( i32 i = 0; wrote_history && i < guide_count; ++i ) {
+                                                const PerspectiveGuide& guide =
+                                                    milton->canvas->perspective_guides[i];
+                                                PersistPerspectiveGuideCurrent saved = {};
+                                                memcpy(saved.name, guide.name, sizeof(saved.name));
+                                                saved.state = persist_perspective(guide.state);
+                                                wrote_history = write_data(&saved, sizeof(saved), 1, fd);
+                                            }
                                         }
                                     }
                                     could_write_milton_state = wrote_history;

@@ -389,7 +389,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                 const double my = canvas_coordinate_difference(canvas_point.y, gui->perspective_snap_origin.y);
                 const double movement = sqrt(mx*mx + my*my);
                 const i32 sample_distances[] = {32, 64, 128, 256};
-                i32 sample_index = clamp(perspective->snap_sample_index, 0, 3);
+                i32 sample_index = clamp(milton->settings->perspective_snap_sample_index, 0, 3);
                 const double decision_pixels = (perspective->mode == PerspectiveMode_2_POINT
                                                 || perspective->mode == PerspectiveMode_3_POINT
                                                 || perspective->mode == PerspectiveMode_5_POINT)
@@ -406,7 +406,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                         snap_point = perspective_select_snap_point(perspective->points, point_count,
                                                                    gui->perspective_snap_origin,
                                                                    canvas_point, minimum_motion,
-                                                                   perspective->upward_bias,
+                                                                   milton->settings->perspective_upward_bias,
                                                                    milton->view);
                     }
                     snap_alignment = snap_point >= 0

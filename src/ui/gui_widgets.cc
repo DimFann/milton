@@ -450,13 +450,22 @@ gui_picker_sliders(MiltonInput* input, Milton* milton)
 // Begins a docked panel whose title bar toggles `collapsed` with a single click. A collapsed panel
 // shows only its title bar. Returns true when the contents should be drawn; always call ImGui::End().
 static bool
-gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapsed)
+gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapsed,
+                       bool auto_size = false)
 {
     const f32 title_h = ImGui::GetFrameHeight();
     if ( *collapsed ) { size.y = title_h; }
     ImGui::SetNextWindowPos(pos);
-    ImGui::SetNextWindowSize(size);
+    if ( auto_size && !*collapsed ) {
+        const ImVec2 max_size(size.x, max(
+            title_h, ImGui::GetIO().DisplaySize.y - pos.y));
+        ImGui::SetNextWindowSize(ImVec2(size.x, 0));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(size.x, title_h), max_size);
+    } else {
+        ImGui::SetNextWindowSize(size);
+    }
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
+    if ( auto_size && !*collapsed ) { flags |= ImGuiWindowFlags_AlwaysAutoResize; }
     if ( size.y <= title_h ) { flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse; }
     // Docked panels sit flush against each other. ImGui pads rounded windows below their title bar,
     // which would make a title-only panel overlap the next one.

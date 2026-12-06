@@ -275,8 +275,6 @@ milton_reset_canvas(Milton* milton)
     size_t size = canvas->arena.min_block_size;
     arena_free(&canvas->arena);  // Note: This destroys the canvas
     milton->canvas = arena_bootstrap(CanvasState, arena, size);
-    milton->canvas->perspective.upward_bias = 0.5f;
-    milton->canvas->perspective.snap_sample_index = 1;
     milton->canvas->perspective.horizontal_scalar = 0.0f;
     milton->canvas->perspective.vertical_scalar = 0.0f;
     *milton->flight_path = {};
