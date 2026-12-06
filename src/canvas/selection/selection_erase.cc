@@ -34,7 +34,7 @@ static b32
 sel_eraser_is_opaque(Stroke* e)
 {
     return (e->flags & StrokeFlag_ERASER)
-        && !e->mask
+        && !e->mask && !e->brush.bitmap
         && !(e->flags & (StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
         && e->brush.alpha >= 0.999f
         && e->brush.shape == BrushShape_ROUND
@@ -313,6 +313,7 @@ sel_angle_at(Stroke* stroke, i32 i, f32 t)
 {
     if ( !stroke->angles ) { return 0.0f; }
     f32 a = stroke->angles[i], b = stroke->angles[min(i + 1, stroke->num_points - 1)];
+    if ( stroke->brush.bitmap ) { return a + bitmap_angle_delta(a, b) * t; }
     f32 delta = fmodf(b - a + 1.570796327f, 3.14159265f);
     if ( delta < 0 ) { delta += 3.14159265f; }
     delta -= 1.570796327f;

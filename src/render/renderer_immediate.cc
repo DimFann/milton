@@ -4,6 +4,7 @@ gpu_release_data(RenderBackend* r)
     r->sampling_pixels = NULL;
     gpu_stop_canvas_worker(r);
     gpu_clear_tile_cache(r);
+    gpu_release_bitmap_textures(r);
     release(&r->clip_array);
     release(&r->replay_elements);
     release(&r->replay_effects);

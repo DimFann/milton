@@ -189,16 +189,16 @@ output_shader(FILE* of, const char* fname, const char* fname_prelude = NULL)
     fprintf(of, ";\n");
 }
 
-// Embeds icons/NAME.png as the byte array g_icon_NAME_png.
+// Embeds a PNG as a byte array.
 static bool
-output_icon(FILE* of, const char* name)
+output_png(FILE* of, const char* directory, const char* prefix, const char* name)
 {
     char fname[256];
-    snprintf(fname, sizeof(fname), "icons/%s.png", name);
+    snprintf(fname, sizeof(fname), "%s/%s.png", directory, name);
     FILE* fd = fopen(fname, "rb");
     if ( !fd ) {
         int error = errno;
-        fprintf(stderr, "Could not open icon %s\n", fname);
+        fprintf(stderr, "Could not open PNG %s\n", fname);
         handle_errno(error);
         return false;
     }
@@ -207,11 +207,11 @@ output_icon(FILE* of, const char* name)
     size_t read = data ? fread(data, 1, sz, fd) : 0;
     fclose(fd);
     if ( read != sz ) {
-        fprintf(stderr, "Could not read icon %s\n", fname);
+        fprintf(stderr, "Could not read PNG %s\n", fname);
         free(data);
         return false;
     }
-    fprintf(of, "static const unsigned char g_icon_%s_png[] = {", name);
+    fprintf(of, "static const unsigned char g_%s_%s_png[] = {", prefix, name);
     for ( size_t i = 0; i < sz; ++i ) {
         fprintf(of, "%s%u,", (i % 24 == 0) ? "\n" : "", data[i]);
     }
@@ -238,8 +238,12 @@ output_icons()
         return false;
     }
     bool ok = true;
-    for ( const char* name : names ) { ok = output_icon(of, name) && ok; }
-    fclose(of);
+    for ( const char* name : names ) { ok = output_png(of, "icons", "icon", name) && ok; }
+    const char* patterns[] = {"block", "bristle", "soft"};
+    for ( const char* name : patterns ) {
+        ok = output_png(of, "patterns", "pattern", name) && ok;
+    }
+    if ( fclose(of) != 0 ) { ok = false; }
     return ok;
 }
 

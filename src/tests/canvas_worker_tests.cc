@@ -377,6 +377,37 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         frame();
         compare(false, "latest immutable edit");
 
+        frame();  // The reference comparison drew into the canvas texture.
+        Layer* history_layer = milton->canvas->root_layer;
+        check(gpu_can_update_history_tiles(r, milton->canvas, *view),
+              "completed worker frame is eligible for local history");
+        const size_t history_bytes = (size_t)r->width * r->height * 4;
+        std::vector<u8> old_frame(history_bytes);
+        read(old_frame.data());
+        SDL_AtomicSet(&worker->hold, 1);
+        Stroke undone = pop(&history_layer->strokes);
+        r->flags = RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_LOCAL_STROKE_HISTORY;
+        frame();
+        latest = worker->requested_generation;
+        read(actual);
+        check(worker->requested_local_history && !r->tiles->display_ready
+              && memcmp(actual, old_frame.data(), history_bytes) == 0,
+              "stationary undo retains the last frame while its tiles are queued");
+        r->flags = RenderBackendFlags_NONE;
+        SDL_AtomicSet(&worker->hold, 0);
+        check(wait(&worker->completed, latest), "stationary worker undo must finish");
+        frame();
+        compare(false, "stationary worker undo");
+
+        push(&history_layer->strokes, undone);
+        r->flags = RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_LOCAL_STROKE_HISTORY;
+        frame();
+        latest = worker->requested_generation;
+        r->flags = RenderBackendFlags_NONE;
+        check(wait(&worker->completed, latest), "stationary worker redo must finish");
+        frame();
+        compare(false, "stationary worker redo");
+
         Layer* tilt_layer = milton->canvas->root_layer;
         Stroke tilted = {};
         tilted.id = milton->canvas->stroke_id_count++;

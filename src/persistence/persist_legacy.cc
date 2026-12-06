@@ -950,5 +950,3 @@ upgrade_loaded_legacy_resolution(Milton* milton, b32 interactive)
     milton->persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH;
     milton_log("Upgraded canvas to deep zoom resolution.\n");
 }
-
-static bool

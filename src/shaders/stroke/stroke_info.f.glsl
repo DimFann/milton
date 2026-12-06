@@ -3,12 +3,17 @@
 
 in vec4 v_pointa;
 in vec4 v_pointb;
+in float v_bitmap_phase;
 
 uniform float u_opacity_min;
 uniform float u_hardness;
 uniform float u_master_alpha;
 uniform int u_use_pressure;
 uniform int u_use_distance;
+uniform int u_use_bitmap;
+uniform sampler2D u_bitmap_tip;
+uniform vec2 u_bitmap_tip_size;
+uniform float u_bitmap_spacing;
 
 // Opacity profile across the brush. x is distance / radius in [0, 1].
 float
@@ -19,6 +24,76 @@ feather(float x, float h)
     float g = exp(-4.0 * t * t);
     float g1 = exp(-4.0);
     return (g - g1) / (1.0 - g1);
+}
+
+float
+bitmap_dab(vec2 offset, float pressure, float t, bool along_stroke)
+{
+    float size_pressure = mix(1.0, mix(u_size_min, 1.0, pressure), float(u_size_pressure));
+    float radius = u_radius * size_pressure;
+    if (radius <= 0.0) { return 0.0; }
+
+    // Fit the tip's diagonal inside the brush diameter and preserve its aspect ratio.
+    vec2 axis = u_shape_axis;
+    if (u_dynamic_angle != 0) {
+        float angle = mix(v_pointa.w, v_pointb.w, t);
+        axis = vec2(cos(angle), sin(angle));
+    }
+    vec2 local = vec2(dot(offset, axis), dot(offset, vec2(-axis.y, axis.x)));
+    float texels_per_unit = length(u_bitmap_tip_size) / (2.0 * radius);
+    vec2 uv = 0.5 + local * texels_per_unit / u_bitmap_tip_size;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) { return 0.0; }
+
+    float footprint = texels_per_unit * float(u_scale);
+#if __VERSION__ >= 130
+    vec2 tip = textureLod(u_bitmap_tip, uv, log2(max(1.0, footprint))).rg;
+#elif defined(GL_ARB_shader_texture_lod)
+    vec2 step_uv = footprint / u_bitmap_tip_size;
+    vec2 tip = texture2DGradARB(u_bitmap_tip, uv, vec2(step_uv.x, 0.0), vec2(0.0, step_uv.y)).rg;
+#else
+    vec2 tip = texture2D(u_bitmap_tip, uv).rg;
+#endif
+    // Taking the strongest dab after averaging each one can lose coverage from
+    // different dabs filling different parts of a pixel. Use the second moment
+    // to recover some of that coverage where dabs are close and detail is minified.
+    float coverage = tip.r;
+    if (along_stroke && footprint > 1.0) {
+        float overlap = 1.0 - smoothstep(0.4, 1.0, u_bitmap_spacing / radius);
+        float minification = smoothstep(1.0, 4.0, footprint);
+        coverage = mix(tip.r, max(tip.r, tip.g), overlap * minification);
+    }
+    float opacity = u_use_pressure != 0 ? mix(u_opacity_min, 1.0, pressure) : 1.0;
+    return coverage * opacity * u_master_alpha;
+}
+
+float
+bitmap_segment(vec2 point, vec2 a, vec2 delta, float segment_length)
+{
+    float phase = v_bitmap_phase;
+    if (segment_length <= 0.0) {
+        if (phase > 0.0001 && phase < 0.9999) { return 0.0; }
+        float t = v_pointb.z > v_pointa.z ? 1.0 : 0.0;
+        return bitmap_dab(point - a, mix(v_pointa.z, v_pointb.z, t), t, false);
+    }
+
+    // Visit the dabs within one full-pressure radius of the fragment. At the minimum
+    // spacing of 1% of the diameter, this can include at most 101 dabs.
+    vec2 direction = delta / segment_length;
+    vec2 offset = point - a;
+    float along = dot(offset, direction);
+    if (abs(dot(offset, vec2(-direction.y, direction.x))) > u_radius) { return 0.0; }
+    float first = max(0.0, along - u_radius);
+    float last = min(segment_length, along + u_radius);
+    float stamp = (ceil(first / u_bitmap_spacing + phase - 0.0001) - phase) * u_bitmap_spacing;
+    float opacity = 0.0;
+    for (int i = 0; i < 102; ++i) {
+        float distance_along = stamp + float(i) * u_bitmap_spacing;
+        if (distance_along > last + 0.0001 * u_bitmap_spacing) { break; }
+        float t = clamp(distance_along / segment_length, 0.0, 1.0);
+        float pressure = mix(v_pointa.z, v_pointb.z, t);
+        opacity = max(opacity, bitmap_dab(offset - direction * distance_along, pressure, t, true));
+    }
+    return opacity;
 }
 
 void
@@ -32,6 +107,13 @@ main()
 
     vec2 ab = b - a;
     float len_ab = length(ab);
+    if (u_use_bitmap != 0) {
+        float opacity = bitmap_segment(canvas_point, a, ab, len_ab);
+        if (opacity <= 0.0) { discard; }
+        // The stroke accumulator takes the strongest dab and applies stroke opacity once.
+        out_color = vec4(opacity, opacity, 0.0, 0.0);
+        return;
+    }
 
     float t_raw = dot((canvas_point - a)/len_ab, ab / len_ab);
     float t = clamp(t_raw, 0.0, 1.0);

@@ -281,6 +281,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
     b32 brush_outline_should_draw = false;
     int render_flags = RenderBackendFlags_NONE;
+    bool stroke_history_only = true;
 
     b32 draw_custom_rectangle = false;  // Custom rectangle used for new strokes, undo/redo.
 
@@ -371,6 +372,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 HistoryElement h = pop(&milton->canvas->history);
                 if ( h.type == HistoryElement_SELECTION_OP ) {
                     if ( selection_undo_op(milton) ) {
+                        stroke_history_only = false;
                         push(&milton->canvas->redo_stack, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
                         break;
@@ -380,6 +382,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 }
                 if ( h.type == HistoryElement_BACKGROUND_COLOR ) {
                     if ( h.layer_id >= 0 && h.layer_id < milton->canvas->background_changes.count ) {
+                        stroke_history_only = false;
                         milton_set_background_color(milton, milton->canvas->background_changes[h.layer_id].before);
                         push(&milton->canvas->redo_stack, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
@@ -393,9 +396,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 // found a thing to undo.
                 if ( l ) {
                     if ( l->strokes.count > 0 ) {
-                        Stroke* stroke_ptr = peek(&l->strokes);
                         selection_auto_undo(milton, milton->canvas->history.count + 1);
                         Stroke stroke = pop(&l->strokes);
+                        stroke_history_only &= !(stroke.flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH));
                         push(&milton->canvas->stroke_graveyard, stroke);
                         push(&milton->canvas->redo_stack, h);
 
@@ -415,12 +418,14 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 switch ( h.type ) {
                 case HistoryElement_SELECTION_OP: {
                     if ( selection_redo_op(milton) ) {
+                        stroke_history_only = false;
                         push(&milton->canvas->history, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
                     }
                 } break;
                 case HistoryElement_BACKGROUND_COLOR: {
                     if ( h.layer_id >= 0 && h.layer_id < milton->canvas->background_changes.count ) {
+                        stroke_history_only = false;
                         milton_set_background_color(milton, milton->canvas->background_changes[h.layer_id].after);
                         push(&milton->canvas->history, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
@@ -435,6 +440,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     if ( l && count(&milton->canvas->stroke_graveyard) > 0 ) {
                         Stroke stroke = pop(&milton->canvas->stroke_graveyard);
                         if ( stroke.layer_id == h.layer_id ) {
+                            stroke_history_only &= !(stroke.flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH));
                             push(&l->strokes, stroke);
                             push(&milton->canvas->history, h);
                             selection_auto_redo(milton, milton->canvas->history.count);
@@ -489,7 +495,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             gpu_update_brush_outline(milton->renderer,
                                      preview_pos.x, preview_pos.y,
                                      milton_get_brush_radius(milton), BrushOutline_FILL, color,
-                                     outline_shape, outline_aspect, outline_angle);
+                                     outline_shape, outline_aspect, outline_angle,
+                                     get_outline_bitmap(milton), milton->view->flipped);
         }
     } else {
         gui_imgui_set_ungrabbed(milton->gui);
@@ -814,8 +821,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
         i32 outline_shape = 0; f32 outline_aspect = 1.0f; f32 outline_angle = 0.0f;
         get_outline_shape(milton, &outline_shape, &outline_aspect, &outline_angle);
+        const BrushPattern* bitmap = get_outline_bitmap(milton);
 #if MILTON_HARDWARE_BRUSH_CURSOR
-        if ( radius > 0 && platform_update_brush_cursor(milton->platform, (i32)radius,
+        if ( !bitmap && radius > 0 && platform_update_brush_cursor(milton->platform, (i32)radius,
                                                        outline_shape, outline_aspect, outline_angle) ) {
             radius = -1;
         }
@@ -823,7 +831,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         gpu_update_brush_outline(milton->renderer,
                                 brush_point.x, brush_point.y,
                                 radius, outline_fill, outline_color,
-                                outline_shape, outline_aspect, outline_angle);
+                                outline_shape, outline_aspect, outline_angle, bitmap, milton->view->flipped);
     }
 
     PROFILE_GRAPH_END(update);
@@ -967,7 +975,15 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                                  && (milton->flight_path->playing || playback_preview_frame);
     bool navigating = rendered_playback ? selection_transforming
                                         : transforming || selection_transforming;
-    navigating = navigating || (render_flags & RenderBackendFlags_HISTORY_CHANGED);
+    if ( render_flags & RenderBackendFlags_HISTORY_CHANGED ) {
+        if ( stroke_history_only && !navigating && !has_working_stroke
+             && gpu_can_update_history_tiles(milton->renderer, milton->canvas, *milton->view) ) {
+            render_flags |= RenderBackendFlags_LOCAL_STROKE_HISTORY;
+            milton->render_settings.navigation_preview = false;
+        } else {
+            navigating = true;
+        }
+    }
     const bool needs_navigation_preview = update_navigation_preview(
         &milton->render_settings, *milton->view, render_scale,
         navigating, has_working_stroke, SDL_GetTicks());

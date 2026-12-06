@@ -553,8 +553,12 @@ milton_main(bool is_fullscreen, char* file_to_open)
                               milton->current_mode == MiltonMode::BLUR ||
                               mode_is_for_primitives(milton->current_mode) ) {
                         #if MILTON_HARDWARE_BRUSH_CURSOR
-                            cursor_set_and_show(platform.cursor_brush_outline
-                                                ? platform.cursor_brush_outline : platform.cursor_brush);
+                            if ( get_outline_bitmap(milton) ) {
+                                platform_cursor_hide();
+                            } else {
+                                cursor_set_and_show(platform.cursor_brush_outline
+                                                    ? platform.cursor_brush_outline : platform.cursor_brush);
+                            }
                         #else
                             platform_cursor_hide();
                         #endif

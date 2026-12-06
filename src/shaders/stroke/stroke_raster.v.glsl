@@ -1,12 +1,13 @@
 // Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
-in vec3 a_position;
+in vec4 a_position;
 in vec4 a_pointa;
 in vec4 a_pointb;
 
 out vec4 v_pointa;
 out vec4 v_pointb;
+out float v_bitmap_phase;
 
 #if STROKE_DEBUG_VIZ
 in vec3 a_debug_color;
@@ -21,6 +22,7 @@ main()
 {
     v_pointa = a_pointa;
     v_pointb = a_pointb;
+    v_bitmap_phase = a_position.w;
 
 #if STROKE_DEBUG_VIZ
     v_debug_color = a_debug_color;

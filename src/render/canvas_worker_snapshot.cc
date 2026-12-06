@@ -102,6 +102,7 @@ struct CanvasWorker
     int requested_generation;
     bool requested;
     bool requested_preview;
+    bool requested_local_history;
     GLuint front;
     int front_generation;
     GLuint preview;
@@ -294,6 +295,7 @@ canvas_snapshot_stroke_release(CanvasSnapshotStroke* stroke)
         free(stroke->data.pressures);
         free(stroke->data.angles);
         stroke_mask_free(stroke->data.mask);
+        bitmap_tip_release(stroke->data.brush.bitmap);
 #if STROKE_DEBUG_VIZ
         free(stroke->data.debug_flags);
 #endif
@@ -339,6 +341,7 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
     SDL_AtomicSet(&copy->refs, 1);
     copy->key = tile_stroke_key(stroke, position);
     copy->data = *stroke;
+    bitmap_tip_retain(copy->data.brush.bitmap);
     copy->data.render_handle = 0;
     size_t count = (size_t)stroke->num_points;
     copy->data.points = (v2l*)calloc(count, sizeof(v2l));

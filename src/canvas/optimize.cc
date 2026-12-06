@@ -230,7 +230,7 @@ opt_eraser_lower(Stroke* candidate, Stroke* eraser, double scale)
 {
     if ( !(eraser->flags & StrokeFlag_ERASER) || eraser->mask
          || (eraser->flags & (StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
-         || eraser->brush.shape != BrushShape_ROUND || eraser->num_points <= 0 ) { return 0.0; }
+         || eraser->brush.bitmap || eraser->brush.shape != BrushShape_ROUND || eraser->num_points <= 0 ) { return 0.0; }
     if ( !sel_stroke_covered_by(candidate, eraser, 2.0 * scale) ) { return 0.0; }
     double alpha = clamp((double)eraser->brush.alpha, 0.0, 1.0);
     if ( alpha >= 0.999 ) { return 1.0; }
@@ -255,7 +255,7 @@ opt_discard_piece(Milton* milton, OptLayer* target, i64 index, Stroke* candidate
         if ( opt_eraser_lower(candidate, s, scale) == 1.0 ) { return true; }
         if ( !(s->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH
                            | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
-             && !s->mask && s->brush.shape == BrushShape_ROUND && s->brush.color.a >= 1.0f
+             && !s->mask && !s->brush.bitmap && s->brush.shape == BrushShape_ROUND && s->brush.color.a >= 1.0f
              && sel_stroke_covered_by(candidate, s, 2.0 * scale) ) { return true; }
     }
 
@@ -331,7 +331,7 @@ opt_evaluate(Milton* milton, OptLayer* plan, i64 index)
 {
     OptState* o = &g_opt;
     Stroke* source = get(&plan->layer->strokes, index);
-    if ( source->num_points <= 0 || (source->flags & StrokeFlag_ERASER) ) { return; }
+    if ( source->num_points <= 0 || source->brush.bitmap || (source->flags & StrokeFlag_ERASER) ) { return; }
     u32 start = SDL_GetTicks();
     b32 timed_out = false;
     double scale = (double)milton->view->scale;

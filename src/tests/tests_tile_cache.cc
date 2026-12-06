@@ -534,6 +534,38 @@ test_tile_cache()
     reset(&milton.canvas->background_changes);
     pop(&milton.canvas->history);
     pop(&milton.canvas->history);
+    // Warm the tile cache with a small stroke contained within one tile, then
+    // exercise real stationary history input without entering navigation preview.
+    add(upper, 0, {0.2f, 0.4f, 0.6f}, 0.6f, 5, {150, 150}, {170, 150}, 1, 1);
+    push(&milton.canvas->history, HistoryElement{HistoryElement_STROKE_ADD, upper->id});
+    r->flags = RenderBackendFlags_NONE;
+    r->disable_display_transitions = true;
+    milton.render_settings.navigation_preview = false;
+    milton.render_settings.have_previous_view = false;
+    clip_scene();
+    gpu_render(r, 0, 0, size, size);
+    check(gpu_can_update_history_tiles(r, milton.canvas, *view), "stationary history fixture has warm tiles");
+    read(before);
+
+    history_action(MiltonInputFlags_UNDO);
+    check((r->flags & RenderBackendFlags_LOCAL_STROKE_HISTORY)
+          && !(r->flags & RenderBackendFlags_NAVIGATION_PREVIEW)
+          && r->tile_builds == 1 && r->tile_hits > 0 && !gpu_tile_cache_pending(r),
+          "stationary undo rebuilds just the changed tile");
+    read(tiled);
+    check(memcmp(before, tiled, bytes) != 0, "stationary undo removes the stroke immediately");
+    compare("stationary undo");
+
+    history_action(MiltonInputFlags_REDO);
+    check((r->flags & RenderBackendFlags_LOCAL_STROKE_HISTORY)
+          && r->tile_builds == 1 && r->tile_hits > 0 && !gpu_tile_cache_pending(r),
+          "stationary redo rebuilds just the changed tile");
+    read(tiled);
+    check(memcmp(before, tiled, bytes) == 0, "stationary redo reproduces the warm tiled frame");
+    history_action(MiltonInputFlags_UNDO);
+    reset(&milton.canvas->redo_stack);
+    clear_stroke_redo(&milton);
+
     milton.flags = saved_flags;
     milton.platform = saved_platform;
     milton.mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = saved_gui_visible;

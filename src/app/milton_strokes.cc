@@ -349,13 +349,37 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
     //milton_log("Stroke input with %d packets\n", input->input_count);
     {
         f32 ax = ws->brush.shape_axis_x, ay = ws->brush.shape_axis_y;
+        BitmapTip* bitmap = ws->brush.bitmap;
+        f32 bitmap_spacing = ws->brush.bitmap_spacing;
         b32 in_progress = ws->num_points > 0;
         ws->brush = milton_get_brush(milton);
+        if ( !in_progress && milton->brush_library && !(ws->flags & StrokeFlag_CUT) ) {
+            int kind = milton_get_brush_enum(milton);
+            if ( kind == BrushEnum_PEN || kind == BrushEnum_ERASER ) {
+                const BrushLibrary& library = *milton->brush_library;
+                const i32 selected = library.bitmap_patterns[kind];
+                if ( selected < 0 ) { return; }
+                if ( selected > 0 ) {
+                    const BrushPattern& pattern = library.patterns[selected - 1];
+                    bitmap_spacing = library.bitmap_spacing[kind];
+                    bitmap = canvas_bitmap_tip(milton->canvas, pattern.width, pattern.height, pattern.coverage.data());
+                    if ( !bitmap ) {
+                        reset_working_stroke(milton);
+                        milton->flags |= MiltonStateFlags_STROKE_INPUT_ERROR;
+                        platform_dialog("The bitmap tip could not be added to this canvas.", "Bitmap brush");
+                        return;
+                    }
+                }
+            }
+        }
+        ws->brush.bitmap = bitmap;
+        ws->brush.bitmap_spacing = bitmap ? bitmap_spacing : 0.0f;
+        if ( bitmap ) { ws->brush.shape = BrushShape_ROUND; }
         if ( in_progress ) {
             ws->brush.shape_axis_x = ax;
             ws->brush.shape_axis_y = ay;
         }
-        else if ( ws->brush.shape == BrushShape_RECTANGLE && ws->brush.tilt_angle ) {
+        else if ( (bitmap || ws->brush.shape == BrushShape_RECTANGLE) && ws->brush.tilt_angle ) {
             ws->angles = milton->working_angles;
         }
     }

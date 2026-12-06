@@ -142,6 +142,7 @@ sel_cap_interval(const CutCap* c, double Rs, double Ax, double Ay, double Dx, do
 
 struct CutPiece
 {
+    double bitmap_phase;
     v2l* p;
     f32* q;
     f32* angle;
@@ -196,6 +197,9 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
         Rect sb = st->bounding_rect;
         if ( st->brush.shape == BrushShape_RECTANGLE ) { sb = rect_enlarge(sb, (i64)ceil((double)st->brush.radius * 0.5)); }
         b32 overlaps = !(sb.right < cb.left || sb.left > cb.right || sb.bottom < cb.top || sb.top > cb.bottom);
+        double piece_phase = st->brush.bitmap_phase;
+        const double spacing = st->brush.bitmap ? bitmap_dab_spacing(st->brush.radius, st->brush.bitmap_spacing) : 0.0;
+        double segment_phase = piece_phase;
         if ( si < limit && overlaps && (cut_erasers || !(st->flags & StrokeFlag_ERASER))
              && !(st->flags & StrokeFlag_FILL) && st->num_points > 0 ) {
             auto break_piece = [&]() {
@@ -206,6 +210,7 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
                 }
                 CutPiece pc;
                 pc.n = cur.n;
+                pc.bitmap_phase = piece_phase;
                 pc.p = (v2l*)malloc(sizeof(v2l) * (size_t)cur.n);
                 pc.q = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
                 pc.angle = NULL;
@@ -233,6 +238,18 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
                     double Ax = (double)st->points[i].x, Ay = (double)st->points[i].y;
                     double Bx = (double)st->points[i + 1].x, By = (double)st->points[i + 1].y;
                     double Dx = Bx - Ax, Dy = By - Ay;
+                    const double phase_at_start = segment_phase;
+                    double segment_length = 0.0;
+                    if ( spacing ) {
+                        segment_length = hypot(Dx, Dy);
+                        segment_phase = bitmap_dab_phase(segment_phase, segment_length, spacing);
+                    }
+                    auto push_piece_start = [&](v2l p, f32 q, double t) {
+                        if ( spacing ) {
+                            piece_phase = bitmap_dab_phase(phase_at_start, t * segment_length, spacing);
+                        }
+                        cut_points_push(&cur, p, q, sel_angle_at(st, i, (f32)t));
+                    };
                     double Rs = max(sel_radius_at(st, i, true), sel_radius_at(st, i + 1, true));
                     double sminx = min(Ax, Bx) - Rs, smaxx = max(Ax, Bx) + Rs;
                     double sminy = min(Ay, By) - Rs, smaxy = max(Ay, By) + Rs;
@@ -263,7 +280,7 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
 
                     if ( niv == 0 ) {
                         // Untouched segment: carry on the current piece.
-                        if ( cur.n == 0 ) { cut_points_push(&cur, st->points[i], qa, sel_angle_at(st, i, 0)); }
+                        if ( cur.n == 0 ) { push_piece_start(st->points[i], qa, 0.0); }
                         cut_points_push(&cur, st->points[i + 1], qb, sel_angle_at(st, i, 1));
                         continue;
                     }
@@ -297,11 +314,11 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
                         if ( k1 - k0 > 1e-9 ) {
                             v2l p; f32 q;
                             if ( k0 <= 0.0 ) {
-                                if ( cur.n == 0 ) { cut_points_push(&cur, st->points[i], qa, sel_angle_at(st, i, 0)); }
+                                if ( cur.n == 0 ) { push_piece_start(st->points[i], qa, 0.0); }
                             } else {
                                 break_piece();
                                 point_at(k0, &p, &q);
-                                cut_points_push(&cur, p, q, sel_angle_at(st, i, (f32)k0));
+                                push_piece_start(p, q, k0);
                             }
                             if ( k1 >= 1.0 ) {
                                 cut_points_push(&cur, st->points[i + 1], qb, sel_angle_at(st, i, 1));
@@ -342,6 +359,7 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
 
         for ( i32 pi = 0; pi < n_pieces; ++pi ) {
             Stroke ns_ = *st;
+            ns_.brush.bitmap_phase = pieces[pi].bitmap_phase;
             ns_.num_points = pieces[pi].n;
             ns_.points = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, v2l);
             ns_.pressures = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, f32);

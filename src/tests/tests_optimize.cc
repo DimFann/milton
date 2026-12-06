@@ -793,6 +793,12 @@ main(int argc, char** argv)
         bool continuous = test_blur_continuous();
         return ui && gpu && continuous ? 0 : 1;
     }
+    if ( argc == 2 && strcmp(argv[1], "--bitmap-brush") == 0 ) {
+        return test_bitmap_brush() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--brush-library") == 0 ) {
+        return test_brush_library() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--tool-pressure") == 0 ) {
         return test_tool_pressure_persistence() ? 0 : 1;
     }

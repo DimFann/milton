@@ -24,6 +24,7 @@ struct ClippedSegment
     v2f a, b;
     f32 pressure_a, pressure_b;
     f32 angle_a, angle_b;
+    double start_fraction;
 };
 
 static bool
@@ -106,6 +107,11 @@ gpu_clip_segment(RenderBackend* r, Stroke* stroke, i64 index, ClippedSegment* cl
         f32 piece_end = (f32)(piece + 1) / angle_pieces;
         angle_a = angle_b = angle_a + angle_delta * (piece_start + piece_end) * 0.5f;
     }
+    if ( stroke->brush.bitmap && stroke->angles ) {
+        const f32 delta = bitmap_angle_delta(angle_a, angle_b);
+        angle_b = angle_a + delta * (f32)t1;
+        angle_a += delta * (f32)t0;
+    }
     // The info pass weights segments by min(length, radius); preserve its saturated weight.
     double clipped_length = sqrt(dx * dx + dy * dy) * (t1 - t0);
     if ( clipped_length < 2.0 * stroke->brush.radius ) { return false; }
@@ -117,6 +123,7 @@ gpu_clip_segment(RenderBackend* r, Stroke* stroke, i64 index, ClippedSegment* cl
     clipped->pressure_b = (f32)(pressure_a + pressure_delta * t1);
     clipped->angle_a = angle_a;
     clipped->angle_b = angle_b;
+    clipped->start_fraction = t0;
     return true;
 }
 
@@ -260,24 +267,18 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             // Create a 2-point stroke and recurse
             Stroke duplicate = *stroke;
             duplicate.num_points = 2;
-            Arena scratch_arena = arena_push(arena);
-            duplicate.points = arena_alloc_array(&scratch_arena, 2, v2l);
-            duplicate.pressures = arena_alloc_array(&scratch_arena, 2, f32);
-            duplicate.points[0] = stroke->points[0];  // It will be set relative to the center in the recursed call.
-            duplicate.points[1] = stroke->points[0];
-            duplicate.pressures[0] = stroke->pressures[0];
-            duplicate.pressures[1] = stroke->pressures[0];
+            v2l points[] = {stroke->points[0], stroke->points[0]};
+            f32 pressures[] = {stroke->pressures[0], stroke->pressures[0]};
+            f32 angles[2] = {};
+            duplicate.points = points;
+            duplicate.pressures = pressures;
             if ( stroke->angles ) {
-                duplicate.angles = arena_alloc_array(&scratch_arena, 2, f32);
-                duplicate.angles[0] = duplicate.angles[1] = stroke->angles[0];
+                angles[0] = angles[1] = stroke->angles[0];
+                duplicate.angles = angles;
             }
 
-            gpu_cook_stroke(&scratch_arena, r, &duplicate, cook_option);
-
-            // Copy render element to stroke
+            gpu_cook_stroke(arena, r, &duplicate, cook_option);
             stroke->render_handle = duplicate.render_handle;
-
-            arena_pop(&scratch_arena);
         }
         else if ( npoints > 1 ) {
             // 3 (triangle) *
@@ -291,7 +292,7 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             const size_t count_indices = 6*((size_t)npoints-1);
 
             size_t count_debug = 0;
-            v3f* bounds;
+            v4f* bounds;
             v4f* apoints;
             v4f* bpoints;
             v3f* debug = NULL;
@@ -302,7 +303,7 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
                                              + count_debug*sizeof(decltype(*debug))    // Visualization
                                              + count_indices*sizeof(decltype(*indices)));  // Interpolation points
 
-            bounds  = arena_alloc_array(&scratch_arena, count_attribs, v3f);
+            bounds  = arena_alloc_array(&scratch_arena, count_attribs, v4f);
             apoints = arena_alloc_array(&scratch_arena, count_attribs, v4f);
             bpoints = arena_alloc_array(&scratch_arena, count_attribs, v4f);
             indices = arena_alloc_array(&scratch_arena, count_indices, u16);
@@ -320,6 +321,8 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             i64 padding_scale = gpu_stroke_padding_scale(r->scale);
             i64 precision_clip_extent = 0;
             double precision_uncut_max_distance = 0.0;
+            const double bitmap_spacing = bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing);
+            double bitmap_phase = stroke->brush.bitmap_phase;
             for ( i64 i=0; i < npoints-1; ++i ) {
                 v2l source_i = stroke->points[i];
                 v2l source_j = stroke->points[i+1];
@@ -331,7 +334,8 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
                 f32 angle_a = stroke->angles ? stroke->angles[i] : 0.0f;
                 f32 angle_b = stroke->angles ? stroke->angles[i+1] : 0.0f;
                 ClippedSegment clipped;
-                if ( gpu_clip_segment(r, stroke, i, &clipped) ) {
+                const bool was_clipped = gpu_clip_segment(r, stroke, i, &clipped);
+                if ( was_clipped ) {
                     point_i = clipped.a;
                     point_j = clipped.b;
                     pressure_a = clipped.pressure_a;
@@ -349,6 +353,16 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
                 }
 
                 Brush brush = stroke->brush;
+                f32 dab_phase = 0.0f;
+                if ( brush.bitmap ) {
+                    const double dx = canvas_coordinate_difference(source_j.x, source_i.x);
+                    const double dy = canvas_coordinate_difference(source_j.y, source_i.y);
+                    const double length = sqrt(dx * dx + dy * dy);
+                    const double offset = was_clipped ? length * clipped.start_fraction : 0.0;
+                    dab_phase = (f32)bitmap_dab_phase(bitmap_phase, offset, bitmap_spacing);
+                    if ( !was_clipped && stroke->angles ) { angle_b = angle_a + bitmap_angle_delta(angle_a, angle_b); }
+                    bitmap_phase = bitmap_dab_phase(bitmap_phase, length, bitmap_spacing);
+                }
                 // Pad by one pixel so the anti-aliased rim is inside the geometry.
                 float pad = (float)padding_scale;
                 // A rectangle's corners reach past its long half-extent.
@@ -373,10 +387,10 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
 
                     mlt_assert (bounds_i < ((1<<16)-4));
 
-                    bounds[bounds_i++] = { (float)min_x, (float)min_y, (float)stroke_z };
-                    bounds[bounds_i++] = { (float)min_x, (float)max_y, (float)stroke_z };
-                    bounds[bounds_i++] = { (float)max_x, (float)max_y, (float)stroke_z };
-                    bounds[bounds_i++] = { (float)max_x, (float)min_y, (float)stroke_z };
+                    bounds[bounds_i++] = { (float)min_x, (float)min_y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { (float)min_x, (float)max_y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { (float)max_x, (float)max_y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { (float)max_x, (float)min_y, (float)stroke_z, dab_phase };
                 } else {
                     // Points are different. Do a coordinate change for a tighter box.
                     double dx = canvas_coordinate_difference(source_j.x, source_i.x);
@@ -408,10 +422,10 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
 
                     mlt_assert (bounds_i < ((1<<16)-4));
 
-                    bounds[bounds_i++] = { A.x, A.y, (float)stroke_z };
-                    bounds[bounds_i++] = { B.x, B.y, (float)stroke_z };
-                    bounds[bounds_i++] = { C.x, C.y, (float)stroke_z };
-                    bounds[bounds_i++] = { D.x, D.y, (float)stroke_z };
+                    bounds[bounds_i++] = { A.x, A.y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { B.x, B.y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { C.x, C.y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { D.x, D.y, (float)stroke_z, dab_phase };
                 }
 
                 indices[indices_i++] = (u16)(idx + 0);
@@ -525,6 +539,8 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             re->precision_uncut_max_distance = precision_uncut_max_distance;
             re->color = { stroke->brush.color.r, stroke->brush.color.g, stroke->brush.color.b, stroke->brush.color.a };
             re->radius = stroke->brush.radius;
+            re->bitmap = stroke->brush.bitmap;
+            re->bitmap_spacing = (f32)bitmap_spacing;
             re->min_opacity = stroke->brush.pressure_opacity_min;
             re->hardness = stroke->brush.hardness;
             re->shape = stroke->brush.shape;

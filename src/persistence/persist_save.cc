@@ -121,10 +121,10 @@ milton_save(Milton* milton)
     u32 milton_binary_version = 0;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
 
-    if ( milton->persist->mlt_binary_version > MLT_VERSION_WIDE_BRUSH
+    if ( milton->persist->mlt_binary_version > MLT_VERSION_BITMAP_CONTROLS
          || (milton->persist->coordinate_resolution != MLT_RESOLUTION_LEGACY
              && !(milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
-                  && milton->persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH)) ) {
+                  && milton->persist->mlt_binary_version >= MLT_VERSION_WIDE_BRUSH)) ) {
         milton_log("Cannot save an unsupported canvas version or coordinate resolution.\n");
         platform_dialog("This canvas has an unsupported coordinate resolution or file version.", "Save error.");
         return end_data_tracking();
@@ -142,7 +142,7 @@ milton_save(Milton* milton)
         u32 milton_magic = MILTON_MAGIC_NUMBER;
 
         if ( write_data(&milton_magic, sizeof(u32), 1, fd) ) {
-            milton_binary_version = milton->persist->mlt_binary_version;
+            milton_binary_version = bitmap_tip_save_version(milton->canvas, milton->persist->mlt_binary_version);
             i32 num_layers = layer::number_of_layers(milton->canvas->root_layer);
 
             mlt_assert(sizeof(CanvasView) == milton->view->size);
@@ -375,6 +375,9 @@ milton_save(Milton* milton)
                                         }
                                         if ( wrote_history ) {
                                             wrote_history = write_stroke_masks_footer(milton->canvas, fd);
+                                        }
+                                        if ( wrote_history && milton_binary_version >= MLT_VERSION_BITMAP_TIPS ) {
+                                            wrote_history = write_bitmap_tips_footer(milton->canvas, fd);
                                         }
                                         if ( wrote_history && milton->canvas->flight_path.count > 0 ) {
                                             if ( milton->canvas->flight_path.count > MAX_FLIGHT_PATH_KEYFRAMES

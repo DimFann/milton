@@ -6,6 +6,10 @@
         ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_image;
         ofn->lpstrDefExt = L"jpg";
     } break;
+    case FileKind_BRUSH_PATTERN: {
+        ofn->lpstrFilter = L"PNG images (*.png)\0*.png\0";
+        ofn->lpstrDefExt = L"png";
+    } break;
     case FileKind_MILTON_CANVAS: {
         ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_milton;
         ofn->lpstrDefExt = L"mlt";

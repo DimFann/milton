@@ -18,6 +18,7 @@ enum RenderBackendFlags
     RenderBackendFlags_CANVAS_TRANSFORMING = 1<<3,
     RenderBackendFlags_HISTORY_CHANGED    = 1<<4,
     RenderBackendFlags_SELECTION_TRANSFORMING = 1<<5,
+    RenderBackendFlags_LOCAL_STROKE_HISTORY = 1<<6,
 };
 
 typedef u64 RenderHandle;
@@ -29,10 +30,13 @@ struct RenderBackend;
 struct CanvasView;
 struct Exporter;
 struct Stroke;
+struct BrushPattern;
 struct Layer;
 struct Milton;
 struct CanvasState;
 struct SDL_Window;
+
+bool gpu_can_update_history_tiles(RenderBackend* renderer, CanvasState* canvas, const CanvasView& view);
 
 bool gpu_start_canvas_worker(RenderBackend* renderer, SDL_Window* window);
 void gpu_stop_canvas_worker(RenderBackend* renderer);
@@ -55,7 +59,8 @@ enum BrushOutlineEnum
 void gpu_update_brush_outline(RenderBackend* renderer, i32 cx, i32 cy, i32 radius,
                               BrushOutlineEnum outline_enum = BrushOutline_NO_FILL,
                               v4f color = {},
-                              i32 shape = 0, f32 shape_aspect = 1.0f, f32 shape_angle_deg = 0.0f);
+                              i32 shape = 0, f32 shape_aspect = 1.0f, f32 shape_angle_deg = 0.0f,
+                              const BrushPattern* bitmap = nullptr, bool flipped = false);
 
 
 

@@ -11,9 +11,59 @@ uniform vec2 u_shape_axis;
 uniform float u_shape_aspect;
 
 
+uniform bool u_use_bitmap;
+uniform sampler2D u_bitmap_tip;
+uniform vec2 u_bitmap_size;
+uniform float u_bitmap_y_sign;
+
+float
+bitmap_outline_mask(vec2 uv)
+{
+    return smoothstep(0.10, 0.22, texture(u_bitmap_tip, uv).r);
+}
+
+void
+draw_bitmap_outline()
+{
+    // Use the same aspect-preserving fit as the bitmap stroke shader.
+    vec2 local = vec2(dot(v_sizes, u_shape_axis),
+                      u_bitmap_y_sign * dot(v_sizes, vec2(-u_shape_axis.y, u_shape_axis.x)));
+    vec2 pixel = length(u_bitmap_size) / (2.0 * float(u_radius) * u_bitmap_size);
+    vec2 uv = 0.5 + local * pixel;
+    float center = bitmap_outline_mask(uv);
+    float inner_sample = center;
+    float outer_sample = center;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) { continue; }
+            vec2 offset = normalize(vec2(float(x), float(y))) * pixel * 1.5;
+            float sample_value = bitmap_outline_mask(uv + offset);
+            inner_sample = min(inner_sample, sample_value);
+            outer_sample = max(outer_sample, sample_value);
+        }
+    }
+
+    float inner = center * (1.0 - inner_sample);
+    float outer = (1.0 - center) * outer_sample;
+    float edge = inner + outer;
+    if (edge > 0.0) {
+        out_color = vec4(vec3(outer), edge);
+    } else {
+        if (!u_fill) { discard; }
+        float coverage = texture(u_bitmap_tip, uv).r;
+        if (coverage <= 0.0) { discard; }
+        out_color = u_color * coverage;
+    }
+}
+
+
 void
 main()
 {
+    if (u_use_bitmap) {
+        draw_bitmap_outline();
+        return;
+    }
     float r = length(v_sizes);
     if ( u_shape == 1 ) {
         // Rectangle: signed distance to the box, expressed as a radius so the ring logic below is shared.

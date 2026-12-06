@@ -78,6 +78,8 @@ struct RenderElement
         struct {  // For when element is a stroke.
             v4f     color;
             i64     radius;
+            const BitmapTip* bitmap;
+            f32     bitmap_spacing;
             f32     min_opacity;
             f32     hardness;
             i32     shape;
@@ -104,7 +106,7 @@ struct StrokeShaderLocations
     GLint u_brush_color, u_radius, u_shape, u_dynamic_angle;
     GLint u_size_pressure, u_size_min, u_shape_axis, u_shape_aspect;
     GLint u_use_pressure, u_use_distance, u_master_alpha, u_opacity_min, u_hardness;
-    GLint u_from_info, u_aa_rim;
+    GLint u_from_info, u_aa_rim, u_bitmap_tip, u_bitmap_tip_size, u_bitmap_spacing, u_use_bitmap;
 };
 
 static void
@@ -128,6 +130,10 @@ cache_stroke_shader_locations(GLuint program, StrokeShaderLocations* loc)
     loc->u_hardness = glGetUniformLocation(program, "u_hardness");
     loc->u_from_info = glGetUniformLocation(program, "u_from_info");
     loc->u_aa_rim = glGetUniformLocation(program, "u_aa_rim");
+    loc->u_bitmap_tip = glGetUniformLocation(program, "u_bitmap_tip");
+    loc->u_bitmap_tip_size = glGetUniformLocation(program, "u_bitmap_tip_size");
+    loc->u_bitmap_spacing = glGetUniformLocation(program, "u_bitmap_spacing");
+    loc->u_use_bitmap = glGetUniformLocation(program, "u_use_bitmap");
 }
 
 struct ReplayCacheElement
@@ -158,8 +164,16 @@ struct CanvasWorker;
 static void canvas_worker_invalidate(RenderBackend* r);
 static bool canvas_worker_has_result(RenderBackend* r);
 
+struct BitmapTipTexture
+{
+    u32 serial;
+    GLuint texture;
+};
+
 struct RenderBackend
 {
+    BitmapTipTexture bitmap_textures[8];
+    u32 bitmap_texture_next;
     CanvasWorker* canvas_worker;
     bool background_context;
     SDL_atomic_t* cancel_generation;
@@ -232,6 +246,8 @@ struct RenderBackend
 
     u32 imm_flags;  // ImmediateFlag
     bool brush_outline_visible;
+    bool brush_outline_bitmap;
+    BitmapTipTexture brush_outline_tip;
 
     // Objects used in rendering.
     GLint color_format;
@@ -566,64 +582,6 @@ gpu_render_hud_picker(RenderBackend* r)
     glDisable(GL_BLEND);
     gl::use_program(0);
     POP_GRAPHICS_GROUP();
-}
-
-void
-gpu_update_brush_outline(RenderBackend* r, i32 cx, i32 cy, i32 radius,
-                         BrushOutlineEnum outline_enum, v4f color,
-                         i32 shape, f32 shape_aspect, f32 shape_angle_deg)
-{
-    r->brush_outline_visible = radius >= 0;
-    if ( !r->brush_outline_visible ) { return; }
-    if ( r->vbo_outline == 0 ) {
-        mlt_assert(r->vbo_outline_sizes == 0);
-        glGenBuffers(1, &r->vbo_outline);
-        glGenBuffers(1, &r->vbo_outline_sizes);
-    }
-    mlt_assert(r->vbo_outline_sizes != 0);
-
-    // A rectangle's corners reach past its long half-extent.
-    float reach = (shape == 1) ? sqrtf(1.0f + shape_aspect*shape_aspect) : 1.0f;
-    float radius_plus_girth = radius*reach + 4.0f; // Girth defined in outline.f.glsl
-
-    auto w = r->width;
-    auto h = r->height;
-
-    // Normalized to [-1,1]
-    GLfloat data[] = {
-        2*((cx-radius_plus_girth) / w)-1,  -2*((cy-radius_plus_girth) / h)+1,
-        2*((cx-radius_plus_girth) / w)-1,  -2*((cy+radius_plus_girth) / h)+1,
-        2*((cx+radius_plus_girth) / w)-1,  -2*((cy+radius_plus_girth) / h)+1,
-        2*((cx+radius_plus_girth) / w)-1,  -2*((cy-radius_plus_girth) / h)+1,
-    };
-
-    GLfloat sizes[] = {
-        -radius_plus_girth, -radius_plus_girth,
-        -radius_plus_girth,  radius_plus_girth,
-         radius_plus_girth,  radius_plus_girth,
-         radius_plus_girth, -radius_plus_girth,
-    };
-
-    glBindBuffer(GL_ARRAY_BUFFER, r->vbo_outline_sizes);
-    DEBUG_gl_mark_buffer(r->vbo_outline_sizes);
-    glBufferData(GL_ARRAY_BUFFER, array_count(sizes)*sizeof(*sizes), sizes, GL_DYNAMIC_DRAW);
-
-    glBindBuffer(GL_ARRAY_BUFFER, r->vbo_outline);
-    DEBUG_gl_mark_buffer(r->vbo_outline);
-    glBufferData(GL_ARRAY_BUFFER, array_count(data)*sizeof(*data), data, GL_DYNAMIC_DRAW);
-
-    gl::set_uniform_i(r->outline_program, "u_radius", radius);
-    gl::set_uniform_i(r->outline_program, "u_shape", shape);
-    gl::set_uniform_vec2(r->outline_program, "u_shape_axis",
-                         cosf(shape_angle_deg * 3.14159265f / 180.0f), sinf(shape_angle_deg * 3.14159265f / 180.0f));
-    gl::set_uniform_f(r->outline_program, "u_shape_aspect", shape_aspect);
-    if ( outline_enum == BrushOutline_FILL ) {
-        gl::set_uniform_i(r->outline_program, "u_fill", true);
-        gl::set_uniform_vec4(r->outline_program, "u_color", 1, color.d);
-    }
-    else if ( outline_enum == BrushOutline_NO_FILL ) {
-        gl::set_uniform_i(r->outline_program, "u_fill", false);
-    }
 }
 
 GL_DEBUG_CALLBACK(milton_gl_debug_callback)

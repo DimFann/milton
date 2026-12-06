@@ -82,6 +82,9 @@ mac_panel(NSSavePanel *panel, FileKind kind)
         case FileKind_IMAGE:
             panel.allowedFileTypes = @[(NSString*)kUTTypeJPEG, (NSString*)kUTTypePNG];
             break;
+        case FileKind_BRUSH_PATTERN:
+            panel.allowedFileTypes = @[@"png"];
+            break;
         case FileKind_MILTON_CANVAS:
             panel.allowedFileTypes = @[@"mlt"];
             break;

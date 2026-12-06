@@ -108,6 +108,11 @@ linux_set_GTK_filter(GtkFileChooser* chooser, GtkFileFilter* filter, FileKind ki
             gtk_file_filter_add_pattern(filter, "*.[jJ][pP][eE][gG]");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
+    case FileKind_BRUSH_PATTERN: {
+            gtk_file_filter_set_name(filter, "PNG images (.png)");
+            gtk_file_filter_add_pattern(filter, "*.[pP][nN][gG]");
+            gtk_file_chooser_add_filter(chooser, filter);
+        } break;
     case FileKind_MILTON_CANVAS: {
             gtk_file_filter_set_name(filter, "milton canvases (.mlt)");
             gtk_file_filter_add_pattern(filter, "*.[mM][lL][tT]");

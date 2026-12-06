@@ -1,9 +1,11 @@
 // Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
+#include "brush_library.h"
 #include "canvas/StrokeList.cc"
 #include "app/bindings.cc"
 #include "canvas/canvas.cc"
+#include "canvas/bitmap_tip.cc"
 #include "canvas/color.cc"
 #include "render/gl_helpers.cc"
 #include "ui/gui.cc"

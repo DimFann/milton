@@ -4,6 +4,7 @@ reset_working_stroke(Milton* milton)
     milton->working_stroke.num_points = 0;
     milton->working_stroke.angles = NULL;
     milton->working_stroke.mask = NULL;
+    milton->working_stroke.brush.bitmap = NULL;
     if ( milton->gui ) {
         milton->gui->perspective_snap_pending = false;
         milton->gui->perspective_snap_active = false;
@@ -66,6 +67,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
     b32 loaded_settings = false;
     if (read_from_disk) {
         loaded_settings = milton_settings_load(milton->settings);
+        milton->brush_library = &user_brush_library();
     }
 
     if (!loaded_settings) {
@@ -273,6 +275,9 @@ milton_reset_canvas(Milton* milton)
     release(&canvas->perspective_guides);
     for ( i64 i = 0; i < canvas->masks.count; ++i ) { stroke_mask_free(canvas->masks.data[i]); }
     release(&canvas->masks);
+    for (BitmapTip* tip : canvas->bitmap_tips) { bitmap_tip_release(tip); }
+    release(&canvas->bitmap_tips);
+    milton->working_stroke.brush.bitmap = NULL;
     release(&canvas->stroke_graveyard);
 
     size_t size = canvas->arena.min_block_size;

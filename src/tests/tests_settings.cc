@@ -1,4 +1,101 @@
 static bool
+test_brush_library()
+{
+    const u8 grayscale[] = {0, 169};
+    const u8 rgba[] = {255, 255, 255, 24, 0, 0, 0, 213};
+    PATH_CHAR png_path[MAX_PATH] = TO_PATH_STR("brush_library_test.png");
+    platform_fname_at_config(png_path, MAX_PATH);
+
+    BrushLibrary source;
+    for (int channels : {1, 4}) {
+        FILE* png = platform_fopen(png_path, TO_PATH_STR("wb"));
+        if ( !png ) { perror("Brush PNG fixture"); return false; }
+        const bool written = stbi_write_png_to_func(write_func, &png, 2, 1, channels,
+                                                    channels == 1 ? grayscale : rgba, 0) != 0;
+        const bool closed = png && fclose(png) == 0;
+        BrushPattern pattern = {};
+        const bool imported = written && closed && brush_pattern_load_png(png_path, &pattern);
+        platform_delete_file_at_config(TO_PATH_STR("brush_library_test.png"), DeleteErrorTolerance_OK_NOT_EXIST);
+        const std::vector<u8> expected = channels == 1 ? std::vector<u8>{0, 169} : std::vector<u8>{24, 213};
+        if ( !imported || pattern.width != 2 || pattern.height != 1 || pattern.coverage != expected
+             || strcmp(pattern.name, "brush_library_test.png") != 0
+             || !brush_library_add_pattern(&source, std::move(pattern)) ) {
+            fprintf(stderr, "Brush PNG import failed for %d channels (imported %d, %u x %u, name %s).\n",
+                    channels, imported, pattern.width, pattern.height, pattern.name);
+            return false;
+        }
+    }
+
+    BrushPreset preset = {};
+    strcpy(preset.name, "Test rectangle");
+    preset.kind = BrushEnum_ERASER;
+    preset.size = 80;
+    preset.alpha = 0.5f;
+    preset.shape = BrushShape_RECTANGLE;
+    NamedBrushPreset named = {};
+    static_cast<BrushPreset&>(named) = preset;
+    named.bitmap_pattern = 2;
+    named.bitmap_spacing = 75.0f;
+    source.presets.push_back(named);
+    source.bitmap_patterns[BrushEnum_PEN] = 1;
+    source.bitmap_spacing[BrushEnum_PEN] = 120.0f;
+    source.bitmap_patterns[BrushEnum_ERASER] = -1;
+
+    FILE* legacy = tmpfile();
+    if ( !legacy ) { perror("Legacy brush preset fixture"); return false; }
+    const u32 legacy_header[] = {sizeof(BrushPreset), 1};
+    bool ok = fwrite(legacy_header, sizeof(u32), 2, legacy) == 2
+           && fwrite(&preset, sizeof(preset), 1, legacy) == 1;
+    rewind(legacy);
+    std::vector<NamedBrushPreset> legacy_presets;
+    ok = ok && brush_library_read_presets(legacy, &legacy_presets)
+         && legacy_presets.size() == 1 && memcmp(&preset, legacy_presets.data(), sizeof(preset)) == 0;
+    fclose(legacy);
+
+    FILE* file = tmpfile();
+    if ( !file ) { perror("Brush library fixture"); return false; }
+    ok = ok && brush_library_write(file, source);
+    rewind(file);
+    BrushLibrary restored;
+    ok = ok && brush_library_read(file, &restored)
+         && restored.presets.size() == 1 && memcmp(&preset, restored.presets.data(), sizeof(preset)) == 0
+         && restored.patterns.size() == 2 && restored.presets[0].bitmap_pattern == 2
+         && restored.bitmap_patterns[BrushEnum_PEN] == 1 && restored.bitmap_patterns[BrushEnum_ERASER] == -1
+         && restored.bitmap_spacing[BrushEnum_PEN] == 120.0f
+         && restored.bitmap_spacing[BrushEnum_ERASER] == BITMAP_SPACING_DEFAULT
+         && restored.presets[0].bitmap_spacing == 75.0f;
+    for (size_t i = 0; ok && i < source.patterns.size(); ++i) {
+        const BrushPattern& pattern = restored.patterns[i];
+        ok = pattern.width == 2 && pattern.height == 1
+             && strcmp(pattern.name, source.patterns[i].name) == 0
+             && pattern.coverage == source.patterns[i].coverage;
+    }
+    ok = ok && fseek(file, 0, SEEK_END) == 0 && fputc(0, file) != EOF;
+    rewind(file);
+    BrushLibrary invalid;
+    ok = ok && !brush_library_read(file, &invalid);
+    fclose(file);
+    BrushLibrary defaults;
+    brush_library_seed_patterns(&defaults);
+    ok = ok && defaults.patterns.size() == 3
+         && strcmp(defaults.patterns[0].name, "Block") == 0
+         && strcmp(defaults.patterns[1].name, "Bristle") == 0
+         && strcmp(defaults.patterns[2].name, "Soft") == 0;
+    for (const BrushPattern& pattern : defaults.patterns) {
+        bool has_light = false, has_dark = false;
+        for (u8 pixel : pattern.coverage) {
+            has_light |= pixel > 128;
+            has_dark |= pixel < 128;
+        }
+        ok = ok && pattern.width == 256 && pattern.height == 256 && has_light && has_dark;
+    }
+    brush_library_seed_patterns(&defaults);
+    ok = ok && defaults.patterns.size() == 3;
+    printf("Brush library persistence: %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+static bool
 test_tool_pressure_persistence()
 {
     Milton source = {}, restored = {};

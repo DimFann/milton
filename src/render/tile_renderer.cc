@@ -191,6 +191,7 @@ gpu_clear_tile_cache(RenderBackend* r)
     tile_scene_release(cache);
     release(&cache->layers);
     RenderBackend* w = &cache->worker;
+    gpu_release_bitmap_textures(w);
     release(&w->clip_array);
     release(&w->replay_elements);
     release(&w->replay_effects);
@@ -791,7 +792,10 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
     cache->request_generation = r->request_generation;
     cache->can_build = !(r->flags & RenderBackendFlags_NAVIGATION_PREVIEW);
     cache->deadline = perf_counter() + (u64)(0.004 / perf_count_to_sec(1000000) * 1000000);
-    if ( r->tile_working->num_points ) { cache->deadline = 0; }
+    if ( r->tile_working->num_points || (r->flags & RenderBackendFlags_LOCAL_STROKE_HISTORY) ) {
+        // Finish the changed tiles in this frame and avoid the full-view preview fallback.
+        cache->deadline = 0;
+    }
 #if defined(TESTING)
     cache->job_limit = r->tile_job_limit;
     if ( r->tile_cache_unlimited ) { cache->deadline = 0; }

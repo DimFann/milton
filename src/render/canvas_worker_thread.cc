@@ -689,6 +689,7 @@ canvas_worker_render(RenderBackend* r)
             worker->requested_view = r->tile_view;
             worker->requested = true;
             worker->requested_preview = camera_preview;
+            worker->requested_local_history = (r->flags & RenderBackendFlags_LOCAL_STROKE_HISTORY) != 0;
             SDL_AtomicIncRef(&worker->scene->refs);
             SDL_LockMutex(worker->mutex);
             CanvasSnapshot* obsolete = worker->pending;
@@ -753,6 +754,8 @@ canvas_worker_render(RenderBackend* r)
     free(result_pixels);
     bool ready = !navigating && worker->requested && !worker->requested_preview && worker->front
                  && worker->front_generation >= SDL_AtomicGet(&worker->minimum_generation);
+    const bool retain_history_front = !ready && !navigating && worker->requested_local_history && worker->front
+                                     && memcmp(&r->tile_view, &worker->front_view, sizeof(r->tile_view)) == 0;
     cache->capture_ready = ready;
     if ( ready ) {
         if ( worker->refinement ) { glDeleteTextures(1, &worker->refinement); worker->refinement = 0; }
@@ -764,7 +767,8 @@ canvas_worker_render(RenderBackend* r)
         glBindTexture(GL_TEXTURE_2D, worker->front);
         glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST);
         gpu_fill_with_texture(r);
-    } else if ( camera_preview || cache->navigation_valid || worker->refinement || worker->history.count ) {
+    } else if ( retain_history_front || camera_preview || cache->navigation_valid
+                || worker->refinement || worker->history.count ) {
         glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
         glViewport(0, 0, r->width, r->height);
@@ -772,7 +776,13 @@ canvas_worker_render(RenderBackend* r)
         glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST);
         glClearColor(r->background_color.r, r->background_color.g, r->background_color.b, 1);
         glClear(GL_COLOR_BUFFER_BIT);
-        canvas_raster_present(r);
+        if ( retain_history_front ) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, worker->front);
+            gpu_fill_with_texture(r);
+        } else {
+            canvas_raster_present(r);
+        }
         if ( worker->refinement ) {
             glEnable(GL_BLEND);
             glBlendEquation(GL_FUNC_ADD);

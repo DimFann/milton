@@ -212,9 +212,11 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
     u32 resolution = MLT_RESOLUTION_LEGACY;
     CanvasView saved = {};
     bool valid = file && fread(header, sizeof(header), 1, file) == 1
-                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_WIDE_BRUSH
+                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_BITMAP_CONTROLS
                  && (header[1] < MLT_VERSION_WIDE_BRUSH
-                     || (fread(&resolution, sizeof(resolution), 1, file) == 1 && resolution == MLT_RESOLUTION_LEGACY))
+                     || (fread(&resolution, sizeof(resolution), 1, file) == 1
+                         && (resolution == MLT_RESOLUTION_LEGACY || resolution == MLT_RESOLUTION_DEEP)))
+                 && (!migrate || resolution == MLT_RESOLUTION_LEGACY)
                  && fread(&saved.size, sizeof(saved.size), 1, file) == 1
                  && saved.size >= offsetof(CanvasView, scale) && saved.size <= sizeof(saved)
                  && fread((u8*)&saved + offsetof(CanvasView, screen_size), saved.size - sizeof(u32), 1, file) == 1;
@@ -267,17 +269,22 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
     gpu_update_brush_outline(r, -100, -100, -1);
     r->tile_cache_unlimited = true;
     r->disable_display_transitions = true;
-    i64 strokes = 0, points = 0, blur = 0;
+    i64 strokes = 0, points = 0, blur = 0, bitmaps = 0;
+    const Stroke* bitmap_sample = nullptr;
     for ( Layer* layer = milton.canvas->root_layer; layer; layer = layer->next ) {
         StrokeIterator iterator = {};
         for ( Stroke* s = stroke_iter_init(&layer->strokes, &iterator); s; s = stroke_iter_next(&iterator) ) {
             ++strokes; points += s->num_points;
             blur += (s->flags & StrokeFlag_BLUR) != 0;
+            if ( s->brush.bitmap ) {
+                ++bitmaps;
+                if ( layer == milton.canvas->working_layer && !(s->flags & StrokeFlag_ERASER) ) { bitmap_sample = s; }
+            }
         }
     }
-    fprintf(stdout, "Canvas profile: %dx%d scale %lld angle %.3f; %lld strokes, %lld samples, %lld blur; GPU %s\n",
+    fprintf(stdout, "Canvas profile: %dx%d scale %lld angle %.3f; %lld strokes, %lld samples, %lld blur, %lld bitmap; GPU %s\n",
             width, height, (long long)view->scale, view->angle, (long long)strokes, (long long)points,
-            (long long)blur, (const char*)glGetString(GL_RENDERER));
+            (long long)blur, (long long)bitmaps, (const char*)glGetString(GL_RENDERER));
     auto clip = [&](ClipFlags flags) {
         gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, milton.canvas->root_layer,
                                     &milton.working_stroke, 0, 0, width, height, flags);
@@ -294,8 +301,8 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
         if ( !done ) { fprintf(stderr, "Canvas profiling worker timed out or failed\n"); }
         return done;
     };
-    const u32 flags[] = {0, StrokeFlag_ERASER, StrokeFlag_BLUR};
-    const char* tools[] = {"pen", "eraser", "blur"};
+    const u32 flags[] = {0, StrokeFlag_ERASER, StrokeFlag_BLUR, 0};
+    const char* tools[] = {"pen", "eraser", "blur", "bitmap pen"};
     const char* modes[] = {"direct", "tiles", "worker"};
     size_t pixel_bytes = (size_t)width * height * 4;
     u8* actual = (u8*)calloc(max(pixel_bytes, (size_t)512 * 512 * 4), 1);
@@ -440,6 +447,8 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
             if ( !passed ) { fprintf(stderr, "Cannot start profiling worker\n"); break; }
         }
         for ( int tool = 0; passed && tool < array_count(flags); ++tool ) {
+            const bool bitmap = tool == 3;
+            if ( bitmap && !bitmap_sample ) { continue; }
             reset_working_stroke(&milton);
             double elapsed = 0, maximum = 0, submit = 0;
             CanvasWorkerProfile totals = {};
@@ -448,6 +457,14 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
                 working->layer_id = milton.canvas->working_layer->id;
                 working->brush = milton.brushes[BrushEnum_PEN];
                 working->brush.radius = 14 * view->scale;
+                if ( bitmap ) {
+                    working->brush.bitmap = bitmap_sample->brush.bitmap;
+                    working->brush.bitmap_spacing = bitmap_sample->brush.bitmap_spacing;
+                    working->brush.radius = bitmap_sample->brush.radius;
+                    working->brush.shape = BrushShape_ROUND;
+                    working->brush.shape_axis_x = bitmap_sample->brush.shape_axis_x;
+                    working->brush.shape_axis_y = bitmap_sample->brush.shape_axis_y;
+                }
                 working->flags = flags[tool];
                 working->num_points = 2 + frame;
                 for ( int i = 0; i < working->num_points; ++i ) {
@@ -483,7 +500,12 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
                 }
                 glFinish();
                 double ms = canvas_profile_elapsed(started);
-                if ( frame >= 2 ) { elapsed += ms; submit += submitted; maximum = max(maximum, ms); }
+                if ( frame >= 2 ) {
+                    elapsed += ms;
+                    submit += submitted;
+                    maximum = max(maximum, ms);
+                    if ( mode != 2 ) { totals.replay_hits += r->replay_cache_hit; }
+                }
             }
             fprintf(stdout, "%s %s: update avg %.2f ms max %.2f; foreground %.2f; worker install %.2f render %.2f publish %.2f; builds %.1f composites %.1f batches %.1f replay hits %.1f blur passes %.1f\n",
                     modes[mode], tools[tool], elapsed / 6, maximum, submit / 6,

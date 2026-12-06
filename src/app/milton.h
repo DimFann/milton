@@ -249,6 +249,8 @@ struct CanvasState
     DArray<BackgroundColorChange> background_changes;
     DArray<ViewBookmark>   bookmarks;
     DArray<FlightPathKeyframe> flight_path;
+    DArray<BitmapTip*>      bitmap_tips;
+    size_t                  bitmap_tip_bytes;
     DArray<StrokeMask*>    masks;  // Owns every mask referenced by strokes, history or the selection.
     //Layer**         layer_graveyard;
     DArray<Stroke>         stroke_graveyard;
@@ -394,8 +396,11 @@ struct TransformMode
     v2f last_point;
 };
 
+struct BrushLibrary;
+
 struct Milton
 {
+    BrushLibrary* brush_library;
     u32 flags;  // See MiltonStateFlags
 
     i32 max_width;

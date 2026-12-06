@@ -110,6 +110,18 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         gl::use_program(program);
         if ( loc->u_brush_color >= 0 ) { glUniform4fv(loc->u_brush_color, 1, re->color.d); }
         if ( loc->u_radius >= 0 ) { glUniform1f(loc->u_radius, (f32)re->radius); }
+        if ( loc->u_use_bitmap >= 0 ) {
+            glUniform1i(loc->u_use_bitmap, re->bitmap != nullptr);
+            if ( re->bitmap ) {
+                glActiveTexture(GL_TEXTURE3);
+                const GLuint texture = gpu_bitmap_texture(r, re->bitmap);
+                glBindTexture(GL_TEXTURE_2D, texture);
+                glActiveTexture(GL_TEXTURE0);
+                glUniform1i(loc->u_bitmap_tip, 3);
+                glUniform1f(loc->u_bitmap_spacing, re->bitmap_spacing);
+                glUniform2f(loc->u_bitmap_tip_size, (f32)re->bitmap->width, (f32)re->bitmap->height);
+            }
+        }
         if ( loc->u_shape >= 0 ) { glUniform1i(loc->u_shape, re->shape); }
         if ( loc->u_dynamic_angle >= 0 ) { glUniform1i(loc->u_dynamic_angle, re->dynamic_angle); }
         if ( loc->u_size_pressure >= 0 ) { glUniform1i(loc->u_size_pressure, re->pressure_size); }
@@ -137,7 +149,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             GLuint attr = (GLuint)loc->a_position;
             glBindBuffer(GL_ARRAY_BUFFER, re->vbo_stroke);
             glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 3, GL_FLOAT, GL_FALSE, 0, 0);
+            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, 0);
         }
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, re->indices);
         glDrawElements(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0);
@@ -304,20 +316,21 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     // Keep the checkpoint before the active layer's marker, even between strokes,
     // so pen-down and pen-up can reuse and extend the same completed prefix.
     i64 cache_end = clip_array->count;
-    bool cache_has_blur = false;
+    bool cache_has_expensive_strokes = false;
     for ( i64 i = 0; i < clip_array->count; ++i ) {
         const RenderElement& element = clip_array->data[i];
         if ( element.flags & (RenderElementFlags_WORKING | RenderElementFlags_ACTIVE_LAYER) ) {
             cache_end = i;
             break;
         }
-        cache_has_blur |= (element.flags & (RenderElementFlags_BLUR
-                                           | RenderElementFlags_OPACITY_SMOOTH)) != 0;
+        cache_has_expensive_strokes |= (element.count > 0 && element.bitmap)
+                                    || (element.flags & (RenderElementFlags_BLUR
+                                                        | RenderElementFlags_OPACITY_SMOOTH)) != 0;
     }
     // The prefix cache stores paint and backdrop, not the exact child composite.
     bool exact_group_end = cache_end < clip_array->count
                            && (clip_array->data[cache_end].flags & RenderElementFlags_GROUP_COMPOSITE);
-    bool cacheable = !exact_group_end && !r->tile_internal && cache_has_blur && !navigation_preview && !r->cook_pending && view_x == 0 && view_y == 0
+    bool cacheable = !exact_group_end && !r->tile_internal && cache_has_expensive_strokes && !navigation_preview && !r->cook_pending && view_x == 0 && view_y == 0
                      && view_width == r->width && view_height == r->height;
     auto cache_element = [](const RenderElement& element) {
         u64 effects = 0;
@@ -587,7 +600,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     continue;
                 }
                 if (re->flags & RenderElementFlags_ERASER) {
-                    if ( (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY))
+                    if ( re->bitmap
+                         || (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY))
                          || re->master_alpha < 0.999f ) {
                         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                                   texture_target, r->stroke_info_texture, 0);
@@ -619,7 +633,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     }
                     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 }
-                else if ( (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY)) ) {
+                else if ( re->bitmap
+                          || (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY)) ) {
                     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                               texture_target, r->stroke_info_texture, 0);
 
@@ -706,6 +721,22 @@ gpu_get_last_rendered_canvas(RenderBackend* r, const u8** pixels, CanvasView* vi
 #include "tile_renderer.cc"
 #include "canvas_worker.cc"
 
+bool
+gpu_can_update_history_tiles(RenderBackend* r, CanvasState* canvas, const CanvasView& view)
+{
+    if ( !r->tiles || !r->tiles->display_valid || r->tiles->display_fading
+         || r->tiles->display_paused || r->preview_background ) { return false; }
+    for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
+        if ( (layer->flags & LayerFlags_VISIBLE) && layer->groups ) { return false; }
+    }
+    if ( CanvasWorker* worker = r->canvas_worker ) {
+        return worker->front && (r->tiles->display_ready || worker->requested_local_history)
+               && memcmp(&view, &worker->front_view, sizeof(view)) == 0;
+    }
+    return r->tiles->display_ready && !r->tiles->display_preview
+           && memcmp(&view, &r->tiles->display_view, sizeof(view)) == 0;
+}
+
 void
 gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_height)
 {
@@ -719,7 +750,7 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
 
     // TODO: Do less work when idling
     bool hold_display = (r->flags & RenderBackendFlags_BRUSH_RESIZING)
-                        && !(r->flags & RenderBackendFlags_NAVIGATION_PREVIEW)
+                        && !(r->flags & (RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_HISTORY_CHANGED))
                         && gpu_hold_tile_display(r, SDL_GetTicks());
     if ( hold_display && r->canvas_worker ) { canvas_worker_cancel(r->canvas_worker); }
     if ( !hold_display && !r->preview_background ) {
@@ -806,30 +837,7 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
     // Render outlines after doing AA.
 
     PUSH_GRAPHICS_GROUP("outlines");
-    // Brush outline
-    if ( r->brush_outline_visible ) {
-        gl::use_program(r->outline_program);
-        GLint loc = glGetAttribLocation(r->outline_program, "a_position");
-        if ( loc >= 0 ) {
-            DEBUG_gl_validate_buffer(r->vbo_outline);
-            glBindBuffer(GL_ARRAY_BUFFER, r->vbo_outline);
-
-            glVertexAttribPointer(/*attrib location*/(GLuint)loc,
-                                  /*size*/2, GL_FLOAT, /*normalize*/GL_FALSE,
-                                  /*stride*/0, /*ptr*/0);
-            glEnableVertexAttribArray((GLuint)loc);
-            GLint loc_s = glGetAttribLocation(r->outline_program, "a_sizes");
-            if ( loc_s >= 0 ) {
-                DEBUG_gl_validate_buffer(r->vbo_outline_sizes);
-                glBindBuffer(GL_ARRAY_BUFFER, r->vbo_outline_sizes);
-                glVertexAttribPointer(/*attrib location*/(GLuint)loc_s,
-                                      /*size*/2, GL_FLOAT, /*normalize*/GL_FALSE,
-                                      /*stride*/0, /*ptr*/0);
-                glEnableVertexAttribArray((GLuint)loc_s);
-            }
-        }
-        glDrawArrays(GL_TRIANGLE_FAN, 0,4);
-    }
+    gpu_draw_brush_outline(r);
     glDisable(GL_BLEND);
 
     // Exporter rect

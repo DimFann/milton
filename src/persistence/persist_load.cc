@@ -1,3 +1,4 @@
+static bool
 read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
 {
     i32 mask_count = 0;
@@ -195,7 +196,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
         }
 
-        if ( milton_binary_version > MLT_VERSION_WIDE_BRUSH ) {
+        if ( milton_binary_version > MLT_VERSION_BITMAP_CONTROLS ) {
             platform_dialog("This file was created with a newer version of Milton.", "Could not open.");
 
             // Stop loading, but exit without prompting.
@@ -589,6 +590,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
 
             reset(&canvas->bookmarks);
+            bool read_bitmap_tips = false;
             u32 footer_magic = 0;
             while ( ok && fread(&footer_magic, 1, sizeof(footer_magic), fd) == sizeof(footer_magic) ) {
               if ( footer_magic == VIEW_BOOKMARKS_FOOTER_MAGIC ) {
@@ -611,6 +613,14 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     milton_log("Invalid stroke mask footer.\n");
                     goto END;
                 }
+              } else if ( footer_magic == BITMAP_TIPS_FOOTER_MAGIC ) {
+                ok = milton_binary_version >= MLT_VERSION_BITMAP_TIPS && !read_bitmap_tips
+                     && read_bitmap_tips_footer(canvas, fd, milton_binary_version);
+                if ( !ok ) {
+                    milton_log("Invalid bitmap tip footer.\n");
+                    goto END;
+                }
+                read_bitmap_tips = true;
               } else if ( footer_magic == FLIGHT_PATH_FOOTER_MAGIC
                           || footer_magic == FLIGHT_PATH_V2_FOOTER_MAGIC
                           || footer_magic == FLIGHT_PATH_V3_FOOTER_MAGIC ) {
@@ -1055,7 +1065,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 break;
               }
             }
-            if ( ferror(fd) ) {
+            if ( ferror(fd) || (milton_binary_version >= MLT_VERSION_BITMAP_TIPS && !read_bitmap_tips) ) {
                 ok = false;
             }
         }

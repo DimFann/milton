@@ -164,7 +164,14 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
     {
         GLuint objs[2];
         objs[0] = stroke_vs;
-        objs[1] = gl::compile_shader(g_stroke_info_f, GL_FRAGMENT_SHADER);
+        objs[1] = gl::compile_shader(g_stroke_info_f, GL_FRAGMENT_SHADER,
+#if USE_GL_3_2
+                                     "");
+#else
+                                     "#ifdef GL_ARB_shader_texture_lod\n"
+                                     "#extension GL_ARB_shader_texture_lod : enable\n"
+                                     "#endif\n");
+#endif
 
         r->stroke_info_program = glCreateProgram();
         gl::link_program(r->stroke_info_program, objs, array_count(objs));

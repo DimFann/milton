@@ -230,71 +230,6 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
 }
 
 // Compact options for the selected tool sit next to the toolbar.
-// ---- Brush presets (pen and eraser). Stored in presets.bin next to the settings.
-struct BrushPreset
-{
-    char name[32];
-    i32  kind;  // BrushEnum_PEN or BrushEnum_ERASER
-    i32  size;
-    f32  alpha;
-    f32  hardness;
-    f32  pressure_opacity_min;
-    i32  shape;
-    i32  pressure_size;
-    f32  pressure_size_min;
-    f32  shape_aspect;
-    f32  shape_angle;
-    i32  pressure_opacity;
-    i32  relative_to_canvas;
-    i32  tilt_angle;
-};
-
-#define MAX_BRUSH_PRESETS 64
-static BrushPreset g_presets[MAX_BRUSH_PRESETS];
-static i32  g_num_presets = 0;
-static bool g_presets_loaded = false;
-
-static void
-presets_path(PATH_CHAR* fname)
-{
-    PATH_CHAR tmp[MAX_PATH] = TO_PATH_STR("presets.bin");
-    platform_fname_at_config(tmp, MAX_PATH);
-    memcpy(fname, tmp, sizeof(tmp));
-}
-
-static void
-presets_save()
-{
-    PATH_CHAR fname[MAX_PATH];
-    presets_path(fname);
-    FILE* fd = platform_fopen(fname, TO_PATH_STR("wb"));
-    if ( fd ) {
-        u32 sz = sizeof(BrushPreset);
-        fwrite(&sz, sizeof(sz), 1, fd);
-        fwrite(&g_num_presets, sizeof(g_num_presets), 1, fd);
-        fwrite(g_presets, sizeof(BrushPreset), g_num_presets, fd);
-        fclose(fd);
-    }
-}
-
-static void
-presets_load()
-{
-    g_presets_loaded = true;
-    PATH_CHAR fname[MAX_PATH];
-    presets_path(fname);
-    FILE* fd = platform_fopen(fname, TO_PATH_STR("rb"));
-    if ( fd ) {
-        u32 sz = 0;
-        i32 n = 0;
-        if ( fread(&sz, sizeof(sz), 1, fd) == 1 && sz == sizeof(BrushPreset)
-             && fread(&n, sizeof(n), 1, fd) == 1 && n >= 0 && n <= MAX_BRUSH_PRESETS ) {
-            g_num_presets = (i32)fread(g_presets, sizeof(BrushPreset), n, fd);
-        }
-        fclose(fd);
-    }
-}
-
 static void
 preset_capture(Milton* milton, BrushPreset* p, int kind)
 {
@@ -429,28 +364,192 @@ gui_save_tool_state(Milton* milton)
     tool_state_tick(milton, true);
 }
 
+static bool
+gui_save_brush_library(const BrushLibrary& library)
+{
+    if ( brush_library_save(library) ) { return true; }
+    platform_dialog("Could not save the brush library. The previous file was kept.", "Brush library");
+    return false;
+}
+
+static bool
+gui_select_bitmap_pattern(BrushLibrary& library, i32& selection, i32 pattern)
+{
+    if ( selection == pattern ) { return true; }
+    const i32 previous = selection;
+    selection = pattern;
+    if ( gui_save_brush_library(library) ) { return true; }
+    selection = previous;
+    return false;
+}
+
+static constexpr int BRUSH_THUMBNAIL_SIZE = 64;
+
+static GLuint
+gui_upload_brush_thumbnail(const BrushPattern& pattern)
+{
+    const int size = BRUSH_THUMBNAIL_SIZE;
+    const u32 longest_edge = max(pattern.width, pattern.height);
+    const int width = max(1, (int)(pattern.width * size / longest_edge));
+    const int height = max(1, (int)(pattern.height * size / longest_edge));
+    const int left = (size - width) / 2;
+    const int top = (size - height) / 2;
+    u8 pixels[BRUSH_THUMBNAIL_SIZE * BRUSH_THUMBNAIL_SIZE * 4] = {};
+
+    // Average each thumbnail pixel's source area so fine bristles and dots survive downsampling.
+    for (int y = 0; y < height; ++y) {
+        const u32 y0 = y * pattern.height / height;
+        const u32 y1 = max(y0 + 1, (y + 1) * pattern.height / height);
+        for (int x = 0; x < width; ++x) {
+            const u32 x0 = x * pattern.width / width;
+            const u32 x1 = max(x0 + 1, (x + 1) * pattern.width / width);
+            u32 coverage = 0;
+            for (u32 source_y = y0; source_y < y1; ++source_y) {
+                for (u32 source_x = x0; source_x < x1; ++source_x) {
+                    coverage += pattern.coverage[source_y * pattern.width + source_x];
+                }
+            }
+            u8* pixel = pixels + 4 * ((y + top) * size + x + left);
+            pixel[0] = pixel[1] = pixel[2] = 255;
+            pixel[3] = (u8)(coverage / ((x1 - x0) * (y1 - y0)));
+        }
+    }
+
+    GLint previous_texture = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, previous_texture);
+    return texture;
+}
+
 static void
-gui_presets_section(Milton* milton, f32 s)
+gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
+{
+    static std::vector<GLuint> thumbnails;
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Patterns");
+    ImGui::SameLine();
+    if ( gui_small_icon_button("import_pattern", GuiIcon_ADD, "+") ) {
+        if ( PATH_CHAR* path = platform_open_dialog(FileKind_BRUSH_PATTERN) ) {
+            BrushPattern pattern = {};
+            const bool imported = brush_pattern_load_png(path, &pattern);
+            mlt_free(path, "Strings");
+            if ( !imported ) {
+                platform_dialog("Select a readable PNG with dimensions up to 2048 x 2048.", "Brush library");
+            } else if ( !brush_library_add_pattern(&library, std::move(pattern)) ) {
+                platform_dialog("The brush pattern library is full.", "Brush library");
+            } else if ( !gui_select_bitmap_pattern(library, selection, (i32)library.patterns.size()) ) {
+                library.patterns.pop_back();
+            }
+        }
+    }
+    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Import a PNG pattern"); }
+
+    thumbnails.resize(library.patterns.size());
+    if ( selection > 0 ) {
+        ImGui::SameLine();
+        if ( gui_small_icon_button("delete_pattern", GuiIcon_TRASH, "-") ) {
+            const i32 index = selection - 1;
+            if ( brush_library_remove_pattern(&library, selection) ) {
+                glDeleteTextures(1, &thumbnails[index]);
+                thumbnails.erase(thumbnails.begin() + index);
+            } else {
+                platform_dialog("Could not delete the pattern. The previous file was kept.", "Brush library");
+            }
+        }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete selected pattern from the library"); }
+    }
+
+    if ( library.patterns.empty() ) {
+        ImGui::TextUnformatted("No patterns");
+        return;
+    }
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float image_size = floorf(BRUSH_THUMBNAIL_SIZE * scale);
+    const int padding = max(2, (int)(3 * scale));
+    const float cell_size = image_size + 2 * padding;
+    const float row_height = cell_size + style.ItemSpacing.y;
+    const float column_width = cell_size + style.ItemSpacing.x;
+    const float available_width = ImGui::GetContentRegionAvailWidth() - style.ScrollbarSize - 2 * style.WindowPadding.x;
+    const int columns = max(1, (int)((available_width + style.ItemSpacing.x) / column_width));
+    const int rows = ((int)library.patterns.size() + columns - 1) / columns;
+    const float grid_height = min(rows, 2) * row_height - style.ItemSpacing.y + 2 * style.WindowPadding.y;
+    if ( ImGui::BeginChild("pattern_grid", ImVec2(0, grid_height), true, ImGuiWindowFlags_AlwaysVerticalScrollbar) ) {
+        ImGuiListClipper clipper(rows, row_height);
+        while ( clipper.Step() ) {
+            for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+                const int end = min((int)library.patterns.size(), (row + 1) * columns);
+                for (int i = row * columns; i < end; ++i) {
+                    if ( i > row * columns ) { ImGui::SameLine(); }
+                    const BrushPattern& pattern = library.patterns[i];
+                    GLuint& thumbnail = thumbnails[i];
+                    if ( !thumbnail ) { thumbnail = gui_upload_brush_thumbnail(pattern); }
+
+                    ImGui::PushID(i);
+                    const bool selected = selection == i + 1;
+                    if ( selected ) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+                    }
+                    const auto image = (ImTextureID)(intptr_t)thumbnail;
+                    if ( ImGui::ImageButton(image, ImVec2(image_size, image_size), ImVec2(0, 0), ImVec2(1, 1),
+                                            padding, ImVec4(0.12f, 0.12f, 0.12f, 1.0f)) ) {
+                        gui_select_bitmap_pattern(library, selection, i + 1);
+                    }
+                    if ( selected ) { ImGui::PopStyleColor(); }
+                    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", pattern.name); }
+                    ImGui::PopID();
+                }
+            }
+        }
+    }
+    ImGui::EndChild();
+}
+
+static void
+gui_presets_section(Milton* milton)
 {
     int kind = milton_get_brush_enum(milton);
     if ( kind != BrushEnum_PEN && kind != BrushEnum_ERASER ) { return; }
-    if ( !g_presets_loaded ) { presets_load(); }
+    BrushLibrary& library = milton->brush_library ? *milton->brush_library : user_brush_library();
+    if ( !library.writable ) {
+        ImGui::TextWrapped("Brush library could not be opened.");
+        return;
+    }
+    auto& presets = library.presets;
+    bool changed = false;
+    std::vector<NamedBrushPreset> previous;
+    auto begin_edit = [&] {
+        if ( !changed ) { previous = presets; }
+        changed = true;
+    };
 
     static int rename_idx = -1;
     static int rename_grace = 0;
+    static char rename_buffer[sizeof(BrushPreset::name)] = {};
 
     ImGui::Separator();
     ImGui::AlignTextToFramePadding();
     ImGui::Text("Presets");
     ImGui::SameLine();
-    if ( gui_small_icon_button("add_preset", GuiIcon_ADD, "+") && g_num_presets < MAX_BRUSH_PRESETS ) {
-        BrushPreset* p = &g_presets[g_num_presets++];
-        memset(p, 0, sizeof(*p));
+    if ( gui_small_icon_button("add_preset", GuiIcon_ADD, "+") && presets.size() < MAX_BRUSH_PRESETS ) {
+        begin_edit();
         int n = 0;
-        for ( int i = 0; i < g_num_presets; ++i ) { n += g_presets[i].kind == kind; }
+        for (const BrushPreset& preset : presets) { n += preset.kind == kind; }
+        presets.emplace_back();
+        NamedBrushPreset* p = &presets.back();
         snprintf(p->name, sizeof(p->name), "%s %d", kind == BrushEnum_PEN ? "Brush" : "Eraser", n + 1);
         preset_capture(milton, p, kind);
-        presets_save();
+        p->bitmap_pattern = library.bitmap_patterns[kind];
+        p->bitmap_spacing = library.bitmap_spacing[kind];
     }
     if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("New preset from the current settings"); }
 
@@ -458,42 +557,56 @@ gui_presets_section(Milton* milton, f32 s)
     const f32 small_w = ImGui::GetFrameHeight();
     const f32 buttons_w = 3 * (small_w + st.ItemSpacing.x);
     int to_remove = -1;
-    for ( int i = 0; i < g_num_presets; ++i ) {
-        BrushPreset* p = &g_presets[i];
+    for ( int i = 0; i < (int)presets.size(); ++i ) {
+        NamedBrushPreset* p = &presets[i];
         if ( p->kind != kind ) { continue; }
         ImGui::PushID(i);
         const f32 w = max(ImGui::GetContentRegionAvailWidth() - buttons_w, small_w);
         if ( rename_idx == i ) {
             if ( rename_grace == 2 ) { ImGui::SetKeyboardFocusHere(); }
             ImGui::PushItemWidth(w);
-            bool done = ImGui::InputText("##rename", p->name, sizeof(p->name), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+            bool done = ImGui::InputText("##rename", rename_buffer, sizeof(rename_buffer), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
             ImGui::PopItemWidth();
             if ( rename_grace > 0 ) { --rename_grace; }
             else if ( !ImGui::IsItemActive() ) { done = true; }
             if ( done ) {
-                if ( p->name[0] == 0 ) { snprintf(p->name, sizeof(p->name), "Preset"); }
+                begin_edit();
+                snprintf(p->name, sizeof(p->name), "%s", rename_buffer[0] ? rename_buffer : "Preset");
                 rename_idx = -1;
-                presets_save();
             }
         }
         else {
             ImGui::AlignTextToFramePadding();
             if ( ImGui::Selectable(p->name, false, 0, ImVec2(w, 0)) ) {
-                preset_apply(milton, p);
-                milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
+                i32& pattern = library.bitmap_patterns[kind];
+                f32& spacing = library.bitmap_spacing[kind];
+                const i32 previous_pattern = pattern;
+                const f32 previous_spacing = spacing;
+                pattern = p->bitmap_pattern;
+                spacing = p->bitmap_spacing;
+                if ( (pattern == previous_pattern && spacing == previous_spacing) || gui_save_brush_library(library) ) {
+                    preset_apply(milton, p);
+                    milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
+                } else {
+                    pattern = previous_pattern;
+                    spacing = previous_spacing;
+                }
             }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Use %s", p->name); }
         }
         ImGui::SameLine();
         if ( gui_small_icon_button("rename", GuiIcon_RENAME, "r") ) {
+            memcpy(rename_buffer, p->name, sizeof(rename_buffer));
             rename_idx = i;
             rename_grace = 2;
         }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
         ImGui::SameLine();
         if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
+            begin_edit();
             preset_capture(milton, p, kind);
-            presets_save();
+            p->bitmap_pattern = library.bitmap_patterns[kind];
+            p->bitmap_spacing = library.bitmap_spacing[kind];
         }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current settings to this preset"); }
         ImGui::SameLine();
@@ -502,11 +615,11 @@ gui_presets_section(Milton* milton, f32 s)
         ImGui::PopID();
     }
     if ( to_remove >= 0 ) {
-        for ( int i = to_remove; i < g_num_presets - 1; ++i ) { g_presets[i] = g_presets[i+1]; }
-        --g_num_presets;
+        begin_edit();
+        presets.erase(presets.begin() + to_remove);
         rename_idx = -1;
-        presets_save();
     }
+    if ( changed && !gui_save_brush_library(library) ) { presets = std::move(previous); }
 }
 // Returns the height of the window.
 i32
@@ -712,17 +825,37 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                     shape_brush->pressure_size_min = clamp(min_percent, 0.0f, 100.0f) / 100.0f;
                 }
             }
-            int shape = shape_brush->shape;
-            ImGui::RadioButton("Round", &shape, BrushShape_ROUND);
-            ImGui::SameLine();
-            ImGui::RadioButton("Rectangle", &shape, BrushShape_RECTANGLE);
-            shape_brush->shape = shape;
-            if ( shape == BrushShape_RECTANGLE ) {
+            BrushLibrary& library = milton->brush_library ? *milton->brush_library : user_brush_library();
+            const int brush_kind = milton_get_brush_enum(milton);
+            i32& pattern = library.bitmap_patterns[brush_kind];
+            constexpr int bitmap_type = BrushShape_COUNT;
+            int shape = pattern ? bitmap_type : shape_brush->shape;
+            const char* shapes[] = {"Round", "Rectangle", "Bitmap"};
+            if ( ImGui::Combo("Brush type", &shape, shapes, array_count(shapes)) ) {
+                const i32 next_pattern = shape == bitmap_type ? (library.patterns.empty() ? -1 : 1) : 0;
+                if ( gui_select_bitmap_pattern(library, pattern, next_pattern) ) {
+                    shape_brush->shape = shape == bitmap_type ? BrushShape_ROUND : shape;
+                }
+            }
+            if ( pattern ) {
+                ImGui::Separator();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.68f, 0.26f, 1.0f));
+                ImGui::TextWrapped("EXPERIMENTAL BITMAP BRUSH");
+                ImGui::TextWrapped("Very expensive to render.");
+                ImGui::PopStyleColor();
+                ImGui::Separator();
+                f32& spacing = library.bitmap_spacing[brush_kind];
+                ImGui::SliderFloat("Spacing", &spacing, BITMAP_SPACING_MIN, BITMAP_SPACING_MAX, "%.2f%%");
+                if ( ImGui::IsItemDeactivatedAfterEdit() ) { gui_save_brush_library(library); }
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Distance between stamps as a percentage of the full-pressure brush diameter"); }
+            } else if ( shape_brush->shape == BrushShape_RECTANGLE ) {
                 f32 aspect_percent = shape_brush->shape_aspect * 100.0f;
                 if ( ImGui::SliderFloat("Aspect", &aspect_percent, 5.0f, 100.0f, "%.0f%%") ) {
                     shape_brush->shape_aspect = clamp(aspect_percent, 5.0f, 100.0f) / 100.0f;
                 }
                 shape_brush->shape_aspect = clamp(shape_brush->shape_aspect, 0.05f, 1.0f);
+            }
+            if ( pattern || shape_brush->shape == BrushShape_RECTANGLE ) {
                 bool tilt = shape_brush->tilt_angle != 0;
                 if ( ImGui::Checkbox("Tilt rotates tip", &tilt) ) {
                     shape_brush->tilt_angle = tilt ? 1 : 0;
@@ -730,6 +863,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 ImGui::SliderFloat(tilt ? "Angle offset" : "Angle", &shape_brush->shape_angle, 0.0f, 180.0f, "%.0f deg");
                 shape_brush->shape_angle = clamp(shape_brush->shape_angle, 0.0f, 180.0f);
             }
+            if ( pattern ) { gui_brush_patterns(library, pattern, s); }
         }
 
         if ( milton->current_mode == MiltonMode::PRIMITIVE_GRID ) {
@@ -739,25 +873,31 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
 
         if ( !cut_eraser ) {
             int brush_enum = milton_get_brush_enum(milton);
-            f32* hardness = &milton->brushes[brush_enum].hardness;
-            // Very soft edges show seams between nearby passes, so the slider starts at a minimum.
-            const f32 k_min_hardness_percent = clamp(milton->settings->hardness_min_percent, 0.0f, 95.0f);
-            f32 percent = (*hardness - 1.0f) / (k_max_hardness - 1.0f) * 100.0f;
-            if ( percent < k_min_hardness_percent ) {
-                percent = k_min_hardness_percent;
-                *hardness = 1.0f + percent / 100.0f * (k_max_hardness - 1.0f);
-            }
-            // The slider shows 0-100%, mapped onto the real range above the minimum.
-            f32 shown = (percent - k_min_hardness_percent) / (100.0f - k_min_hardness_percent) * 100.0f;
-            if ( ImGui::SliderFloat(loc(TXT_hardness), &shown, 0.0f, 100.0f, "%.0f%%") ) {
-                percent = k_min_hardness_percent + shown / 100.0f * (100.0f - k_min_hardness_percent);
-                *hardness = 1.0f + percent / 100.0f * (k_max_hardness - 1.0f);
-            }
-            // A hard brush uses the fast path; anything softer needs the feathered path.
-            if ( *hardness < k_max_hardness ) {
-                milton->working_stroke.flags |= StrokeFlag_DISTANCE_TO_OPACITY;
-            } else {
+            const bool bitmap = (brush_enum == BrushEnum_PEN || brush_enum == BrushEnum_ERASER)
+                             && milton->brush_library && milton->brush_library->bitmap_patterns[brush_enum];
+            if ( bitmap ) {
                 milton->working_stroke.flags &= ~StrokeFlag_DISTANCE_TO_OPACITY;
+            } else {
+                f32* hardness = &milton->brushes[brush_enum].hardness;
+                // Very soft edges show seams between nearby passes, so the slider starts at a minimum.
+                const f32 k_min_hardness_percent = clamp(milton->settings->hardness_min_percent, 0.0f, 95.0f);
+                f32 percent = (*hardness - 1.0f) / (k_max_hardness - 1.0f) * 100.0f;
+                if ( percent < k_min_hardness_percent ) {
+                    percent = k_min_hardness_percent;
+                    *hardness = 1.0f + percent / 100.0f * (k_max_hardness - 1.0f);
+                }
+                // The slider shows 0-100%, mapped onto the real range above the minimum.
+                f32 shown = (percent - k_min_hardness_percent) / (100.0f - k_min_hardness_percent) * 100.0f;
+                if ( ImGui::SliderFloat(loc(TXT_hardness), &shown, 0.0f, 100.0f, "%.0f%%") ) {
+                    percent = k_min_hardness_percent + shown / 100.0f * (100.0f - k_min_hardness_percent);
+                    *hardness = 1.0f + percent / 100.0f * (k_max_hardness - 1.0f);
+                }
+                // A hard brush uses the fast path; anything softer needs the feathered path.
+                if ( *hardness < k_max_hardness ) {
+                    milton->working_stroke.flags |= StrokeFlag_DISTANCE_TO_OPACITY;
+                } else {
+                    milton->working_stroke.flags &= ~StrokeFlag_DISTANCE_TO_OPACITY;
+                }
             }
 
             if ( !blur && !(milton->working_stroke.flags & StrokeFlag_ERASER) ) {
@@ -802,7 +942,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
 
         ImGui::PopItemWidth();
 
-        gui_presets_section(milton, s);
+        gui_presets_section(milton);
 
         ImVec2 pos  = ImGui::GetWindowPos();
         ImVec2 size_w = ImGui::GetWindowSize();

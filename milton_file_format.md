@@ -84,3 +84,24 @@ types. The tool-brush array includes all five tools, including blur, followed
 by their five `int32` screen-space sizes. Stroke point, tilt, group, effect,
 and history records retain their version-13 layouts. Versions through 13 keep
 their original 32-bit brush records and three saved tool brushes.
+
+### Bitmap tips (MLT version 15)
+
+Canvases with bitmap strokes use version 15 and retain the version-14 main
+records. A required `BTP1` footer stores a `uint32` tip count, then each
+tip's width and height as `uint32` values and its row-major 8-bit coverage
+pixels. A `uint64` reference count follows, with each record storing the
+`int32` layer ID, `int64` stroke index, `uint32` zero-based tip index,
+and `float64` starting dab phase as a fraction of one spacing interval.
+Only referenced tips are written. Tips are shared across strokes, and the
+existing brush record supplies the orientation, radius, and pressure options.
+The dab spacing is the greater of one canvas unit or 3/8 of the stored radius.
+Overlapping dabs contribute peak coverage. Canvases without bitmap strokes
+continue to use their existing format up to version 14.
+
+Version 16 appends a `float32` spacing percentage to each `BTP1` reference.
+The percentage measures the distance between dab centers relative to the
+full-pressure brush diameter, from 1% through 200%. Version 15 reads as
+18.75%. Bitmap strokes can also use the existing per-sample tilt records
+in version 16. Tilt interpolates over a full turn because bitmap tips can
+be asymmetric.
