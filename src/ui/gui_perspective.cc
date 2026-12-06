@@ -162,10 +162,10 @@ gui_perspective_reset_to_view(Milton* milton)
         i32 top = milton->gui->menu_visible
                   ? gui_menu_bar_height(milton->gui->scale) : 0;
         if ( milton->gui->visible ) {
-            left = (i32)ceilf(milton->gui->scale
-                              * (kToolsPanelWidth + 6 + GUI_TOOL_OPTIONS_WIDTH));
-            const Rect panel = get_bounds_for_picker_and_colors(&milton->gui->picker);
-            right = min(right, panel.left);
+            f32 clip_left, clip_right;
+            gui_canvas_side_bounds(milton->gui, (f32)right, &clip_left, &clip_right);
+            left = (i32)ceilf(clip_left);
+            right = (i32)clip_right;
         }
         const i32 width = max(0, right - left);
         const i32 height = max(0, milton->view->screen_size.h - top);
@@ -256,7 +256,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, f32 top, PlatformSett
     static char rename_buffer[PERSPECTIVE_GUIDE_NAME_LEN] = {};
     MiltonGui* gui = milton->gui;
     PerspectiveState* perspective = &milton->canvas->perspective;
-    const f32 x = gui->scale * (kToolsPanelWidth + 6);
+    const f32 x = gui_tool_options_x(gui, ImGui::GetIO().DisplaySize.x);
     if ( gui_begin_docked_panel("Perspective", ImVec2(x, top),
                                 ImVec2(gui->scale * GUI_TOOL_OPTIONS_WIDTH, 0),
                                 &gui->perspective_collapsed, true) ) {
@@ -579,10 +579,7 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
     f32 clip_right = display.x;
     const f32 top = (f32)gui_menu_bar_height(milton->gui->scale);
     if ( milton->gui->visible ) {
-        clip_left = milton->gui->scale
-                    * (kToolsPanelWidth + 6 + GUI_TOOL_OPTIONS_WIDTH);
-        const Rect panel = get_bounds_for_picker_and_colors(&milton->gui->picker);
-        clip_right = min(clip_right, (f32)panel.left);
+        gui_canvas_side_bounds(milton->gui, display.x, &clip_left, &clip_right);
     }
     draw->PushClipRect(ImVec2(clip_left, top), ImVec2(clip_right, display.y), true);
 

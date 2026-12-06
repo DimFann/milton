@@ -105,6 +105,31 @@ enum MiltonGuiFlags
     MiltonGuiFlags_SHOWING_PREVIEW   = 1 << 0,
 };
 
+enum GuiDockSide
+{
+    GuiDock_RIGHT,
+    GuiDock_LEFT,
+    GuiDock_FLOATING,
+    GuiDock_OUTER_LEFT,
+    GuiDock_OUTER_RIGHT,
+};
+
+enum GuiPane
+{
+    GuiPane_COLOR,
+    GuiPane_LAYERS,
+    GuiPane_BOOKMARKS,
+    GuiPane_COUNT,
+};
+
+struct GuiPanePlacement
+{
+    GuiDockSide side;
+    v2f position;  // Floating top-left, in screen pixels.
+    v2f grab_offset;
+    bool dragging;
+};
+
 struct MiltonGui
 {
     b32 menu_visible;
@@ -159,7 +184,13 @@ struct MiltonGui
 
     f32 scale;
 
-    // Right side panel: the color picker, then the layers and bookmarks panels below it.
+    GuiPanePlacement panes[GuiPane_COUNT];
+    b32 toolbar_on_right;
+    bool toolbar_dragging;
+    f32 toolbar_grab_offset;
+    i32 picker_title_y;
+
+    // The pane column width is shared across both edges and floating panes.
     f32 panel_width;      // Pixels. User resizable.
     f32 picker_size;      // Wheel diameter in pixels. 0 = the panel width.
     f32 picker_max_size;  // Set by the layout so the panels below keep their minimum height. 0 = none.
@@ -190,7 +221,7 @@ void                gui_init(Arena* root_arena, MiltonGui* gui, f32 scale);
 // Uploads the toolbar and panel icons. Needs the GL context that renders ImGui.
 void                gui_load_icons();
 void                gui_save_tool_state(Milton* milton);
-// Lays out the picker and its color buttons to fill the panel at the top right corner.
+// Lays out the picker and its color buttons to fill its panel at the current placement.
 void                gui_anchor_picker_top_right(MiltonGui* gui, i32 screen_width);
 void                gui_toggle_menu_visibility(MiltonGui* gui);
 void                gui_toggle_help(MiltonGui* gui);

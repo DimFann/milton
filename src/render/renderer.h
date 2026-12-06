@@ -13,7 +13,6 @@ enum RenderBackendFlags
 {
     RenderBackendFlags_NONE = 0,
 
-    RenderBackendFlags_GUI_VISIBLE        = 1<<0,
     RenderBackendFlags_NAVIGATION_PREVIEW = 1<<1,
     RenderBackendFlags_BRUSH_RESIZING     = 1<<2,
     RenderBackendFlags_CANVAS_TRANSFORMING = 1<<3,
@@ -115,6 +114,7 @@ void gpu_clip_strokes_and_update(Arena* arena,
 
 void gpu_reset_render_flags(RenderBackend* renderer, int flags);
 
+void gpu_draw_ui_picker(RenderBackend* renderer, f32 left, f32 top, f32 right, f32 bottom);
 void gpu_render(RenderBackend* renderer,  i32 view_x, i32 view_y, i32 view_width, i32 view_height);
 bool gpu_get_last_rendered_canvas(RenderBackend* renderer, const u8** pixels, CanvasView* view);
 bool gpu_render_to_buffer(Milton* milton, u8* buffer, i32 scale, i32 x, i32 y, i32 w, i32 h, f32 background_alpha);

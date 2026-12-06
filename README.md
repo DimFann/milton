@@ -17,7 +17,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
 
 ### Notable additions
 * Rebindable hotkeys.
-* Reorganized UI, with dark mode.
+* Reorganized UI, with dark mode. Drag the Color, Layers, or Bookmarks title bar to float the pane or dock it at either edge. Drop panes near the outside edge to dock them between the toolbar and the window edge. Drag the toolbar by its top grip to switch sides.
 * Resource usage readout.
 * Pressure response tuning, pressure and position smoothing available in settings.
 * 16 bit color values (up from 8) for smoother stroke appearances.

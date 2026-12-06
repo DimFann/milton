@@ -590,7 +590,11 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                      // Ignoring right click events for now
                      /*|| event.button.button == SDL_BUTTON_RIGHT*/ ) {
 
+                    bool want_capture = ImGui::GetIO().WantCaptureMouse;
                     if ( event.button.button == SDL_BUTTON_LEFT ) {
+                        v2i press = { event.button.x, event.button.y };
+                        platform_point_to_pixel_i(platform, &press);
+                        const bool picker_input = gui_picker_pointer_passthrough(milton->gui, press);
                         if ( brush_scrub_pen_chord(milton) && !hud_picker_active(milton)
                              && !ImGui::GetIO().WantCaptureMouse && current_mode_is_for_drawing(milton)
                              && !selection_lasso_armed(milton) ) {
@@ -607,13 +611,14 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                             }
                             break;
                         }
-                        v2i press = { event.button.x, event.button.y };
-                        platform_point_to_pixel_i(platform, &press);
-                        if ( gui_background_picker_press(milton->gui, press, !(keymod & KMOD_ALT)) ) {
-                            ImGui::GetIO().WantCaptureMouse = false;
+                        if ( picker_input || GImGui->OpenPopupStack.Size > 0 ) {
+                            if ( gui_background_picker_press(milton->gui, press, !(keymod & KMOD_ALT)) ) {
+                                want_capture = false;
+                            }
                         }
+                        if ( picker_input ) { want_capture = false; }
                     }
-                    if ( ImGui::GetIO().WantCaptureMouse ) {
+                    if ( want_capture ) {
                         platform->force_next_frame = true;
                     }
                     else {

@@ -450,6 +450,21 @@ gui_consume_input(MiltonGui* gui, MiltonInput const* input)
     return accepts;
 }
 
+// The wheel and history use Milton's sampled pointer input. The title and HSV controls use ImGui.
+static bool
+gui_picker_pointer_passthrough(MiltonGui* gui, v2i point)
+{
+    if ( !gui_picker_shown(gui) || gui->hud_visible ) { return false; }
+    if ( picker_is_active(&gui->picker) ) { return true; }
+    ImGuiWindow* window = ImGui::FindWindowByName("###color_picker");
+    if ( !window || GImGui->HoveredWindow != window ) { return false; }
+    if ( GImGui->ActiveId != 0 && GImGui->ActiveId != window->MoveId ) { return false; }
+
+    const ColorPicker& picker = gui->picker;
+    return gui_point_hovers(gui, point)
+           && (point.y < picker.bounds.bottom || point.y >= picker.bounds.bottom + picker.controls_height);
+}
+
 b32
 gui_background_picker_press(MiltonGui* gui, v2i point, b32 can_open)
 {
@@ -519,7 +534,7 @@ gui_init(Arena* root_arena, MiltonGui* gui, f32 ui_scale)
     exporter_init(&gui->exporter);
 }
 
-// Lays out the picker (and its color buttons) so that it spans the panel width at the top right.
+// Lays out the picker (and its color buttons) so that it spans the panel width at its current position.
 void
 gui_anchor_picker_top_right(MiltonGui* gui, i32 screen_width)
 {
@@ -527,9 +542,7 @@ gui_anchor_picker_top_right(MiltonGui* gui, i32 screen_width)
     f32 ui_scale = gui->scale;
 
     gui->panel_screen_w = screen_width;
-    f32 min_width = ui_scale*GUI_PANEL_MIN_WIDTH;
-    f32 max_width = min(ui_scale*GUI_PANEL_MAX_WIDTH, (f32)(screen_width*0.6f));
-    gui->panel_width = clamp(gui->panel_width, min_width, max(max_width, min_width));
+    gui->panel_width = gui_panel_width_limit(gui, (f32)screen_width);
 
     i32 half = (i32)(gui->panel_width / 2);
     if ( half > screen_width/2 ) { half = screen_width/2; }
@@ -538,9 +551,16 @@ gui_anchor_picker_top_right(MiltonGui* gui, i32 screen_width)
     if ( gui->picker_max_size > 0 ) { r = min(r, (i32)(gui->picker_max_size / 2)); }
     r = clamp(r, min(half, gui_picker_min_radius(ui_scale)), half);
     // Sit flush under the menu bar and the picker's title bar so the canvas doesn't show through.
-    const i32 top = gui_menu_bar_height(ui_scale) + gui_panel_title_height(ui_scale);
-    picker->panel_left = screen_width - 2*half;
-    picker->panel_right = screen_width;
+    const GuiPanePlacement& placement = gui->panes[GuiPane_COLOR];
+    const i32 menu_top = gui_menu_bar_height(ui_scale);
+    const i32 title_h = gui_panel_title_height(ui_scale);
+    gui->picker_title_y = placement.side == GuiDock_FLOATING ? max(menu_top, (i32)placement.position.y) : menu_top;
+    const i32 top = gui->picker_title_y + title_h;
+    const f32 left = placement.side == GuiDock_FLOATING
+                     ? clamp(placement.position.x, 0.0f, (f32)(screen_width - 2*half))
+                     : gui_dock_pane_x(gui, placement.side, (f32)screen_width, (f32)(2*half));
+    picker->panel_left = (i32)left;
+    picker->panel_right = picker->panel_left + 2*half;
     v2i new_center = { picker->panel_left + half, r + top };
 
     picker->bounds_radius_px = r;

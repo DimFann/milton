@@ -1,4 +1,4 @@
-gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f32 brush_window_height, PlatformSettings* prefs, b32 reset_gui)
+gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, PlatformSettings* prefs, b32 reset_gui)
 {
     float ui_scale = milton->gui->scale;
     MiltonGui* gui = milton->gui;
@@ -14,119 +14,169 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
         gui->picker_collapsed = (prefs->panel_collapsed & 1) != 0;
         gui->layers_collapsed = (prefs->panel_collapsed & 2) != 0;
         gui->bookmarks_collapsed = (prefs->panel_collapsed & 4) != 0;
-        gui_anchor_picker_top_right(gui, milton->view->screen_size.w);
-        gpu_update_picker(milton->renderer, &gui->picker);
     }
     if ( reset_gui ) {
         gui->panel_width = ui_scale*240;
         gui->picker_size = 0;
         gui->bookmarks_height = 0;
         gui->picker_collapsed = gui->layers_collapsed = gui->bookmarks_collapsed = false;
-        gui_anchor_picker_top_right(gui, milton->view->screen_size.w);
-        gpu_update_picker(milton->renderer, &gui->picker);
     }
 
-    i32 controls_height = (i32)ceilf(2 * ImGui::GetStyle().WindowPadding.y + ImGui::GetFrameHeight()
-                                     + 2 * ImGui::GetFrameHeightWithSpacing());
-    if ( gui->picker.controls_height != controls_height ) {
-        gui->picker.controls_height = controls_height;
-        update_button_bounds(&gui->picker, ui_scale);
-        gpu_update_picker(milton->renderer, &gui->picker);
-    }
-    Rect pbounds = get_bounds_for_picker_and_colors(&gui->picker);
     const f32 title_h = (f32)gui_panel_title_height(ui_scale);
     const f32 panel_top = (f32)gui_menu_bar_height(ui_scale);
     const f32 layers_min = ui_scale*140;
     const f32 bookmarks_min = ui_scale*60;
-    f32 width = (f32)(pbounds.right - pbounds.left);
     const f32 grip = ui_scale*6;
+    const GuiDockSide color_side = gui_dock_column(gui, gui->panes[GuiPane_COLOR].side);
+    const GuiDockSide layers_side = gui_dock_column(gui, gui->panes[GuiPane_LAYERS].side);
+    const GuiDockSide bookmarks_side = gui_dock_column(gui, gui->panes[GuiPane_BOOKMARKS].side);
 
-    // Shrink the wheel when needed so the panels below keep their minimum height.
-    {
-        const f32 below_min = (gui->layers_collapsed ? title_h : layers_min)
-                              + (gui->bookmarks_collapsed ? title_h : bookmarks_min);
-        const f32 extra = (f32)(pbounds.bottom - gui->picker.bounds.bottom);
-        const f32 max_size = max(display.y - below_min - (f32)gui->picker.bounds.top - extra, 1.0f);
-        if ( fabsf(max_size - gui->picker_max_size) >= 1.0f ) {
-            gui->picker_max_size = max_size;
+    ColorPicker& picker = gui->picker;
+    const Rect old_bounds = picker.bounds;
+    const i32 old_panel_left = picker.panel_left;
+    const i32 old_panel_right = picker.panel_right;
+    const i32 old_controls_height = picker.controls_height;
+    const f32 old_max_size = gui->picker_max_size;
+    picker.controls_height = (i32)ceilf(2 * ImGui::GetStyle().WindowPadding.y + ImGui::GetFrameHeight()
+                                        + 2 * ImGui::GetFrameHeightWithSpacing());
+    // Lay out the wheel first, then reserve room for the panes docked beneath it.
+    gui_anchor_picker_top_right(gui, milton->view->screen_size.w);
+    Rect pbounds = get_bounds_for_picker_and_colors(&picker);
+    const f32 width = (f32)(pbounds.right - pbounds.left);
+    const f32 extra = (f32)(pbounds.bottom - picker.bounds.bottom);
+    f32 below_min = 0.0f;
+    if ( color_side != GuiDock_FLOATING ) {
+        if ( layers_side == color_side ) { below_min += gui->layers_collapsed ? title_h : layers_min; }
+        if ( bookmarks_side == color_side ) { below_min += gui->bookmarks_collapsed ? title_h : bookmarks_min; }
+    }
+    gui->picker_max_size = max(display.y - panel_top - title_h - extra - below_min, 1.0f);
+    if ( gui->picker_max_size != old_max_size ) {
+        gui_anchor_picker_top_right(gui, milton->view->screen_size.w);
+        pbounds = get_bounds_for_picker_and_colors(&picker);
+    }
+    if ( color_side == GuiDock_FLOATING ) {
+        const f32 height = gui->picker_collapsed ? title_h : (f32)(pbounds.bottom - gui->picker_title_y);
+        GuiPanePlacement& placement = gui->panes[GuiPane_COLOR];
+        placement.position.y = clamp(placement.position.y, panel_top, max(panel_top, display.y - height));
+        if ( (i32)placement.position.y != gui->picker_title_y ) {
             gui_anchor_picker_top_right(gui, milton->view->screen_size.w);
-            gpu_update_picker(milton->renderer, &gui->picker);
-            pbounds = get_bounds_for_picker_and_colors(&gui->picker);
+            pbounds = get_bounds_for_picker_and_colors(&picker);
         }
+    }
+    if ( old_bounds.left != picker.bounds.left || old_bounds.top != picker.bounds.top
+         || old_bounds.right != picker.bounds.right || old_bounds.bottom != picker.bounds.bottom
+         || old_panel_left != picker.panel_left || old_panel_right != picker.panel_right
+         || old_controls_height != picker.controls_height ) {
+        gpu_update_picker(milton->renderer, &picker);
     }
 
-    // Vertical split. Collapsed panels shrink to their title bar and the others take the space;
-    // the layers keep priority over the bookmarks when space runs out.
-    const f32 picker_bottom = gui->picker_collapsed ? panel_top + title_h : (f32)pbounds.bottom;
-    const f32 below = max(display.y - picker_bottom, 2*title_h);
-    f32 layers_h = title_h;
-    f32 bookmarks_h = title_h;
-    if ( gui->layers_collapsed ) {
-        if ( !gui->bookmarks_collapsed ) { bookmarks_h = max(below - title_h, title_h); }
-    }
-    else if ( gui->bookmarks_collapsed ) {
-        layers_h = max(below - title_h, title_h);
-    }
-    else {
-        // By default the bookmarks are half as tall as the full-size picker.
-        const f32 wheel = (f32)(gui->picker.bounds.bottom - gui->picker.bounds.top);
-        const f32 default_bookmarks = 0.5f * ((f32)(pbounds.bottom - pbounds.top) - wheel + width);
-        const f32 want = gui->bookmarks_height > 0 ? gui->bookmarks_height : default_bookmarks;
-        const f32 most = max(below - layers_min, title_h);
-        bookmarks_h = clamp(want, min(bookmarks_min, most), most);
-        layers_h = max(below - bookmarks_h, title_h);
-    }
-
-    // Resize handles. The panel is anchored on the right, so dragging left makes it wider.
-    {
-        static f32 start_width = 0;
-        static f32 start_picker = 0;
-        static f32 start_bookmarks = 0;
-        ImVec2 delta = {};
-        if ( ImGui::IsMouseClicked(0) ) {
-            start_width = gui->panel_width;
-            start_picker = (f32)(gui->picker.bounds.right - gui->picker.bounds.left);
-            start_bookmarks = bookmarks_h;
-        }
-        ImVec2 hpos = ImVec2((f32)pbounds.left - grip*0.5f, panel_top);
-        ImVec2 hsize = ImVec2(grip, picker_bottom + layers_h + bookmarks_h - panel_top);
-        if ( panel_resize_handle("##panel_width_handle", hpos, hsize, &delta) ) {
-            gui->panel_width = start_width - delta.x;
-            gui_anchor_picker_top_right(gui, milton->view->screen_size.w);
-            gpu_update_picker(milton->renderer, &gui->picker);
-            pbounds = get_bounds_for_picker_and_colors(&gui->picker);
-            width = (f32)(pbounds.right - pbounds.left);
-        }
-        // Between the picker and the layers: resizes the wheel.
-        if ( !gui->picker_collapsed ) {
-            ImVec2 vpos = ImVec2((f32)pbounds.left, picker_bottom - grip*0.5f);
-            if ( panel_resize_handle("##picker_height_handle", vpos, ImVec2(width, grip), &delta) ) {
-                const f32 size = start_picker + delta.y;
-                // Dragging out to the full width goes back to following the panel width.
-                gui->picker_size = (size >= width - 1) ? 0.0f : max(size, 1.0f);
-                gui_anchor_picker_top_right(gui, milton->view->screen_size.w);
-                gpu_update_picker(milton->renderer, &gui->picker);
+    const ImVec2 color_pos((f32)pbounds.left, (f32)gui->picker_title_y);
+    const f32 picker_bottom = gui->picker_collapsed ? color_pos.y + title_h : (f32)pbounds.bottom;
+    const f32 wheel = (f32)(picker.bounds.bottom - picker.bounds.top);
+    const f32 wanted_bookmarks = gui->bookmarks_height > 0 ? gui->bookmarks_height
+                                                          : 0.5f * (extra + width);
+    ImVec2 pane_pos[GuiPane_COUNT] = {color_pos};
+    f32 pane_height[GuiPane_COUNT] = {picker_bottom - color_pos.y};
+    const GuiDockSide dock_sides[] = {GuiDock_LEFT, GuiDock_RIGHT, GuiDock_OUTER_LEFT, GuiDock_OUTER_RIGHT};
+    for ( GuiDockSide side : dock_sides ) {
+        const bool has_layers = layers_side == side;
+        const bool has_bookmarks = bookmarks_side == side;
+        const f32 x = gui_dock_pane_x(gui, side, display.x, width);
+        const f32 y = color_side == side ? picker_bottom : panel_top;
+        const f32 available = max(display.y - y, (has_layers && has_bookmarks ? 2 : 1)*title_h);
+        f32 layers_h = has_layers && gui->layers_collapsed ? title_h : 0.0f;
+        f32 bookmarks_h = has_bookmarks && gui->bookmarks_collapsed ? title_h : 0.0f;
+        if ( has_bookmarks && !gui->bookmarks_collapsed ) {
+            if ( has_layers && !gui->layers_collapsed ) {
+                const f32 most = max(available - layers_min, title_h);
+                bookmarks_h = clamp(wanted_bookmarks, min(bookmarks_min, most), most);
+            } else {
+                bookmarks_h = has_layers ? available - layers_h : available;
             }
         }
-        // Between the layers and the bookmarks.
-        if ( !gui->layers_collapsed && !gui->bookmarks_collapsed ) {
-            ImVec2 vpos = ImVec2((f32)pbounds.left, picker_bottom + layers_h - grip*0.5f);
-            if ( panel_resize_handle("##bookmarks_height_handle", vpos, ImVec2(width, grip), &delta) ) {
-                gui->bookmarks_height = clamp(start_bookmarks - delta.y, bookmarks_min,
-                                              max(below - layers_min, bookmarks_min));
-            }
+        if ( has_layers && !gui->layers_collapsed ) { layers_h = available - bookmarks_h; }
+        if ( has_layers ) {
+            pane_pos[GuiPane_LAYERS] = ImVec2(x, y);
+            pane_height[GuiPane_LAYERS] = layers_h;
+        }
+        if ( has_bookmarks ) {
+            pane_pos[GuiPane_BOOKMARKS] = ImVec2(x, y + layers_h);
+            pane_height[GuiPane_BOOKMARKS] = bookmarks_h;
         }
     }
-    prefs->layer_window_width = (i32)gui->panel_width;
-    prefs->picker_size = (i32)gui->picker_size;
-    prefs->bookmarks_height = (i32)gui->bookmarks_height;
-    prefs->panel_collapsed = (gui->picker_collapsed ? 1 : 0) | (gui->layers_collapsed ? 2 : 0)
-                             | (gui->bookmarks_collapsed ? 4 : 0);
+    for ( int pane = GuiPane_LAYERS; pane < GuiPane_COUNT; ++pane ) {
+        const GuiPanePlacement& placement = gui->panes[pane];
+        if ( placement.side != GuiDock_FLOATING ) { continue; }
+        const bool layers = pane == GuiPane_LAYERS;
+        const bool collapsed = layers ? gui->layers_collapsed : gui->bookmarks_collapsed;
+        const f32 height = collapsed ? title_h : (layers ? ui_scale*300 : wanted_bookmarks);
+        pane_height[pane] = clamp(height, title_h, max(title_h, display.y - panel_top));
+        pane_pos[pane] = ImVec2(clamp(placement.position.x, 0.0f, max(0.0f, display.x - width)),
+                               clamp(placement.position.y, panel_top,
+                                     max(panel_top, display.y - pane_height[pane])));
+    }
 
-    gui_begin_docked_panel(loc(TXT_color), ImVec2((f32)pbounds.left, panel_top), ImVec2(width, title_h),
-                           &gui->picker_collapsed);
+    // The inner edge of either column adjusts the shared width.
+    static f32 start_width = 0;
+    static f32 start_picker = 0;
+    static f32 start_bookmarks = 0;
+    if ( ImGui::IsMouseClicked(0) ) {
+        start_width = gui->panel_width;
+        start_picker = wheel;
+        start_bookmarks = pane_height[GuiPane_BOOKMARKS];
+    }
+    ImVec2 delta = {};
+    bool resized = false;
+    for ( GuiDockSide side : dock_sides ) {
+        f32 bottom = panel_top;
+        int pane_count = 0;
+        for ( int i = 0; i < GuiPane_COUNT; ++i ) {
+            if ( gui_dock_column(gui, gui->panes[i].side) == side ) {
+                ++pane_count;
+                bottom = max(bottom, pane_pos[i].y + pane_height[i]);
+            }
+        }
+        if ( pane_count == 0 || bottom <= panel_top ) { continue; }
+        const f32 x = gui_dock_pane_x(gui, side, display.x, width);
+        if ( pane_count == 1 && bottom < display.y ) {
+            gui_draw_dock_background(side, ImVec2(x, bottom), ImVec2(width, display.y - bottom));
+        }
+        const bool left = gui_dock_is_left(side);
+        const char* handle = side == GuiDock_OUTER_LEFT ? "##outer_left_panel_width"
+                           : side == GuiDock_OUTER_RIGHT ? "##outer_right_panel_width"
+                           : left ? "##left_panel_width" : "##panel_width_handle";
+        if ( panel_resize_handle(handle,
+                                 ImVec2(x + (left ? width : 0.0f) - grip*0.5f, panel_top),
+                                 ImVec2(grip, bottom - panel_top), &delta) ) {
+            gui->panel_width = start_width + (left ? delta.x : -delta.x);
+            resized = true;
+        }
+    }
+    if ( !gui->picker_collapsed
+         && panel_resize_handle("##picker_height_handle", ImVec2(color_pos.x, picker_bottom - grip*0.5f),
+                                ImVec2(width, grip), &delta) ) {
+        const f32 size = start_picker + delta.y;
+        gui->picker_size = (size >= width - 1) ? 0.0f : max(size, 1.0f);
+        resized = true;
+    }
+    if ( layers_side == bookmarks_side && layers_side != GuiDock_FLOATING
+         && !gui->layers_collapsed && !gui->bookmarks_collapsed
+         && panel_resize_handle("##bookmarks_height_handle",
+                                ImVec2(pane_pos[GuiPane_BOOKMARKS].x, pane_pos[GuiPane_BOOKMARKS].y - grip*0.5f),
+                                ImVec2(width, grip), &delta) ) {
+        gui->bookmarks_height = clamp(start_bookmarks - delta.y, bookmarks_min,
+            max(pane_height[GuiPane_LAYERS] + pane_height[GuiPane_BOOKMARKS] - layers_min, bookmarks_min));
+        resized = true;
+    }
+    if ( resized && platform ) { platform->force_next_frame = true; }
+
+    char color_title[128];
+    snprintf(color_title, sizeof(color_title), "%s###color_picker", loc(TXT_color));
+    if ( gui_begin_docked_panel(color_title, color_pos, ImVec2(width, pane_height[GuiPane_COLOR]),
+                                &gui->picker_collapsed, false, gui, GuiPane_COLOR, platform) ) {
+        gui_draw_picker_contents(input, milton);
+    }
     ImGui::End();
-    if ( !gui->picker_collapsed ) { gui_picker_sliders(input, milton); }
 
     static b32 is_renaming = false;
     static i32 layer_renaming_idx = -1;
@@ -135,8 +185,9 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
     static int merge_stage = 0;  // 1 below hidden (error), 2 selected hidden (unhide?), 3 confirm
     static b32 merge_open = false;
 
-    if ( gui_begin_docked_panel(loc(TXT_layers), ImVec2((f32)pbounds.left, picker_bottom),
-                                ImVec2(width, layers_h), &gui->layers_collapsed) ) {
+    if ( gui_begin_docked_panel(loc(TXT_layers), pane_pos[GuiPane_LAYERS],
+                                ImVec2(width, pane_height[GuiPane_LAYERS]), &gui->layers_collapsed,
+                                false, gui, GuiPane_LAYERS, platform) ) {
         // Opacity of the current layer.
         {
             gui_icon_image(GuiIcon_EYE_OPEN, loc(TXT_opacity), ImGui::GetFrameHeight());
@@ -408,9 +459,21 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, f3
                                 }
                             } ImGui::End();
 
-    gui_bookmark_window(input, milton, ImVec2((f32)pbounds.left, picker_bottom + layers_h),
-                        ImVec2(width, bookmarks_h), &gui->bookmarks_collapsed);
-                        }
+    gui_bookmark_window(input, milton, pane_pos[GuiPane_BOOKMARKS],
+                        ImVec2(width, pane_height[GuiPane_BOOKMARKS]), platform);
+
+    prefs->layer_window_width = (i32)gui->panel_width;
+    prefs->picker_size = (i32)gui->picker_size;
+    prefs->bookmarks_height = (i32)gui->bookmarks_height;
+    prefs->panel_collapsed = (gui->picker_collapsed ? 1 : 0) | (gui->layers_collapsed ? 2 : 0)
+                             | (gui->bookmarks_collapsed ? 4 : 0);
+    for ( int i = 0; i < GuiPane_COUNT; ++i ) {
+        const GuiPanePlacement& pane = gui->panes[i];
+        prefs->pane_side[i] = pane.side;
+        prefs->pane_x[i] = (i32)pane.position.x;
+        prefs->pane_y[i] = (i32)pane.position.y;
+    }
+}
 
 static char
 hotkey_sanitize_char(char c)

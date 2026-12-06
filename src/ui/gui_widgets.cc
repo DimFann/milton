@@ -23,6 +23,107 @@ static void milton_update_brushes(Milton* milton);
 static const f32 kToolButtonSize = 30;
 static const f32 kToolsPanelWidth = kToolButtonSize + 2*4;
 
+static bool
+gui_dock_is_left(GuiDockSide side)
+{
+    return side == GuiDock_LEFT || side == GuiDock_OUTER_LEFT;
+}
+
+static GuiDockSide
+gui_dock_column(const MiltonGui* gui, GuiDockSide side)
+{
+    // When the toolbar switches edges, merge the two columns on the vacated side.
+    if ( side == GuiDock_OUTER_LEFT && gui->toolbar_on_right ) { return GuiDock_LEFT; }
+    if ( side == GuiDock_OUTER_RIGHT && !gui->toolbar_on_right ) { return GuiDock_RIGHT; }
+    return side;
+}
+
+static f32
+gui_panel_width_limit(const MiltonGui* gui, f32 screen_width)
+{
+    const f32 min_width = gui->scale*GUI_PANEL_MIN_WIDTH;
+    const f32 max_width = min(gui->scale*GUI_PANEL_MAX_WIDTH, screen_width*0.6f);
+    return clamp(gui->panel_width, min_width, max(max_width, min_width));
+}
+
+static f32
+gui_toolbar_inset(const MiltonGui* gui, f32 screen_width, f32 pane_width)
+{
+    const GuiDockSide outer = gui->toolbar_on_right ? GuiDock_OUTER_RIGHT : GuiDock_OUTER_LEFT;
+    for ( const GuiPanePlacement& pane : gui->panes ) {
+        if ( pane.side == outer ) {
+            return min(pane_width, max(0.0f, screen_width - gui->scale*kToolsPanelWidth));
+        }
+    }
+    return 0.0f;
+}
+
+static f32
+gui_toolbar_x(const MiltonGui* gui, f32 screen_width)
+{
+    const f32 width = 2.0f * (i32)(min(gui_panel_width_limit(gui, screen_width), screen_width)*0.5f);
+    const f32 inset = gui_toolbar_inset(gui, screen_width, width);
+    return gui->toolbar_on_right ? max(0.0f, screen_width - gui->scale*kToolsPanelWidth - inset) : inset;
+}
+
+static f32
+gui_tool_options_x(const MiltonGui* gui, f32 screen_width)
+{
+    const f32 toolbar = gui_toolbar_x(gui, screen_width);
+    return gui->toolbar_on_right ? max(0.0f, toolbar - gui->scale*(6 + GUI_TOOL_OPTIONS_WIDTH))
+                                 : toolbar + gui->scale*(kToolsPanelWidth + 6);
+}
+
+static f32
+gui_dock_pane_x(const MiltonGui* gui, GuiDockSide side, f32 screen_width, f32 pane_width)
+{
+    const bool left = gui_dock_is_left(side);
+    const bool toolbar_at_side = left != (bool)gui->toolbar_on_right;
+    f32 inset = 0.0f;
+    if ( toolbar_at_side && (side == GuiDock_LEFT || side == GuiDock_RIGHT) ) {
+        const f32 tools = gui->scale * (kToolsPanelWidth + 6 + GUI_TOOL_OPTIONS_WIDTH + 6);
+        inset = min(tools + gui_toolbar_inset(gui, screen_width, pane_width), max(0.0f, screen_width - pane_width));
+    }
+    return left ? inset : screen_width - pane_width - inset;
+}
+
+static GuiDockSide
+gui_pane_dock_target(const MiltonGui* gui, f32 x, f32 screen_width, f32 width)
+{
+    const f32 left_dock = gui_dock_pane_x(gui, GuiDock_LEFT, screen_width, width);
+    const f32 right_dock = gui_dock_pane_x(gui, GuiDock_RIGHT, screen_width, width);
+    const f32 left_gap = x - left_dock;
+    const f32 right_gap = right_dock - x;
+    if ( min(left_gap, right_gap) > gui->scale*40 ) { return GuiDock_FLOATING; }
+
+    // The near half of the space between an inner dock and the window edge belongs to the outer dock.
+    if ( left_gap < right_gap ) {
+        return !gui->toolbar_on_right && x < left_dock*0.5f ? GuiDock_OUTER_LEFT : GuiDock_LEFT;
+    }
+    const f32 outer_right = screen_width - width;
+    return gui->toolbar_on_right && x > (right_dock + outer_right)*0.5f ? GuiDock_OUTER_RIGHT : GuiDock_RIGHT;
+}
+
+static void
+gui_canvas_side_bounds(const MiltonGui* gui, f32 screen_width, f32* left, f32* right)
+{
+    const f32 options = gui_tool_options_x(gui, screen_width);
+    *left = gui->toolbar_on_right ? 0.0f : options + gui->scale*GUI_TOOL_OPTIONS_WIDTH;
+    *right = gui->toolbar_on_right ? options : screen_width;
+    const f32 width = (f32)(gui->picker.panel_right - gui->picker.panel_left);
+    for ( const GuiPanePlacement& pane : gui->panes ) {
+        if ( pane.side == GuiDock_FLOATING ) { continue; }
+        const f32 x = gui_dock_pane_x(gui, pane.side, screen_width, width);
+        if ( gui_dock_is_left(pane.side) ) {
+            *left = max(*left, x + width);
+        } else {
+            *right = min(*right, x);
+        }
+    }
+    *left = clamp(*left, 0.0f, screen_width);
+    *right = clamp(*right, *left, screen_width);
+}
+
 static void picker_update_points(ColorPicker* picker, float angle);
 static void update_button_bounds(ColorPicker* picker, f32 ui_scale);
 
@@ -221,9 +322,14 @@ gui_background_picker_popup(Milton* milton)
     const f32 s = milton->gui->scale;
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const f32 top = milton->gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
-    // Pinned to the left of the docked colour picker, at the top of the window.
-    const f32 right = (f32)milton->gui->picker.panel_left - s*6;
-    ImGui::SetNextWindowPos(ImVec2(right, top + s*6), ImGuiCond_Always, ImVec2(1, 0));
+    const ColorPicker& picker = milton->gui->picker;
+    const bool open_right = gui_dock_is_left(milton->gui->panes[GuiPane_COLOR].side)
+                            || (f32)picker.panel_left < s*(GUI_TOOL_OPTIONS_WIDTH + 6);
+    const f32 popup_x = open_right ? (f32)picker.panel_right + s*6 : (f32)picker.panel_left - s*6;
+    const f32 width = s*GUI_TOOL_OPTIONS_WIDTH;
+    ImGui::SetNextWindowPos(ImVec2(clamp(popup_x - (open_right ? 0.0f : width),
+                                        0.0f, max(0.0f, display.x - width)),
+                                  top + s*6));
     ImGui::SetNextWindowSize(ImVec2(s*GUI_TOOL_OPTIONS_WIDTH, 0));
     ImGui::SetNextWindowSizeConstraints(ImVec2(s*GUI_TOOL_OPTIONS_WIDTH, 0),
                                       ImVec2(s*GUI_TOOL_OPTIONS_WIDTH, max(1.0f, display.y - top - s*12)));
@@ -293,6 +399,29 @@ layer_reorder(CanvasState* canvas, Layer* src, Layer* dst)
     canvas->root_layer = root;
 }
 
+// Fill the space beneath a lone pane without intercepting canvas or pane input.
+static void
+gui_draw_dock_background(GuiDockSide side, ImVec2 pos, ImVec2 size)
+{
+    char id[32];
+    snprintf(id, sizeof(id), "##dock_background_%d", (int)side);
+    ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove
+                                   | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings
+                                   | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoFocusOnAppearing;
+    if ( ImGui::Begin(id, NULL, flags) ) {
+        ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRectFullScreen();
+        draw->AddRectFilled(pos, pos + size, ImGui::GetColorU32(ImGuiCol_WindowBg));
+        draw->PopClipRect();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
 // A thin invisible strip that can be dragged to resize the panel. Returns true while dragging and
 // stores the drag offset (from where the drag started) in `delta`.
 static bool
@@ -309,8 +438,8 @@ panel_resize_handle(const char* id, ImVec2 pos, ImVec2 size, ImVec2* delta)
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBringToFrontOnFocus;
     bool dragging = false;
     if ( ImGui::Begin(id, NULL, flags) ) {
-        // Stay above the docked panels, which come to the front when clicked.
-        ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+        // Docked panes are submitted after their handles and sent behind them.
+        ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
         ImGui::InvisibleButton("##handle", size);
         bool active = ImGui::IsItemActive();
         if ( ImGui::IsItemHovered() || active ) {
@@ -399,39 +528,43 @@ gui_picker_slider_row(const char* label, const char* unit, v3f* hsv, int channel
 }
 
 static void
-gui_picker_sliders(MiltonInput* input, Milton* milton)
+gui_draw_picker_contents(MiltonInput* input, Milton* milton)
 {
     ColorPicker* picker = &milton->gui->picker;
-    Rect bounds = picker_get_bounds(picker);
-    Rect panel = get_bounds_for_picker_and_colors(picker);
-    ImGui::SetNextWindowPos(ImVec2((f32)panel.left, (f32)bounds.bottom));
-    ImGui::SetNextWindowSize(ImVec2((f32)(panel.right - panel.left), (f32)picker->controls_height));
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove
-                                   | ImGuiWindowFlags_NoSavedSettings;
-    if ( ImGui::Begin("##picker_hsv", NULL, flags) ) {
-        v3f hsv = picker->data.hsv;
-        const auto& style = ImGui::GetStyle();
-        const char* labels[] = {"H", "S", "V"};
-        const char* units[] = {"\xC2\xB0", "%", "%"};
-        const float row_x = ImGui::GetCursorPosX();
-        const float label_width = max(ImGui::CalcTextSize("H").x,
-                                      max(ImGui::CalcTextSize("S").x, ImGui::CalcTextSize("V").x));
-        const float field_width = ImGui::CalcTextSize("000").x + 2.0f * style.FramePadding.x + 2.0f;
-        const float track_width = max(1.0f, ImGui::GetContentRegionAvail().x - label_width - field_width
-            - max(ImGui::CalcTextSize(units[0]).x, ImGui::CalcTextSize("%").x)
-            - 2.0f * style.ItemSpacing.x - style.ItemInnerSpacing.x);
-        bool changed = false;
-        for ( int i = 0; i < 3; ++i ) {
-            ImGui::SetCursorPosX(row_x + label_width - ImGui::CalcTextSize(labels[i]).x);
-            changed |= gui_picker_slider_row(labels[i], units[i], &hsv, i, track_width, field_width);
-        }
-        if ( changed ) {
-            picker_update_points(picker, hsv.h * kPi / 180.0f);
-            picker->data.hsv = hsv;
-            milton_update_brushes(milton);
-            gpu_update_picker(milton->renderer, picker);
-            input->flags |= MiltonInputFlags_FULL_REFRESH;
-        }
+    const Rect pbounds = get_bounds_for_picker_and_colors(picker);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(ImVec2((f32)pbounds.left, (f32)pbounds.top),
+                       ImVec2((f32)pbounds.right, (f32)pbounds.bottom), false);
+    draw->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
+        gpu_draw_ui_picker((RenderBackend*)cmd->UserCallbackData, cmd->ClipRect.x, cmd->ClipRect.y,
+                           cmd->ClipRect.z, cmd->ClipRect.w);
+    }, milton->renderer);
+    draw->PopClipRect();
+    const Rect bounds = picker_get_bounds(picker);
+    ImGui::SetCursorScreenPos(ImVec2((f32)picker->panel_left + ImGui::GetStyle().WindowPadding.x,
+                                    (f32)bounds.bottom + ImGui::GetStyle().WindowPadding.y));
+    v3f hsv = picker->data.hsv;
+    const auto& style = ImGui::GetStyle();
+    const char* labels[] = {"H", "S", "V"};
+    const char* units[] = {"\xC2\xB0", "%", "%"};
+    const float row_x = ImGui::GetCursorPosX();
+    const float label_width = max(ImGui::CalcTextSize("H").x,
+                                  max(ImGui::CalcTextSize("S").x, ImGui::CalcTextSize("V").x));
+    const float field_width = ImGui::CalcTextSize("000").x + 2.0f * style.FramePadding.x + 2.0f;
+    const float track_width = max(1.0f, ImGui::GetContentRegionAvail().x - label_width - field_width
+        - max(ImGui::CalcTextSize(units[0]).x, ImGui::CalcTextSize("%").x)
+        - 2.0f * style.ItemSpacing.x - style.ItemInnerSpacing.x);
+    bool changed = false;
+    for ( int i = 0; i < 3; ++i ) {
+        ImGui::SetCursorPosX(row_x + label_width - ImGui::CalcTextSize(labels[i]).x);
+        changed |= gui_picker_slider_row(labels[i], units[i], &hsv, i, track_width, field_width);
+    }
+    if ( changed ) {
+        picker_update_points(picker, hsv.h * kPi / 180.0f);
+        picker->data.hsv = hsv;
+        milton_update_brushes(milton);
+        gpu_update_picker(milton->renderer, picker);
+        input->flags |= MiltonInputFlags_FULL_REFRESH;
     }
     {
         MiltonGui* gui = milton->gui;
@@ -444,14 +577,14 @@ gui_picker_sliders(MiltonInput* input, Milton* milton)
         }
         gui_background_picker_popup(milton);
     }
-    ImGui::End();
 }
 
 // Begins a docked panel whose title bar toggles `collapsed` with a single click. A collapsed panel
 // shows only its title bar. Returns true when the contents should be drawn; always call ImGui::End().
 static bool
 gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapsed,
-                       bool auto_size = false)
+                       bool auto_size = false, MiltonGui* gui = NULL, GuiPane pane = GuiPane_COLOR,
+                       PlatformState* platform = NULL)
 {
     const f32 title_h = ImGui::GetFrameHeight();
     if ( *collapsed ) { size.y = title_h; }
@@ -466,7 +599,9 @@ gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapse
     }
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
     if ( auto_size && !*collapsed ) { flags |= ImGuiWindowFlags_AlwaysAutoResize; }
-    if ( size.y <= title_h ) { flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse; }
+    if ( size.y <= title_h || (gui && pane == GuiPane_COLOR) ) {
+        flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    }
     // Docked panels sit flush against each other. ImGui pads rounded windows below their title bar,
     // which would make a title-only panel overlap the next one.
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
@@ -476,8 +611,51 @@ gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapse
 
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     const ImRect bar = window->TitleBarRect();
-    if ( ImGui::IsMouseClicked(0) && ImGui::IsWindowHovered()
-         && ImGui::IsMouseHoveringRect(bar.Min, bar.Max, false) ) {
+    if ( !gui || gui->panes[pane].side != GuiDock_FLOATING ) {
+        ImGui::BringWindowToDisplayBack(window);
+    }
+    if ( gui ) {
+        GuiPanePlacement& placement = gui->panes[pane];
+        bool hovered = false;
+        bool held = false;
+        // Begin clips widgets to the content area. The drag target is in the title bar.
+        ImGui::PushClipRect(bar.Min, bar.Max, false);
+        const bool clicked = ImGui::ButtonBehavior(bar, window->GetID("##move_pane"), &hovered, &held);
+        ImGui::PopClipRect();
+        const ImVec2 mouse = ImGui::GetMousePos();
+        if ( held && ImGui::IsMouseClicked(0) ) {
+            placement.grab_offset = {mouse.x - pos.x, mouse.y - pos.y};
+            placement.dragging = false;
+        }
+        if ( held && ImGui::IsMouseDragging(0) ) {
+            placement.dragging = true;
+            placement.side = GuiDock_FLOATING;
+        }
+
+        if ( placement.dragging ) {
+            if ( ImGui::IsMousePosValid(&mouse) ) {
+                placement.position = {mouse.x - placement.grab_offset.x, mouse.y - placement.grab_offset.y};
+            }
+            const GuiDockSide target = gui_pane_dock_target(gui, placement.position.x,
+                                                               ImGui::GetIO().DisplaySize.x, size.x);
+
+            if ( !ImGui::IsMouseDown(0) ) {
+                placement.side = target;
+                placement.dragging = false;
+            } else if ( target != GuiDock_FLOATING ) {
+                const f32 stroke = max(gui->scale*2, 1.0f);
+                const ImVec2 inset(stroke*0.5f, stroke*0.5f);
+                ImGui::GetOverlayDrawList()->AddRect(pos + inset, pos + size - inset,
+                                                     ImGui::GetColorU32(ImGuiCol_NavHighlight), 0.0f, 0, stroke);
+            }
+            if ( platform ) { platform->force_next_frame = true; }
+        } else if ( clicked ) {
+            *collapsed = !*collapsed;
+            if ( platform ) { platform->force_next_frame = true; }
+        }
+        if ( hovered || held ) { ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll); }
+    } else if ( ImGui::IsMouseClicked(0) && ImGui::IsWindowHovered()
+                && ImGui::IsMouseHoveringRect(bar.Min, bar.Max, false) ) {
         *collapsed = !*collapsed;
     }
     // Expanded/collapsed arrow at the right end of the title bar.
@@ -498,7 +676,7 @@ gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapse
 
 // Saved views, listed under the layers panel.
 static void
-gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size, b32* collapsed)
+gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size, PlatformState* platform)
 {
     static i64 renaming_idx = -1;
     static b32 focus_rename_field = false;
@@ -507,7 +685,8 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
     DArray<ViewBookmark>* bookmarks = &milton->canvas->bookmarks;
     if ( renaming_idx >= bookmarks->count ) { renaming_idx = -1; }
 
-    if ( gui_begin_docked_panel("Bookmarks", pos, size, collapsed) ) {
+    if ( gui_begin_docked_panel("Bookmarks", pos, size, &milton->gui->bookmarks_collapsed,
+                                false, milton->gui, GuiPane_BOOKMARKS, platform) ) {
         const ImGuiStyle& st = ImGui::GetStyle();
         const f32 ui_scale = milton->gui->scale;
 

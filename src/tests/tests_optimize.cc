@@ -734,6 +734,9 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--flight-path") == 0 ) {
         return test_flight_path() ? 0 : 1;
     }
+    if ( argc == 2 && strcmp(argv[1], "--panel-docking") == 0 ) {
+        return test_panel_docking() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--background-picker") == 0 ) {
         return test_background_picker_deferred() ? 0 : 1;
     }

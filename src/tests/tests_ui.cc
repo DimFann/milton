@@ -1,3 +1,153 @@
+test_panel_docking()
+{
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    io.DisplaySize = ImVec2(1000, 700);
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+
+    MiltonGui gui = {};
+    gui.scale = 1;
+    GuiPanePlacement& pane = gui.panes[GuiPane_COLOR];
+    b32 collapsed = false;
+    auto frame = [&](f32 x, f32 y, bool down) {
+        io.MousePos = ImVec2(x, y);
+        io.MouseDown[0] = down;
+        ImGui::NewFrame();
+        const ImVec2 pos = pane.side == GuiDock_FLOATING
+                           ? ImVec2(pane.position.x, pane.position.y)
+                           : ImVec2(gui_dock_pane_x(&gui, pane.side, io.DisplaySize.x, 240), 0);
+        gui_begin_docked_panel("Color", pos, ImVec2(240, 240), &collapsed, false, &gui);
+        ImGui::End();
+        const bool highlighted = ImGui::GetOverlayDrawList()->VtxBuffer.Size > 0;
+        ImGui::Render();
+        return highlighted;
+    };
+
+    frame(800, 8, false);
+    frame(800, 8, true);
+    frame(800, 8, false);
+    bool passed = collapsed && pane.side == GuiDock_RIGHT;
+    frame(800, 8, true);
+    passed = !frame(500, 200, true) && passed;
+    frame(500, 200, false);
+    passed = passed && collapsed && pane.side == GuiDock_FLOATING
+             && pane.position.x == 460 && pane.position.y == 192;
+
+    frame(500, 200, false);
+    frame(500, 200, true);
+    // The left dock is inset by the toolbar and options. Neither the pointer nor the pane
+    // needs to reach the outside of the application.
+    const f32 left_drop = gui_dock_pane_x(&gui, GuiDock_LEFT, io.DisplaySize.x, 240) + 40 + 20;
+    passed = frame(left_drop, 200, true) && passed;
+    frame(left_drop, 200, false);
+    passed = passed && collapsed && pane.side == GuiDock_LEFT
+             && gui.panes[GuiPane_LAYERS].side == GuiDock_RIGHT;
+
+    const f32 left_title = gui_dock_pane_x(&gui, GuiDock_LEFT, io.DisplaySize.x, 240) + 40;
+    frame(left_title, 8, false);
+    frame(left_title, 8, true);
+    // The pane's right edge is twenty pixels from the screen edge, but the pointer is far inside.
+    const f32 right_drop = gui_dock_pane_x(&gui, GuiDock_RIGHT, io.DisplaySize.x, 240) + 40 - 20;
+    passed = frame(right_drop, 200, true) && passed;
+    frame(right_drop, 200, false);
+    passed = passed && pane.side == GuiDock_RIGHT;
+    pane.side = GuiDock_LEFT;
+
+    Milton milton = {};
+    milton.gui = &gui;
+    MiltonInput input = {};
+    auto toolbar_frame = [&](f32 x, bool down) {
+        io.MousePos = ImVec2(x, 8);
+        io.MouseDown[0] = down;
+        ImGui::NewFrame();
+        gui_tools_window(&input, NULL, &milton);
+        ImGui::Render();
+    };
+    toolbar_frame(12, false);
+    toolbar_frame(12, true);
+    toolbar_frame(980, true);
+    toolbar_frame(980, false);
+    passed = passed && gui.toolbar_on_right && !gui.toolbar_dragging;
+
+    gui.panel_width = 240;
+    gui_anchor_picker_top_right(&gui, (i32)io.DisplaySize.x);
+    passed = passed && gui.picker.panel_left == 0 && gui.picker.panel_right == 240;
+    const f32 options_x = gui_tool_options_x(&gui, io.DisplaySize.x);
+    passed = passed && options_x + GUI_TOOL_OPTIONS_WIDTH + 6 == io.DisplaySize.x - kToolsPanelWidth;
+    gui.visible = true;
+    gui.picker.controls_height = 80;
+    ColorButton swatch = {};
+    gui.picker.color_buttons = &swatch;
+    pane.side = GuiDock_FLOATING;
+    pane.position = {750, 100};
+    gui_anchor_picker_top_right(&gui, (i32)io.DisplaySize.x);
+    const ImVec2 picker_pos((f32)gui.picker.panel_left, (f32)gui.picker_title_y);
+    const Rect picker_bounds = get_bounds_for_picker_and_colors(&gui.picker);
+    auto overlap_frame = [&](v2i mouse) {
+        io.MousePos = ImVec2((f32)mouse.x, (f32)mouse.y);
+        ImGui::NewFrame();
+        gui_begin_docked_panel("Color###color_picker", picker_pos,
+                               ImVec2(240, (f32)picker_bounds.bottom - picker_pos.y),
+                               &gui.picker_collapsed, false, &gui);
+        ImGuiWindow* color = ImGui::GetCurrentWindow();
+        gui_draw_picker_contents(&input, &milton);
+        ImGui::End();
+        gui_begin_docked_panel("Docked layers", ImVec2(760, 0), ImVec2(240, 700),
+                               &gui.layers_collapsed, false, &gui, GuiPane_LAYERS);
+        ImGuiWindow* docked = ImGui::GetCurrentWindow();
+        ImGui::End();
+
+        const bool picker_input = gui_picker_pointer_passthrough(&gui, mouse);
+        ImGui::Render();
+        ImDrawData* draw_data = ImGui::GetDrawData();
+        int color_order = -1;
+        int dock_order = -1;
+        for ( int i = 0; i < draw_data->CmdListsCount; ++i ) {
+            if ( draw_data->CmdLists[i] == docked->DrawList ) { dock_order = i; }
+            if ( draw_data->CmdLists[i] == color->DrawList ) {
+                for ( const ImDrawCmd& cmd : color->DrawList->CmdBuffer ) {
+                    if ( cmd.UserCallback ) { color_order = i; }
+                }
+            }
+        }
+        passed = passed && dock_order >= 0 && color_order > dock_order;
+        return picker_input;
+    };
+    overlap_frame(gui.picker.center);
+    passed = overlap_frame(gui.picker.center) && passed;
+    passed = !overlap_frame({gui.picker.center.x, (i32)gui.picker.bounds.bottom + 10}) && passed;
+
+    gui.toolbar_on_right = false;
+    pane.side = GuiDock_RIGHT;
+    frame(800, 8, false);
+    frame(800, 8, true);
+    passed = frame(65, 100, true) && passed;
+    frame(65, 100, false);
+    passed = passed && pane.side == GuiDock_OUTER_LEFT
+             && gui_dock_pane_x(&gui, pane.side, io.DisplaySize.x, 240) == 0
+             && gui_toolbar_x(&gui, io.DisplaySize.x) == 240
+             && gui_tool_options_x(&gui, io.DisplaySize.x) == 240 + kToolsPanelWidth + 6;
+
+    gui.toolbar_on_right = true;
+    passed = passed && gui_dock_column(&gui, pane.side) == GuiDock_LEFT;
+    frame(40, 8, false);
+    frame(40, 8, true);
+    passed = frame(775, 100, true) && passed;
+    frame(775, 100, false);
+    const f32 toolbar_x = gui_toolbar_x(&gui, io.DisplaySize.x);
+    passed = passed && pane.side == GuiDock_OUTER_RIGHT
+             && gui_dock_pane_x(&gui, pane.side, io.DisplaySize.x, 240) == 760
+             && toolbar_x + kToolsPanelWidth == 760
+             && gui_tool_options_x(&gui, io.DisplaySize.x) + GUI_TOOL_OPTIONS_WIDTH + 6 == toolbar_x;
+
+    ImGui::DestroyContext();
+    fprintf(passed ? stdout : stderr, "Panel docking: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
 test_background_picker_deferred()
 {
     ImGui::CreateContext();

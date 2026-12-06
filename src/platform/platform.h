@@ -204,6 +204,11 @@ struct PlatformSettings
     i32 tool_options_collapsed;
     i32 perspective_visible;
     i32 perspective_collapsed;
+    i32 toolbar_on_right;
+    // Color, Layers, Bookmarks. A zero side restores the original right dock.
+    i32 pane_side[3];
+    i32 pane_x[3];
+    i32 pane_y[3];
 };
 
 // Defined in platform_windows.cc

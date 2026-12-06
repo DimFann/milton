@@ -92,20 +92,53 @@ gui_pressure_curve_editor(MiltonSettings* s, f32 ui_scale)
 }
 
 static void
-gui_tools_window(MiltonInput* input, Milton* milton)
+gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
 {
     const f32 s = milton->gui->scale;
     const f32 top = milton->gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
     const ImVec2 display = ImGui::GetIO().DisplaySize;
 
-    ImGui::SetNextWindowPos(ImVec2(0, top));
-    ImGui::SetNextWindowSize(ImVec2(s*kToolsPanelWidth, display.y - top));
+    MiltonGui* gui = milton->gui;
+    const f32 width = s*kToolsPanelWidth;
+    const f32 right = max(0.0f, display.x - width);
+    const ImVec2 mouse = ImGui::GetMousePos();
+    if ( gui->toolbar_dragging && !ImGui::IsMouseDown(0) ) {
+        if ( ImGui::IsMousePosValid() ) { gui->toolbar_on_right = mouse.x >= display.x*0.5f; }
+        gui->toolbar_dragging = false;
+        if ( platform ) { platform->force_next_frame = true; }
+    }
+    const f32 x = gui->toolbar_dragging ? clamp(mouse.x - gui->toolbar_grab_offset, 0.0f, right)
+                                        : gui_toolbar_x(gui, display.x);
+    ImGui::SetNextWindowPos(ImVec2(x, top));
+    ImGui::SetNextWindowSize(ImVec2(width, display.y - top));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s*4, s*4));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
     if ( ImGui::Begin("Tools", NULL, flags) ) {
+        ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
+        const ImVec2 grip_pos = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("##move_toolbar", ImVec2(s*kToolButtonSize, s*10));
+        const bool held = ImGui::IsItemActive();
+        const bool hovered = ImGui::IsItemHovered();
+        if ( held && ImGui::IsMouseClicked(0) ) { gui->toolbar_grab_offset = mouse.x - x; }
+        if ( held && ImGui::IsMouseDragging(0) ) {
+            gui->toolbar_dragging = true;
+            if ( platform ) { platform->force_next_frame = true; }
+        }
+        if ( held || hovered ) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            if ( hovered && !held ) { ImGui::SetTooltip("Drag toolbar to the left or right edge"); }
+        }
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const f32 center = grip_pos.x + s*kToolButtonSize*0.5f;
+        for ( int i = 0; i < 2; ++i ) {
+            const f32 y = grip_pos.y + s*(3 + i*3);
+            draw->AddLine(ImVec2(center - s*7, y), ImVec2(center + s*7, y),
+                          ImGui::GetColorU32(held || hovered ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+        }
+
         struct Tool { Texts text; BindableAction action; MiltonMode mode; const char* label; GuiIcon icon; };
         const Tool tools[] = {
             { TXT_switch_to_brush,               Action_MODE_PEN,                 MiltonMode::PEN,                 "Brush",  GuiIcon_BRUSH },
@@ -167,7 +200,7 @@ gui_tools_window(MiltonInput* input, Milton* milton)
     ImGui::PopStyleVar(2);
 }
 
-// Compact options for the selected tool, floating at the top left next to the tool panel.
+// Compact options for the selected tool sit next to the toolbar.
 // ---- Brush presets (pen and eraser). Stored in presets.bin next to the settings.
 struct BrushPreset
 {
@@ -457,10 +490,10 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     const f32 s = gui->scale;
     i32 window_height = 0;
 
-    gui_tools_window(input, milton);
+    gui_tools_window(input, platform, milton);
 
     const f32 top = gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;
-    ImGui::SetNextWindowPos(ImVec2(s*kToolsPanelWidth + s*6, top + s*6));
+    ImGui::SetNextWindowPos(ImVec2(gui_tool_options_x(gui, ImGui::GetIO().DisplaySize.x), top + s*6));
     ImGui::SetNextWindowSize(ImVec2(s*GUI_TOOL_OPTIONS_WIDTH, 0));
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
@@ -486,6 +519,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     snprintf(title_id, sizeof(title_id), "%s###brush_options", title);
 
     if ( ImGui::Begin(title_id, NULL, flags) ) {
+        ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
         // Clicking the title bar toggles the panel's contents.
         {
             ImVec2 wp = ImGui::GetWindowPos();
@@ -740,324 +774,3 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     if ( prefs ) { prefs->tool_options_collapsed = gui->tool_options_collapsed; }
     return window_height;
 }
-void
-gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_settings, b32* reset_gui)
-{
-    // Menu ----
-    int menu_style_stack = 0;
-
-    MiltonGui* gui = milton->gui;
-    CanvasState* canvas = milton->canvas;
-
-    // TODO: translate
-
-    if ( gui->menu_visible ) {
-        if ( ImGui::BeginMainMenuBar() ) {
-            if ( ImGui::BeginMenu(loc(TXT_file)) ) {
-                if ( ImGui::MenuItem(loc(TXT_new_milton_canvas)) ) {
-                    b32 save_file = false;
-                    if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
-                        if ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) {
-                            save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), "Save?");
-                        }
-                    }
-                    if ( save_file ) {
-                        PATH_CHAR* name = platform_save_dialog(FileKind_MILTON_CANVAS);
-                        if ( name ) {
-                            milton_log("Saving to %s\n", name);
-                            milton_set_canvas_file(milton, name);
-                            milton_save(milton);
-                            b32 del = platform_delete_file_at_config(TO_PATH_STR("MiltonPersist.mlt"), DeleteErrorTolerance_OK_NOT_EXIST);
-                            if ( del == false ) {
-                                platform_dialog("Could not delete contents. The work will be still be there even though you saved it to a file.",
-                                                "Info");
-                            }
-                        }
-                    }
-
-                    // New Canvas
-                    milton_reset_canvas_and_set_default(milton);
-                    canvas = milton->canvas;
-                    input->flags |= MiltonInputFlags_FULL_REFRESH;
-                    milton->flags |= MiltonStateFlags_DEFAULT_CANVAS;
-                }
-                b32 save_requested = false;
-                if ( ImGui::MenuItem(loc(TXT_open_milton_canvas)) ) {
-                    // If current canvas is MiltonPersist, then prompt to save
-                    if ( ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) ) {
-                        b32 save_file = false;
-                        if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
-                            save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), "Save?");
-                        }
-                        if ( save_file ) {
-                            PATH_CHAR* name = platform_save_dialog(FileKind_MILTON_CANVAS);
-                            if ( name ) {
-                                milton_log("Saving to %s\n", name);
-                                milton_set_canvas_file(milton, name);
-                                milton_save(milton);
-                                b32 del = platform_delete_file_at_config(TO_PATH_STR("MiltonPersist.mlt"),
-                                                                         DeleteErrorTolerance_OK_NOT_EXIST);
-                                if ( del == false ) {
-                                    platform_dialog("Could not delete default canvas. Contents will be still there when you create a new canvas.",
-                                                    "Info");
-                                }
-                            }
-                        }
-                    }
-                    PATH_CHAR* fname = platform_open_dialog(FileKind_MILTON_CANVAS);
-                    if ( fname ) {
-                        milton_set_canvas_file(milton, fname);
-                        input->flags |= MiltonInputFlags_OPEN_FILE;
-                    }
-                }
-                if ( ImGui::MenuItem("Save Milton Canvas", "Ctrl+S") ) {
-                    if ( !(milton->flags & MiltonStateFlags_DEFAULT_CANVAS) ) {
-                        input->flags |= MiltonInputFlags_SAVE_FILE;
-                    } else {
-                        save_requested = true;
-                    }
-                }
-                if ( ImGui::MenuItem(loc(TXT_save_milton_canvas_as_DOTS)) || save_requested ) {
-                    // NOTE(possible refactor): There is a copy of this at milton.c end of file
-                    PATH_CHAR* name = platform_save_dialog(FileKind_MILTON_CANVAS);
-                    if ( name ) {
-                        milton_log("Saving to %s\n", name);
-                        milton_set_canvas_file(milton, name);
-                        input->flags |= MiltonInputFlags_SAVE_FILE;
-                        b32 del = platform_delete_file_at_config(TO_PATH_STR("MiltonPersist.mlt"),
-                                                                 DeleteErrorTolerance_OK_NOT_EXIST);
-                        if ( del == false ) {
-                            platform_dialog(loc(TXT_could_not_delete_default_canvas),
-                                            "Info");
-                        }
-                    }
-                }
-                if ( ImGui::MenuItem(loc(TXT_export_to_image_DOTS)) ) {
-                    milton_enter_mode(milton, MiltonMode::EXPORTING);
-                }
-                if ( ImGui::MenuItem(loc(TXT_settings)) && !show_settings ) {
-                    milton_set_gui_visibility(milton, true);
-                    show_settings = true;
-                    *gui->original_settings = *milton->settings;
-                    for (sz i = Action_FIRST; i < Action_COUNT; ++i) {
-                        gui->scratch_binding_key[i][0] = gui->original_settings->bindings.bindings[i].bound_key;
-                    }
-                }
-                if ( ImGui::MenuItem(loc(TXT_quit)) ) {
-                    milton_try_quit(milton);
-                }
-                ImGui::EndMenu();
-            } // file menu
-            if ( ImGui::BeginMenu(loc(TXT_edit)) ) {
-                if ( ImGui::MenuItem(loc(TXT_undo) ) ) {
-                    input->flags |= MiltonInputFlags_UNDO;
-                }
-                if ( ImGui::MenuItem(loc(TXT_redo)) ) {
-                    input->flags |= MiltonInputFlags_REDO;
-                }
-                ImGui::Separator();
-                if ( ImGui::MenuItem("Optimize...") ) {
-                    optimize_request(milton);
-                }
-                ImGui::EndMenu();
-            }
-
-            if ( ImGui::BeginMenu(loc(TXT_canvas), /*enabled=*/true) ) {
-                if ( ImGui::BeginMenu(loc(TXT_set_background_color)) ) {
-                    gui_background_picker(milton, BackgroundPickerSource_MENU);
-                    ImGui::TextDisabled("Preview is approximate until released.");
-                    ImGui::EndMenu();
-                }
-                if ( ImGui::MenuItem(loc(TXT_zoom_in)) ) {
-                    if ( milton_set_zoom_at_screen_center(milton) ) { input->scale++; }
-                }
-                if ( ImGui::MenuItem(loc(TXT_zoom_out)) ) {
-                    if ( milton_set_zoom_at_screen_center(milton) ) { input->scale--; }
-                }
-                ImGui::EndMenu();
-            }
-            if ( ImGui::BeginMenu(loc(TXT_tools)) ) {
-                if ( ImGui::MenuItem("Hotkeys...") ) {
-                    gui->show_hotkeys = true;
-                    milton_set_gui_visibility(milton, true);
-                }
-                if ( ImGui::MenuItem("Pen & Input Settings...") ) {
-                    gui->show_pen_settings = true;
-                    milton_set_gui_visibility(milton, true);
-                }
-                // Brush
-                if ( ImGui::MenuItem(loc(TXT_brush)) ) {
-                    input->mode_to_set = MiltonMode::PEN;
-                }
-                if ( ImGui::BeginMenu(loc(TXT_brush_options)) ) {
-
-                    // Toggling brush smoothing is barely noticeable...
-
-                    // b32 smoothing_enabled = milton_brush_smoothing_enabled(milton);
-                    // char* entry_str = smoothing_enabled? loc(TXT_disable_stroke_smoothing) : loc(TXT_enable_stroke_smoothing);
-
-                    // if ( ImGui::MenuItem(entry_str) ) {
-                    //     milton_toggle_brush_smoothing(milton);
-                    // }
-
-                    // Decrease / increase brush size
-                    if ( ImGui::MenuItem(loc(TXT_decrease_brush_size)) ) {
-                        for (int i=0;i<5;++i) milton_decrease_brush_size(milton);
-                    }
-                    if ( ImGui::MenuItem(loc(TXT_increase_brush_size)) ) {
-                        for (int i=0;i<5;++i) milton_increase_brush_size(milton);
-                    }
-                    // Opacity shortcuts
-
-                    f32 opacities[] = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f };
-                    for ( i32 i = 0; i < array_count(opacities); ++i ) {
-                        char entry[128] = {};
-                        snprintf(entry, array_count(entry), "%s %d%% - [%d]",
-                                 loc(TXT_set_opacity_to), (int)(100 * opacities[i]), i == 9 ? 0 : i+1);
-                        if ( ImGui::MenuItem(entry) ) {
-                            milton_set_brush_alpha(milton, opacities[i]);
-                        }
-                    }
-                    ImGui::EndMenu();
-                }
-                // Eraser
-                if ( ImGui::MenuItem(loc(TXT_eraser)) ) {
-                    input->mode_to_set = MiltonMode::ERASER;
-                }
-                // Panning
-                char* move_str = platform->is_panning==false? loc(TXT_move_canvas) : loc(TXT_stop_moving_canvas);
-                if ( ImGui::MenuItem(move_str) ) {
-                    platform->waiting_for_pan_input = true;
-                }
-                // Eye Dropper
-                if ( ImGui::MenuItem(loc(TXT_eye_dropper)) ) {
-                    input->mode_to_set = MiltonMode::EYEDROPPER;
-                }
-                ImGui::EndMenu();
-            }
-            if ( ImGui::BeginMenu(loc(TXT_view)) ) {
-                if ( ImGui::MenuItem(loc(TXT_toggle_gui_visibility)) ) {
-                    milton_toggle_gui_visibility(milton);
-                }
-
-                if ( ImGui::MenuItem(loc(TXT_peek_out)) ) {
-                    peek_out_trigger_start(milton, PeekOut_CLICK_TO_EXIT);
-                }
-
-                if ( ImGui::MenuItem(loc(TXT_reset_view_at_origin)) ) {
-                    reset_transform_at_origin(
-                        &milton->view->pan_center,
-                        &milton->view->scale,
-                        &milton->view->angle);
-                    gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
-                }
-
-                if ( ImGui::MenuItem(loc(TXT_reset_GUI)) ) {
-                    *reset_gui = true;
-                }
-
-                if ( ImGui::MenuItem("Flight Path", NULL, milton->gui->show_flight_path) ) {
-                    milton->gui->show_flight_path = !milton->gui->show_flight_path;
-                    milton_set_gui_visibility(milton, true);
-                }
-
-                if ( ImGui::MenuItem("Perspective", NULL, milton->gui->show_perspective) ) {
-                    milton->gui->show_perspective = !milton->gui->show_perspective;
-                    milton_set_gui_visibility(milton, true);
-                }
-
-#if MILTON_ENABLE_PROFILING
-                if ( ImGui::MenuItem("Toggle Debug Data [BACKQUOTE]") ) {
-                    milton->viz_window_visible = !milton->viz_window_visible;
-                }
-#endif
-                ImGui::EndMenu();
-            }
-            if ( ImGui::BeginMenu(loc(TXT_help)) ) {
-                if ( ImGui::MenuItem(loc(TXT_help_me)) ) {
-                    //platform_open_link("https://www.youtube.com/watch?v=g27gHio2Ohk");
-                    platform_open_link("http://www.miltonpaint.com/help/");
-                }
-                if ( ImGui::MenuItem(loc(TXT_milton_version)) ) {
-                    char buffer[1024];
-                    snprintf(buffer, array_count(buffer),
-                             "Milton version %d.%d.%d",
-                             MILTON_MAJOR_VERSION, MILTON_MINOR_VERSION, MILTON_MICRO_VERSION);
-                    platform_dialog(buffer, "Milton Version");
-                }
-                if (  ImGui::MenuItem(loc(TXT_website))  ) {
-                    platform_open_link("http://miltonpaint.com");
-                }
-                ImGui::EndMenu();
-            }
-            PATH_CHAR* utf16_name = str_trim_to_last_slash(milton->persist->mlt_file_path);
-
-            char file_name[MAX_PATH] = {};
-            utf16_to_utf8_simple(utf16_name, file_name);
-
-            char msg[1024];
-            WallTime lst = milton->persist->last_save_time;
-
-            // TODO: Translate!
-            snprintf(msg, 1024, "\t%s -- Last saved: %.2d:%.2d:%.2d\t\tZoom level %.6f%s",
-                     (milton->flags & MiltonStateFlags_DEFAULT_CANVAS) ? loc(TXT_OPENBRACKET_default_canvas_CLOSE_BRACKET):
-                     file_name,
-                     lst.hours, lst.minutes, lst.seconds,
-                     // We divide by the default scale to give a frame of
-                     // reference to the user, where 1.0 is the default. For
-                     // our calculations in other places, we don't do the
-                     // divide.
-                     milton_zoom_level(milton, milton->view->scale),
-                     milton_coordinate_resolution(milton) == MLT_RESOLUTION_DEEP ? "" : " (legacy zoom)");
-
-            if ( ImGui::BeginMenu(msg, /*bool enabled = */false) ) {
-                ImGui::EndMenu();
-            }
-            // Canvas rotation and flip.
-            {
-                CanvasView* view = milton->view;
-                i32 angle = (i32)roundf(view->angle / PI * 180.0f) % 360;
-                if ( angle < 0 ) { angle += 360; }
-                ImGui::AlignTextToFramePadding();
-                ImGui::Text("%s", loc(TXT_rotation));
-                ImGui::PushItemWidth(gui->scale * 44);
-                if ( ImGui::InputInt("##rotation", &angle, 0, 0,
-                                     ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsDecimal) ) {
-                    f32 previous_angle = view->angle;
-                    view->angle = (f32)angle / 180.0f * PI;
-                    if ( !milton_set_zoom_at_screen_center(milton) ) { view->angle = previous_angle; }
-                }
-                ImGui::PopItemWidth();
-                if ( gui_small_icon_button("reset_rotation", GuiIcon_RESET_ROTATION, "R") ) {
-                    milton_reset_rotation(milton);
-                }
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset Rotation"); }
-                if ( gui_small_icon_button("reset_zoom", GuiIcon_RESET_ZOOM, "Z") ) {
-                    milton_reset_zoom(milton);
-                }
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset Zoom"); }
-                if ( gui_small_icon_button("home", GuiIcon_HOME, "H") ) {
-                    milton_go_home(milton);
-                }
-                if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Canvas origin, default zoom level and no rotation.");
-                }
-                if ( gui_small_icon_button("nearest", GuiIcon_NEAREST, "N") ) {
-                    milton_center_on_nearest_stroke(milton);
-                }
-                if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Centre on the nearest stroke in a visible layer, keeping the zoom.");
-                }
-                if ( gui_small_icon_button("flip", GuiIcon_FLIP, "F") ) {
-                    milton_flip_canvas_horizontal(milton);
-                }
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Flip horizontally"); }
-            }
-            ImGui::EndMainMenuBar();
-        }
-        ImGui::PopStyleColor(menu_style_stack);
-    }
-}
-
-
-static void

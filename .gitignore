@@ -25,6 +25,9 @@ VS2015/Milton/x86
 *.vs
 
 
+# Local PowerShell module discovery cache
+/Microsoft/Windows/PowerShell/ModuleAnalysisCache
+
 # Windows profiler
 *.sleepy
 

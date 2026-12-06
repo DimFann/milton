@@ -153,9 +153,6 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
     tool_state_tick(milton);
     // ImGui Section
 
-    // Spawn below the picker
-    const Rect pbounds = get_bounds_for_picker_and_colors(&gui->picker);
-
     int color_stack = 0;
 
     static auto color_window_background = ImVec4{.929f, .949f, .957f, 1};
@@ -284,12 +281,20 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
     if ( !loaded_layout_state ) {
         loaded_layout_state = true;
         gui->tool_options_collapsed = prefs->tool_options_collapsed != 0;
+        gui->toolbar_on_right = prefs->toolbar_on_right != 0;
+        for ( int i = 0; i < GuiPane_COUNT; ++i ) {
+            gui->panes[i].side = (GuiDockSide)clamp(prefs->pane_side[i], (i32)GuiDock_RIGHT, (i32)GuiDock_OUTER_RIGHT);
+            gui->panes[i].position = {(f32)prefs->pane_x[i], (f32)prefs->pane_y[i]};
+        }
         gui->perspective_collapsed = prefs->perspective_collapsed != 0;
         gui->show_perspective = prefs->perspective_visible != 0;
     }
     gui_menu(input, platform, milton, show_settings, &reset_gui);
     if ( reset_gui ) {
         gui->tool_options_collapsed = false;
+        gui->toolbar_on_right = false;
+        gui->toolbar_dragging = false;
+        for ( GuiPanePlacement& pane : gui->panes ) { pane = {}; }
         gui->perspective_collapsed = false;
     }
     prefs->perspective_visible = gui->show_perspective;
@@ -405,7 +410,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         }
         milton->current_mode = real_mode;
 
-        gui_layer_window(input, platform, milton, brush_window_height, prefs, reset_gui);
+        prefs->toolbar_on_right = gui->toolbar_on_right;
+        gui_layer_window(input, platform, milton, prefs, reset_gui);
 
         if ( gui->show_perspective ) {
             const f32 menu_top = gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f;

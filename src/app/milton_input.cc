@@ -495,12 +495,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         gui_imgui_set_ungrabbed(milton->gui);
     }
 
-    if ( gui_picker_shown(milton->gui) ) {
-        render_flags |= RenderBackendFlags_GUI_VISIBLE;
-    } else {
-        render_flags &= ~RenderBackendFlags_GUI_VISIBLE;
-    }
-
     b32 sel_consumed = perspective_consumed ? false : selection_tick(milton, input);
     if ( selection_take_dirty(milton) ) {
         should_save = true;

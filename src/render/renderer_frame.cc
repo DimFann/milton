@@ -777,15 +777,7 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
 
     POP_GRAPHICS_GROUP();
 
-    // Render GUI on top of helper_texture
-
-    // Render color picker
-    // TODO: Only render if view rect intersects picker rect
-    if ( r->flags & RenderBackendFlags_GUI_VISIBLE ) {
-        gpu_draw_picker_quad(r->picker_program, r->vbo_picker, r->vbo_picker_norm);
-    }
-
-    // Do post-processing on painting and on GUI elements. Draw to backbuffer
+    // Post-process the canvas into the backbuffer.
 
     PUSH_GRAPHICS_GROUP("postproc");
     glBindFramebufferEXT(GL_FRAMEBUFFER, 0);

@@ -530,6 +530,28 @@ gpu_draw_picker_quad(GLuint program, GLuint vbo, GLuint vbo_norm)
     glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
 }
 
+// Draw inside an ImGui command without modifying its vertex array or shader state.
+void
+gpu_draw_ui_picker(RenderBackend* r, f32 left, f32 top, f32 right, f32 bottom)
+{
+    if ( !r ) { return; }
+    GLint program, vao, buffer, scissor[4], viewport[4];
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &buffer);
+    glGetIntegerv(GL_SCISSOR_BOX, scissor);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+
+    glBindVertexArray(r->vao);
+    glScissor((GLint)left, viewport[3] - (GLint)bottom, (GLsizei)(right - left), (GLsizei)(bottom - top));
+    gpu_draw_picker_quad(r->picker_program, r->vbo_picker, r->vbo_picker_norm);
+
+    glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+    glBindVertexArray((GLuint)vao);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)buffer);
+    gl::use_program((GLuint)program);
+}
+
 void
 gpu_render_hud_picker(RenderBackend* r)
 {

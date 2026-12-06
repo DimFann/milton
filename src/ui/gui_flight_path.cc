@@ -26,8 +26,7 @@ gui_flight_path_canvas_bounds(Milton* milton)
         lo.y += gui_menu_bar_height(milton->gui->scale);
     }
     if ( milton->gui->visible ) {
-        lo.x += milton->gui->scale * (kToolsPanelWidth + 6 + GUI_TOOL_OPTIONS_WIDTH);
-        hi.x = min(hi.x, (f32)get_bounds_for_picker_and_colors(&milton->gui->picker).left);
+        gui_canvas_side_bounds(milton->gui, hi.x, &lo.x, &hi.x);
     }
     return ImRect(lo, hi);
 }
