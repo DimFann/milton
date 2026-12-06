@@ -785,7 +785,7 @@ main(int argc, char** argv)
 #endif
     if ( argc == 2 && strcmp(argv[1], "--blur-performance") == 0 ) {
         return test_navigation_preview() && test_input_priority() && test_brush_resize_priority()
-               && test_blur(true) ? 0 : 1;
+               && test_blur(true) && test_blur(true, true) ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--blur") == 0 ) {
         bool ui = test_blur_tool_ui();

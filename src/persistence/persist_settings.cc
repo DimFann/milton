@@ -65,7 +65,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     constexpr size_t pre_blur_max_size = offsetof(MiltonSettings, navigation_cache_mb) - 3 * sizeof(Binding);
     constexpr size_t legacy_max_size = pre_blur_max_size - sizeof(Binding);
     constexpr size_t pre_contextual_max_size = offsetof(MiltonSettings, perspective_upward_bias) - 2 * sizeof(Binding);
-    constexpr size_t pre_membrane_max_size = sizeof(MiltonSettings) - sizeof(Binding);
+    constexpr size_t pre_membrane_max_size = offsetof(MiltonSettings, high_precision_canvas) - sizeof(Binding);
     constexpr size_t bindings_end = offsetof(MiltonSettings, pressure_smoothing);
     int missing = struct_size < legacy_max_size ? 3
                 : struct_size < pre_blur_max_size ? 2

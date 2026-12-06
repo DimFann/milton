@@ -39,7 +39,7 @@ void gpu_stop_canvas_worker(RenderBackend* renderer);
 
 RenderBackend* gpu_allocate_render_backend(Arena* arena);
 
-b32 gpu_init(RenderBackend* renderer, CanvasView* view, ColorPicker* picker);
+b32 gpu_init(RenderBackend* renderer, CanvasView* view, ColorPicker* picker, bool high_precision_canvas = false);
 
 
 // Immediate-mode functions

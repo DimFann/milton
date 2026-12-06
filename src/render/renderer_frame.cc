@@ -207,7 +207,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     auto apply_preserve_opacity = [&](RenderElement* re, GLuint target) {
         if ( !r->blur_brush_textures[0] ) {
             for ( GLuint& texture : r->blur_brush_textures ) {
-                texture = gl::new_color_texture(r->width, r->height);
+                texture = gl::new_color_texture(r->width, r->height, r->color_format);
             }
         }
         glDisable(GL_DEPTH_TEST);
@@ -245,7 +245,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 #endif
         if ( !r->blur_brush_textures[0] ) {
             for ( GLuint& texture : r->blur_brush_textures ) {
-                texture = gl::new_color_texture(r->width, r->height);
+                texture = gl::new_color_texture(r->width, r->height, r->color_format);
             }
         }
         glDisable(GL_DEPTH_TEST);
@@ -371,8 +371,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     };
     auto save_cache = [&]() {
         if ( !r->replay_layer_texture ) {
-            r->replay_layer_texture = gl::new_color_texture(r->width, r->height);
-            r->replay_canvas_texture = gl::new_color_texture(r->width, r->height);
+            r->replay_layer_texture = gl::new_color_texture(r->width, r->height, r->color_format);
+            r->replay_canvas_texture = gl::new_color_texture(r->width, r->height, r->color_format);
         }
         copy_texture(layer_texture, r->replay_layer_texture);
         copy_texture(r->canvas_texture, r->replay_canvas_texture);
@@ -414,13 +414,13 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             if ( group_depth == r->group_textures.count ) { push(&r->group_textures, GroupRenderTextures{}); }
             GroupRenderTextures& group = r->group_textures[group_depth++];
             if ( !group.canvas ) {
-                group.canvas = gl::new_color_texture(r->width, r->height);
-                group.paint = gl::new_color_texture(r->width, r->height);
-                group.eraser = gl::new_color_texture(r->width, r->height);
+                group.canvas = gl::new_color_texture(r->width, r->height, r->color_format);
+                group.paint = gl::new_color_texture(r->width, r->height, r->color_format);
+                group.eraser = gl::new_color_texture(r->width, r->height, r->color_format);
             } else if ( group.width != r->width || group.height != r->height ) {
-                gl::resize_color_texture(group.canvas, r->width, r->height);
-                gl::resize_color_texture(group.paint, r->width, r->height);
-                gl::resize_color_texture(group.eraser, r->width, r->height);
+                gl::resize_color_texture(group.canvas, r->width, r->height, r->color_format);
+                gl::resize_color_texture(group.paint, r->width, r->height, r->color_format);
+                gl::resize_color_texture(group.eraser, r->width, r->height, r->color_format);
             }
             group.width = r->width; group.height = r->height;
             group.saved_canvas = r->canvas_texture;
@@ -573,7 +573,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                 if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH
                                   | RenderElementFlags_PRESERVE_OPACITY) ) {
                     if ( !r->opacity_stroke_texture ) {
-                        r->opacity_stroke_texture = gl::new_color_texture(r->width, r->height);
+                        r->opacity_stroke_texture = gl::new_color_texture(r->width, r->height, r->color_format);
                     }
                     if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH) ) {
                         render_opacity_stroke(re, re->master_alpha, {1,1,1,1});

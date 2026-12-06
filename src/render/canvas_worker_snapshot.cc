@@ -115,6 +115,7 @@ struct CanvasWorker
     DArray<u8> coverage;
     u64 history_bytes, history_clock;
     CanvasView initial_view;
+    GLint color_format;
 #if defined(TESTING)
     SDL_atomic_t hold, entered, completed, render_thread, hold_after_completion, reference_only;
     SDL_atomic_t single_tile_batches, hold_after_partial, partial_completed, peripheral_completed;
@@ -124,9 +125,9 @@ struct CanvasWorker
 };
 
 static u64
-canvas_raster_bytes(const CanvasView& view)
+canvas_raster_bytes(const CanvasView& view, u64 pixel_bytes = 4)
 {
-    return (u64)view.screen_size.w * view.screen_size.h * 4;
+    return (u64)view.screen_size.w * view.screen_size.h * pixel_bytes;
 }
 
 static void
@@ -144,7 +145,7 @@ static void
 canvas_raster_remove(CanvasWorker* worker, i64 index)
 {
     CanvasRasterPreview& frame = worker->history[index];
-    worker->history_bytes -= canvas_raster_bytes(frame.view);
+    worker->history_bytes -= canvas_raster_bytes(frame.view, gl::color_texture_bytes_per_pixel(worker->color_format));
     glDeleteTextures(1, &frame.texture);
     for ( i64 i = index + 1; i < worker->history.count; ++i ) {
         worker->history[i - 1] = worker->history[i];
@@ -170,7 +171,7 @@ static void
 canvas_raster_retain(RenderBackend* r, GLuint* texture, const CanvasView& view, bool preview, u64 scene, u8 peripheral = 0)
 {
     CanvasWorker* worker = r->canvas_worker;
-    u64 bytes = canvas_raster_bytes(view);
+    u64 bytes = canvas_raster_bytes(view, gl::color_texture_bytes_per_pixel(worker->color_format));
     if ( !*texture ) { return; }
     if ( scene != worker->scene_revision || bytes > r->navigation_cache_budget ) {
         glDeleteTextures(1, texture);

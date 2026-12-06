@@ -234,6 +234,7 @@ struct RenderBackend
     bool brush_outline_visible;
 
     // Objects used in rendering.
+    GLint color_format;
     GLuint canvas_texture;
     GLuint eraser_texture;
     GLuint helper_texture;  // Used for various effects..
@@ -636,6 +637,3 @@ GL_DEBUG_CALLBACK(milton_gl_debug_callback)
         } break;
     }
 }
-
-
-b32

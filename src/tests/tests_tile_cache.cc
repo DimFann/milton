@@ -938,7 +938,7 @@ test_tile_cache()
             pool_rendered = false;
             break;
         }
-        u64 pool_bytes = (u64)r->tiles->entries.count * CANVAS_TILE_BYTES;
+        u64 pool_bytes = (u64)r->tiles->entries.count * canvas_tile_bytes(r);
         if ( pool_bytes > CANVAS_TILE_BUDGET ) {
             check(false, "tile pool exceeded its byte budget");
             pool_rendered = false;
@@ -947,13 +947,13 @@ test_tile_cache()
     }
     if ( pool_rendered ) {
         CanvasTileCache* cache = r->tiles;
-        u64 pool_bytes = (u64)cache->entries.count * CANVAS_TILE_BYTES;
+        u64 pool_bytes = (u64)cache->entries.count * canvas_tile_bytes(r);
         u64 workspace_bytes = (u64)cache->worker.width * cache->worker.height * 4;
         u64 workspace_max = workspace_bytes * 10;
         fprintf(stdout, "Tile cache pool: %llu / %llu bytes; workspace allowance: %llu / %llu bytes\n",
                 (unsigned long long)pool_bytes, (unsigned long long)CANVAS_TILE_BUDGET,
                 (unsigned long long)workspace_max, (unsigned long long)CANVAS_TILE_WORKSPACE_BUDGET);
-        check((u64)(cache->entries.count + 1) * CANVAS_TILE_BYTES > CANVAS_TILE_BUDGET,
+        check((u64)(cache->entries.count + 1) * canvas_tile_bytes(r) > CANVAS_TILE_BUDGET,
               "pool-pressure test must reach eviction");
         check(workspace_bytes > 0 && workspace_max <= CANVAS_TILE_WORKSPACE_BUDGET,
               "workspace allowance must remain within its byte budget");

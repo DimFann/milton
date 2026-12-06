@@ -52,11 +52,11 @@ bool    set_uniform_mat2 (GLuint program, char* name, f32* vals);
 void    vertex_attrib_v3f(GLuint program, char* name);
 void    vertex_attrib_v4f(GLuint program, char* name, GLuint vbo);
 
-GLuint  new_color_texture (int w, int h);
+GLuint  new_color_texture (int w, int h, GLint internal_format = GL_RGBA8);
 GLuint  new_depth_stencil_texture (int w, int h);
 GLuint  new_fbo (GLuint color_attachment, GLuint depth_stencil_attachment=0, GLenum texture_target=GL_TEXTURE_2D);
 
-void    resize_color_texture (GLuint t, int w, int h);
+void    resize_color_texture (GLuint t, int w, int h, GLint internal_format = GL_RGBA8);
 void    resize_depth_stencil_texture (GLuint t, int w, int h);
 
 #if GRAPHICS_DEBUG

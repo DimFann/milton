@@ -3,6 +3,7 @@
 
 uniform sampler2D u_canvas;
 uniform vec2 u_screen_size;
+uniform int u_dither_output;
 
 vec4 FxaaPixelShader(
     vec2 pos,
@@ -189,4 +190,11 @@ main()
         // {xyzw} = float4(1.0, -1.0, 0.25, -0.25)
         vec4(0) // FxaaFloat4 fxaaConsole360ConstDir
     ).rgb;
+
+    if (u_dither_output != 0) {
+        // Round once at output. Use the same sub-LSB threshold for RGB and every redraw.
+        float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+        float alpha8 = floor(out_color.a * 255.0 + 0.5);
+        out_color.rgb = clamp(floor(out_color.rgb * 255.0 + threshold), 0.0, alpha8) / 255.0;
+    }
 }

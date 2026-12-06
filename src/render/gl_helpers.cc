@@ -403,7 +403,7 @@ set_uniform_mat2 (GLuint program, char* name, f32* vals)
 
 
 GLuint
-new_color_texture(int w, int h)
+new_color_texture(int w, int h, GLint internal_format)
 {
     GLuint t = 0;
     glGenTextures(1, &t);
@@ -412,7 +412,7 @@ new_color_texture(int w, int h)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, /*level = */ 0, /*internal_format = */ GL_RGBA8,
+    glTexImage2D(GL_TEXTURE_2D, /*level = */ 0, internal_format,
                  /*width, height = */ w, h,
                  /*border = */ 0,
                  /*format = */ GL_RGBA, /*type = */ GL_FLOAT,
@@ -463,16 +463,21 @@ new_fbo(GLuint color_attachment, GLuint depth_stencil_attachment, GLenum texture
 }
 
 void
-resize_color_texture(GLuint t, int w, int h)
+resize_color_texture(GLuint t, int w, int h, GLint internal_format)
 {
     glBindTexture(GL_TEXTURE_2D, t);
-    glTexImage2D(GL_TEXTURE_2D, /*level = */ 0, /*internal_format = */ GL_RGBA8,
+    glTexImage2D(GL_TEXTURE_2D, /*level = */ 0, internal_format,
                  /*width, height = */ w,h,
                  /*border = */ 0,
                  /*format = */ GL_RGBA, /*type = */ GL_UNSIGNED_BYTE,
                  /*data = */ NULL);
 }
 
+static u64
+color_texture_bytes_per_pixel(GLint internal_format)
+{
+    return internal_format == GL_RGBA16 ? 8 : 4;
+}
 
 void
 resize_depth_stencil_texture(GLuint t, int w, int h)

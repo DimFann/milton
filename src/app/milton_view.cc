@@ -187,6 +187,7 @@ settings_init(MiltonSettings* s)
     s->perspective_gradient_transparency = 0.125f;
     s->perspective_upward_bias = 0.5f;
     s->perspective_snap_sample_index = 1;
+    s->high_precision_canvas = 0;
 }
 
 void

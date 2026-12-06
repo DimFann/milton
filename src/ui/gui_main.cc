@@ -676,6 +676,14 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                                               "Higher values retain more visited canvas regions.");
                         }
                     }
+                    bool high_precision = milton->settings->high_precision_canvas != 0;
+                    if ( ImGui::Checkbox("Reduce blur banding (restart required)", &high_precision) ) {
+                        milton->settings->high_precision_canvas = high_precision ? 1 : 0;
+                    }
+                    if ( ImGui::IsItemHovered() ) {
+                        ImGui::SetTooltip("Keeps more color and opacity precision when rendering the canvas.\n"
+                                          "Uses more GPU memory and may slow rendering. Save and restart to apply.");
+                    }
                     bool auto_clean = milton->settings->auto_cleanup_erased != 0;
                     if ( ImGui::Checkbox("Auto-remove fully erased strokes", &auto_clean) ) {
                         milton->settings->auto_cleanup_erased = auto_clean ? 1 : 0;

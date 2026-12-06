@@ -244,7 +244,7 @@ canvas_worker_publish_peripheral(CanvasWorker* worker, RenderBackend* r, Arena* 
     gpu_clip_strokes_and_update(arena, r, &view, view.scale, canvas->root_layer, &working,
                                 0, 0, r->width, r->height, ClipFlags_NAVIGATION_PREVIEW);
     gpu_render_canvas(r, 0, 0, r->width, r->height, 1, true);
-    GLuint texture = gl::new_color_texture(r->width, r->height);
+    GLuint texture = gl::new_color_texture(r->width, r->height, r->color_format);
     glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
     tile_copy_display_texture(texture, r->width, r->height);
@@ -291,14 +291,15 @@ canvas_worker_thread(void* data)
     RenderBackend* r = gpu_allocate_render_backend(&arena);
     r->background_context = true;
     r->cancel_generation = &worker->minimum_generation;
-    gpu_init(r, &worker->initial_view, NULL);
-    gpu_resize(r, &worker->initial_view);
+    const bool high_precision_canvas = worker->color_format == GL_RGBA16;
+    bool initialized = gpu_init(r, &worker->initial_view, NULL, high_precision_canvas);
+    if ( initialized ) { gpu_resize(r, &worker->initial_view); }
     GLenum startup_error = glGetError();
     if ( startup_error != GL_NO_ERROR ) {
         milton_log("Background canvas initialization OpenGL error: 0x%x\n", startup_error);
     }
     SDL_LockMutex(worker->mutex);
-    SDL_AtomicSet(&worker->status, startup_error == GL_NO_ERROR ? 1 : -1);
+    SDL_AtomicSet(&worker->status, initialized && startup_error == GL_NO_ERROR ? 1 : -1);
     SDL_CondSignal(worker->condition);
     SDL_UnlockMutex(worker->mutex);
     DArray<CanvasWorkerLayer*> layers = {};
@@ -411,7 +412,7 @@ canvas_worker_thread(void* data)
 #if defined(TESTING)
             u64 publish_started = SDL_GetPerformanceCounter();
 #endif
-            GLuint texture = gl::new_color_texture(r->width, r->height);
+            GLuint texture = gl::new_color_texture(r->width, r->height, r->color_format);
             glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
             glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
             tile_copy_display_texture(texture, r->width, r->height);
@@ -494,7 +495,7 @@ canvas_worker_thread(void* data)
                     // A separate renderer preserves the primary replay prefix while changing overview views.
                     peripheral_renderer = gpu_allocate_render_backend(&arena);
                     peripheral_renderer->background_context = true;
-                    if ( !gpu_init(peripheral_renderer, &peripheral_view, NULL) ) {
+                    if ( !gpu_init(peripheral_renderer, &peripheral_view, NULL, high_precision_canvas) ) {
                         milton_log("Cannot initialize peripheral canvas rendering.\n");
                         SDL_AtomicSet(&worker->status, -1);
                         break;
@@ -589,6 +590,7 @@ gpu_start_canvas_worker(RenderBackend* r, SDL_Window* window)
     worker->window = window; worker->context = context;
     worker->initial_view = r->tile_view;
     worker->initial_view.screen_size = {r->width, r->height};
+    worker->color_format = r->color_format;
     worker->mutex = SDL_CreateMutex();
     worker->condition = SDL_CreateCond();
     worker->wake_event = SDL_RegisterEvents(1);

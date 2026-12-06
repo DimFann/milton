@@ -1,4 +1,25 @@
-gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
+static bool
+gpu_supports_high_precision_canvas()
+{
+    GLuint texture = gl::new_color_texture(1, 1, GL_RGBA16);
+    GLuint depth = gl::new_depth_stencil_texture(1, 1);
+    GLuint fbo = gl::new_fbo(texture, depth, GL_TEXTURE_2D);
+    glBindFramebufferEXT(GL_FRAMEBUFFER, fbo);
+    GLenum status = glCheckFramebufferStatusEXT(GL_FRAMEBUFFER);
+    GLenum error = glGetError();
+    glBindFramebufferEXT(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffersEXT(1, &fbo);
+    glDeleteTextures(1, &depth);
+    glDeleteTextures(1, &texture);
+    if ( status != GL_FRAMEBUFFER_COMPLETE || error != GL_NO_ERROR ) {
+        milton_log("Cannot render a high-precision canvas: framebuffer 0x%x, OpenGL error 0x%x.\n", status, error);
+        return false;
+    }
+    return true;
+}
+
+b32
+gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_precision_canvas)
 {
     #if MILTON_DEBUG
         glEnable(GL_DEBUG_OUTPUT);
@@ -20,6 +41,16 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
 
     glEnable(GL_SCISSOR_TEST);
     glActiveTexture(GL_TEXTURE0);
+    if ( high_precision_canvas && !gpu_supports_high_precision_canvas() ) {
+        if ( r->background_context ) { return false; }
+        if ( picker ) {
+            platform_dialog("High-precision canvas rendering is unavailable. Using standard precision; see the log.",
+                            "Rendering error");
+        }
+        high_precision_canvas = false;
+    }
+    // Normalized 16-bit storage keeps the existing clamping and premultiplied blend behavior.
+    r->color_format = high_precision_canvas ? GL_RGBA16 : GL_RGBA8;
     bool result = true;
 
     // Create a single VAO and bind it.
@@ -236,6 +267,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
 
         gl::link_program(r->postproc_program, objs, array_count(objs));
         gl::set_uniform_i(r->postproc_program, "u_canvas", 0);
+        gl::set_uniform_i(r->postproc_program, "u_dither_output", high_precision_canvas);
     }
     {
         r->blur_program = glCreateProgram();
@@ -274,14 +306,14 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
 
     // Framebuffer object for canvas. Layer buffer
     {
-        r->canvas_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h);
-        r->eraser_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h);
+        r->canvas_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h, r->color_format);
+        r->eraser_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h, r->color_format);
 
-        r->helper_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h);
+        r->helper_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h, r->color_format);
 
         // Stroke info buffer
         {
-            r->stroke_info_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h);
+            r->stroke_info_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h, r->color_format);
             print_framebuffer_status();
         }
 
@@ -317,19 +349,19 @@ gpu_resize(RenderBackend* r, CanvasView* view)
     r->allocated_width = r->width;
     r->allocated_height = r->height;
 
-    gl::resize_color_texture(r->eraser_texture, r->width, r->height);
-    gl::resize_color_texture(r->canvas_texture, r->width, r->height);
-    gl::resize_color_texture(r->helper_texture, r->width, r->height);
-    gl::resize_color_texture(r->stroke_info_texture, r->width, r->height);
+    gl::resize_color_texture(r->eraser_texture, r->width, r->height, r->color_format);
+    gl::resize_color_texture(r->canvas_texture, r->width, r->height, r->color_format);
+    gl::resize_color_texture(r->helper_texture, r->width, r->height, r->color_format);
+    gl::resize_color_texture(r->stroke_info_texture, r->width, r->height, r->color_format);
     if ( r->opacity_stroke_texture ) {
-        gl::resize_color_texture(r->opacity_stroke_texture, r->width, r->height);
+        gl::resize_color_texture(r->opacity_stroke_texture, r->width, r->height, r->color_format);
     }
     for ( GLuint texture : r->blur_brush_textures ) {
-        if ( texture ) { gl::resize_color_texture(texture, r->width, r->height); }
+        if ( texture ) { gl::resize_color_texture(texture, r->width, r->height, r->color_format); }
     }
     if ( r->replay_layer_texture ) {
-        gl::resize_color_texture(r->replay_layer_texture, r->width, r->height);
-        gl::resize_color_texture(r->replay_canvas_texture, r->width, r->height);
+        gl::resize_color_texture(r->replay_layer_texture, r->width, r->height, r->color_format);
+        gl::resize_color_texture(r->replay_canvas_texture, r->width, r->height, r->color_format);
     }
     gl::resize_depth_stencil_texture(r->stencil_texture, r->width, r->height);
 }

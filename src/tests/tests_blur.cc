@@ -223,7 +223,104 @@ test_blur_performance(Milton* milton)
 }
 
 static bool
-test_blur(bool benchmark = false)
+test_blur_banding(Milton* milton, SDL_Window* window)
+{
+    CanvasView* view = milton->view;
+    Layer* layer = milton->canvas->working_layer;
+    const int size = view->screen_size.w;
+    auto add = [&](v2l a, v2l b, int radius, int gray, float alpha, u32 flags) {
+        Stroke stroke = {};
+        stroke.id = milton->canvas->stroke_id_count++;
+        stroke.layer_id = layer->id;
+        stroke.num_points = 2;
+        stroke.points = arena_alloc_array(&milton->canvas->arena, 2, v2l);
+        stroke.pressures = arena_alloc_array(&milton->canvas->arena, 2, f32);
+        stroke.points[0] = raster_to_canvas(view, a);
+        stroke.points[1] = raster_to_canvas(view, b);
+        stroke.pressures[0] = stroke.pressures[1] = 1;
+        stroke.brush = default_brush();
+        stroke.brush.radius = radius * view->scale;
+        stroke.brush.alpha = alpha;
+        float value = gray / 255.0f;
+        stroke.brush.color = to_premultiplied(v3f{value, value, value}, alpha);
+        stroke.flags = flags;
+        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+        layer::layer_push_stroke(layer, stroke);
+    };
+    add({40, 160}, {280, 160}, 100, 100, 1, 0);
+    add({96, 32}, {96, 288}, 64, 96, 1, 0);
+    for ( int i = 0; i < 8; ++i ) {
+        add({148 + i * 3, 42}, {172 - i * 3, 278}, 48, 255, 0.75f, StrokeFlag_BLUR);
+    }
+
+    constexpr int span = 96, start = 112, y = 160;
+    u16 ramp[span * 4] = {};
+    auto read = [&](RenderBackend* renderer) {
+        glBindFramebufferEXT(GL_FRAMEBUFFER, renderer->fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, renderer->canvas_texture, 0);
+        glReadPixels(start, y, span, 1, GL_RGBA, GL_UNSIGNED_SHORT, ramp);
+        int levels = 0;
+        for ( int i = 0; i < span; ++i ) {
+            int j = 0;
+            while ( j < i && ramp[4 * j] != ramp[4 * i] ) { ++j; }
+            levels += j == i;
+        }
+        return levels;
+    };
+    auto draw = [&](RenderBackend* renderer) {
+        gpu_update_canvas(renderer, milton->canvas, view);
+        gpu_clip_strokes_and_update(&milton->root_arena, renderer, view, view->scale, milton->canvas->root_layer,
+                                    &milton->working_stroke, 0, 0, size, size);
+        gpu_render_canvas(renderer, 0, 0, size, size);
+        return read(renderer);
+    };
+    RenderBackend* standard = milton->renderer;
+    const int levels8 = draw(standard);
+    gpu_free_strokes(standard, milton->canvas);
+    RenderBackend* precise = gpu_allocate_render_backend(&milton->root_arena);
+    bool passed = gpu_init(precise, view, NULL, true);
+    const int levels16 = passed ? draw(precise) : 0;
+    passed = passed && levels8 <= 6 && levels16 >= 24;
+
+    int worker_levels = 0, dithered = 0;
+    bool stable_output = false;
+    if ( passed && gpu_start_canvas_worker(precise, window) ) {
+        CanvasWorker* worker = precise->canvas_worker;
+        SDL_AtomicSet(&worker->disable_peripheral, 1);
+        u32 started = SDL_GetTicks();
+        do {
+            gpu_render(precise, 0, 0, size, size);
+            if ( precise->tiles && precise->tiles->display_ready ) { break; }
+            SDL_Delay(1);
+        } while ( precise->canvas_worker && SDL_GetTicks() - started < 5000 );
+        if ( precise->tiles && precise->tiles->display_ready ) {
+            u8 presented[span * 4], redrawn[span * 4];
+            glReadPixels(start, y, span, 1, GL_RGBA, GL_UNSIGNED_BYTE, presented);
+            worker_levels = read(precise);
+            for ( int i = 0; i < span; ++i ) {
+                int nearest = (ramp[4 * i] + 128) / 257;
+                dithered += presented[4 * i] != nearest;
+            }
+            gpu_render(precise, 0, 0, size, size);
+            glReadPixels(start, y, span, 1, GL_RGBA, GL_UNSIGNED_BYTE, redrawn);
+            stable_output = memcmp(presented, redrawn, sizeof(presented)) == 0;
+        }
+    }
+    gpu_stop_canvas_worker(precise);
+    gpu_free_strokes(precise, milton->canvas);
+    canvas_worker_release_renderer(precise);
+    reset(&layer->strokes);
+    standard->replay_valid = false;
+    if ( standard->vao ) { glBindVertexArray(standard->vao); }
+    passed = passed && worker_levels >= 24 && dithered > 0 && stable_output && glGetError() == GL_NO_ERROR;
+    fprintf(passed ? stdout : stderr,
+            "Overlapping blur ramp levels: standard %d, high precision %d, worker %d; dithered pixels %d (%s)\n",
+            levels8, levels16, worker_levels, dithered, passed ? "stable redraw" : "FAILED");
+    return passed;
+}
+
+static bool
+test_blur(bool benchmark = false, bool high_precision = false)
 {
     if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
         fprintf(stderr, "Cannot initialize blur test video: %s\n", SDL_GetError());
@@ -251,7 +348,8 @@ test_blur(bool benchmark = false)
     CanvasView* view = milton.view;
     view->screen_size = {size, size};
     gui_anchor_picker_top_right(milton.gui, size);
-    if ( !gpu_init(r, view, &milton.gui->picker) ) {
+    if ( !gpu_init(r, view, high_precision ? NULL : &milton.gui->picker, high_precision)
+         || (high_precision && r->color_format != GL_RGBA16) ) {
         fprintf(stderr, "Cannot initialize blur test renderer\n");
         SDL_GL_DeleteContext(context);
         SDL_DestroyWindow(window);
@@ -262,6 +360,7 @@ test_blur(bool benchmark = false)
     glViewport(0, 0, size, size);
     gpu_update_canvas(r, milton.canvas, view);
     if ( benchmark ) {
+        fprintf(stdout, "Blur benchmark (%s precision)\n", high_precision ? "high" : "standard");
         bool passed = test_blur_performance(&milton);
         gpu_free_strokes(r, milton.canvas);
         gpu_release_data(r);
@@ -271,6 +370,7 @@ test_blur(bool benchmark = false)
         SDL_Quit();
         return passed;
     }
+    const bool banding = test_blur_banding(&milton, window);
     Layer* layer = milton.canvas->working_layer;
     v2l line[] = {raster_to_canvas(view, v2l{100, 160}), raster_to_canvas(view, v2l{220, 160})};
     f32 pressure[] = {1, 1};
@@ -453,7 +553,7 @@ test_blur(bool benchmark = false)
         SDL_GL_DeleteContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
-        return passed;
+        return passed && banding;
     }
 }
 

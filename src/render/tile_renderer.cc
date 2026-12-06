@@ -2,9 +2,14 @@
 
 static const int CANVAS_TILE_SIZE = 256;
 static const int CANVAS_TILE_TEXTURE_SIZE = CANVAS_TILE_SIZE + 2;
-static const u64 CANVAS_TILE_BYTES = 2ULL * CANVAS_TILE_TEXTURE_SIZE * CANVAS_TILE_TEXTURE_SIZE * 4;
 static const u64 CANVAS_TILE_BUDGET = 128ULL * 1024 * 1024;
 static const u64 CANVAS_TILE_WORKSPACE_BUDGET = 128ULL * 1024 * 1024;
+
+static u64
+canvas_tile_bytes(const RenderBackend* r)
+{
+    return 2ULL * CANVAS_TILE_TEXTURE_SIZE * CANVAS_TILE_TEXTURE_SIZE * gl::color_texture_bytes_per_pixel(r->color_format);
+}
 
 struct TileStrokeKey
 {
@@ -250,7 +255,7 @@ gpu_capture_navigation(RenderBackend* r)
     if ( !cache->navigation_texture
          || cache->navigation_view.screen_size != cache->display_view.screen_size ) {
         if ( cache->navigation_texture ) { glDeleteTextures(1, &cache->navigation_texture); }
-        cache->navigation_texture = gl::new_color_texture(cache->display_width, cache->display_height);
+        cache->navigation_texture = gl::new_color_texture(cache->display_width, cache->display_height, r->color_format);
     }
     if ( !cache->fbo ) { glGenFramebuffersEXT(1, &cache->fbo); }
     glBindFramebufferEXT(GL_FRAMEBUFFER, cache->fbo);
@@ -313,8 +318,8 @@ gpu_present_tile_transition(RenderBackend* r, bool saved_preview, bool preview, 
     if ( cache->display_width != r->width || cache->display_height != r->height ) {
         GLuint textures[] = {cache->display_history, cache->display_from};
         glDeleteTextures(2, textures);
-        cache->display_history = gl::new_color_texture(r->width, r->height);
-        cache->display_from = gl::new_color_texture(r->width, r->height);
+        cache->display_history = gl::new_color_texture(r->width, r->height, r->color_format);
+        cache->display_from = gl::new_color_texture(r->width, r->height, r->color_format);
         cache->display_width = r->width; cache->display_height = r->height;
         cache->display_valid = cache->display_fading = false;
         cache->display_paused = false;
@@ -382,10 +387,11 @@ tile_workspace(RenderBackend* r, int size)
     RenderBackend* w = &cache->worker;
     if ( w->width >= size && w->height >= size ) { return true; }
     int rounded = ((size + 127) / 128) * 128;
-    u64 rounded_bytes = (u64)rounded * rounded * 4;
+    u64 pixel_bytes = gl::color_texture_bytes_per_pixel(w->color_format);
+    u64 rounded_bytes = (u64)rounded * rounded * pixel_bytes;
     if ( rounded_bytes * 10 <= CANVAS_TILE_WORKSPACE_BUDGET ) { size = rounded; }
     // Include lazily allocated opacity/blur intermediates in the workspace allowance.
-    u64 bytes = (u64)size * size * 4;
+    u64 bytes = (u64)size * size * pixel_bytes;
     if ( bytes * 10 > CANVAS_TILE_WORKSPACE_BUDGET
          || size > r->viewport_limits[0] || size > r->viewport_limits[1] ) {
         cache->failed = true;
@@ -393,18 +399,18 @@ tile_workspace(RenderBackend* r, int size)
     }
     if ( w->width == size && w->height == size ) { return true; }
     if ( !w->canvas_texture ) {
-        w->canvas_texture = gl::new_color_texture(size, size);
-        w->eraser_texture = gl::new_color_texture(size, size);
-        w->helper_texture = gl::new_color_texture(size, size);
-        w->stroke_info_texture = gl::new_color_texture(size, size);
+        w->canvas_texture = gl::new_color_texture(size, size, w->color_format);
+        w->eraser_texture = gl::new_color_texture(size, size, w->color_format);
+        w->helper_texture = gl::new_color_texture(size, size, w->color_format);
+        w->stroke_info_texture = gl::new_color_texture(size, size, w->color_format);
         w->stencil_texture = gl::new_depth_stencil_texture(size, size);
         w->fbo = gl::new_fbo(w->canvas_texture, w->stencil_texture, GL_TEXTURE_2D);
-        w->tile_paint_texture = gl::new_color_texture(size, size);
-        cache->underlay = gl::new_color_texture(size, size);
+        w->tile_paint_texture = gl::new_color_texture(size, size, w->color_format);
+        cache->underlay = gl::new_color_texture(size, size, w->color_format);
         w->allocated_width = w->allocated_height = size;
     } else {
-        gl::resize_color_texture(w->tile_paint_texture, size, size);
-        gl::resize_color_texture(cache->underlay, size, size);
+        gl::resize_color_texture(w->tile_paint_texture, size, size, w->color_format);
+        gl::resize_color_texture(cache->underlay, size, size, w->color_format);
     }
     CanvasView view = {};
     view.screen_size = {size, size};
@@ -448,7 +454,7 @@ tile_find(RenderBackend* r, Layer* layer, i64 x, i64 y, i64 scale)
     }
     if ( !cache->can_build ) { return -1; }
     i64 slot = -1;
-    if ( (u64)(cache->entries.count + 1) * CANVAS_TILE_BYTES <= CANVAS_TILE_BUDGET ) {
+    if ( (u64)(cache->entries.count + 1) * canvas_tile_bytes(r) <= CANVAS_TILE_BUDGET ) {
         slot = cache->entries.count;
         push(&cache->entries, CanvasTile{});
     } else {
@@ -625,8 +631,8 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
         int padding = (int)min(expansion + 2, (i64)1000000);
         if ( tile_workspace(r, CANVAS_TILE_SIZE + 2 * padding) ) {
             if ( !tile.texture ) {
-                tile.texture = gl::new_color_texture(CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE);
-                tile.paint = gl::new_color_texture(CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE);
+                tile.texture = gl::new_color_texture(CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE, r->color_format);
+                tile.paint = gl::new_color_texture(CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE, r->color_format);
             }
             if ( !paint_matches ) {
                 padding = (cache->worker.width - CANVAS_TILE_SIZE) / 2;
