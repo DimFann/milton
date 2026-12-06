@@ -443,6 +443,137 @@ test_flight_path()
           "flythrough keyframes preserve path velocity on both sides");
 
     reset(&canvas.flight_path);
+    push(&canvas.flight_path, FlightPathKeyframe{0.0, {0, 0}, 100, 0.0f, 0, 0});
+    push(&canvas.flight_path, FlightPathKeyframe{1.0, {1000000, 0}, 100, 0.0f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{2.0, {1000100, 50}, 100, 0.0f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{3.0, {1000200, 100}, 100, 0.0f, 0, 0});
+    v2l spatial_samples[257] = {};
+    bool stays_local = true;
+    for ( i32 i = 0; i < array_count(spatial_samples); ++i ) {
+        check(milton_flight_path_sample(&milton, 1.0 + (double)i / 256, &sample),
+              "samples a short flythrough segment beside a distant point");
+        spatial_samples[i] = sample.center;
+        stays_local = stays_local
+            && hypot(canvas_coordinate_difference(sample.center.x, 1000000),
+                      canvas_coordinate_difference(sample.center.y, 0)) <= 150.0;
+    }
+    check(stays_local, "close keyframes do not take a large detour toward distant neighbors");
+    canvas.flight_path[2].time = 101.0;
+    canvas.flight_path[3].time = 102.0;
+    bool timing_preserves_shape = true;
+    for ( i32 i = 0; i <= 64; ++i ) {
+        check(milton_flight_path_sample(&milton, 1.0 + 100.0 * i / 64, &sample),
+              "samples the retimed flythrough segment");
+        double nearest = INFINITY;
+        for ( i32 j = 0; j < array_count(spatial_samples); ++j ) {
+            nearest = min(nearest, hypot(canvas_coordinate_difference(sample.center.x, spatial_samples[j].x),
+                                         canvas_coordinate_difference(sample.center.y, spatial_samples[j].y)));
+        }
+        timing_preserves_shape = timing_preserves_shape && nearest <= 2.0;
+    }
+    check(timing_preserves_shape, "changing frame spacing changes travel time, not the spatial curve");
+    canvas.flight_path[2].center = canvas.flight_path[1].center;
+    bool holds_position = true;
+    for ( i32 i = 0; i <= 64; ++i ) {
+        check(milton_flight_path_sample(&milton, 1.0 + 100.0 * i / 64, &sample),
+              "samples repeated-position flythrough keyframes");
+        holds_position = holds_position && sample.center == canvas.flight_path[1].center;
+    }
+    check(holds_position, "coincident keyframes hold position instead of creating a motion loop");
+
+    reset(&canvas.flight_path);
+    push(&canvas.flight_path, FlightPathKeyframe{0.0, {0, 0}, 100, 0.0f});
+    push(&canvas.flight_path, FlightPathKeyframe{1.0, {1000, 0}, 100, 0.0f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{2.0, {1000, 1000}, 100, 0.0f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{3.0, {2000, 1000}, 100, 0.0f});
+    check(milton_flight_path_sample(&milton, 1.25, &sample)
+          && sample.center.x > 1000 && sample.center.y > 0 && sample.center.y < 250,
+          "flythrough still rounds corners instead of becoming a straight-line path");
+
+    reset(&canvas.flight_path);
+    push(&canvas.flight_path, FlightPathKeyframe{0.0, {0, 0}, 100, 0.0f});
+    push(&canvas.flight_path, FlightPathKeyframe{1.0, {1000, 0}, 10000, pi - 0.2f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{2.0, {2000, 0}, 11000, -pi + 0.2f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{3.0, {3000, 0}, 12000, -pi + 0.3f});
+    FlightPathKeyframe camera_samples[65] = {};
+    bool camera_blend_bounded = true;
+    for ( i32 i = 0; i < array_count(camera_samples); ++i ) {
+        check(milton_flight_path_sample(&milton, 1.0 + (double)i / 64, &sample),
+              "samples flythrough zoom and wrapped rotation");
+        camera_samples[i] = sample;
+        const f32 angle = flight_path_angle_delta(pi - 0.2f, sample.angle);
+        camera_blend_bounded = camera_blend_bounded
+            && sample.scale >= 10000 && sample.scale <= 11000
+            && angle >= -0.00001f && angle <= 0.40001f
+            && (i == 0 || (sample.scale >= camera_samples[i - 1].scale
+                           && angle >= flight_path_angle_delta(pi - 0.2f, camera_samples[i - 1].angle)));
+    }
+    check(camera_blend_bounded, "zoom and shortest-path rotation blend monotonically without overshoot");
+    canvas.flight_path[2].time = 101.0;
+    canvas.flight_path[3].time = 102.0;
+    bool camera_retiming_bounded = true;
+    for ( i32 i = 0; i < array_count(camera_samples); ++i ) {
+        check(milton_flight_path_sample(&milton, 1.0 + 100.0 * i / 64, &sample),
+              "samples retimed zoom and rotation");
+        camera_samples[i] = sample;
+        const f32 angle = flight_path_angle_delta(pi - 0.2f, sample.angle);
+        camera_retiming_bounded = camera_retiming_bounded
+            && sample.scale >= 10000 && sample.scale <= 11000
+            && angle >= -0.00001f && angle <= 0.40001f
+            && (i == 0 || (sample.scale >= camera_samples[i - 1].scale
+                           && angle >= flight_path_angle_delta(pi - 0.2f, camera_samples[i - 1].angle)));
+    }
+    check(camera_retiming_bounded, "retimed zoom and rotation stay monotone without overshoot");
+    canvas.flight_path[2].scale = canvas.flight_path[1].scale;
+    canvas.flight_path[2].angle = canvas.flight_path[1].angle;
+    bool holds_camera = true;
+    for ( i32 i = 0; i <= 64; ++i ) {
+        check(milton_flight_path_sample(&milton, 1.0 + 100.0 * i / 64, &sample),
+              "samples unchanged camera channels");
+        holds_camera = holds_camera && sample.scale == 10000
+            && fabsf(flight_path_angle_delta(pi - 0.2f, sample.angle)) < 0.00001f;
+    }
+    check(holds_camera, "identical zoom and rotation do not wobble between flythrough keyframes");
+    canvas.flight_path[0].scale = 10000;
+    canvas.flight_path[0].angle = 0.0f;
+    canvas.flight_path[1].scale = 10010;
+    canvas.flight_path[1].angle = 0.001f;
+    canvas.flight_path[2].scale = 20000;
+    canvas.flight_path[2].angle = 1.0f;
+    canvas.flight_path[3].scale = 40000;
+    canvas.flight_path[3].angle = 2.0f;
+    check(milton_flight_path_sample(&milton, 26.0, &sample)
+          && sample.scale < exp(log(10010.0) * 0.75 + log(20000.0) * 0.25)
+          && sample.angle > 0.001f && sample.angle < 0.25075f,
+          "zoom and rotation smoothly ramp up after smaller preceding changes instead of linear lerp");
+
+    // Keyframes from a saved document whose second flythrough join braked abruptly.
+    reset(&canvas.flight_path);
+    push(&canvas.flight_path, FlightPathKeyframe{0.000, {9960999, -44013295}, 68160, 0.0371f, 0, 0});
+    push(&canvas.flight_path, FlightPathKeyframe{2.725, {20064400, -30770878}, 33011, 0.0943f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{6.050, {37174541, -17268240}, 13440, -0.0397f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{9.465, {36869035, -12282441}, 2873, 0.0943f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{12.125, {37064727, -12045067}, 229, 0.1432f, 0, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{15.675, {37173073, -12014316}, 28, 0.0943f, 0, 0});
+    bool joins_continuous = true;
+    for ( i64 k = 1; k <= 3; ++k ) {
+        const double join = canvas.flight_path[k].time;
+        const double h = 0.02;
+        FlightPathKeyframe s0 = {}, s1 = {}, s2 = {};
+        milton_flight_path_sample(&milton, join - h, &s0);
+        milton_flight_path_sample(&milton, join, &s1);
+        milton_flight_path_sample(&milton, join + h, &s2);
+        const double speed_before = hypot((double)(s1.center.x - s0.center.x), (double)(s1.center.y - s0.center.y));
+        const double speed_after = hypot((double)(s2.center.x - s1.center.x), (double)(s2.center.y - s1.center.y));
+        const double zoom_before = log((double)s1.scale / s0.scale);
+        const double zoom_after = log((double)s2.scale / s1.scale);
+        joins_continuous = joins_continuous
+            && fabs(speed_after / speed_before - 1.0) < 0.05
+            && fabs(zoom_after / zoom_before - 1.0) < 0.1;
+    }
+    check(joins_continuous, "flythrough joins keep pan speed and zoom rate continuous across unequal segments");
+
+    reset(&canvas.flight_path);
     view.screen_size = {100, 100};
     view.zoom_center = view.screen_size / 2;
     view.scale = 100;
@@ -522,6 +653,196 @@ test_flight_path()
     milton_flight_path_delete_keyframe(&milton, 0);
     check(canvas.flight_path.count == 0 && path.selected_keyframe == -1,
           "deletes the final keyframe safely");
+
+    MiltonGui gui = {};
+    gui.scale = 1.0f;
+    milton.gui = &gui;
+    view = {};
+    view.screen_size = {1000, 600};
+    view.zoom_center = view.screen_size / 2;
+    view.scale = 100;
+    const FlightPathKeyframe original = {2.0, {0, 0}, 50, 0.0f, 0, 1, 0};
+    FlightPathOverlayFrame frame;
+    check(gui_flight_path_frame(&milton, original, &frame)
+          && frame.center.x == 500 && frame.center.y == 300
+          && fabsf(frame.corners[2].y - frame.corners[1].y - 300) < 0.01f
+          && fabsf((frame.corners[1].x - frame.corners[0].x) / 300 - 16.0f / 9.0f) < 0.001f,
+          "16:9 frame matches height-based video framing and keyframe zoom");
+    FlightPathKeyframe full_frame = original;
+    full_frame.scale = view.scale;
+    check(gui_flight_path_frame(&milton, full_frame, &frame)
+          && frame.rotation.y >= 12 && frame.scale_controls[0].x >= 12
+          && frame.scale_controls[0].y >= 12 && frame.scale_controls[2].x <= 988
+          && frame.scale_controls[2].y <= 588,
+          "peripheral controls stay reachable when the camera frame fills the window");
+    full_frame.scale = milton_min_scale(&milton);
+    view.scale = milton_max_scale(&milton);
+    check(gui_flight_path_frame(&milton, full_frame, &frame)
+          && !gui_flight_path_hit(frame.center, frame.scale_controls[0], 10),
+          "tiny target frames keep zoom handles separate from the move control");
+    view.scale = 100;
+    FlightPathKeyframe edited = {};
+    view.angle = pi * 0.5f;
+    view.flipped = true;
+    check(gui_flight_path_edit(&milton, original, FlightPathOverlayHandle_MOVE,
+                               ImVec2(500, 300), ImVec2(510, 320), &edited)
+          && edited.center == v2l{-2000, -1000}
+          && edited.time == original.time && edited.flythrough == original.flythrough
+          && edited.scale == original.scale,
+          "center drag respects rotated/flipped view and preserves keyframe metadata");
+    view.angle = 0;
+    view.flipped = false;
+    check(gui_flight_path_edit(&milton, original, FlightPathOverlayHandle_ROTATE,
+                               ImVec2(500, 100), ImVec2(700, 300), &edited)
+          && fabsf(edited.angle - pi * 0.5f) < 0.001f
+          && edited.scale == original.scale && edited.center == original.center,
+          "peripheral rotation changes only the target angle");
+    view.flipped = true;
+    check(gui_flight_path_edit(&milton, original, FlightPathOverlayHandle_ROTATE,
+                               ImVec2(500, 100), ImVec2(700, 300), &edited)
+          && fabsf(edited.angle + pi * 0.5f) < 0.001f,
+          "rotation drag reverses correctly in a flipped editor view");
+    view.flipped = false;
+    MiltonPersist persist = {};
+    milton.persist = &persist;
+    const u32 resolutions[] = {MLT_RESOLUTION_LEGACY, MLT_RESOLUTION_DEEP};
+    for ( const u32 resolution : resolutions ) {
+        persist.coordinate_resolution = resolution;
+        check(gui_flight_path_edit(&milton, original, FlightPathOverlayHandle_SCALE,
+                                   ImVec2(600, 300), ImVec2(500, 300), &edited)
+              && edited.scale == milton_min_scale(&milton),
+              "zoom-in drag clamps at the application minimum");
+        check(gui_flight_path_edit(&milton, original, FlightPathOverlayHandle_SCALE,
+                                   ImVec2(600, 300), ImVec2(1e12f, 300), &edited)
+              && edited.scale == milton_max_scale(&milton)
+              && edited.center == original.center && edited.angle == original.angle,
+              "zoom-out drag clamps at each document resolution's maximum");
+    }
+    FlightPathKeyframe boundary = original;
+    boundary.center.x = INT64_MAX - 100;
+    edited = original;
+    check(!gui_flight_path_edit(&milton, boundary, FlightPathOverlayHandle_MOVE,
+                                ImVec2(500, 300), ImVec2(501, 300), &edited)
+          && edited.center == original.center,
+          "rejects target viewport overflow without partially applying the edit");
+    milton.persist = NULL;
+
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    io.DisplaySize = ImVec2(1000, 600);
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+    FlightVideoExport overlay_video = {};
+    milton.flight_video = &overlay_video;
+    PlatformState platform = {};
+    push(&canvas.flight_path, original);
+    path.show_path = true;
+    milton_flight_path_clear_selection(&milton);
+    push(&canvas.flight_path, FlightPathKeyframe{4.0, {100, 100}, 100, 0.0f});
+    path.playhead = 2.0;
+    check(gui_flight_path_editable_keyframe(&milton) == 0,
+          "paused keyframe exposes handles without a timeline selection");
+    path.playhead = 3.0;
+    check(gui_flight_path_editable_keyframe(&milton) == -1,
+          "interpolated playback poses are not mistaken for editable keyframes");
+    milton_flight_path_select(&milton, 1, false, false);
+    check(gui_flight_path_editable_keyframe(&milton) == 1,
+          "explicit timeline selection takes precedence over the playhead");
+    milton_flight_path_clear_selection(&milton);
+    --canvas.flight_path.count;
+    path.playhead = 2.0;
+    const bool initialized_cursor_video = SDL_InitSubSystem(SDL_INIT_VIDEO) == 0;
+    check(initialized_cursor_video, "initializes SDL for native cursor verification");
+    SDL_Cursor* arrow = initialized_cursor_video
+                        ? SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW) : NULL;
+    platform.cursor_sizeall = initialized_cursor_video
+                           ? SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_SIZEALL) : NULL;
+    check(arrow && platform.cursor_sizeall, "creates native arrow and move cursors");
+    if ( arrow ) { SDL_SetCursor(arrow); }
+    auto overlay_frame = [&](ImVec2 pointer, bool down) {
+        io.MousePos = pointer;
+        io.MouseDown[0] = down;
+        platform.pointer = {(i32)pointer.x, (i32)pointer.y};
+        platform.num_point_results = 1;
+        platform.is_pointer_down = down;
+        platform.imgui_pointer_captured = false;
+        MiltonInput input = {};
+        ImGui::NewFrame();
+        gui_flight_path_overlay(&milton, &platform, &input);
+        ImGui::Render();
+        return input.flags;
+    };
+    overlay_frame(ImVec2(500, 300), false);
+    check(ImGui::GetMouseCursor() == ImGuiMouseCursor_ResizeAll
+          && platform.cursor_sizeall && SDL_GetCursor() == platform.cursor_sizeall
+          && SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE,
+          "hovering a draggable center immediately shows the native move cursor");
+    ImGuiWindow* overlay = ImGui::FindWindowByName("##flight_path_overlay");
+    bool visible_handles = false;
+    if ( overlay ) {
+        for ( const ImDrawVert& vertex : overlay->DrawList->VtxBuffer ) {
+            visible_handles |= vertex.col == IM_COL32(255, 255, 255, 255);
+        }
+    }
+    check(visible_handles, "paused frame renders high-contrast peripheral handles before selection");
+    gui_flight_path_frame(&milton, original, &frame);
+    const ImVec2 edge = (frame.corners[0] + frame.corners[1]) * 0.5f;
+    overlay_frame(edge, false);
+    check(ImGui::GetMouseCursor() == ImGuiMouseCursor_ResizeAll,
+          "hovering the draggable frame outline shows the move cursor");
+    check(overlay_frame(edge, true) & MiltonInputFlags_IMGUI_GRABBED_INPUT,
+          "frame outline can start a move without painting");
+    overlay_frame(edge + ImVec2(10, 20), true);
+    check(canvas.flight_path[0].center == v2l{1000, 2000},
+          "dragging the frame outline moves its target");
+    overlay_frame(edge + ImVec2(10, 20), false);
+    canvas.flight_path[0] = original;
+    milton_flight_path_clear_selection(&milton);
+    overlay_frame(ImVec2(500, 300), false);
+    check((overlay_frame(ImVec2(500, 300), true) & MiltonInputFlags_IMGUI_GRABBED_INPUT)
+          && platform.num_point_results == 0 && !platform.is_pointer_down
+          && path.selected_keyframe == 0,
+          "pressing a center selects its keyframe and prevents a paint stroke");
+    overlay_frame(ImVec2(510, 320), true);
+    check(canvas.flight_path[0].center == v2l{1000, 2000} && view.pan_center == v2l{0, 0},
+          "overlay drag updates the keyframe without moving the editor camera");
+    overlay_frame(ImVec2(510, 320), false);
+    gui_flight_path_frame(&milton, canvas.flight_path[0], &frame);
+    const ImVec2 zoom_start = frame.scale_controls[1];
+    overlay_frame(zoom_start, false);
+    check(overlay_frame(zoom_start, true) & MiltonInputFlags_IMGUI_GRABBED_INPUT,
+          "corner zoom control captures its press");
+    overlay_frame(frame.center + (zoom_start - frame.center) * 0.5f, true);
+    check(canvas.flight_path[0].scale == 25,
+          "dragging the peripheral zoom control scales the target view");
+    overlay_frame(frame.center + (zoom_start - frame.center) * 0.5f, false);
+    gui_flight_path_frame(&milton, canvas.flight_path[0], &frame);
+    const ImVec2 rotate_start = frame.rotation;
+    overlay_frame(rotate_start, false);
+    check(overlay_frame(rotate_start, true) & MiltonInputFlags_IMGUI_GRABBED_INPUT,
+          "rotation control captures its press");
+    overlay_frame(frame.center + ImVec2(100, 0), true);
+    check(fabsf(canvas.flight_path[0].angle - pi * 0.5f) < 0.001f,
+          "dragging the peripheral rotation control rotates the target view");
+    overlay_frame(frame.center + ImVec2(100, 0), false);
+    check(!(overlay_frame(ImVec2(50, 550), true) & MiltonInputFlags_IMGUI_GRABBED_INPUT)
+          && platform.num_point_results == 1,
+          "ordinary canvas clicks remain available away from controls");
+    check(!(overlay_frame(ImVec2(510, 320), true) & MiltonInputFlags_IMGUI_GRABBED_INPUT)
+          && platform.num_point_results == 1,
+          "moving an existing canvas contact over a control does not steal its input");
+    overlay_frame(ImVec2(50, 550), false);
+    path.show_path = false;
+    check(!(overlay_frame(ImVec2(510, 320), true) & MiltonInputFlags_IMGUI_GRABBED_INPUT),
+          "hidden path controls do not intercept input");
+    check(ImGui::GetMouseCursor() == ImGuiMouseCursor_Arrow,
+          "hidden path controls do not request the move cursor");
+    ImGui::DestroyContext();
+    if ( arrow ) { SDL_SetCursor(arrow); }
+    if ( platform.cursor_sizeall ) { SDL_FreeCursor(platform.cursor_sizeall); }
+    if ( arrow ) { SDL_FreeCursor(arrow); }
+    if ( initialized_cursor_video ) { SDL_QuitSubSystem(SDL_INIT_VIDEO); }
 
     release(&canvas.flight_path);
     Milton video_milton = {};

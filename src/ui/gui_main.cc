@@ -298,6 +298,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
 
     gui_nearest_highlight(milton, platform);
     gui_perspective_overlay(milton, platform);
+    gui_flight_path_overlay(milton, platform, input);
 
     // Rotation gizmo: a circle around the pivot with a red line pointing at true (canvas) up.
     if ( milton->current_mode == MiltonMode::TRANSFORM ) {

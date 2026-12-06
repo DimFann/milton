@@ -111,6 +111,7 @@ struct FlightPath
     b32 loop;
     b32 snap_to_keyframes;
     b32 render_during_playback;
+    b32 show_path;
     double playhead;
     double duration;
     f32 pixels_per_second;
