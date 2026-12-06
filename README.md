@@ -56,6 +56,23 @@ Save your work and close Milton first; the application build terminates this rep
 
 The script initializes the compiler environment automatically and builds the x64 application to `build\milton.exe`. `build.bat test` builds a separate `build\milton_tests.exe`; tests use a separate configuration folder.
 
+### Building - Linux
+
+On Debian or Ubuntu, install the compiler, CMake, and the development libraries required by the build:
+
+```sh
+sudo apt update
+sudo apt install build-essential cmake pkg-config libgtk2.0-dev libx11-dev libxi-dev libgl1-mesa-dev
+```
+
+SDL2 and Dear ImGui are bundled. From the repository root, build with:
+
+```sh
+./build-lin.sh
+```
+
+The script builds the bundled SDL2 library and then builds Milton with CMake. The executable is written to `build/Milton`.
+
 ### Notes from DimFann
 * The changes made are just what work for how I draw. If you have suggestions DM me on Twitter, but the goal of this fork will mostly be to minimize friction with my workflow.
 * The vast majority of changes I'll be making and pushing will be implemented by Copilot (AI). 
