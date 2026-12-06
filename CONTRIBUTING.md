@@ -33,6 +33,19 @@ me know! It's the whole reason that this thing exists. Even better: if you like
 Milton, let others know about it. That would be a great contribution.
 
 
+Windows diagnostics and tests
+-----------------------------
+
+Run `build.bat test`, then `build\milton_tests.exe --preserve-opacity-settings`
+for settings compatibility and persistence tests. Test configuration is isolated
+in `%APPDATA%\MiltonPaint\tests`; the application uses `%APPDATA%\MiltonPaint\data`.
+The test build does not replace or terminate the application.
+
+Windows fatal errors display a message before exiting. Unexpected exceptions
+attempt to write `milton-crash.dmp` beside `milton.log` in the application
+configuration folder, and display the diagnostic paths. Unreadable user settings
+are preserved as `user_settings.invalid.bin` before defaults are saved.
+
 Code of Conduct
 ---------------
 

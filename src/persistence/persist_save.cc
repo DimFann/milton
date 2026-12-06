@@ -500,19 +500,21 @@ milton_get_last_canvas_fname()
 
     PATH_STRCPY(full, TO_PATH_STR("saved_path"));
     platform_fname_at_config(full, MAX_PATH);
-    FILE* fd = platform_fopen(full, TO_PATH_STR("rb+"));
+    FILE* fd = platform_fopen(full, TO_PATH_STR("rb"));
 
+    b32 valid = false;
     if ( fd ) {
         u64 len = 0;
-        fread(&len, sizeof(len), 1, fd);
-        if ( len < MAX_PATH ) {
-            fread(last_fname, sizeof(PATH_CHAR), len, fd);
-            // If the read fails, or if the file doesn't exist, milton_load
-            // will fail gracefully and load a default canvas.
-            fclose(fd);
+        if ( fread(&len, sizeof(len), 1, fd) == 1 && len > 1 && len <= MAX_PATH ) {
+            valid = fread(last_fname, sizeof(PATH_CHAR), (size_t)len, fd) == len
+                 && last_fname[len - 1] == 0;
         }
-    } else {
+        fclose(fd);
+        if ( !valid ) { milton_log("Invalid saved canvas path; opening the default canvas.\n"); }
+    }
+    if ( !valid ) {
         mlt_free(last_fname, "Strings");
+        last_fname = NULL;
     }
 
     return last_fname;

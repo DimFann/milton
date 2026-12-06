@@ -573,6 +573,11 @@ test_flight_path()
           && strstr(command_export.command, "-framerate 60") != NULL
           && strstr(command_export.command, "flight_%06d.png") != NULL,
           "builds an explicit MP4 FFmpeg command");
+    PATH_STRCPY(command_export.temp_directory, TO_PATH_STR("temporary-flight-directory"));
+    check(milton_flight_video_build_ffmpeg_command(&command_milton, NULL)
+          && strstr(command_export.command, "temporary-flight-directory") != NULL
+          && strstr(command_export.command, "flight_%06d.png") != NULL,
+          "builds the MP4 input pattern inside the temporary directory");
     command_export.format = FlightVideoFormat_WEBM;
     check(milton_flight_video_build_ffmpeg_command(&command_milton, NULL)
           && strstr(command_export.command, "libvpx-vp9") != NULL,

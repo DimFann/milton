@@ -797,7 +797,9 @@ main(int argc, char** argv)
         return test_tilt_stroke() && test_tool_pressure_persistence() ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--preserve-opacity-settings") == 0 ) {
-        return test_preserve_opacity_settings() ? 0 : 1;
+        bool compatibility = test_preserve_opacity_settings();
+        bool persistence = test_settings_startup_persistence();
+        return compatibility && persistence ? 0 : 1;
     }
 #if defined(_WIN32)
     if ( !test_windows_ink() ) { return 1; }

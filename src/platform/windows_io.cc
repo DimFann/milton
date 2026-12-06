@@ -232,11 +232,6 @@ platform_move_file(PATH_CHAR* src, PATH_CHAR* dest)
         int err = (int)GetLastError();
         win32_print_error(err);
 
-        BOOL could_delete = DeleteFileW(src);
-        if ( could_delete == FALSE ) {
-            win32_print_error((int)GetLastError());
-
-        }
     }
     return ok;
 }
@@ -247,7 +242,12 @@ platform_fname_at_config(PATH_CHAR* fname, size_t len)
     //PATH_CHAR* base = SDL_GetPrefPath("MiltonPaint", "data");
     WCHAR path[MAX_PATH];
     WCHAR* worg = L"MiltonPaint";
-    WCHAR* wapp = L"data";
+    WCHAR* wapp =
+#if defined(TESTING)
+        L"tests";
+#else
+        L"data";
+#endif
     size_t new_wpath_len = 0;
     BOOL api_result = FALSE;
 
@@ -378,6 +378,43 @@ win32_utf8_to_wide(const char* input, wchar_t* output, size_t capacity)
     if ( count > 0 && (size_t)count <= capacity ) { return true; }
     output[0] = 0;
     return false;
+}
+
+b32
+platform_create_temp_directory(const PATH_CHAR* prefix, PATH_CHAR* result, size_t capacity)
+{
+    wchar_t temp[MAX_PATH] = {};
+    DWORD length = GetTempPathW(array_count(temp), temp);
+    if ( !length || length >= array_count(temp) ) { return false; }
+    wchar_t candidate[MAX_PATH] = {};
+    const wchar_t* requested = prefix && prefix[0] ? prefix : L"milton";
+    const DWORD process_id = GetCurrentProcessId();
+    for ( i32 attempt = 0; attempt < 256; ++attempt ) {
+        if ( PATH_SNPRINTF(candidate, array_count(candidate),
+                           TO_PATH_STR("%s%s-%lu-%lu"),
+                           temp, requested, (unsigned long)process_id,
+                           (unsigned long)attempt) <= 0 ) {
+            return false;
+        }
+        if ( CreateDirectoryW(candidate, NULL) ) {
+            if ( PATH_STRLEN(candidate) >= capacity ) {
+                RemoveDirectoryW(candidate);
+                return false;
+            }
+            PATH_STRNCPY(result, candidate, capacity);
+            return true;
+        }
+        if ( GetLastError() != ERROR_ALREADY_EXISTS ) { return false; }
+    }
+    return false;
+}
+
+void
+platform_remove_temp_directory(const PATH_CHAR* path)
+{
+    if ( path && path[0] && !RemoveDirectoryW(path) ) {
+        platform_milton_log("Could not remove temporary flight-video directory.\n");
+    }
 }
 
 b32

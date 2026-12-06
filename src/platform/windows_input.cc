@@ -641,15 +641,17 @@ void
 milton_fatal(const char* message)
 {
     milton_log("*** [FATAL] ***: \n\t");
-    milton_log(message);
+    milton_log("%s\n", message);
+#if !defined(TESTING)
+    MessageBoxA(g_win32_window, message, "Milton fatal error (see milton.log)", MB_OK | MB_ICONERROR);
+#endif
     exit(EXIT_FAILURE);
 }
 
 void
 milton_die_gracefully(char* message)
 {
-    platform_dialog(message, "Fatal Error");
-    exit(EXIT_FAILURE);
+    milton_fatal(message);
 }
 
 static PATH_CHAR* win32_filter_strings_image =

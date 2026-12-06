@@ -70,7 +70,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
 
     if (!loaded_settings) {
         set_default_bindings(&milton->settings->bindings);
-        milton_settings_save(milton->settings);
+        if (read_from_disk) { milton_settings_save(milton->settings); }
     }
     if ( milton->settings->ffmpeg_path[0] ) {
         milton->flight_video->ffmpeg_verified = platform_ffmpeg_verify(

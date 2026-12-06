@@ -27,7 +27,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
     // Note: Possible crash regarding SDL_main entry point.
     // Note: Event handling, File I/O and Threading are initialized by default
     milton_log("Initializing SDL... ");
-    SDL_Init(SDL_INIT_VIDEO);
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+        milton_log("SDL initialization failed: %s\n", SDL_GetError());
+        milton_die_gracefully("Could not initialize SDL video. See milton.log.");
+    }
     SDL_EnableScreenSaver();
     milton_log("Done.\n");
 
@@ -51,8 +54,11 @@ milton_main(bool is_fullscreen, char* file_to_open)
             else {
                 // TODO: Does this work on retina mac?
                 milton_log("Running fullscreen\n");
-                SDL_DisplayMode dm;
-                SDL_GetDesktopDisplayMode(0, &dm);
+                SDL_DisplayMode dm = {};
+                if ( SDL_GetDesktopDisplayMode(0, &dm) != 0 ) {
+                    milton_log("Display query failed: %s\n", SDL_GetError());
+                    milton_die_gracefully("Could not query the desktop display. See milton.log.");
+                }
 
                 window_width = dm.w;
                 window_height = dm.h;
@@ -124,6 +130,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
     SDL_GLContext gl_context = SDL_GL_CreateContext(window);
 
     if ( !gl_context ) {
+        milton_log("OpenGL context creation failed: %s\n", SDL_GetError());
         milton_die_gracefully("Could not create OpenGL context\n");
     }
 

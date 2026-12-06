@@ -301,6 +301,19 @@ platform_dialog_yesno(const char* info, const char* title)
 void
 platform_fname_at_config(PATH_CHAR* fname, size_t len)
 {
+#if defined(TESTING)
+    char* test_path = SDL_GetPrefPath("MiltonPaint", "tests");
+    if ( !test_path ) { milton_die_gracefully("Could not locate test configuration directory."); }
+    char copy[MAX_PATH] = {};
+    snprintf(copy, sizeof(copy), "%s", fname);
+    if ( strlen(test_path) + strlen(copy) >= len ) {
+        SDL_free(test_path);
+        milton_die_gracefully("Test configuration path is too long.");
+    }
+    snprintf(fname, len, "%s%s", test_path, copy);
+    SDL_free(test_path);
+    return;
+#endif
     NSBundle* bundle = [NSBundle mainBundle];
     const char* respath = [[bundle resourcePath] UTF8String];
 

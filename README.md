@@ -48,13 +48,13 @@ This fork adds some quality of life features I've been wanting for years, as wel
 
 Install Visual Studio or Visual Studio Build Tools with the **Desktop development with C++** workload, including MSVC and a Windows SDK. SDL2, Dear ImGui, and the other third-party dependencies are bundled in this repository.
 
-Save your work and close Milton first; the build script terminates running Milton processes. From the repository root, run:
+Save your work and close Milton first; the application build terminates this repository's running `build\milton.exe`. From the repository root, run:
 
 ```bat
 .\build.bat
 ```
 
-The script initializes the compiler environment automatically and builds the x64 application to `build\milton.exe`.
+The script initializes the compiler environment automatically and builds the x64 application to `build\milton.exe`. `build.bat test` builds a separate `build\milton_tests.exe`; tests use a separate configuration folder.
 
 ### Notes from DimFann
 * The changes made are just what work for how I draw. If you have suggestions DM me on Twitter, but the goal of this fork will mostly be to minimize friction with my workflow.

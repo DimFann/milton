@@ -193,14 +193,24 @@ static bool
 flight_video_sequence_path(FlightVideoExport* export_, i32 frame, PATH_CHAR* result, size_t capacity)
 {
     PATH_CHAR base[MAX_PATH] = {};
-    PATH_STRNCPY(base, export_->output_path, MAX_PATH);
-    size_t length = PATH_STRLEN(base);
-    i64 extension = -1;
-    for ( i64 i = (i64)length - 1; i >= 0; --i ) {
-        if ( base[i] == (PATH_CHAR)'\\' || base[i] == (PATH_CHAR)'/' ) { break; }
-        if ( base[i] == (PATH_CHAR)'.' ) { extension = i; break; }
+    if ( export_->format >= FlightVideoFormat_MP4 && export_->temp_directory[0] ) {
+#if defined(_WIN32)
+        const PATH_CHAR separator = (PATH_CHAR)'\\';
+#else
+        const PATH_CHAR separator = (PATH_CHAR)'/';
+#endif
+        PATH_SNPRINTF(base, array_count(base), TO_PATH_STR("%s%cflight"),
+                      export_->temp_directory, separator);
+    } else {
+        PATH_STRNCPY(base, export_->output_path, MAX_PATH);
+        size_t length = PATH_STRLEN(base);
+        i64 extension = -1;
+        for ( i64 i = (i64)length - 1; i >= 0; --i ) {
+            if ( base[i] == (PATH_CHAR)'\\' || base[i] == (PATH_CHAR)'/' ) { break; }
+            if ( base[i] == (PATH_CHAR)'.' ) { extension = i; break; }
+        }
+        if ( extension >= 0 ) { base[extension] = 0; }
     }
-    if ( extension >= 0 ) { base[extension] = 0; }
     const b32 png = export_->format == FlightVideoFormat_PNG_SEQUENCE
                  || export_->format == FlightVideoFormat_MP4
                  || export_->format == FlightVideoFormat_WEBM;
@@ -235,6 +245,33 @@ flight_video_input_pattern(const FlightVideoExport* export_, char* result, size_
 {
     PATH_CHAR pattern[MAX_PATH] = {};
     PATH_CHAR base[MAX_PATH] = {};
+    if ( export_->temp_directory[0] ) {
+#if defined(_WIN32)
+        const PATH_CHAR separator = (PATH_CHAR)'\\';
+#else
+        const PATH_CHAR separator = (PATH_CHAR)'/';
+#endif
+        PATH_SNPRINTF(base, array_count(base), TO_PATH_STR("%s%cflight"),
+                      export_->temp_directory, separator);
+    } else {
+        PATH_STRNCPY(base, export_->output_path, MAX_PATH);
+        size_t length = PATH_STRLEN(base);
+        for ( i64 i = (i64)length - 1; i >= 0; --i ) {
+            if ( base[i] == (PATH_CHAR)'\\' || base[i] == (PATH_CHAR)'/' ) { break; }
+            if ( base[i] == (PATH_CHAR)'.' ) { base[i] = 0; break; }
+        }
+    }
+    if ( PATH_SNPRINTF(pattern, array_count(pattern), TO_PATH_STR("%s_%%06d.png"), base) <= 0 ) {
+        return false;
+    }
+    return flight_video_path_to_utf8(pattern, result, capacity);
+}
+
+static b32
+flight_video_output_input_pattern(const FlightVideoExport* export_, char* result, size_t capacity)
+{
+    PATH_CHAR pattern[MAX_PATH] = {};
+    PATH_CHAR base[MAX_PATH] = {};
     PATH_STRNCPY(base, export_->output_path, MAX_PATH);
     size_t length = PATH_STRLEN(base);
     for ( i64 i = (i64)length - 1; i >= 0; --i ) {
@@ -245,6 +282,29 @@ flight_video_input_pattern(const FlightVideoExport* export_, char* result, size_
         return false;
     }
     return flight_video_path_to_utf8(pattern, result, capacity);
+}
+
+static b32
+flight_video_redirect_custom_command(FlightVideoExport* export_)
+{
+    char old_input[MAX_PATH * 2] = {};
+    char new_input[MAX_PATH * 2] = {};
+    if ( !flight_video_output_input_pattern(export_, old_input, sizeof(old_input))
+         || !flight_video_input_pattern(export_, new_input, sizeof(new_input)) ) {
+        return false;
+    }
+    char* found = strstr(export_->command, old_input);
+    if ( !found ) { return true; }
+    const size_t old_length = strlen(old_input);
+    const size_t new_length = strlen(new_input);
+    const size_t tail_length = strlen(found + old_length) + 1;
+    if ( new_length + tail_length > sizeof(export_->command)
+                                      - (size_t)(found - export_->command) ) {
+        return false;
+    }
+    memmove(found + new_length, found + old_length, tail_length);
+    memcpy(found, new_input, new_length);
+    return true;
 }
 
 b32
@@ -284,7 +344,7 @@ flight_video_delete_sequence(Milton* milton)
 {
     FlightVideoExport* export_ = milton->flight_video;
     if ( export_->format < FlightVideoFormat_MP4 ) { return; }
-    for ( i32 i = 0; i < export_->frame; ++i ) {
+    for ( i32 i = 0; i <= export_->frame; ++i ) {
         PATH_CHAR filename[MAX_PATH] = {};
         if ( flight_video_sequence_path(export_, i, filename, array_count(filename)) ) {
 #if defined(_WIN32)
@@ -293,6 +353,10 @@ flight_video_delete_sequence(Milton* milton)
             remove(filename);
 #endif
         }
+    }
+    if ( export_->temp_directory[0] ) {
+        platform_remove_temp_directory(export_->temp_directory);
+        export_->temp_directory[0] = 0;
     }
 }
 
@@ -425,19 +489,38 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
     export_->height = size.h;
     export_->saved_view = *milton->view;
     PATH_STRNCPY(export_->output_path, output_path, MAX_PATH);
+    if ( export_->format >= FlightVideoFormat_MP4 ) {
+        if ( !platform_create_temp_directory(TO_PATH_STR("milton-flight"),
+                                             export_->temp_directory,
+                                             array_count(export_->temp_directory)) ) {
+            platform_dialog("Could not create a temporary directory for video frames.",
+                            "Render to Video");
+            return;
+        }
+    }
     if ( export_->format >= FlightVideoFormat_MP4
          && !export_->command[0] && export_->custom_command ) {
+        flight_video_delete_sequence(milton);
         platform_dialog("Enter an FFmpeg command before rendering.", "Render to Video");
         return;
     }
     if ( export_->format >= FlightVideoFormat_MP4 && !export_->custom_command
          && !milton_flight_video_build_ffmpeg_command(milton, output_path) ) {
+        flight_video_delete_sequence(milton);
         platform_dialog("Could not build the FFmpeg command.", "Render to Video");
+        return;
+    }
+    if ( export_->format >= FlightVideoFormat_MP4 && export_->custom_command
+         && !flight_video_redirect_custom_command(export_) ) {
+        flight_video_delete_sequence(milton);
+        platform_dialog("Could not redirect the custom FFmpeg command to temporary frames.",
+                        "Render to Video");
         return;
     }
     size_t pixel_count = (size_t)size.w * (size_t)size.h * 4;
     export_->pixels = (u8*)mlt_calloc(pixel_count, 1, "Flight video pixels");
     if ( !export_->pixels ) {
+        if ( export_->format >= FlightVideoFormat_MP4 ) { flight_video_delete_sequence(milton); }
         platform_dialog("Could not allocate the selected render resolution.", "Render to Video");
         return;
     }
@@ -497,6 +580,7 @@ milton_flight_video_tick(Milton* milton)
             export_->process = NULL;
             export_->ffmpeg_running = false;
             export_->active = false;
+            flight_video_delete_sequence(milton);
             platform_dialog("Could not monitor the FFmpeg process.", "Render to Video");
             return;
         }

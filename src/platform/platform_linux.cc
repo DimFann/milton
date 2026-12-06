@@ -218,9 +218,17 @@ platform_fname_at_config(PATH_CHAR* fname, size_t len)
         char *home = getenv("XDG_DATA_HOME");
         if ( !home ) {
             home = getenv("HOME");
+#if defined(TESTING)
+            folder = ".milton-tests";
+#else
             folder = ".milton";
+#endif
         } else {
+#if defined(TESTING)
+            folder = "milton-tests";
+#else
             folder = "milton";
+#endif
         }
         size_t final_length = strlen(home) + strlen(folder) + copy_length + 3; // +2 for the separators /, +1 for extra null terminator
         if( final_length > len ) {

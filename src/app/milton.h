@@ -169,6 +169,7 @@ struct FlightVideoExport
     i32 height;
     double endpoint;
     PATH_CHAR output_path[MAX_PATH];
+    PATH_CHAR temp_directory[MAX_PATH];
     char command[8192];
     char ffmpeg_version[256];
     FILE* file;

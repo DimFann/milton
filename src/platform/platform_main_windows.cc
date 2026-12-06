@@ -1,18 +1,27 @@
 // Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
+#include "windows_crash.cc"
+
 int
 CALLBACK WinMain(HINSTANCE hInstance,
                  HINSTANCE hPrevInstance,
                  LPSTR lpCmdLine,
                  int nCmdShow)
 {
+    win32_install_crash_handler();
     win32_cleanup_appdata();
     PATH_CHAR path[MAX_PATH] = TO_PATH_STR("milton.log");
     platform_fname_at_config(path, MAX_PATH);
+    PATH_STRCPY(g_win32_log_path, path);
+    PATH_STRCPY(g_win32_dump_path, TO_PATH_STR("milton-crash.dmp"));
+    platform_fname_at_config(g_win32_dump_path, MAX_PATH);
     g_win32_logfile = platform_fopen(path, TO_PATH_STR("w"));
+    if ( !g_win32_logfile ) {
+        milton_die_gracefully("Could not open milton.log. Check configuration folder permissions.");
+    }
     char cmd_line[MAX_PATH] = {};
-    strncpy(cmd_line, lpCmdLine, MAX_PATH);
+    strncpy(cmd_line, lpCmdLine, MAX_PATH - 1);
 
     bool is_fullscreen = false;
     //TODO: proper cmd parsing
@@ -56,5 +65,5 @@ CALLBACK WinMain(HINSTANCE hInstance,
     if ( strlen(cmd_line) != 0 ) {
         file_to_open = cmd_line;
     }
-    milton_main(is_fullscreen, file_to_open);
+    return milton_main(is_fullscreen, file_to_open);
 }

@@ -79,6 +79,10 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     const BindableAction first_new = (BindableAction)(Action_COUNT - missing);
     const size_t new_binding_offset = offsetof(MiltonSettings, bindings) + first_new * sizeof(Binding);
     if ( struct_size < bindings_end - missing * sizeof(Binding) ) { return false; }
+    if ( struct_size + missing * sizeof(Binding) > sizeof(MiltonSettings) ) {
+        milton_log("Rejecting settings larger than the supported layout.\n");
+        return false;
+    }
 
     MiltonSettings loaded = *settings;
     if ( missing ) {
@@ -128,7 +132,8 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         size_t n = min((size_t)struct_size, sizeof(loaded));
         if ( fread(&loaded, 1, n, fd) != n ) { return false; }
     }
-    if ( struct_size <= offsetof(MiltonSettings, perspective_upward_bias) ) {
+    if ( struct_size + missing * sizeof(Binding)
+         <= offsetof(MiltonSettings, perspective_upward_bias) ) {
         loaded.perspective_upward_bias = 0.5f;
         loaded.perspective_snap_sample_index = 1;
     }
@@ -191,6 +196,19 @@ milton_settings_load(MiltonSettings* settings)
     if ( fd ) {
         ok = read_milton_settings(settings, fd);
         fclose(fd);
+        if ( !ok ) {
+            PATH_CHAR backup[MAX_PATH] = TO_PATH_STR("user_settings.invalid.bin");
+            platform_fname_at_config(backup, MAX_PATH);
+            if ( !platform_move_file(settings_fname, backup) ) {
+                milton_die_gracefully("Could not preserve unreadable user settings. See milton.log.");
+            }
+            platform_dialog("User settings were unreadable or incompatible. A copy was saved as "
+                            "user_settings.invalid.bin in the configuration folder. "
+                            "Milton will use defaults; see milton.log.",
+                            "Settings recovery");
+        }
+    } else if ( errno != ENOENT ) {
+        milton_die_gracefully("Could not open user settings. Check configuration folder permissions.");
     }
     if ( !ok ) {
         milton_log("Warning: Failed to read settings file\n");
@@ -206,7 +224,9 @@ void milton_settings_save(MiltonSettings* settings)
     }
 
     b32 ok = false;
-    auto* fd = platform_fopen(settings_fname, TO_PATH_STR("wb"));
+    PATH_CHAR temporary_fname[MAX_PATH] = TO_PATH_STR("user_settings.tmp.bin");
+    platform_fname_at_config(temporary_fname, MAX_PATH);
+    auto* fd = platform_fopen(temporary_fname, TO_PATH_STR("wb"));
     if ( fd ) {
         mlt_assert( sizeof(*settings) < 1<<16 );
         u16 sz = sizeof(*settings);
@@ -216,8 +236,11 @@ void milton_settings_save(MiltonSettings* settings)
             }
         }
         if ( fclose(fd) != 0 ) { ok = false; }
+        if ( ok ) { ok = platform_move_file(temporary_fname, settings_fname); }
     }
     if ( !ok ) {
         milton_log("Warning: could not correctly save settings file\n");
+        platform_dialog("Could not save user settings. The previous settings file was kept. "
+                        "See milton.log.", "Settings save error");
     }
 }

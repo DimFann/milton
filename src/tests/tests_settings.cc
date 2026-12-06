@@ -310,6 +310,7 @@ test_preserve_opacity_settings()
     saved.perspective_upward_bias = 0.64f;
     saved.perspective_snap_sample_index = 2;
     saved.perspective_gradient_transparency = 0.71f;
+    strcpy(saved.ffmpeg_path, "C:\\Video tools\\ffmpeg.exe");
     binding_with_release(&saved.bindings, Modifier_ALT, 'p', Action_PEEK_OUT, ActionRelease_PEEK_OUT);
     binding(&saved.bindings, Modifier_CTRL, 'k', Action_TOGGLE_PRESERVE_OPACITY);
     binding(&saved.bindings, Modifier_NONE, 'g', Action_MODE_BLUR);
@@ -375,7 +376,9 @@ test_preserve_opacity_settings()
              && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g'
              && loaded.perspective_upward_bias == saved.perspective_upward_bias
              && loaded.perspective_snap_sample_index
-                == saved.perspective_snap_sample_index;
+                == saved.perspective_snap_sample_index
+             && loaded.perspective_gradient_transparency == saved.perspective_gradient_transparency
+             && strcmp(loaded.ffmpeg_path, saved.ffmpeg_path) == 0;
     // Settings saved while the action was retired have a cleared slot; A returns only when free.
     saved.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY] = {};
     passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == Binding::UNBOUND
@@ -453,7 +456,8 @@ test_preserve_opacity_settings()
         }
         passed = passed && gradient_ok
               && gradient_loaded.perspective_gradient_transparency
-                 == saved.perspective_gradient_transparency;
+                 == saved.perspective_gradient_transparency
+              && strcmp(gradient_loaded.ffmpeg_path, saved.ffmpeg_path) == 0;
     }
     {
         FILE* legacy_file = tmpfile();
@@ -485,6 +489,18 @@ test_preserve_opacity_settings()
         passed = passed && !read_milton_settings(&loaded, corrupt_file);
         fclose(corrupt_file);
     }
+    const u16 invalid_sizes[] = { (u16)(sizeof(saved) + 1), (u16)(sizeof(saved) - 1) };
+    for ( u16 size : invalid_sizes ) {
+        FILE* invalid_file = tmpfile();
+        if ( !invalid_file ) { passed = false; continue; }
+        fwrite(&size, sizeof(size), 1, invalid_file);
+        fwrite(&saved, sizeof(saved) - 2, 1, invalid_file);
+        rewind(invalid_file);
+        MiltonSettings unchanged = loaded;
+        bool rejected = !read_milton_settings(&loaded, invalid_file);
+        passed = passed && rejected && memcmp(&loaded, &unchanged, sizeof(loaded)) == 0;
+        fclose(invalid_file);
+    }
     MiltonInput input = {};
     input.flags = MiltonInputFlags_SAVE_FILE;
     input.mode_to_set = MiltonMode::PEN;
@@ -503,6 +519,69 @@ test_preserve_opacity_settings()
     binding_dispatch_action(Action_TOGGLE_BLUR_OPACITY_SMOOTHING, &input, &contextual_milton, {});
     passed = passed && contextual.preserve_opacity && contextual.blur_opacity_smoothing;
     if ( !passed ) { fprintf(stderr, "Preserve opacity settings compatibility or neighboring blur/fill binding failed\n"); }
+    return passed;
+}
+
+static bool
+test_settings_startup_persistence()
+{
+    MiltonSettings saved = {};
+    settings_init(&saved);
+    set_default_bindings(&saved.bindings);
+    saved.perspective_gradient_transparency = 0.71f;
+    strcpy(saved.ffmpeg_path, "C:\\Video tools\\ffmpeg.exe");
+    milton_settings_save(&saved);
+
+    Milton milton = {};
+    milton_init(&milton, 320, 320, 1, NULL, MiltonInit_FOR_TEST);
+    MiltonSettings loaded = {};
+    settings_init(&loaded);
+    bool passed = milton_settings_load(&loaded)
+               && memcmp(&loaded, &saved, sizeof(saved)) == 0;
+    arena_free(&milton.canvas->arena);
+    arena_free(&milton.root_arena);
+
+    PATH_CHAR move_source[MAX_PATH] = TO_PATH_STR("settings_move_test.bin");
+    platform_fname_at_config(move_source, MAX_PATH);
+    FILE* move_file = platform_fopen(move_source, TO_PATH_STR("wb"));
+    if ( move_file ) {
+        passed = fwrite(&saved, sizeof(saved), 1, move_file) == 1 && passed;
+        fclose(move_file);
+        PATH_CHAR directory[MAX_PATH] = {};
+        platform_fname_at_config(directory, MAX_PATH);
+        passed = !platform_move_file(move_source, directory) && passed;
+        move_file = platform_fopen(move_source, TO_PATH_STR("rb"));
+        MiltonSettings retained = {};
+        if ( move_file ) {
+            passed = fread(&retained, sizeof(retained), 1, move_file) == 1
+                  && memcmp(&retained, &saved, sizeof(saved)) == 0 && passed;
+            fclose(move_file);
+        } else { passed = false; }
+        passed = platform_delete_file_at_config(TO_PATH_STR("settings_move_test.bin"),
+                                                DeleteErrorTolerance_NONE) && passed;
+    } else { passed = false; }
+
+    PATH_CHAR path[MAX_PATH] = TO_PATH_STR("saved_path");
+    platform_fname_at_config(path, MAX_PATH);
+    passed = platform_delete_file_at_config(TO_PATH_STR("saved_path"),
+                                            DeleteErrorTolerance_OK_NOT_EXIST) && passed;
+    PATH_CHAR* missing = milton_get_last_canvas_fname();
+    passed = passed && missing == NULL;
+    if ( missing ) { mlt_free(missing, "Strings"); }
+    const u64 invalid_lengths[] = { 0, (u64)MAX_PATH + 1, 8 };
+    for ( u64 length : invalid_lengths ) {
+        FILE* file = platform_fopen(path, TO_PATH_STR("wb"));
+        if ( !file ) { passed = false; continue; }
+        fwrite(&length, sizeof(length), 1, file);
+        fclose(file);
+        PATH_CHAR* invalid = milton_get_last_canvas_fname();
+        passed = passed && invalid == NULL;
+        if ( invalid ) { mlt_free(invalid, "Strings"); }
+    }
+    passed = platform_delete_file_at_config(TO_PATH_STR("saved_path"),
+                                            DeleteErrorTolerance_OK_NOT_EXIST) && passed;
+    fprintf(passed ? stdout : stderr, "Settings survive test startup; invalid saved paths rejected: %s\n",
+            passed ? "passed" : "FAILED");
     return passed;
 }
 

@@ -217,6 +217,8 @@ PATH_CHAR*   platform_save_dialog(FileKind kind);
 void    platform_dialog(const char* info, const char* title);
 b32     platform_dialog_yesno(const char* info, const char* title);
 b32     platform_ffmpeg_verify(const char* executable_path, char* version, size_t version_size);
+b32     platform_create_temp_directory(const PATH_CHAR* prefix, PATH_CHAR* result, size_t capacity);
+void    platform_remove_temp_directory(const PATH_CHAR* path);
 void*   platform_process_start(const char* command);
 b32     platform_process_poll(void* process, b32* finished, int* exit_code);
 void    platform_process_stop(void* process);

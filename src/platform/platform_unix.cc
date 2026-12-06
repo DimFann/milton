@@ -8,8 +8,36 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <signal.h>
+#include <sys/stat.h>
 
 static FILE* g_unix_logfile;
+
+b32
+platform_create_temp_directory(const PATH_CHAR* prefix, PATH_CHAR* result, size_t capacity)
+{
+    const char* requested = prefix && prefix[0] ? prefix : "milton";
+    char pattern[MAX_PATH] = {};
+    if ( snprintf(pattern, sizeof(pattern), "/tmp/%s-XXXXXX", requested) <= 0 ) {
+        return false;
+    }
+    char* path = mkdtemp(pattern);
+    if ( !path ) { return false; }
+    size_t length = strlen(path);
+    if ( length >= capacity ) {
+        rmdir(path);
+        return false;
+    }
+    memcpy(result, path, length + 1);
+    return true;
+}
+
+void
+platform_remove_temp_directory(const PATH_CHAR* path)
+{
+    if ( path && path[0] && rmdir(path) != 0 ) {
+        milton_log("Could not remove temporary directory %s\n", path);
+    }
+}
 
 void
 unix_log_args(const char* format, va_list args)
