@@ -326,13 +326,18 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
                      && milton->current_mode != MiltonMode::BLUR ) {
                     continue;
                 }
-                if ( (!event->key.repeat || b->accepts_repeats) &&
-                     active_modifiers == b->modifiers &&
-                     active_key == b->bound_key &&
-                     !b->on_release &&
-                     b->action != Action_NONE ) {
-                    binding_dispatch_action(b->action, input, milton, platform->pointer);
-                    platform->force_next_frame = true;
+                if ( active_modifiers == b->modifiers && active_key == b->bound_key
+                     && !b->on_release && b->action != Action_NONE ) {
+                    if ( b->action == Action_TOGGLE_GUI ) {
+                        // SDL has already forwarded the press to ImGui. Don't let the
+                        // visibility shortcut also tab into a control as the panes reappear.
+                        const int key = event->key.keysym.scancode;
+                        if ( key >= 0 && key < IM_ARRAYSIZE(io.KeysDown) ) { io.KeysDown[key] = false; }
+                    }
+                    if ( !event->key.repeat || b->accepts_repeats ) {
+                        binding_dispatch_action(b->action, input, milton, platform->pointer);
+                        platform->force_next_frame = true;
+                    }
                 }
             }
 

@@ -698,6 +698,33 @@ test_input_priority()
     key.key.keysym.mod = KMOD_LALT;
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && ImGui::GetIO().KeyAlt && !ImGui::GetIO().KeyCtrl;
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.WantCaptureKeyboard = false;
+    platform.is_space_down = false;
+    milton_set_gui_visibility(&milton, true);
+    key.key.keysym.sym = SDLK_TAB;
+    key.key.keysym.scancode = SDL_SCANCODE_TAB;
+    key.key.keysym.mod = KMOD_NONE;
+    const size_t visibility = get_gui_visibility_index(&milton);
+    for ( int i = 0; i < 6; ++i ) {
+        ImGui_ImplSDL2_ProcessEvent(&key);
+        shortcut_handle_key(&milton, &platform, &key, &input, false);
+        const bool expected_visible = (i % 2) != 0;
+        passed = passed && !io.KeysDown[SDL_SCANCODE_TAB]
+                 && milton.mode_gui_visibility[visibility] == expected_visible;
+
+        key.key.repeat = 1;
+        ImGui_ImplSDL2_ProcessEvent(&key);
+        shortcut_handle_key(&milton, &platform, &key, &input, false);
+        passed = passed && !io.KeysDown[SDL_SCANCODE_TAB]
+                 && milton.mode_gui_visibility[visibility] == expected_visible;
+        key.key.repeat = 0;
+    }
+    io.WantCaptureKeyboard = true;
+    ImGui_ImplSDL2_ProcessEvent(&key);
+    shortcut_handle_key(&milton, &platform, &key, &input, false);
+    passed = passed && io.KeysDown[SDL_SCANCODE_TAB] && milton.mode_gui_visibility[visibility];
     ImGui::DestroyContext();
     SDL_Quit();
     fprintf(passed ? stdout : stderr,
