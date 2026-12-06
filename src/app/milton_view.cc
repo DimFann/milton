@@ -154,7 +154,7 @@ milton_get_brush_alpha(Milton const* milton)
 }
 
 void
-settings_init(MiltonSettings* s)
+settings_init(MiltonSettings* s, u64 dedicated_vram_bytes)
 {
     s->background_color = v3f{1,1,1};
     s->peek_out_increment = DEFAULT_PEEK_OUT_INCREMENT_LOG;
@@ -187,7 +187,7 @@ settings_init(MiltonSettings* s)
     s->perspective_gradient_transparency = 0.125f;
     s->perspective_upward_bias = 0.5f;
     s->perspective_snap_sample_index = 1;
-    s->high_precision_canvas = 0;
+    s->high_precision_canvas = dedicated_vram_bytes >= 4ULL * 1024 * 1024 * 1024;
 }
 
 void

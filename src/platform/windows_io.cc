@@ -560,6 +560,57 @@ perf_counter()
     return time;
 }
 
+struct WindowsVramAdapter
+{
+    IDXGIAdapter3* adapter;
+    u64 dedicated_bytes;
+    wchar_t tag[64];
+};
+
+static const WindowsVramAdapter&
+windows_vram_adapter()
+{
+    static const WindowsVramAdapter adapter = [] {
+        WindowsVramAdapter selected = {};
+        IDXGIFactory1* factory = NULL;
+        if ( FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&factory)) ) {
+            milton_log("Cannot query dedicated VRAM: DXGI factory unavailable.\n");
+            return selected;
+        }
+        for ( UINT i = 0; ; ++i ) {
+            IDXGIAdapter1* candidate = NULL;
+            HRESULT status = factory->EnumAdapters1(i, &candidate);
+            if ( status == DXGI_ERROR_NOT_FOUND ) { break; }
+            if ( FAILED(status) ) {
+                milton_log("Cannot enumerate DXGI adapters for dedicated VRAM: 0x%lx.\n", (unsigned long)status);
+                break;
+            }
+            DXGI_ADAPTER_DESC1 desc = {};
+            status = candidate->GetDesc1(&desc);
+            if ( FAILED(status) ) {
+                milton_log("Cannot read DXGI adapter description for dedicated VRAM: 0x%lx.\n", (unsigned long)status);
+            } else if ( !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+                        && desc.DedicatedVideoMemory > selected.dedicated_bytes ) {
+                if ( selected.adapter ) { selected.adapter->Release(); selected.adapter = NULL; }
+                candidate->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&selected.adapter);
+                selected.dedicated_bytes = desc.DedicatedVideoMemory;
+                swprintf(selected.tag, array_count(selected.tag), L"luid_0x%08lx_0x%08lx_",
+                         (unsigned long)desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart);
+            }
+            candidate->Release();
+        }
+        factory->Release();
+        return selected;
+    }();
+    return adapter;
+}
+
+u64
+platform_dedicated_vram_bytes()
+{
+    return windows_vram_adapter().dedicated_bytes;
+}
+
 void
 platform_system_stats(SystemStats* out)
 {
@@ -567,7 +618,7 @@ platform_system_stats(SystemStats* out)
     out->cpu_percent = out->gpu_percent = out->gpu_app_percent = -1.0f;
     out->vram_used_mb = out->vram_system_used_mb = -1.0;
     const double MB = 1024.0 * 1024.0;
-    static wchar_t vram_adapter_tag[64] = {};
+    const WindowsVramAdapter& vram = windows_vram_adapter();
 
     // CPU: delta of system times since the last call.
     {
@@ -604,39 +655,11 @@ platform_system_stats(SystemStats* out)
         }
     }
 
-    // VRAM via DXGI: use the adapter with the most dedicated memory.
-    {
-        static IDXGIAdapter3* adapter = NULL;
-        static double total_mb = 0;
-        static bool tried = false;
-        if ( !tried ) {
-            tried = true;
-            IDXGIFactory1* factory = NULL;
-            if ( SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&factory)) ) {
-                SIZE_T best = 0;
-                IDXGIAdapter1* a = NULL;
-                for ( UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, &a)); ++i ) {
-                    DXGI_ADAPTER_DESC1 desc = {};
-                    if ( SUCCEEDED(a->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
-                         && desc.DedicatedVideoMemory > best ) {
-                        if ( adapter ) { adapter->Release(); adapter = NULL; }
-                        a->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&adapter);
-                        best = desc.DedicatedVideoMemory;
-                        total_mb = (double)best / MB;
-                        swprintf(vram_adapter_tag, array_count(vram_adapter_tag), L"luid_0x%08lx_0x%08lx_",
-                                 (unsigned long)desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart);
-                    }
-                    a->Release();
-                }
-                factory->Release();
-            }
-        }
-        out->vram_total_mb = total_mb;
-        if ( adapter ) {
-            DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
-            if ( SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) ) {
-                out->vram_used_mb = (double)info.CurrentUsage / MB;
-            }
+    out->vram_total_mb = (double)vram.dedicated_bytes / MB;
+    if ( vram.adapter ) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+        if ( SUCCEEDED(vram.adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) ) {
+            out->vram_used_mb = (double)info.CurrentUsage / MB;
         }
     }
 
@@ -681,7 +704,7 @@ platform_system_stats(SystemStats* out)
                     }
                     free(items);
                 }
-                if ( memory_counter && vram_adapter_tag[0] ) {
+                if ( memory_counter && vram.tag[0] ) {
                     DWORD memory_bytes = 0, memory_count = 0;
                     if ( PdhGetFormattedCounterArrayW(memory_counter, PDH_FMT_LARGE, &memory_bytes, &memory_count, NULL)
                          == PDH_MORE_DATA && memory_bytes > 0 ) {
@@ -692,7 +715,7 @@ platform_system_stats(SystemStats* out)
                             bool found = false;
                             for ( DWORD i = 0; i < memory_count; ++i ) {
                                 const auto& item = memory_items[i];
-                                if ( _wcsnicmp(item.szName, vram_adapter_tag, wcslen(vram_adapter_tag)) == 0
+                                if ( _wcsnicmp(item.szName, vram.tag, wcslen(vram.tag)) == 0
                                      && (item.FmtValue.CStatus == PDH_CSTATUS_VALID_DATA || item.FmtValue.CStatus == PDH_CSTATUS_NEW_DATA) ) {
                                     used += (double)item.FmtValue.largeValue;
                                     found = true;

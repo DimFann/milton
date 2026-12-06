@@ -59,7 +59,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
     milton->persist->target_MB_per_sec = 0.2f;
 
     gui_init(&milton->root_arena, milton->gui, ui_scale);
-    settings_init(milton->settings);
+    settings_init(milton->settings, init_graphics ? platform_dedicated_vram_bytes() : 0);
 
     milton->peek_out = arena_alloc_elem(&milton->root_arena, PeekOut);
 

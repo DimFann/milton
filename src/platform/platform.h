@@ -278,6 +278,8 @@ i32 platform_monitor_refresh_hz();
 u64 perf_counter();
 float perf_count_to_sec(u64 counter);
 
+u64 platform_dedicated_vram_bytes();  // Largest hardware adapter's dedicated VRAM, or 0 if unavailable.
+
 // System resource readout. Fields that can't be queried are negative.
 struct SystemStats
 {

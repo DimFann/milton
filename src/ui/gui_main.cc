@@ -682,6 +682,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     }
                     if ( ImGui::IsItemHovered() ) {
                         ImGui::SetTooltip("Keeps more color and opacity precision when rendering the canvas.\n"
+                                          "Defaults to on if at least 4 GiB of dedicated VRAM is detected.\n"
                                           "Uses more GPU memory and may slow rendering. Save and restart to apply.");
                     }
                     bool auto_clean = milton->settings->auto_cleanup_erased != 0;

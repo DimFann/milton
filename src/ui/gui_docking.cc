@@ -14,7 +14,7 @@
 #include "platform.h"
 
 
-void settings_init(MiltonSettings* s);  // milton.cc
+void settings_init(MiltonSettings* s, u64 dedicated_vram_bytes = 0);
 static void milton_update_brushes(Milton* milton);
 
 #define GUI_PANEL_MIN_WIDTH 160

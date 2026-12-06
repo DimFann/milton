@@ -389,6 +389,21 @@ test_preserve_opacity_settings()
              && !loaded.high_precision_canvas
              && loaded.perspective_snap_sample_index == saved.perspective_snap_sample_index
              && loaded.bindings.bindings[Action_MODE_MEMBRANE].action == Action_MODE_MEMBRANE;
+    {
+        constexpr u64 four_gib = 4ULL * 1024 * 1024 * 1024;
+        MiltonSettings defaults = {};
+        settings_init(&defaults, four_gib - 1);
+        bool precision_ok = !defaults.high_precision_canvas;
+        settings_init(&defaults, four_gib);
+        precision_ok = precision_ok && defaults.high_precision_canvas
+                    && round_trip(saved, 0, &defaults, false, true) && defaults.high_precision_canvas;
+        MiltonSettings off = saved;
+        off.high_precision_canvas = 0;
+        precision_ok = precision_ok && round_trip(off, 0, &defaults) && !defaults.high_precision_canvas;
+        fprintf(precision_ok ? stdout : stderr, "Blur precision VRAM threshold and saved override: %s\n",
+                precision_ok ? "passed" : "FAILED");
+        passed = passed && precision_ok;
+    }
     // Settings saved while the action was retired have a cleared slot; A returns only when free.
     saved.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY] = {};
     passed = passed && round_trip(saved, 0, &loaded) && preserve.bound_key == Binding::UNBOUND

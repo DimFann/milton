@@ -249,3 +249,9 @@ main(int argc, char** argv)
 }
 
 
+u64
+platform_dedicated_vram_bytes()
+{
+    return 0;
+}
+
