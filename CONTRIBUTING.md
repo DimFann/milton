@@ -9,6 +9,7 @@ Thank you for taking the time to contribute to Milton! :)
 - Whenever possible, include a way to reproduce the bug and a thorough text description.
 - Pictures, videos, crash dumps, and if relevant, MLT files, are all helpful.
 - Include your operating system, tablet hardware, choice of driver if applicable (OTD/other or Wacom/Huion/XP-Pen,etc).
+  - I am personally able to test Windows 10/11, Linux. Huion & Wacom. OpenTabletDriver.
 
 ### Submitting feature/change requests.
 
