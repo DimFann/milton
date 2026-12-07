@@ -295,6 +295,14 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             ((input->flags & MiltonInputFlags_BOOKMARKS_CHANGED)) ||
             ((input->flags & MiltonInputFlags_PERSPECTIVE_CHANGED));
 
+    if ( liquefy_active(milton)
+         && (milton->current_mode != MiltonMode::LIQUEFY
+             || (input->mode_to_set < MiltonMode::MODE_COUNT && input->mode_to_set != MiltonMode::LIQUEFY)
+             || (input->flags & (MiltonInputFlags_OPEN_FILE | MiltonInputFlags_UNDO | MiltonInputFlags_REDO))
+             || !liquefy_target_valid(milton)) ) {
+        should_save = liquefy_finish(milton) || should_save;
+    }
+
     if ( input->flags & MiltonInputFlags_OPEN_FILE ) {
         milton_load(milton);
         upload_gui(milton);
@@ -575,14 +583,21 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
     // The Fill tool takes no canvas input, but its colour comes from the picker.
     const b32 fill_mode = milton->current_mode == MiltonMode::FILL;
+    const bool liquefy_mode = milton->current_mode == MiltonMode::LIQUEFY;
     if ( (current_mode_is_for_drawing(milton) || fill_mode) && !drawing_blocked && !sel_consumed &&
         (input->input_count > 0 || end_stroke) ) {
-        if ( !is_user_drawing(milton)
+        if ( !is_user_drawing(milton) && !liquefy_active(milton)
              && gui_consume_input(milton->gui, input) ) {
             milton_update_brushes(milton);
             gpu_update_picker(milton->renderer, &milton->gui->picker);
         }
-        else if ( !fill_mode && !milton->gui->owns_user_input
+        else if ( liquefy_mode && !milton->gui->owns_user_input
+                  && !(input->flags & (MiltonInputFlags_IMGUI_GRABBED_INPUT | MiltonInputFlags_UNDO | MiltonInputFlags_REDO))
+                  && (liquefy_active(milton) || !gui_point_hovers(milton->gui, milton->platform->pointer))
+                  && (input->mode_to_set == MiltonMode::MODE_COUNT || input->mode_to_set == MiltonMode::LIQUEFY) ) {
+            liquefy_input(milton, input);
+        }
+        else if ( !fill_mode && !liquefy_mode && !milton->gui->owns_user_input
                   && (milton->canvas->working_layer->flags & LayerFlags_VISIBLE) ) {
             if ( milton->current_mode == MiltonMode::PRIMITIVE_LINE ) {
                 milton_primitive_line_input(milton, input, end_stroke);
@@ -645,6 +660,11 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
     else if (milton->current_mode == MiltonMode::TRANSFORM) {
         transform_tick(milton, input);
+    }
+
+    if ( liquefy_mode && (end_stroke || drawing_blocked || sel_consumed
+                          || !(milton->flags & MiltonStateFlags_RUNNING)) ) {
+        should_save = liquefy_finish(milton) || should_save;
     }
 
     // ---- End stroke
@@ -719,7 +739,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     MiltonMode current_mode = milton->current_mode;
     if ( input->mode_to_set == MiltonMode::PEN || input->mode_to_set == MiltonMode::ERASER
          || input->mode_to_set == MiltonMode::BLUR || input->mode_to_set == MiltonMode::FILL
-         || input->mode_to_set == MiltonMode::MEMBRANE || mode_is_for_primitives(input->mode_to_set) ) {
+         || input->mode_to_set == MiltonMode::MEMBRANE || input->mode_to_set == MiltonMode::LIQUEFY
+         || mode_is_for_primitives(input->mode_to_set) ) {
         selection_disarm_lasso(milton);
     }
     if ( input->mode_to_set < MiltonMode::MODE_COUNT ) {
@@ -969,6 +990,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( transforming ) { render_flags |= RenderBackendFlags_CANVAS_TRANSFORMING; }
     bool selection_transforming = selection_is_dragging(milton);
     if ( selection_transforming ) { render_flags |= RenderBackendFlags_SELECTION_TRANSFORMING; }
+    if ( milton->settings->liquefy_fast_preview && liquefy_active(milton) ) {
+        render_flags |= RenderBackendFlags_LIQUEFY_DRAG;
+    }
     const bool playback_preview_frame = milton->flight_path->render_during_playback
                                       && milton->flight_path->preview_frame_pending;
     const bool rendered_playback = milton->flight_path->render_during_playback
@@ -1076,6 +1100,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         clip_flags = (ClipFlags)(clip_flags | ClipFlags_NAVIGATION_PREVIEW);
     }
     clip_flags = (ClipFlags)(clip_flags | ClipFlags_TILE_SCENE);
+    gpu_reset_render_flags(milton->renderer, render_flags);
     gpu_set_cook_budget(milton->renderer, 0.008f);
 
     gpu_clip_strokes_and_update(&milton->root_arena, milton->renderer, milton->view, render_scale,
@@ -1087,7 +1112,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( milton->render_settings.navigation_preview ) {
         milton->platform->force_next_frame = true;
     }
-    gpu_reset_render_flags(milton->renderer, render_flags);
     gpu_set_navigation_cache_budget(milton->renderer,
                                     (u64)clamp(milton->settings->navigation_cache_mb, 64, 2048) * 1024 * 1024);
     gpu_render(milton->renderer, view_x, view_y, view_width, view_height);

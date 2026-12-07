@@ -14,6 +14,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
     // Commands
     SelectionCommand cmd = s->pending;
     s->pending = SelCmd_NONE;
+    if ( cmd != SelCmd_NONE && liquefy_active(milton) ) { liquefy_finish(milton); }
     switch ( cmd ) {
         case SelCmd_ARM_LASSO: {
             if ( milton->current_mode == MiltonMode::MEMBRANE ) { milton_leave_mode(milton); }

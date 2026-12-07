@@ -415,8 +415,8 @@ test_preserve_opacity_settings()
     binding(&saved.bindings, Modifier_NONE, 'g', Action_MODE_BLUR);
 
     // missing: how many of the previously newest press actions (PRESERVE_OPACITY, BLUR, FILL)
-    // the file predates. Positive counts also predate the contextual blur toggle and Membrane.
-    // A count of -1 omits only Membrane.
+    // the file predates. Positive counts also omit the contextual blur toggle, Membrane and Liquefy.
+    // A count of -1 omits Membrane and Liquefy. A count of -2 omits only Liquefy.
     // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
     auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded,
                          bool pre_nav = false, bool pre_precision = false, bool pre_bitmap = false) {
@@ -424,14 +424,15 @@ test_preserve_opacity_settings()
         if ( !file ) { return false; }
         bool ok = false;
         if ( missing ) {
-            const int binding_missing = missing < 0 ? 1 : missing + 2;
+            const int binding_missing = missing == -2 ? 1 : missing == -1 ? 2 : missing + 3;
             MiltonSettings fixture = source;
             for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
                 fixture.bindings.bindings[i].action = (BindableAction)(i - binding_missing);
             }
             const int first = Action_COUNT - binding_missing;
             const size_t offset = offsetof(MiltonSettings, bindings) + first * sizeof(Binding);
-            const size_t end = missing < 0 ? offsetof(MiltonSettings, high_precision_canvas)
+            const size_t end = missing == -2 ? offsetof(MiltonSettings, liquefy_fast_preview)
+                               : missing == -1 ? offsetof(MiltonSettings, high_precision_canvas)
                                : missing == 1 ? (pre_nav ? offsetof(MiltonSettings, navigation_cache_mb)
                                                        : offsetof(MiltonSettings, fill_opacity))
                                             : offsetof(MiltonSettings, navigation_cache_mb);
@@ -452,7 +453,23 @@ test_preserve_opacity_settings()
     };
 
     MiltonSettings loaded = {};
-    bool passed = round_trip(saved, 3, &loaded);
+    const bool fast_preview_default = saved.liquefy_fast_preview == 1;
+    saved.liquefy_fast_preview = 0;
+    const bool tile_boundaries_default = saved.show_tile_boundaries == 0;
+    saved.show_tile_boundaries = 1;
+    MiltonSettings pre_liquefy = {};
+    bool passed = fast_preview_default && tile_boundaries_default && round_trip(saved, -2, &pre_liquefy)
+                  && pre_liquefy.bindings.bindings[Action_MODE_LIQUEFY].bound_key == 'q'
+                  && pre_liquefy.bindings.bindings[ActionRelease_PEEK_OUT].action == ActionRelease_PEEK_OUT
+                  && pre_liquefy.high_precision_canvas && pre_liquefy.enable_bitmap_brushes
+                  && pre_liquefy.liquefy_fast_preview == 1
+                  && pre_liquefy.show_tile_boundaries == 0;
+    MiltonSettings q_in_use = saved;
+    binding(&q_in_use.bindings, Modifier_NONE, 'q', Action_MODE_ERASER);
+    passed = passed && round_trip(q_in_use, -2, &pre_liquefy)
+             && pre_liquefy.bindings.bindings[Action_MODE_LIQUEFY].bound_key == Binding::UNBOUND
+             && pre_liquefy.bindings.bindings[Action_MODE_ERASER].bound_key == 'q';
+    passed = passed && round_trip(saved, 3, &loaded);
     passed = passed && default_a_is_contextual;
     const Binding& preserve = loaded.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY];
     const Binding& release = loaded.bindings.bindings[ActionRelease_PEEK_OUT];
@@ -481,7 +498,8 @@ test_preserve_opacity_settings()
              && loaded.perspective_snap_sample_index
                 == saved.perspective_snap_sample_index
              && loaded.high_precision_canvas == 1
-             && loaded.enable_bitmap_brushes == 1
+             && loaded.enable_bitmap_brushes == 1 && loaded.liquefy_fast_preview == 0
+             && loaded.show_tile_boundaries == 1
              && loaded.perspective_gradient_transparency == saved.perspective_gradient_transparency
              && strcmp(loaded.ffmpeg_path, saved.ffmpeg_path) == 0;
     settings_init(&loaded);
@@ -558,7 +576,7 @@ test_preserve_opacity_settings()
         MiltonSettings gradient_loaded = {};
         settings_init(&gradient_loaded);
         MiltonSettings gradient_fixture = saved;
-        constexpr int binding_missing = 2;
+        constexpr int binding_missing = 3;
         for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
             gradient_fixture.bindings.bindings[i].action =
                 (BindableAction)(i - binding_missing);

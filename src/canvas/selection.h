@@ -8,6 +8,11 @@ struct Milton;
 struct MiltonInput;
 struct StrokeMask;
 
+bool liquefy_active(const Milton* milton);
+bool liquefy_target_valid(const Milton* milton);
+bool liquefy_finish(Milton* milton);
+void liquefy_input(Milton* milton, const MiltonInput* input);
+
 enum SelectionCommand
 {
     SelCmd_NONE,

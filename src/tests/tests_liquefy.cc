@@ -1,0 +1,328 @@
+static bool
+test_liquefy()
+{
+    bool passed = true;
+    auto check = [&](bool condition, const char* message) {
+        if ( !condition ) { fprintf(stderr, "Liquefy FAILED: %s\n", message); passed = false; }
+    };
+
+    CanvasState canvas = {};
+    canvas.arena = arena_init(1024 * 1024);
+    Layer* active = arena_alloc_elem(&canvas.arena, Layer);
+    Layer* other = arena_alloc_elem(&canvas.arena, Layer);
+    Layer* hidden = arena_alloc_elem(&canvas.arena, Layer);
+    memset(hidden, 0, sizeof(*hidden));
+    memset(active, 0, sizeof(*active));
+    memset(other, 0, sizeof(*other));
+    active->id = 1;
+    other->id = 2;
+    active->next = other;
+    other->prev = active;
+    other->next = hidden;
+    hidden->prev = other;
+    hidden->id = 3;
+    hidden->strokes.arena = &canvas.arena;
+    strokelist_init_bucket(&hidden->strokes.root);
+    active->flags = other->flags = LayerFlags_VISIBLE;
+    active->strokes.arena = other->strokes.arena = &canvas.arena;
+    strokelist_init_bucket(&active->strokes.root);
+    strokelist_init_bucket(&other->strokes.root);
+    canvas.root_layer = canvas.working_layer = active;
+
+    CanvasView view = {};
+    view.scale = 16;
+    const i64 origin = INT64_MAX - 10000;
+    view.pan_center = {origin, origin};
+    Selection selection = {};
+    Milton milton = {};
+    milton.canvas = &canvas;
+    milton.view = &view;
+    milton.selection = &selection;
+    milton.current_mode = MiltonMode::LIQUEFY;
+    milton.liquefy_radius = 10;
+    milton.liquefy_strength = 100;
+
+    v2l points[] = {{origin - 1000, origin}, {origin + 1000, origin}};
+    v2l distant[] = {{origin - 1000, origin + 500}, {origin + 1000, origin + 500}};
+    f32 pressure[] = {0.25f, 0.75f};
+    f32 angles[] = {3.0f, -3.0f};
+    Stroke line = {};
+    line.id = 1;
+    line.layer_id = active->id;
+    line.brush = default_brush();
+    line.brush.radius = 16;
+    line.points = points;
+    line.pressures = pressure;
+    line.angles = angles;
+    line.num_points = 2;
+    line.bounding_rect = bounding_box_for_stroke(&line);
+    push(&active->strokes, line);
+    line.id = 2;
+    line.layer_id = other->id;
+    push(&other->strokes, line);
+    line.id = 4;
+    line.layer_id = hidden->id;
+    push(&hidden->strokes, line);
+    line.id = 3;
+    line.layer_id = active->id;
+    line.points = distant;
+    line.bounding_rect = bounding_box_for_stroke(&line);
+    push(&active->strokes, line);
+
+    MiltonInput input = {};
+    input.input_count = 2;
+    input.points[0] = {0, 0};
+    input.points[1] = {0, 6};
+    liquefy_input(&milton, &input);
+    Stroke* edited = get(&active->strokes, 0);
+    check(edited->num_points > 2 && edited->points[0] == points[0]
+          && edited->points[edited->num_points - 1] == points[1],
+          "a long segment bends locally and keeps both endpoints");
+    bool bent = false;
+    for ( i32 i = 1; i < edited->num_points - 1; ++i ) {
+        if ( edited->points[i].y > origin && edited->pressures[i] > pressure[0]
+             && edited->pressures[i] < pressure[1] && fabsf(edited->angles[i]) >= 3.0f ) { bent = true; }
+    }
+    check(bent && milton.render_settings.do_full_redraw, "drag moves interpolated pressure and tilt samples");
+    check(get(&active->strokes, 1)->points == distant && get(&other->strokes, 0)->points == points,
+          "distant strokes and the other layer are unaffected");
+    check(canvas.history.count == 0 && liquefy_finish(&milton) && canvas.history.count == 1,
+          "multiple brush steps are one undo entry");
+    v2l* pushed = edited->points;
+    const i32 pushed_count = edited->num_points;
+    check(selection_undo_op(&milton) && edited->points == points && edited->num_points == 2
+          && edited->pressures == pressure && edited->angles == angles, "undo restores the original geometry");
+    check(selection_redo_op(&milton) && edited->points == pushed && edited->num_points == pushed_count,
+          "redo restores the bent geometry");
+
+    milton.liquefy_strength = 0;
+    liquefy_input(&milton, &input);
+    check(!liquefy_finish(&milton) && canvas.history.count == 1, "zero strength creates no edit");
+    milton.liquefy_strength = 100;
+    active->flags &= ~LayerFlags_VISIBLE;
+    liquefy_input(&milton, &input);
+    check(!liquefy_active(&milton), "hidden layer rejects the gesture");
+
+    active->flags |= LayerFlags_VISIBLE;
+    canvas.working_layer = hidden;
+    milton.liquefy_all_layers = true;
+    const u64 previous_revision = edited->content_revision;
+    input.input_count = 1;
+    liquefy_input(&milton, &input);
+    check(liquefy_active(&milton), "all-layer drag can start with a hidden active layer");
+    input.points[0] = input.points[1];
+    liquefy_input(&milton, &input);
+
+    Stroke* other_stroke = get(&other->strokes, 0);
+    Stroke* hidden_stroke = get(&hidden->strokes, 0);
+    check(other_stroke->num_points > 2 && other_stroke->points != points
+          && edited->content_revision > previous_revision && hidden_stroke->points == points,
+          "the same drag moves both visible layers and skips hidden artwork");
+    check(liquefy_finish(&milton) && canvas.history.count == 2, "all layers share one history entry");
+    v2l* all_active_points = edited->points;
+    v2l* all_other_points = other_stroke->points;
+    other->flags &= ~LayerFlags_VISIBLE;
+    milton.liquefy_all_layers = false;
+    check(selection_undo_op(&milton) && edited->points == pushed && other_stroke->points == points,
+          "one undo restores both layers after a scope and visibility change");
+    check(selection_redo_op(&milton) && edited->points == all_active_points
+          && other_stroke->points == all_other_points && hidden_stroke->points == points,
+          "one redo reapplies both layers");
+
+    canvas.working_layer = active;
+    v2l outline[] = {{origin, origin + 1000}, {origin + 1000, origin + 1000},
+                     {origin + 1000, origin - 1000}, {origin, origin - 1000}};
+    StrokeMask* boundary = stroke_mask_create(outline, 4);
+    v2l hole[] = {{origin + 40, origin - 70}, {origin + 100, origin - 70},
+                 {origin + 100, origin + 70}, {origin + 40, origin + 70}};
+    StrokeMask* hole_shape = stroke_mask_create(hole, 4);
+    StrokeMask* clip = stroke_mask_chain(hole_shape, true, boundary);
+    StrokeMask* inside = stroke_mask_chain(hole_shape, false, boundary);
+    push(&canvas.masks, boundary);
+    push(&canvas.masks, hole_shape);
+    push(&canvas.masks, clip);
+    push(&canvas.masks, inside);
+
+    Stroke fill = line;
+    fill.id = 5;
+    fill.flags = StrokeFlag_FILL;
+    fill.mask = clip;
+    fill.angles = nullptr;
+    v2l fill_points[2];
+    f32 fill_pressure[] = {1.0f, 1.0f};
+    check(sel_fill_geometry(&milton, boundary->bounds, fill_points, &fill.brush.radius),
+          "build backing capsule for a clipped fill");
+    const i64 original_fill_radius = fill.brush.radius;
+    fill.points = fill_points;
+    fill.pressures = fill_pressure;
+    fill.bounding_rect = bounding_box_for_stroke(&fill);
+    push(&active->strokes, fill);
+    get(&active->strokes, 0)->mask = clip;
+    get(&active->strokes, 1)->mask = inside;
+    get(&other->strokes, 0)->mask = clip;
+    selection.region = selection.region_orig = boundary;
+    Stroke* edited_fill = get(&active->strokes, 2);
+    input.input_count = 2;
+    input.points[0] = {0, 0};
+    input.points[1] = {-4, 0};
+    liquefy_input(&milton, &input);
+    input.input_count = 1;
+    input.points[0] = {-8, 0};
+    liquefy_input(&milton, &input);
+
+    StrokeMask* deformed = edited_fill->mask;
+    check(deformed != clip && deformed->inverted && deformed->depth == clip->depth
+          && deformed->parent != boundary && deformed->parent->count > 4
+          && deformed->parent->bounds.left < origin,
+          "Liquefy bends the closing edge and preserves chained inversion");
+    check(edited_fill->points != fill_points && edited_fill->brush.radius > original_fill_radius,
+          "fill capsule expands to cover the pushed mask boundary");
+    check(edited->mask == deformed && get(&active->strokes, 1)->mask->shape == deformed->shape,
+          "shared masks and complementary clips stay aligned");
+    check(other_stroke->mask == clip && selection.region == boundary
+          && boundary->count == 4 && boundary->bounds.left == origin,
+          "shared masks on out-of-scope strokes and the selection do not change");
+    check(selection.liquefy_masks.count == 3 && liquefy_finish(&milton) && canvas.history.count == 3,
+          "only live mask versions are kept and committed together");
+    check(selection_undo_op(&milton) && edited_fill->mask == clip && edited->mask == clip
+          && edited_fill->points == fill_points && edited_fill->brush.radius == original_fill_radius,
+          "undo restores the mask chain and the backing capsule");
+    check(selection_redo_op(&milton) && edited_fill->mask == deformed && edited->mask == deformed,
+          "redo restores the shared deformed mask");
+
+    FILE* mask_file = tmpfile();
+    bool round_trip = mask_file && write_stroke_masks_footer(&canvas, mask_file);
+    if ( mask_file ) {
+        rewind(mask_file);
+        u32 magic = 0;
+        round_trip = round_trip && fread(&magic, sizeof(magic), 1, mask_file) == 1
+                     && magic == STROKE_MASK_CHAINS_FOOTER_MAGIC
+                     && read_stroke_masks_footer(&canvas, mask_file, true);
+        fclose(mask_file);
+    }
+    check(round_trip && edited_fill->mask->inverted && edited_fill->mask == edited->mask
+          && edited_fill->mask->parent->count == deformed->parent->count
+          && memcmp(edited_fill->mask->parent->points, deformed->parent->points,
+                    (size_t)deformed->parent->count * sizeof(v2l)) == 0,
+          "the existing mask file format round-trips the deformed chain");
+
+    MiltonBindings bindings = {};
+    set_default_bindings(&bindings);
+    check(bindings.bindings[Action_MODE_LIQUEFY].bound_key == 'q', "Q is bound by default");
+    selection_reset(&milton);
+    release(&selection.undo);
+    release(&selection.redo);
+    release(&canvas.history);
+    for ( i64 i = 0; i < canvas.masks.count; ++i ) { stroke_mask_free(canvas.masks.data[i]); }
+    release(&canvas.masks);
+    arena_free(&canvas.arena);
+    fprintf(passed ? stdout : stderr, "Liquefy geometry, scope, history and shortcut: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}
+
+static bool
+test_liquefy_preview()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+#if defined(__APPLE__)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+    const i32 size = 64;
+    SDL_Window* window = SDL_CreateWindow("Liquefy preview test", 0, 0, size, size,
+                                          SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
+    if ( !context || !gl::load() ) {
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+
+    Milton milton = {};
+    milton_init(&milton, size, size, 1, nullptr, MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&milton);
+    RenderBackend* r = milton.renderer;
+    bool passed = gpu_init(r, milton.view, &milton.gui->picker);
+    if ( passed ) {
+        gpu_resize(r, milton.view);
+        gpu_update_canvas(r, milton.canvas, milton.view);
+        r->tile_cache_unlimited = true;
+        gpu_clip_strokes_and_update(&milton.root_arena, r, milton.view, milton.view->scale,
+                                    milton.canvas->root_layer, &milton.working_stroke,
+                                    0, 0, size, size, ClipFlags_TILE_SCENE);
+        gpu_render(r, 0, 0, size, size);
+
+        // Put a crisp color boundary in the last complete display image.
+        glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                  r->tiles->display_history, 0);
+        glScissor(0, 0, size, size);
+        glClearColor(0, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(0, 0, size / 2, size);
+        glClearColor(1, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(0, 0, size, size);
+
+        gpu_reset_render_flags(r, RenderBackendFlags_LIQUEFY_DRAG);
+        gpu_queue_liquefy_preview(r, {32, 32}, {5, 0}, 24);
+        gpu_render(r, 0, 0, size, size);
+        passed = r->liquefy_preview_valid && r->liquefy_preview_dabs.count == 0;
+        glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                  r->liquefy_preview_texture, 0);
+        u8 pushed[4] = {}, outside[4] = {};
+        glReadPixels(34, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pushed);
+        glReadPixels(34, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, outside);
+        passed = passed && pushed[0] > 240 && pushed[2] < 15 && outside[0] < 15 && outside[2] > 240;
+
+        gpu_render(r, 0, 0, size, size);
+        passed = passed && r->liquefy_preview_valid;
+        gpu_queue_liquefy_preview(r, {32, 32}, {5, 0}, 24);
+        gpu_clear_liquefy_preview(r);
+        passed = passed && !r->liquefy_preview_valid && r->liquefy_preview_dabs.count == 0;
+        gpu_reset_render_flags(r, RenderBackendFlags_NONE);
+        gpu_render(r, 0, 0, size, size);
+        passed = passed && !r->liquefy_preview_valid && glGetError() == GL_NO_ERROR;
+
+        if ( gpu_start_canvas_worker(r, window) ) {
+            CanvasWorker* worker = r->canvas_worker;
+            auto wait_for_exact = [&]() {
+                const u32 start = SDL_GetTicks();
+                do {
+                    gpu_render(r, 0, 0, size, size);
+                    if ( r->tiles->display_ready ) { return true; }
+                    SDL_Delay(1);
+                } while ( SDL_GetTicks() - start < 5000 );
+                return false;
+            };
+            passed = wait_for_exact() && passed;
+            const int before_drag = worker->requested_generation;
+            SDL_AtomicSet(&worker->hold, 1);
+            gpu_reset_render_flags(r, RenderBackendFlags_LIQUEFY_DRAG);
+            gpu_queue_liquefy_preview(r, {32, 32}, {5, 0}, 24);
+            milton.canvas->working_layer->alpha = 0.5f;
+            gpu_render(r, 0, 0, size, size);
+            passed = passed && r->liquefy_preview_valid && worker->requested_generation == before_drag;
+
+            gpu_reset_render_flags(r, RenderBackendFlags_NONE);
+            gpu_render(r, 0, 0, size, size);
+            passed = passed && r->liquefy_preview_valid && worker->requested_generation > before_drag
+                     && !r->tiles->display_ready;
+            SDL_AtomicSet(&worker->hold, 0);
+            passed = wait_for_exact() && passed && !r->liquefy_preview_valid;
+            gpu_stop_canvas_worker(r);
+        } else {
+            passed = false;
+        }
+        gpu_release_data(r);
+    }
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    fprintf(passed ? stdout : stderr, "Liquefy raster preview, falloff and exact-frame handoff: %s\n",
+            passed ? "passed" : "FAILED");
+    return passed;
+}

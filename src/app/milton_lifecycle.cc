@@ -128,6 +128,8 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
 
     // Set default brush.
     {
+        milton->liquefy_radius = 40;
+        milton->liquefy_strength = 75;
         for ( int i = 0; i < BrushEnum_COUNT; ++i ) {
 
             milton->brushes[i].alpha = 1.0f;

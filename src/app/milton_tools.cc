@@ -308,10 +308,19 @@ get_outline_bitmap(Milton const* milton)
     return index > 0 ? &library->patterns[index - 1] : nullptr;
 }
 
+static bool
+liquefy_brush_size_active(const Milton* milton)
+{
+    return milton->current_mode == MiltonMode::LIQUEFY
+           || (milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE && milton->n_mode_stack > 0
+               && milton->mode_stack[milton->n_mode_stack - 1] == MiltonMode::LIQUEFY);
+}
+
 static i32*
 pointer_to_brush_size(Milton* milton)
 {
     int brush_enum = milton_get_brush_enum(milton);
+    if ( liquefy_brush_size_active(milton) ) { return &milton->liquefy_radius; }
     i32* ptr = &milton->brush_sizes[brush_enum];
     return ptr;
 }
@@ -329,6 +338,7 @@ mode_is_for_drawing(MiltonMode mode)
     b32 result = mode == MiltonMode::PEN ||
             mode == MiltonMode::ERASER ||
             mode == MiltonMode::BLUR ||
+            mode == MiltonMode::LIQUEFY ||
             mode == MiltonMode::DRAG_BRUSH_SIZE ||
             mode == MiltonMode::DRAG_ZOOM ||
             mode_is_for_primitives(mode);

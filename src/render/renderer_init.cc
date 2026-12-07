@@ -355,6 +355,11 @@ gpu_resize(RenderBackend* r, CanvasView* view)
     if ( r->allocated_width == r->width && r->allocated_height == r->height ) { return; }
     r->allocated_width = r->width;
     r->allocated_height = r->height;
+    r->liquefy_preview_valid = false;
+    if ( r->liquefy_preview_texture ) {
+        glDeleteTextures(1, &r->liquefy_preview_texture);
+        r->liquefy_preview_texture = 0;
+    }
 
     gl::resize_color_texture(r->eraser_texture, r->width, r->height, r->color_format);
     gl::resize_color_texture(r->canvas_texture, r->width, r->height, r->color_format);

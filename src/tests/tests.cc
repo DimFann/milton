@@ -11,6 +11,7 @@
 #include "tests_input.cc"
 #include "tests_precision.cc"
 #include "tests_selection.cc"
+#include "tests_liquefy.cc"
 #include "tests_membrane.cc"
 #include "tests_documents.cc"
 #include "tests_bitmap.cc"

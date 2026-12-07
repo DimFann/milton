@@ -1,5 +1,9 @@
 gpu_release_data(RenderBackend* r)
 {
+    glDeleteTextures(1, &r->liquefy_preview_texture);
+    r->liquefy_preview_texture = 0;
+    r->liquefy_preview_valid = false;
+    release(&r->liquefy_preview_dabs);
     free(r->sampling_pixels);
     r->sampling_pixels = NULL;
     gpu_stop_canvas_worker(r);

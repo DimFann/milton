@@ -46,6 +46,7 @@ enum class MiltonMode
     FILL,       // Fill the selection area. Canvas input does nothing.
     MEMBRANE, // Select an area from visible pixels.
 
+    LIQUEFY,
     MODE_COUNT,
 };
 
@@ -314,6 +315,8 @@ struct MiltonSettings
     i32   perspective_snap_sample_index;
     u8    high_precision_canvas;
     u8    enable_bitmap_brushes;
+    u8    liquefy_fast_preview;
+    u8    show_tile_boundaries;
 };
 #pragma pack(pop)
 
@@ -422,6 +425,9 @@ struct Milton
     Eyedropper* eyedropper;
 
     Brush       brushes[BrushEnum_COUNT];
+    i32 liquefy_radius;  // Screen pixels, independent of paint brush sizes.
+    bool liquefy_all_layers;
+    i32 liquefy_strength;  // Percentage of drag displacement at the center.
     i32         brush_sizes[BrushEnum_COUNT];  // In screen pixels
     // Canvas-relative brushes: the canvas-space radius to preserve across zooms, and the pixel size
     // it last produced (a different brush_sizes value means the user changed it).

@@ -8,6 +8,7 @@ enum SelOpKind
 {
     SelOp_DELETE,
     SelOp_TRANSFORM,
+    SelOp_LIQUEFY,
     SelOp_CUT,
     SelOp_REGION,  // Only the marching-ants area changed: old_region -> new_region.
 };
@@ -35,7 +36,7 @@ struct SelOpItem
     f32     old_ax, old_ay, new_ax, new_ay;
     StrokeMask* old_mask;
     StrokeMask* new_mask;
-    Stroke  stroke;         // DELETE only
+    Stroke  stroke;         // Removed stroke or alternate geometry for Liquefy.
 };
 
 struct SelOp
@@ -43,7 +44,7 @@ struct SelOp
     i32         kind;
     i32         layer_id;
     i32         n;
-    SelOpItem*  items;      // Ascending by index
+    SelOpItem*  items;      // Ascending by index for operations that insert or remove strokes.
     i32         n2;         // CUT only: the pieces that replace items
     SelOpItem*  items2;     // Ascending by index in the cut layer
     StrokeMask* old_region; // TRANSFORM and REGION only
@@ -79,8 +80,20 @@ enum SelLassoOp
     SelLasso_SUBTRACT,
 };
 
+struct LiquefyEdit
+{
+    SelOpItem item;
+    i32 capacity;
+};
+
 struct Selection
 {
+    DArray<LiquefyEdit> liquefy_edits;
+    DArray<StrokeMask*> liquefy_masks;
+    bool liquefy_dragging;
+    i32 liquefy_layer_id;  // -1 when targeting all visible layers.
+    v2l liquefy_previous;
+
     SelectionCommand pending;
     b32         armed;
     b32         resume_lasso;   // Re-arm the lasso when the Ctrl+T transform it was interrupted by ends.

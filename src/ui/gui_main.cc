@@ -625,6 +625,13 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     if ( ImGui::Checkbox("Show performance stats", &show_stats) ) {
                         milton->settings->show_perf_stats = show_stats ? 1 : 0;
                     }
+                    bool show_tiles = milton->settings->show_tile_boundaries != 0;
+                    if ( ImGui::Checkbox("Show tile boundaries (debug)", &show_tiles) ) {
+                        milton->settings->show_tile_boundaries = show_tiles;
+                    }
+                    if ( ImGui::IsItemHovered() ) {
+                        ImGui::SetTooltip("Overlay the canvas tile grid at the current zoom.");
+                    }
                     float gradient_opacity =
                         (1.0f - clamp(milton->settings->perspective_gradient_transparency,
                                       0.0f, 1.0f)) * 100.0f;

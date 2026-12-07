@@ -3,6 +3,7 @@
 #include "selection_strokes.cc"
 #include "selection_erase.cc"
 #include "selection_cut.cc"
+#include "selection_liquefy.cc"
 #include "selection_history.cc"
 #include "selection_lasso.cc"
 #include "selection_region.cc"

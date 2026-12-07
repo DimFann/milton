@@ -62,6 +62,7 @@ enum BindableAction
     Action_MODE_FILL,
     Action_TOGGLE_BLUR_OPACITY_SMOOTHING,
     Action_MODE_MEMBRANE,
+    Action_MODE_LIQUEFY,
     Action_COUNT,
 
     // Press-and-release actions.

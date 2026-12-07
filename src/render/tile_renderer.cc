@@ -211,10 +211,11 @@ bool
 gpu_tile_cache_pending(RenderBackend* r)
 {
     if ( r->preview_background ) { return false; }
+    if ( r->liquefy_preview_valid && (r->flags & RenderBackendFlags_LIQUEFY_DRAG) ) { return false; }
     if ( r->canvas_worker ) {
         return canvas_worker_has_result(r) || (r->tiles && r->tiles->display_fading);
     }
-    return r->tiles && (r->tiles->pending || r->tiles->display_fading);
+    return r->liquefy_preview_valid || (r->tiles && (r->tiles->pending || r->tiles->display_fading));
 }
 
 static void
@@ -330,7 +331,7 @@ gpu_present_tile_transition(RenderBackend* r, bool saved_preview, bool preview, 
         cache->display_paused = false;
     }
     bool immediate = (r->tile_working && r->tile_working->num_points > 0)
-                     || r->canvas_worker != NULL
+                     || r->canvas_worker != NULL || r->liquefy_preview_valid
                      || (r->flags & (RenderBackendFlags_CANVAS_TRANSFORMING
                                     | RenderBackendFlags_HISTORY_CHANGED));
 #if defined(TESTING)
@@ -687,6 +688,43 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
     return ready ? index : -1;
 }
 
+static i64
+tile_grid_scale(i64 view_scale)
+{
+    i64 scale = 1;
+    while ( scale <= view_scale / 2 ) { scale *= 2; }
+    return scale;
+}
+
+template<typename DrawLine>
+static void
+tile_visit_grid_lines(CanvasView view, DrawLine draw_line)
+{
+    const i64 scale = tile_grid_scale(view.scale);
+    if ( scale > INT64_MAX / CANVAS_TILE_SIZE ) { return; }
+    const i64 step = scale * CANVAS_TILE_SIZE;
+    Rect bounds;
+    if ( !try_raster_to_canvas_bounding_rect(&view, 0, 0, view.screen_size.w,
+                                            view.screen_size.h, view.scale, &bounds) ) { return; }
+
+    auto line = [&](v2l start, v2l end) {
+        v2l a, b;
+        if ( try_canvas_to_raster_with_scale(&view, start, view.scale, &a)
+             && try_canvas_to_raster_with_scale(&view, end, view.scale, &b) ) {
+            draw_line({(f32)a.x, (f32)a.y}, {(f32)b.x, (f32)b.y});
+        }
+    };
+    // Start at the first grid line inside the visible world bounds.
+    for ( i64 x = tile_floor(bounds.left, step) + (bounds.left % step != 0);
+          x <= tile_floor(bounds.right, step); ++x ) {
+        line({x * step, bounds.top}, {x * step, bounds.bottom});
+    }
+    for ( i64 y = tile_floor(bounds.top, step) + (bounds.top % step != 0);
+          y <= tile_floor(bounds.bottom, step); ++y ) {
+        line({bounds.left, y * step}, {bounds.right, y * step});
+    }
+}
+
 static void
 tile_draw_view(RenderBackend* r, const CanvasTile& tile, i64 x, i64 y, i64 scale)
 {
@@ -801,8 +839,7 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
     if ( r->tile_cache_unlimited ) { cache->deadline = 0; }
 #endif
     if ( !cache->layers.count ) { return false; }
-    i64 scale = 1;
-    while ( scale <= r->tile_view.scale / 2 ) { scale *= 2; }
+    const i64 scale = tile_grid_scale(r->tile_view.scale);
     Rect visible = raster_to_canvas_bounding_rect(&r->tile_view, 0, 0, r->width, r->height, r->tile_view.scale);
     i64 first_x = tile_floor(visible.left, scale * CANVAS_TILE_SIZE);
     i64 last_x = tile_floor(visible.right, scale * CANVAS_TILE_SIZE);

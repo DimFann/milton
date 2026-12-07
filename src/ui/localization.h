@@ -156,6 +156,7 @@ enum Texts
     TXT_Action_MODE_FILL,
     TXT_Action_TOGGLE_BLUR_OPACITY_SMOOTHING,
     TXT_Action_MODE_MEMBRANE,
+    TXT_Action_MODE_LIQUEFY,
     TXT_Count,
 };
 

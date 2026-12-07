@@ -36,6 +36,8 @@ selection_undo_op(Milton* milton)
     Layer* l = layer::get_by_id(milton->canvas->root_layer, op.layer_id);
     if ( op.kind == SelOp_REGION ) {
         s->region = s->region_orig = op.old_region;
+    } else if ( op.kind == SelOp_LIQUEFY ) {
+        liquefy_swap_geometry(milton, &op);
     } else if ( l ) {
         if ( op.kind == SelOp_DELETE ) {
             list_insert(l, op.items, op.n);
@@ -60,6 +62,8 @@ selection_redo_op(Milton* milton)
     Layer* l = layer::get_by_id(milton->canvas->root_layer, op.layer_id);
     if ( op.kind == SelOp_REGION ) {
         s->region = s->region_orig = op.new_region;
+    } else if ( op.kind == SelOp_LIQUEFY ) {
+        liquefy_swap_geometry(milton, &op);
     } else if ( l ) {
         if ( op.kind == SelOp_DELETE ) {
             list_remove(milton, l, op.items, op.n);
@@ -98,6 +102,10 @@ selection_reset(Milton* milton)
 {
     Selection* s = milton->selection;
     if ( !s ) { return; }
+    liquefy_adopt_masks(milton);
+    release(&s->liquefy_masks);
+    release(&s->liquefy_edits);
+    s->liquefy_dragging = false;
     sel_free_items(milton);
     s->region = s->region_orig = NULL;
     release(&s->temps);
@@ -121,6 +129,7 @@ selection_reset(Milton* milton)
 void
 selection_finish(Milton* milton)
 {
+    liquefy_finish(milton);
     Selection* s = milton->selection;
     if ( s->active ) {
         sel_deselect(milton);

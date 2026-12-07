@@ -172,6 +172,7 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
             { TXT_switch_to_brush,               Action_MODE_PEN,                 MiltonMode::PEN,                 "Brush",  GuiIcon_BRUSH },
             { TXT_switch_to_eraser,              Action_MODE_ERASER,              MiltonMode::ERASER,              "Eraser", GuiIcon_ERASE },
             { TXT_Action_MODE_BLUR,              Action_MODE_BLUR,                MiltonMode::BLUR,                "Blur",   GuiIcon_BLUR  },
+            { TXT_Action_MODE_LIQUEFY,           Action_MODE_LIQUEFY,             MiltonMode::LIQUEFY,             "Liquefy", GuiIcon_LIQUEFY },
             { TXT_switch_to_primitive_line,      Action_MODE_PRIMITIVE_LINE,      MiltonMode::PRIMITIVE_LINE,      "Line",   GuiIcon_LINE  },
             { TXT_switch_to_primitive_rectangle, Action_MODE_PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_RECTANGLE, "Rect",   GuiIcon_RECT  },
             { TXT_switch_to_primitive_grid,      Action_MODE_PRIMITIVE_GRID,      MiltonMode::PRIMITIVE_GRID,      "Grid",   GuiIcon_GRID  },
@@ -647,6 +648,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     switch ( milton->current_mode ) {
         case MiltonMode::PEN:                 title = "Tool Options (Brush)";  break;
         case MiltonMode::ERASER:              title = "Tool Options (Eraser)"; break;
+        case MiltonMode::LIQUEFY:             title = "Tool Options (Liquefy)"; break;
         case MiltonMode::BLUR:                title = "Tool Options (Blur)";   break;
         case MiltonMode::PRIMITIVE_LINE:      title = "Tool Options (Line)";   break;
         case MiltonMode::PRIMITIVE_RECTANGLE: title = "Tool Options (Rect)";   break;
@@ -665,6 +667,31 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     const i32 window_height = (i32)placement.height;
     if ( prefs ) { prefs->tool_options_collapsed = gui->tool_options_collapsed; }
     if ( open ) {
+        if ( milton->current_mode == MiltonMode::LIQUEFY ) {
+            ImGui::PushItemWidth(s*110);
+            i32 radius = milton_get_brush_radius(milton);
+            if ( ImGui::SliderInt(loc(TXT_brush_size), &radius, 1, MILTON_MAX_BRUSH_SIZE) ) {
+                milton_set_brush_size(milton, radius);
+            }
+            ImGui::SliderInt("Strength", &milton->liquefy_strength, 0, 100, "%d%%");
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Push strength at the center, fading smoothly to zero at the edge.");
+            }
+            ImGui::Checkbox("All visible layers", &milton->liquefy_all_layers);
+            bool fast_preview = milton->settings->liquefy_fast_preview != 0;
+            if ( ImGui::Checkbox("Fast preview", &fast_preview) ) {
+                milton->settings->liquefy_fast_preview = fast_preview;
+                if ( !fast_preview ) { gpu_clear_liquefy_preview(milton->renderer); }
+                milton_settings_save(milton->settings);
+            }
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Warp the last completed canvas while dragging. Turn off to render the edited strokes live.");
+            }
+            ImGui::PopItemWidth();
+            ImGui::End();
+            ImGui::PopStyleVar(3);
+            return window_height;
+        }
         if ( membrane ) {
             const f32 gap = ImGui::GetStyle().ItemSpacing.x;
             const f32 width = floorf((ImGui::GetContentRegionAvail().x - gap)*0.5f);

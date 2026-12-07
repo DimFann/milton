@@ -49,8 +49,14 @@ gpu_clip_strokes_and_update(Arena* arena,
 
     reset(clip_array);
     r->cook_pending = 0;
-    if ( r->canvas_worker && (flags & ClipFlags_TILE_SCENE) ) {
-        // The worker owns scene traversal; presentation only needs the references above.
+    const bool liquefy_preview = r->liquefy_preview_valid
+                                 && (r->flags & RenderBackendFlags_LIQUEFY_DRAG)
+                                 && !(r->flags & (RenderBackendFlags_NAVIGATION_PREVIEW
+                                                  | RenderBackendFlags_HISTORY_CHANGED
+                                                  | RenderBackendFlags_SELECTION_TRANSFORMING))
+                                 && memcmp(&r->tile_view, &r->liquefy_preview_view, sizeof(CanvasView)) == 0;
+    if ( (r->canvas_worker || liquefy_preview) && (flags & ClipFlags_TILE_SCENE) ) {
+        // These presentation paths only need the scene references above.
         r->cook_burst_done = 0;
         return;
     }

@@ -713,6 +713,9 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--large-layer-blur") == 0 ) {
         return test_large_layer_blur() ? 0 : 1;
     }
+    if ( argc == 2 && strcmp(argv[1], "--liquefy") == 0 ) {
+        return test_liquefy() && test_liquefy_preview() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--selection-wide-transform") == 0 ) {
         return test_selection_wide_transform() ? 0 : 1;
     }

@@ -60,6 +60,16 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     u16 struct_size = 0;
     if ( fread(&struct_size, sizeof(struct_size), 1, fd) != 1 ) { return false; }
 
+    // The Liquefy action sits where older files wrote the action sentinel.
+    const long start = ftell(fd);
+    constexpr long liquefy_slot = offsetof(MiltonSettings, bindings) + Action_MODE_LIQUEFY * sizeof(Binding);
+    Binding liquefy_entry = {};
+    if ( start < 0 || struct_size < liquefy_slot + sizeof(Binding)
+         || fseek(fd, liquefy_slot, SEEK_CUR) != 0 || fread(&liquefy_entry, sizeof(liquefy_entry), 1, fd) != 1
+         || fseek(fd, start, SEEK_SET) != 0 ) { return false; }
+    const bool pre_liquefy = liquefy_entry.action != Action_MODE_LIQUEFY || liquefy_entry.on_release;
+    const size_t comparable_size = struct_size + (pre_liquefy ? sizeof(Binding) : 0);
+
     // Express the cutoffs in the file layouts before the trailing press actions were added.
     constexpr size_t pre_fill_max_size = offsetof(MiltonSettings, fill_opacity) - 2 * sizeof(Binding);
     constexpr size_t pre_blur_max_size = offsetof(MiltonSettings, navigation_cache_mb) - 3 * sizeof(Binding);
@@ -67,21 +77,21 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     constexpr size_t pre_contextual_max_size = offsetof(MiltonSettings, perspective_upward_bias) - 2 * sizeof(Binding);
     constexpr size_t pre_membrane_max_size = offsetof(MiltonSettings, high_precision_canvas) - sizeof(Binding);
     constexpr size_t bindings_end = offsetof(MiltonSettings, pressure_smoothing);
-    int missing = struct_size < legacy_max_size ? 3
-                : struct_size < pre_blur_max_size ? 2
-                : struct_size < pre_fill_max_size ? 1 : 0;
-    if ( struct_size <= pre_contextual_max_size ) {
+    int missing = comparable_size < legacy_max_size ? 3
+                : comparable_size < pre_blur_max_size ? 2
+                : comparable_size < pre_fill_max_size ? 1 : 0;
+    if ( comparable_size <= pre_contextual_max_size ) {
         missing += 2;  // Contextual blur toggle and Membrane.
-    } else if ( struct_size <= pre_membrane_max_size ) {
+    } else if ( comparable_size <= pre_membrane_max_size ) {
         // Older full settings and newer settings missing optional tail fields can
         // overlap in size. The previous layout has its action sentinel in this slot.
-        const long start = ftell(fd);
         constexpr long slot = offsetof(MiltonSettings, bindings) + Action_MODE_MEMBRANE * sizeof(Binding);
         Binding entry = {};
         if ( start < 0 || fseek(fd, slot, SEEK_CUR) != 0 || fread(&entry, sizeof(entry), 1, fd) != 1
              || fseek(fd, start, SEEK_SET) != 0 ) { return false; }
         if ( entry.action != Action_MODE_MEMBRANE ) { ++missing; }
     }
+    if ( pre_liquefy ) { ++missing; }
     const BindableAction first_new = (BindableAction)(Action_COUNT - missing);
     const size_t new_binding_offset = offsetof(MiltonSettings, bindings) + first_new * sizeof(Binding);
     if ( struct_size < bindings_end - missing * sizeof(Binding) ) { return false; }
@@ -125,7 +135,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
                 loaded.bindings.bindings[action] = {};  // Assigned below.
                 continue;
             }
-            i8 key = 'f';
+            i8 key = action == Action_MODE_LIQUEFY ? 'q' : 'f';
             if ( action == Action_MODE_FILL ) {
                 // Fill always gets Shift+F; an older action on that chord loses it.
                 for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
@@ -139,7 +149,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
             }
             ModifierFlags mods = Modifier_NONE;
             bool in_use = loaded.rotate_key == key;
-            for ( int i = Action_FIRST; i < first_new; ++i ) {
+            for ( int i = Action_FIRST; i < action; ++i ) {
                 const Binding& existing = loaded.bindings.bindings[i];
                 in_use |= existing.bound_key == key && existing.modifiers == mods;
             }
@@ -198,6 +208,9 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     loaded.perspective_snap_sample_index =
         clamp(loaded.perspective_snap_sample_index, 0, 3);
     loaded.enable_bitmap_brushes = loaded.enable_bitmap_brushes == 1;
+    if ( struct_size + missing * sizeof(Binding) <= offsetof(MiltonSettings, liquefy_fast_preview) ) {
+        loaded.liquefy_fast_preview = 1;
+    }
     *settings = loaded;
     return true;
 }

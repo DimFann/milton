@@ -27,6 +27,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Variable hardness for brush and eraser + other brush options & tilt support.
 * Round and rectangular brushes. Enable experimental bitmap brushes in Settings to import and paint with PNG tips. Tight stamp spacing is set at the drawing zoom.
 * Blur brush (F).
+* Liquefy (Q) pushes strokes on the active layer, including fills and clipping boundaries. Enable All visible layers in Tool Options to push across layers. Resize its circular brush with the usual shortcuts, adjust Strength in Tool Options, or turn off Fast preview to render the edited strokes live.
 * Selection:
     * Arm with S and drag to outline an area; drawing is clipped to it. The tool stays active:
       Shift+drag adds to the area, Alt+drag removes from it.

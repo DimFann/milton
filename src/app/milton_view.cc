@@ -75,7 +75,8 @@ milton_set_default_canvas_file(Milton* milton)
 static i32
 milton_get_brush_radius_for_enum(Milton const* milton, int brush_enum)
 {
-    i32 brush_size = milton->brush_sizes[brush_enum];
+    i32 brush_size = brush_enum == BrushEnum_NOBRUSH && liquefy_brush_size_active(milton)
+                     ? milton->liquefy_radius : milton->brush_sizes[brush_enum];
     if ( brush_size <= 0 ) {
         brush_size = 1;
     }
@@ -188,6 +189,8 @@ settings_init(MiltonSettings* s, u64 dedicated_vram_bytes)
     s->perspective_upward_bias = 0.5f;
     s->perspective_snap_sample_index = 1;
     s->enable_bitmap_brushes = 0;
+    s->liquefy_fast_preview = 1;
+    s->show_tile_boundaries = 0;
     s->high_precision_canvas = dedicated_vram_bytes >= 4ULL * 1024 * 1024 * 1024;
 }
 

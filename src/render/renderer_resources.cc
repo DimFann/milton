@@ -253,6 +253,10 @@ struct RenderBackend
     GLint color_format;
     GLuint canvas_texture;
     GLuint eraser_texture;
+    GLuint liquefy_preview_texture;
+    bool liquefy_preview_valid;
+    CanvasView liquefy_preview_view;
+    DArray<LiquefyPreviewDab> liquefy_preview_dabs;
     GLuint helper_texture;  // Used for various effects..
     GLuint stencil_texture;
     GLuint stroke_info_texture;

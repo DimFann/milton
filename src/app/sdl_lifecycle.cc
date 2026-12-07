@@ -551,6 +551,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     else if ( milton->current_mode == MiltonMode::PEN ||
                               milton->current_mode == MiltonMode::ERASER ||
                               milton->current_mode == MiltonMode::BLUR ||
+                              milton->current_mode == MiltonMode::LIQUEFY ||
                               mode_is_for_primitives(milton->current_mode) ) {
                         #if MILTON_HARDWARE_BRUSH_CURSOR
                             if ( get_outline_bitmap(milton) ) {
@@ -769,6 +770,14 @@ milton_main(bool is_fullscreen, char* file_to_open)
         PROFILE_GRAPH_END(polling);
         PROFILE_GRAPH_BEGIN(GL);
         milton_update_and_render(milton, &milton_input);
+        if ( milton->settings->show_tile_boundaries ) {
+            ImDrawList* overlay = ImGui::GetOverlayDrawList();
+            tile_visit_grid_lines(milton->renderer->tile_view, [&](v2f a, v2f b) {
+                const ImVec2 start(a.x, a.y), end(b.x, b.y);
+                overlay->AddLine(start, end, IM_COL32(0, 0, 0, 160), 3.0f);
+                overlay->AddLine(start, end, IM_COL32(64, 220, 255, 230));
+            });
+        }
         selection_draw_overlay(milton);
         gui_perf_stats(milton);
         optimize_draw(milton);

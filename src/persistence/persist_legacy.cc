@@ -38,7 +38,6 @@ static constexpr u32 PERSPECTIVE_V11_FOOTER_MAGIC = 0x3B53504E; // "NPS;"; adds 
 static constexpr u32 PERSPECTIVE_V12_FOOTER_MAGIC = 0x3C53504E; // "NPS<"; adds 5-point scalars.
 static constexpr u32 PERSPECTIVE_CURRENT_FOOTER_MAGIC = 0x3D534E50; // "PNS="; length-delimited.
 static constexpr u32 PERSPECTIVE_CURRENT_FORMAT_VERSION = 1;
-static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
 
 #pragma pack(push, 1)
 struct PersistPerspectiveV1

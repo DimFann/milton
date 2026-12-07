@@ -59,6 +59,21 @@ test_tile_cache()
     u8* reference = (u8*)mlt_calloc(bytes, 1, "Tile cache test");
     u8* before = (u8*)mlt_calloc(bytes, 1, "Tile cache test");
     bool passed = true;
+    i32 vertical_lines = 0, horizontal_lines = 0;
+    bool grid_aligned = true;
+    tile_visit_grid_lines(*view, [&](v2f a, v2f b) {
+        if ( a.x == b.x ) {
+            grid_aligned &= a.x == 128 + vertical_lines * 256;
+            ++vertical_lines;
+        } else {
+            grid_aligned &= a.y == b.y && a.y == 128 + horizontal_lines * 256;
+            ++horizontal_lines;
+        }
+    });
+    if ( !grid_aligned || vertical_lines != 3 || horizontal_lines != 3 ) {
+        fprintf(stderr, "Tile cache FAILED: debug grid alignment around the canvas origin.\n");
+        passed = false;
+    }
     auto check = [&](bool condition, const char* message) {
         if ( !condition ) {
             fprintf(stderr, "Tile cache FAILED: %s\n", message);

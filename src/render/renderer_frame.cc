@@ -721,6 +721,90 @@ gpu_get_last_rendered_canvas(RenderBackend* r, const u8** pixels, CanvasView* vi
 #include "tile_renderer.cc"
 #include "canvas_worker.cc"
 
+void
+gpu_queue_liquefy_preview(RenderBackend* r, v2f center, v2f delta, f32 radius)
+{
+    push(&r->liquefy_preview_dabs, LiquefyPreviewDab{center, delta, radius});
+}
+
+void
+gpu_clear_liquefy_preview(RenderBackend* r)
+{
+    r->liquefy_preview_valid = false;
+    reset(&r->liquefy_preview_dabs);
+}
+
+static void
+gpu_update_liquefy_preview(RenderBackend* r)
+{
+    if ( r->preview_background
+         || (r->flags & (RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_HISTORY_CHANGED
+                         | RenderBackendFlags_SELECTION_TRANSFORMING))
+         || (r->liquefy_preview_valid
+             && memcmp(&r->tile_view, &r->liquefy_preview_view, sizeof(CanvasView)) != 0) ) {
+        gpu_clear_liquefy_preview(r);
+        return;
+    }
+    if ( !r->liquefy_preview_dabs.count ) { return; }
+
+    if ( !r->liquefy_preview_valid ) {
+        GLuint source = 0;
+        if ( r->canvas_worker ) {
+            const CanvasWorker* worker = r->canvas_worker;
+            if ( worker->front
+                 && memcmp(&r->tile_view, &worker->front_view, sizeof(CanvasView)) == 0 ) {
+                source = worker->front;
+            }
+        } else if ( r->tiles && r->tiles->display_valid && !r->tiles->display_preview
+                    && !r->tiles->display_fading
+                    && memcmp(&r->tile_view, &r->tiles->display_view, sizeof(CanvasView)) == 0 ) {
+            source = r->tiles->display_history;
+        }
+        if ( !source ) {
+            reset(&r->liquefy_preview_dabs);
+            return;
+        }
+        glActiveTexture(GL_TEXTURE0);
+        if ( !r->liquefy_preview_texture ) {
+            r->liquefy_preview_texture = gl::new_color_texture(r->width, r->height, r->color_format);
+        }
+        glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+        tile_copy_display_texture(r->liquefy_preview_texture, r->width, r->height);
+        r->liquefy_preview_view = r->tile_view;
+        r->liquefy_preview_valid = true;
+    }
+
+    glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->helper_texture, 0);
+    glViewport(0, 0, r->width, r->height);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, r->liquefy_preview_texture);
+    const GLuint program = r->texture_fill_program;
+    for ( const LiquefyPreviewDab& dab : r->liquefy_preview_dabs ) {
+        const f32 center[] = {dab.center.x, r->height - dab.center.y};
+        const f32 delta[] = {dab.delta.x, -dab.delta.y};
+        const f32 reach = dab.radius + hypotf(delta[0], delta[1]) + 1;
+        const i32 left = (i32)clamp(floorf(center[0] - reach), 0.0f, (f32)r->width);
+        const i32 bottom = (i32)clamp(floorf(center[1] - reach), 0.0f, (f32)r->height);
+        const i32 right = (i32)clamp(ceilf(center[0] + reach), 0.0f, (f32)r->width);
+        const i32 top = (i32)clamp(ceilf(center[1] + reach), 0.0f, (f32)r->height);
+        if ( left >= right || bottom >= top ) { continue; }
+        glScissor(left, bottom, right - left, top - bottom);
+        gl::set_uniform_f(program, "u_liquefy_radius", dab.radius);
+        gl::set_uniform_vec2(program, "u_liquefy_center", center[0], center[1]);
+        gl::set_uniform_vec2(program, "u_liquefy_delta", delta[0], delta[1]);
+        gpu_fill_with_texture(r);
+        // Only copy pixels touched by this dab. The next dab samples the updated preview.
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, left, bottom, left, bottom, right - left, top - bottom);
+    }
+    gl::set_uniform_f(program, "u_liquefy_radius", 0);
+    glScissor(0, 0, r->width, r->height);
+    reset(&r->liquefy_preview_dabs);
+}
+
 bool
 gpu_can_update_history_tiles(RenderBackend* r, CanvasState* canvas, const CanvasView& view)
 {
@@ -748,12 +832,16 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
 
     print_framebuffer_status();
 
+    gpu_update_liquefy_preview(r);
+    const bool liquefy_drag = (r->flags & RenderBackendFlags_LIQUEFY_DRAG) != 0;
+    const bool show_drag_preview = liquefy_drag && r->liquefy_preview_valid;
+
     // TODO: Do less work when idling
-    bool hold_display = (r->flags & RenderBackendFlags_BRUSH_RESIZING)
+    bool hold_display = !r->liquefy_preview_valid && (r->flags & RenderBackendFlags_BRUSH_RESIZING)
                         && !(r->flags & (RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_HISTORY_CHANGED))
                         && gpu_hold_tile_display(r, SDL_GetTicks());
     if ( hold_display && r->canvas_worker ) { canvas_worker_cancel(r->canvas_worker); }
-    if ( !hold_display && !r->preview_background ) {
+    if ( !show_drag_preview && !hold_display && !r->preview_background ) {
         bool tiled = r->canvas_worker ? canvas_worker_render(r)
                                      : gpu_render_tile_cache(r, view_x, view_y, view_width, view_height);
         if ( !tiled ) {
@@ -770,6 +858,7 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
         bool preview = (r->flags & RenderBackendFlags_NAVIGATION_PREVIEW) != 0
                        || (tiled && !r->tiles->display_ready);
         gpu_present_tile_transition(r, tiled && preview && !r->canvas_worker, preview, SDL_GetTicks());
+        if ( !preview && !r->cook_pending ) { r->liquefy_preview_valid = false; }
         if ( !r->canvas_worker && !preview && !r->cook_pending && (!r->tiles || !r->tiles->display_fading) ) {
             glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
             glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
@@ -796,7 +885,7 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
     glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
                               r->helper_texture, 0);
-    glBindTexture(texture_target, r->canvas_texture);
+    glBindTexture(texture_target, r->liquefy_preview_valid ? r->liquefy_preview_texture : r->canvas_texture);
 
     if ( r->preview_background ) {
         gl::set_uniform_i(r->texture_fill_program, "u_preview_background", 1);

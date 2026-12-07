@@ -139,6 +139,9 @@ milton_save(Milton* milton)
     b32 could_write_milton_state = false;
 
     if ( fd ) {
+#if MILTON_SAVE_ASYNC
+        if ( milton->save_mutex ) { SDL_LockMutex(milton->save_mutex); }
+#endif
         u32 milton_magic = MILTON_MAGIC_NUMBER;
 
         if ( write_data(&milton_magic, sizeof(u32), 1, fd) ) {
@@ -459,6 +462,9 @@ milton_save(Milton* milton)
             }
         }
 
+#if MILTON_SAVE_ASYNC
+        if ( milton->save_mutex ) { SDL_UnlockMutex(milton->save_mutex); }
+#endif
         int file_error = ferror(fd);
         if ( file_error == 0 ) {
             int close_ret = fclose(fd);
