@@ -317,6 +317,7 @@ struct MiltonSettings
     u8    enable_bitmap_brushes;
     u8    liquefy_fast_preview;
     u8    show_tile_boundaries;
+    char  rotate_alt_key;       // Alternate hold-to-rotate key. Lowercase ASCII.
 };
 #pragma pack(pop)
 

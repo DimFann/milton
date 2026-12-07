@@ -457,19 +457,21 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                 ImGui::BeginChild("HotkeyList");
 
                 // Rotate (hold + drag)
-                {
-                    char buf[2] = { st->rotate_key, 0 };
-                    ImGui::PushID("rotate_key");
+                auto rotate_binding = [&](const char* label, char* key, char* other_key) {
+                    char buf[2] = {*key, 0};
+                    ImGui::PushID(label);
                     ImGui::PushItemWidth(ui_scale*30);
                     if ( ImGui::InputText("##key", buf, sizeof(buf), ImGuiInputTextFlags_AutoSelectAll) ) {
-                        st->rotate_key = hotkey_sanitize_char(buf[0]);
-                        hotkey_resolve_rotate_conflicts(milton);
+                        *key = hotkey_sanitize_char(buf[0]);
+                        hotkey_resolve_rotate_conflicts(st, *key, other_key);
                     }
                     ImGui::PopItemWidth();
                     ImGui::SameLine();
-                    ImGui::Text("Rotate canvas (hold + drag)");
+                    ImGui::TextUnformatted(label);
                     ImGui::PopID();
-                }
+                };
+                rotate_binding("Rotate canvas (hold + drag)", &st->rotate_key, &st->rotate_alt_key);
+                rotate_binding("Rotate canvas alternate (hold + drag)", &st->rotate_alt_key, &st->rotate_key);
 
                 MiltonBindings* bs = &st->bindings;
                 for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {

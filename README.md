@@ -39,7 +39,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
     * Ctrl+D to clear the selection.
     * Extremely large spans may be rejected with a precision warning.
 * Common art program shortcuts:
-    * Hold W and drag to rotate, can be rebound.
+    * Hold W or R and drag to rotate. Both keys can be rebound.
     * Hold Ctrl+Space and drag to zoom.
     * Hold Alt+RMB + scrub to resize brush, alternatively Ctrl+Alt+drag with LMB or the pen tip (PaintToolSai style: the drag distance sets the brush width; can be switched off in Settings).
     * Hold Alt for eyedropper, shows color preview.

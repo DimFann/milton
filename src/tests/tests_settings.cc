@@ -457,13 +457,19 @@ test_preserve_opacity_settings()
     saved.liquefy_fast_preview = 0;
     const bool tile_boundaries_default = saved.show_tile_boundaries == 0;
     saved.show_tile_boundaries = 1;
+    const bool rotation_defaults = saved.rotate_key == 'w' && saved.rotate_alt_key == 'r';
+    saved.rotate_alt_key = 'x';
     MiltonSettings pre_liquefy = {};
-    bool passed = fast_preview_default && tile_boundaries_default && round_trip(saved, -2, &pre_liquefy)
+    bool passed = rotation_defaults && fast_preview_default && tile_boundaries_default && round_trip(saved, -2, &pre_liquefy)
                   && pre_liquefy.bindings.bindings[Action_MODE_LIQUEFY].bound_key == 'q'
                   && pre_liquefy.bindings.bindings[ActionRelease_PEEK_OUT].action == ActionRelease_PEEK_OUT
                   && pre_liquefy.high_precision_canvas && pre_liquefy.enable_bitmap_brushes
                   && pre_liquefy.liquefy_fast_preview == 1
-                  && pre_liquefy.show_tile_boundaries == 0;
+                  && pre_liquefy.show_tile_boundaries == 0 && pre_liquefy.rotate_alt_key == 'r';
+    MiltonSettings r_in_use = saved;
+    binding(&r_in_use.bindings, Modifier_NONE, 'r', Action_MODE_ERASER);
+    passed = passed && round_trip(r_in_use, -2, &pre_liquefy) && pre_liquefy.rotate_alt_key == 0
+             && pre_liquefy.bindings.bindings[Action_MODE_ERASER].bound_key == 'r';
     MiltonSettings q_in_use = saved;
     binding(&q_in_use.bindings, Modifier_NONE, 'q', Action_MODE_ERASER);
     passed = passed && round_trip(q_in_use, -2, &pre_liquefy)
@@ -499,7 +505,7 @@ test_preserve_opacity_settings()
                 == saved.perspective_snap_sample_index
              && loaded.high_precision_canvas == 1
              && loaded.enable_bitmap_brushes == 1 && loaded.liquefy_fast_preview == 0
-             && loaded.show_tile_boundaries == 1
+             && loaded.show_tile_boundaries == 1 && loaded.rotate_alt_key == 'x'
              && loaded.perspective_gradient_transparency == saved.perspective_gradient_transparency
              && strcmp(loaded.ffmpeg_path, saved.ffmpeg_path) == 0;
     settings_init(&loaded);

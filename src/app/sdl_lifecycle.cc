@@ -426,15 +426,17 @@ milton_main(bool is_fullscreen, char* file_to_open)
             }
         }
 
-        // Holding the rotate key (W by default) + LMB drag rotates the canvas around the screen center.
+        // Holding either rotation key (W or R by default) + LMB drag rotates the canvas around the screen center.
         {
             static b32 rotating_by_key = false;
             b32 want_rotate = false;
-            char rk = milton->settings->rotate_key;
-            if ( rk != 0 && !ImGui::GetIO().WantCaptureKeyboard &&
+            if ( !ImGui::GetIO().WantCaptureKeyboard &&
                  !(SDL_GetModState() & (KMOD_CTRL | KMOD_ALT | KMOD_SHIFT | KMOD_GUI)) ) {
                 const Uint8* keys = SDL_GetKeyboardState(NULL);
-                want_rotate = keys[SDL_GetScancodeFromKey((SDL_Keycode)rk)] != 0;
+                auto held = [&](char key) {
+                    return key != 0 && keys[SDL_GetScancodeFromKey((SDL_Keycode)key)] != 0;
+                };
+                want_rotate = held(milton->settings->rotate_key) || held(milton->settings->rotate_alt_key);
             }
             if ( want_rotate && !rotating_by_key && current_mode_is_for_drawing(milton) ) {
                 transform_start(milton, platform.pointer);

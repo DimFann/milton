@@ -374,8 +374,9 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
                     continue;  // Unbound; only the modifier-only gestures may have no key.
                 }
 
-                if ( active_modifiers == Modifier_NONE && milton->settings->rotate_key != 0 &&
-                     active_key == milton->settings->rotate_key ) {
+                if ( active_modifiers == Modifier_NONE && active_key != 0
+                     && (active_key == milton->settings->rotate_key
+                         || active_key == milton->settings->rotate_alt_key) ) {
                     continue;  // Reserved for rotation
                 }
                 if ( b->action == Action_TOGGLE_PRESERVE_OPACITY

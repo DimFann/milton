@@ -211,6 +211,16 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     if ( struct_size + missing * sizeof(Binding) <= offsetof(MiltonSettings, liquefy_fast_preview) ) {
         loaded.liquefy_fast_preview = 1;
     }
+    if ( struct_size + missing * sizeof(Binding) <= offsetof(MiltonSettings, rotate_alt_key) ) {
+        // Keep existing custom shortcuts when adding the alternate rotation key.
+        bool r_in_use = loaded.rotate_key == 'r';
+        for ( int action = Action_FIRST; action < Action_COUNT; ++action ) {
+            if ( action == Action_MODE_PRIMITIVE_RECTANGLE && !loaded.unbound_prims_migrated ) { continue; }
+            const Binding& existing = loaded.bindings.bindings[action];
+            r_in_use |= existing.modifiers == Modifier_NONE && existing.bound_key == 'r';
+        }
+        loaded.rotate_alt_key = r_in_use ? 0 : 'r';
+    }
     *settings = loaded;
     return true;
 }

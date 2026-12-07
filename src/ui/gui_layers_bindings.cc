@@ -554,8 +554,9 @@ hotkey_resolve_conflicts(Milton* milton, BindableAction action)
                 o->modifiers = Modifier_NONE;
             }
         }
-        if ( nb->modifiers == Modifier_NONE && st->rotate_key == nb->bound_key ) {
-            st->rotate_key = 0;
+        if ( nb->modifiers == Modifier_NONE ) {
+            if ( st->rotate_key == nb->bound_key ) { st->rotate_key = 0; }
+            if ( st->rotate_alt_key == nb->bound_key ) { st->rotate_alt_key = 0; }
         }
     }
     // Press/release pair shares one key.
@@ -566,13 +567,13 @@ hotkey_resolve_conflicts(Milton* milton, BindableAction action)
 }
 
 static void
-hotkey_resolve_rotate_conflicts(Milton* milton)
+hotkey_resolve_rotate_conflicts(MiltonSettings* st, char key, char* other_key)
 {
-    MiltonSettings* st = milton->settings;
-    if ( st->rotate_key == 0 ) { return; }
+    if ( key == 0 ) { return; }
+    if ( *other_key == key ) { *other_key = 0; }
     for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
         Binding* o = &st->bindings.bindings[i];
-        if ( o->bound_key == st->rotate_key && o->modifiers == Modifier_NONE ) {
+        if ( o->bound_key == key && o->modifiers == Modifier_NONE ) {
             o->bound_key = Binding::UNBOUND;
         }
     }
