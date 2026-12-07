@@ -352,6 +352,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         BitmapTip* bitmap = ws->brush.bitmap;
         f32 bitmap_spacing = ws->brush.bitmap_spacing;
         b32 in_progress = ws->num_points > 0;
+        const i64 bitmap_draw_scale = in_progress ? ws->brush.bitmap_draw_scale : milton->view->scale;
         ws->brush = milton_get_brush(milton);
         if ( !in_progress && milton->settings->enable_bitmap_brushes
              && milton->brush_library && !(ws->flags & StrokeFlag_CUT) ) {
@@ -375,6 +376,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         }
         ws->brush.bitmap = bitmap;
         ws->brush.bitmap_spacing = bitmap ? bitmap_spacing : 0.0f;
+        ws->brush.bitmap_draw_scale = bitmap ? bitmap_draw_scale : 0;
         if ( bitmap ) { ws->brush.shape = BrushShape_ROUND; }
         if ( in_progress ) {
             ws->brush.shape_axis_x = ax;

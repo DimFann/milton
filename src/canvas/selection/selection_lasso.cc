@@ -329,7 +329,7 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
         b32 touched = false;
         b32 any_in = false;
         double piece_phase = st->brush.bitmap_phase;
-        const double spacing = st->brush.bitmap ? bitmap_dab_spacing(st->brush.radius, st->brush.bitmap_spacing, milton->view->scale) : 0.0;
+        const double spacing = st->brush.bitmap ? bitmap_dab_spacing(st->brush.radius, st->brush.bitmap_spacing, st->brush.bitmap_draw_scale) : 0.0;
         double segment_phase = piece_phase;
         auto break_piece = [&]() {
             if ( cur.n == 0 ) { return; }

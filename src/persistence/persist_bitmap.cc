@@ -7,6 +7,7 @@ struct BitmapTipReference
     u32 tip;
     double phase;
     f32 spacing;
+    i64 draw_scale;
 };
 
 static u32
@@ -15,7 +16,7 @@ bitmap_tip_save_version(CanvasState* canvas, u32 version)
     if ( canvas->bitmap_tips.count ) {
         for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
             for ( i64 i = 0; i < layer->strokes.count; ++i ) {
-                if ( get(&layer->strokes, i)->brush.bitmap ) { return MLT_VERSION_BITMAP_CONTROLS; }
+                if ( get(&layer->strokes, i)->brush.bitmap ) { return MLT_VERSION_BITMAP_DRAW_SCALE; }
             }
         }
     }
@@ -42,7 +43,7 @@ write_bitmap_tips_footer(CanvasState* canvas, FILE* file)
                 previous = tip;
             }
             const f32 spacing = bitmap_spacing_valid(brush.bitmap_spacing) ? brush.bitmap_spacing : BITMAP_SPACING_DEFAULT;
-            references.push_back({layer->id, i, index, brush.bitmap_phase, spacing});
+            references.push_back({layer->id, i, index, brush.bitmap_phase, spacing, brush.bitmap_draw_scale});
         }
     }
 
@@ -61,13 +62,14 @@ write_bitmap_tips_footer(CanvasState* canvas, FILE* file)
              || !write_data(&ref.stroke, sizeof(ref.stroke), 1, file)
              || !write_data(&ref.tip, sizeof(ref.tip), 1, file)
              || !write_data(&ref.phase, sizeof(ref.phase), 1, file)
-             || !write_data(&ref.spacing, sizeof(ref.spacing), 1, file) ) { return false; }
+             || !write_data(&ref.spacing, sizeof(ref.spacing), 1, file)
+             || !write_data(&ref.draw_scale, sizeof(ref.draw_scale), 1, file) ) { return false; }
     }
     return true;
 }
 
 static bool
-read_bitmap_tips_footer(CanvasState* canvas, FILE* file, u32 version)
+read_bitmap_tips_footer(CanvasState* canvas, FILE* file, u32 version, i64 saved_view_scale)
 {
     u32 count = 0;
     if ( !fread_checked(&count, sizeof(count), 1, file) || !count || count > BITMAP_TIP_MAX_COUNT ) {
@@ -99,11 +101,14 @@ read_bitmap_tips_footer(CanvasState* canvas, FILE* file, u32 version)
     for ( u64 i = 0; i < references; ++i ) {
         BitmapTipReference ref = {};
         ref.spacing = BITMAP_SPACING_DEFAULT;
+        ref.draw_scale = min(max(saved_view_scale, (i64)1), (i64)INT32_MAX);
         if ( !fread_checked(&ref.layer, sizeof(ref.layer), 1, file)
              || !fread_checked(&ref.stroke, sizeof(ref.stroke), 1, file)
              || !fread_checked(&ref.tip, sizeof(ref.tip), 1, file)
              || !fread_checked(&ref.phase, sizeof(ref.phase), 1, file)
              || (version >= MLT_VERSION_BITMAP_CONTROLS && !fread_checked(&ref.spacing, sizeof(ref.spacing), 1, file))
+             || (version >= MLT_VERSION_BITMAP_DRAW_SCALE && !fread_checked(&ref.draw_scale, sizeof(ref.draw_scale), 1, file))
+             || ref.draw_scale <= 0 || ref.draw_scale > INT32_MAX
              || !bitmap_spacing_valid(ref.spacing) || ref.tip >= count || !(ref.phase >= 0.0 && ref.phase < 1.0) ) { return false; }
         if ( !layer || layer->id != ref.layer ) {
             layer = canvas->root_layer;
@@ -118,6 +123,7 @@ read_bitmap_tips_footer(CanvasState* canvas, FILE* file, u32 version)
         stroke->brush.bitmap = tips[ref.tip];
         stroke->brush.bitmap_phase = ref.phase;
         stroke->brush.bitmap_spacing = ref.spacing;
+        stroke->brush.bitmap_draw_scale = ref.draw_scale;
     }
     return true;
 }

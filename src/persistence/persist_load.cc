@@ -196,7 +196,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
         }
 
-        if ( milton_binary_version > MLT_VERSION_BITMAP_CONTROLS ) {
+        if ( milton_binary_version > MLT_VERSION_BITMAP_DRAW_SCALE ) {
             platform_dialog("This file was created with a newer version of Milton.", "Could not open.");
 
             // Stop loading, but exit without prompting.
@@ -615,7 +615,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 }
               } else if ( footer_magic == BITMAP_TIPS_FOOTER_MAGIC ) {
                 ok = milton_binary_version >= MLT_VERSION_BITMAP_TIPS && !read_bitmap_tips
-                     && read_bitmap_tips_footer(canvas, fd, milton_binary_version);
+                     && read_bitmap_tips_footer(canvas, fd, milton_binary_version, milton->view->scale);
                 if ( !ok ) {
                     milton_log("Invalid bitmap tip footer.\n");
                     goto END;

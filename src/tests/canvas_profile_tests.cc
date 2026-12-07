@@ -212,7 +212,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
     u32 resolution = MLT_RESOLUTION_LEGACY;
     CanvasView saved = {};
     bool valid = file && fread(header, sizeof(header), 1, file) == 1
-                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_BITMAP_CONTROLS
+                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_BITMAP_DRAW_SCALE
                  && (header[1] < MLT_VERSION_WIDE_BRUSH
                      || (fread(&resolution, sizeof(resolution), 1, file) == 1
                          && (resolution == MLT_RESOLUTION_LEGACY || resolution == MLT_RESOLUTION_DEEP)))
@@ -460,6 +460,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
                 if ( bitmap ) {
                     working->brush.bitmap = bitmap_sample->brush.bitmap;
                     working->brush.bitmap_spacing = bitmap_sample->brush.bitmap_spacing;
+                    working->brush.bitmap_draw_scale = view->scale;
                     working->brush.radius = bitmap_sample->brush.radius;
                     working->brush.shape = BrushShape_ROUND;
                     working->brush.shape_axis_x = bitmap_sample->brush.shape_axis_x;

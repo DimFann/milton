@@ -25,7 +25,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Better precision for stroke placement.
 * Allow for deeper zoom, start canvas zoom further out for more in/out by default.
 * Variable hardness for brush and eraser + other brush options & tilt support.
-* Round and rectangular brushes. Enable experimental bitmap brushes in Settings to import and paint with PNG tips.
+* Round and rectangular brushes. Enable experimental bitmap brushes in Settings to import and paint with PNG tips. Tight stamp spacing is set at the drawing zoom.
 * Blur brush (F).
 * Selection:
     * Arm with S and drag to outline an area; drawing is clipped to it. The tool stays active:

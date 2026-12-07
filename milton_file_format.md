@@ -87,7 +87,7 @@ their original 32-bit brush records and three saved tool brushes.
 
 ### Bitmap tips (MLT version 15)
 
-Canvases with bitmap strokes use version 15 and retain the version-14 main
+Version 15 introduced bitmap strokes and retains the version-14 main
 records. A required `BTP1` footer stores a `uint32` tip count, then each
 tip's width and height as `uint32` values and its row-major 8-bit coverage
 pixels. A `uint64` reference count follows, with each record storing the
@@ -106,7 +106,9 @@ full-pressure brush diameter, from 1% through 200%. Version 15 reads as
 in version 16. Tilt interpolates over a full turn because bitmap tips can
 be asymmetric.
 
-The current renderer limits 1% spacing to approximately one output pixel and
-blends back to diameter-based spacing by 3%. It raises the interval for tips
-whose projected diameter exceeds roughly 4,096 pixels to bound dab sampling.
-This is a rendering rule and uses the same stored spacing percentage.
+Version 17 appends an `int64` drawing scale in canvas units per screen pixel
+at pen-down. At 1% the renderer targets approximately one pixel at this scale
+and blends back to diameter-based spacing by 3%. It raises the interval for
+tips wider than roughly 4,096 pixels at the drawing scale to bound dab sampling.
+Versions 15 and 16 use the saved view scale as the drawing scale because the
+original stroke zoom was never recorded.

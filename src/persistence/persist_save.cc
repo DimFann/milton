@@ -121,7 +121,7 @@ milton_save(Milton* milton)
     u32 milton_binary_version = 0;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
 
-    if ( milton->persist->mlt_binary_version > MLT_VERSION_BITMAP_CONTROLS
+    if ( milton->persist->mlt_binary_version > MLT_VERSION_BITMAP_DRAW_SCALE
          || (milton->persist->coordinate_resolution != MLT_RESOLUTION_LEGACY
              && !(milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
                   && milton->persist->mlt_binary_version >= MLT_VERSION_WIDE_BRUSH)) ) {

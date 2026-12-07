@@ -203,16 +203,21 @@ test_bitmap_brush()
     PATH_CHAR file[MAX_PATH] = TO_PATH_STR("bitmap_brush_test.mlt");
     platform_fname_at_config(file, MAX_PATH);
     milton.persist->mlt_file_path = file;
+    const i64 draw_scale = view->scale;
+    view->scale /= 2;
     check(milton_save(&milton) > 0 && !(milton.flags & MiltonStateFlags_LAST_SAVE_FAILED), "save");
     milton_load(&milton, false, false);
+    check(view->scale == draw_scale / 2, "reopened at the saved zoom");
+    view->scale = draw_scale;
     Layer* layer = milton.canvas->working_layer;
-    check(milton.persist->mlt_binary_version == MLT_VERSION_BITMAP_CONTROLS
+    check(milton.persist->mlt_binary_version == MLT_VERSION_BITMAP_DRAW_SCALE
           && layer && layer->strokes.count == 3 && milton.canvas->bitmap_tips.count == 1
           && get(&layer->strokes, 0)->brush.bitmap == get(&layer->strokes, 1)->brush.bitmap
           && get(&layer->strokes, 0)->brush.bitmap_spacing == 1.0f
           && get(&layer->strokes, 1)->brush.bitmap_spacing == 150.0f
+          && get(&layer->strokes, 0)->brush.bitmap_draw_scale == draw_scale
           && get(&layer->strokes, 1)->angles,
-          "version 16 round trip saves only used tips");
+          "version 17 round trip preserves the drawing scale and only saves used tips");
     gpu_update_canvas(renderer, milton.canvas, view);
     render();
     check(abs(alpha(70, 72) - 64) <= 2 && alpha(70, 88) == 0
@@ -279,6 +284,7 @@ test_bitmap_brush()
     minified.brush = default_brush();
     minified.brush.bitmap = canvas_bitmap_tip(milton.canvas, 16, 16, checker);
     minified.brush.bitmap_spacing = 1.0f;
+    minified.brush.bitmap_draw_scale = view->scale;
     minified.brush.radius = 3 * view->scale;
     minified.brush.color = {0.5f, 0.0f, 0.0f, 0.5f};
     v2l point = raster_to_canvas(view, v2l{20, 130});
@@ -336,15 +342,16 @@ test_bitmap_brush()
     check(wide_min == 0 && wide_max >= 100, "wider spacing keeps distinct stamps");
 
     const f32 wide_spacing = get_render_element(wide->render_handle)->bitmap_spacing;
-    check(get_render_element(tight->render_handle)->bitmap_spacing == view->scale,
-          "1 percent cooks at one output pixel when the tip is large");
+    const f32 tight_spacing = get_render_element(tight->render_handle)->bitmap_spacing;
+    check(tight_spacing == view->scale, "1 percent cooks at one drawing pixel when the tip is large");
     view->scale /= 2;
     gpu_update_canvas(renderer, milton.canvas, view);
     gpu_cook_stroke(&milton.root_arena, renderer, tight);
     gpu_cook_stroke(&milton.root_arena, renderer, wide);
-    check(get_render_element(tight->render_handle)->bitmap_spacing == view->scale
+    check(get_render_element(tight->render_handle)->bitmap_spacing == tight_spacing
+          && tight_spacing == 2 * view->scale
           && get_render_element(wide->render_handle)->bitmap_spacing == wide_spacing,
-          "zoom recooks pixel-spaced geometry and preserves wider canvas spacing");
+          "zooming in preserves canvas spacing and allows stamps to move apart on screen");
 
     milton_reset_canvas(&milton);
     gpu_release_data(renderer);

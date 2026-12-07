@@ -30,6 +30,7 @@ struct Brush
     i32 tilt_angle;     // Non-zero: pen tilt direction rotates the rectangle tip.
     BitmapTip* bitmap;  // Immutable tip owned by the canvas.
     f32 bitmap_spacing;  // Percentage of the full-pressure diameter.
+    i64 bitmap_draw_scale;  // Canvas units per screen pixel at pen-down.
     double bitmap_phase;  // Fraction of one dab interval elapsed at the start of this stroke.
 };
 
@@ -44,7 +45,8 @@ brush_equal(const Brush& a, const Brush& b)
         && a.pressure_size_min == b.pressure_size_min && a.shape_aspect == b.shape_aspect
         && a.shape_angle == b.shape_angle && a.shape_axis_x == b.shape_axis_x
         && a.shape_axis_y == b.shape_axis_y && a.tilt_angle == b.tilt_angle
-        && a.bitmap == b.bitmap && a.bitmap_spacing == b.bitmap_spacing && a.bitmap_phase == b.bitmap_phase;
+        && a.bitmap == b.bitmap && a.bitmap_spacing == b.bitmap_spacing && a.bitmap_phase == b.bitmap_phase
+        && a.bitmap_draw_scale == b.bitmap_draw_scale;
 }
 
 enum BrushShape

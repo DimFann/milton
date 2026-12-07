@@ -132,7 +132,7 @@ gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
 {
     if ( !element || !element->vbo_stroke || element->padding_scale < r->scale
          || (stroke->brush.bitmap && element->bitmap_spacing
-             != (f32)bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing, r->scale))
+             != (f32)bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing, stroke->brush.bitmap_draw_scale))
          || (element->precision_clip_extent
              && (!r->precision_view_extent || element->precision_clip_extent < r->precision_view_extent
                  || (i64)r->scale * 2 < element->precision_tested_scale
@@ -324,7 +324,7 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             i64 precision_clip_extent = 0;
             double precision_uncut_max_distance = 0.0;
             const double bitmap_spacing = stroke->brush.bitmap
-                ? bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing, r->scale) : 0.0;
+                ? bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing, stroke->brush.bitmap_draw_scale) : 0.0;
             double bitmap_phase = stroke->brush.bitmap_phase;
             for ( i64 i=0; i < npoints-1; ++i ) {
                 v2l source_i = stroke->points[i];
