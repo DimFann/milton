@@ -79,7 +79,14 @@ test_bitmap_brush()
     input.pressures[0] = 1.0f;
     milton_stroke_input(&milton, &input);
     Stroke* working = &milton.working_stroke;
-    check(working->brush.bitmap && working->num_points == 1, "selecting the library tip on pen-down");
+    check(!milton.settings->enable_bitmap_brushes && !get_outline_bitmap(&milton)
+          && !working->brush.bitmap && working->num_points == 1,
+          "bitmap brushes are off by default even with a remembered tip");
+    reset_working_stroke(&milton);
+    milton.settings->enable_bitmap_brushes = 1;
+    milton_stroke_input(&milton, &input);
+    check(get_outline_bitmap(&milton) && working->brush.bitmap && working->num_points == 1,
+          "enabling bitmap brushes restores the selected tip on pen-down");
     working->bounding_rect = bounding_box_for_stroke(working);
     render();
     check(abs(alpha(30, 72) - 128) <= 2 && alpha(30, 88) == 0, "asymmetric single dab");
@@ -171,6 +178,11 @@ test_bitmap_brush()
     EasyTab = previous_tablet;
     gpu_update_brush_outline(renderer, 0, 0, -1);
 
+    milton.settings->enable_bitmap_brushes = 0;
+    check(!get_outline_bitmap(&milton), "disabling bitmap brushes hides the bitmap cursor");
+    render();
+    check(abs(alpha(70, 72) - 128) <= 2 && alpha(70, 88) == 0,
+          "existing bitmap strokes still render with bitmap brushes disabled");
     library.patterns.clear();
     library.bitmap_patterns[BrushEnum_PEN] = -1;
     render();
@@ -292,6 +304,47 @@ test_bitmap_brush()
     render();
     check(renderer->replay_cache_hit && alpha(20, 129) == isolated && alpha(85, 129) == overlapping,
           "cached replay preserves bitmap coverage");
+
+    // At deep zoom, this thin bristle requires examining well over 102 dabs
+    // before reaching the part of the tip that can cover the test pixels.
+    u8 bristle[128 * 128] = {};
+    bristle[63 * 128 + 72] = bristle[64 * 128 + 72] = 255;
+    Stroke strand = minified;
+    strand.brush.bitmap = canvas_bitmap_tip(milton.canvas, 128, 128, bristle);
+    strand.brush.radius = 250 * view->scale;
+    v2l tight_path[] = {raster_to_canvas(view, v2l{35, 105}), raster_to_canvas(view, v2l{125, 105})};
+    v2l wide_path[] = {raster_to_canvas(view, v2l{35, 115}), raster_to_canvas(view, v2l{125, 115})};
+    auto add_strand = [&](v2l* path, f32 spacing) {
+        strand.id = milton.canvas->stroke_id_count++;
+        strand.points = path;
+        strand.brush.bitmap_spacing = spacing;
+        strand.bounding_rect = bounding_box_for_stroke(&strand);
+        return layer::layer_push_stroke(milton.canvas->working_layer, strand);
+    };
+    Stroke* tight = add_strand(tight_path, 1.0f);
+    Stroke* wide = add_strand(wide_path, 4.0f);
+    render();
+    int tight_min = 255, wide_min = 255, wide_max = 0;
+    for (int x = 70; x < 110; ++x) {
+        tight_min = min(tight_min, alpha(x, 104));
+        const int wide_alpha = alpha(x, 114);
+        wide_min = min(wide_min, wide_alpha);
+        wide_max = max(wide_max, wide_alpha);
+    }
+    check(tight_min >= 100 && alpha(81, 110) == 0,
+          "one-pixel spacing closes visible gaps without stretching the tip");
+    check(wide_min == 0 && wide_max >= 100, "wider spacing keeps distinct stamps");
+
+    const f32 wide_spacing = get_render_element(wide->render_handle)->bitmap_spacing;
+    check(get_render_element(tight->render_handle)->bitmap_spacing == view->scale,
+          "1 percent cooks at one output pixel when the tip is large");
+    view->scale /= 2;
+    gpu_update_canvas(renderer, milton.canvas, view);
+    gpu_cook_stroke(&milton.root_arena, renderer, tight);
+    gpu_cook_stroke(&milton.root_arena, renderer, wide);
+    check(get_render_element(tight->render_handle)->bitmap_spacing == view->scale
+          && get_render_element(wide->render_handle)->bitmap_spacing == wide_spacing,
+          "zoom recooks pixel-spaced geometry and preserves wider canvas spacing");
 
     milton_reset_canvas(&milton);
     gpu_release_data(renderer);

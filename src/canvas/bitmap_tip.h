@@ -29,10 +29,17 @@ static inline bool bitmap_spacing_valid(f32 percent)
     return percent >= BITMAP_SPACING_MIN && percent <= BITMAP_SPACING_MAX;
 }
 
-// Spacing is measured as a percentage of the full-pressure brush diameter.
-static inline double bitmap_dab_spacing(i64 radius, f32 percent)
+// Most spacing values are a percentage of the full-pressure brush diameter.
+static inline double bitmap_dab_spacing(i64 radius, f32 percent, i64 render_scale)
 {
-    return max(1.0, 0.02 * (bitmap_spacing_valid(percent) ? percent : BITMAP_SPACING_DEFAULT) * radius);
+    percent = bitmap_spacing_valid(percent) ? percent : BITMAP_SPACING_DEFAULT;
+    const double spacing = 0.02 * percent * radius;
+    if ( percent >= 3.0f ) { return max(1.0, spacing); }
+
+    const double mix = (percent - 1.0) * 0.5;
+    const double pixel_spacing = min(spacing, (double)render_scale);
+    // Bound the dab work for tips that cover thousands of pixels at deep zoom.
+    return max(max(1.0, (double)radius / 2048.0), pixel_spacing + mix * (spacing - pixel_spacing));
 }
 
 static inline f32 bitmap_angle_delta(f32 from, f32 to)

@@ -611,6 +611,16 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                         ImGui::SetTooltip("Like Paint Tool SAI: the brush becomes as wide on screen as the distance\n"
                                           "dragged from where the resize started. Off: drag sideways to grow or shrink.");
                     }
+                    ImGui::Separator();
+                    bool bitmap_brushes = milton->settings->enable_bitmap_brushes != 0;
+                    if ( ImGui::Checkbox("Enable bitmap brushes", &bitmap_brushes) ) {
+                        milton->settings->enable_bitmap_brushes = bitmap_brushes;
+                    }
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.68f, 0.26f, 1.0f));
+                    ImGui::TextWrapped("WARNING: Bitmap brushes are experimental, and extremely costly to render, especially at low (1%%) spacing. "
+                                       "Enable and use at your own discretion. Support for these may be removed.");
+                    ImGui::PopStyleColor();
+                    ImGui::Separator();
                     bool show_stats = milton->settings->show_perf_stats != 0;
                     if ( ImGui::Checkbox("Show performance stats", &show_stats) ) {
                         milton->settings->show_perf_stats = show_stats ? 1 : 0;

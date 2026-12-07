@@ -76,8 +76,8 @@ bitmap_segment(vec2 point, vec2 a, vec2 delta, float segment_length)
         return bitmap_dab(point - a, mix(v_pointa.z, v_pointb.z, t), t, false);
     }
 
-    // Visit the dabs within one full-pressure radius of the fragment. At the minimum
-    // spacing of 1% of the diameter, this can include at most 101 dabs.
+    // Visit only dabs within the full-pressure radius of the fragment. Very tight
+    // spacing uses the output pixel size and can require more than 101 samples.
     vec2 direction = delta / segment_length;
     vec2 offset = point - a;
     float along = dot(offset, direction);
@@ -85,13 +85,14 @@ bitmap_segment(vec2 point, vec2 a, vec2 delta, float segment_length)
     float first = max(0.0, along - u_radius);
     float last = min(segment_length, along + u_radius);
     float stamp = (ceil(first / u_bitmap_spacing + phase - 0.0001) - phase) * u_bitmap_spacing;
+    int dab_count = int(clamp(floor((last - stamp) / u_bitmap_spacing + 0.0001) + 1.0, 0.0, 4097.0));
     float opacity = 0.0;
-    for (int i = 0; i < 102; ++i) {
+    for (int i = 0; i < dab_count; ++i) {
         float distance_along = stamp + float(i) * u_bitmap_spacing;
-        if (distance_along > last + 0.0001 * u_bitmap_spacing) { break; }
         float t = clamp(distance_along / segment_length, 0.0, 1.0);
         float pressure = mix(v_pointa.z, v_pointb.z, t);
         opacity = max(opacity, bitmap_dab(offset - direction * distance_along, pressure, t, true));
+        if (opacity >= u_master_alpha) { break; }
     }
     return opacity;
 }

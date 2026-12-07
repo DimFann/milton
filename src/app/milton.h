@@ -313,6 +313,7 @@ struct MiltonSettings
     float perspective_upward_bias; // Guide selection bias, 0 = down, 1 = up.
     i32   perspective_snap_sample_index;
     u8    high_precision_canvas;
+    u8    enable_bitmap_brushes;
 };
 #pragma pack(pop)
 

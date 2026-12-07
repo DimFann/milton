@@ -524,6 +524,7 @@ gui_presets_section(Milton* milton)
         ImGui::TextWrapped("Brush library could not be opened.");
         return;
     }
+    const bool bitmap_enabled = milton->settings->enable_bitmap_brushes != 0;
     auto& presets = library.presets;
     bool changed = false;
     std::vector<NamedBrushPreset> previous;
@@ -548,7 +549,7 @@ gui_presets_section(Milton* milton)
         NamedBrushPreset* p = &presets.back();
         snprintf(p->name, sizeof(p->name), "%s %d", kind == BrushEnum_PEN ? "Brush" : "Eraser", n + 1);
         preset_capture(milton, p, kind);
-        p->bitmap_pattern = library.bitmap_patterns[kind];
+        p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
         p->bitmap_spacing = library.bitmap_spacing[kind];
     }
     if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("New preset from the current settings"); }
@@ -559,7 +560,7 @@ gui_presets_section(Milton* milton)
     int to_remove = -1;
     for ( int i = 0; i < (int)presets.size(); ++i ) {
         NamedBrushPreset* p = &presets[i];
-        if ( p->kind != kind ) { continue; }
+        if ( p->kind != kind || (p->bitmap_pattern && !bitmap_enabled) ) { continue; }
         ImGui::PushID(i);
         const f32 w = max(ImGui::GetContentRegionAvailWidth() - buttons_w, small_w);
         if ( rename_idx == i ) {
@@ -582,8 +583,10 @@ gui_presets_section(Milton* milton)
                 f32& spacing = library.bitmap_spacing[kind];
                 const i32 previous_pattern = pattern;
                 const f32 previous_spacing = spacing;
-                pattern = p->bitmap_pattern;
-                spacing = p->bitmap_spacing;
+                if ( bitmap_enabled ) {
+                    pattern = p->bitmap_pattern;
+                    spacing = p->bitmap_spacing;
+                }
                 if ( (pattern == previous_pattern && spacing == previous_spacing) || gui_save_brush_library(library) ) {
                     preset_apply(milton, p);
                     milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
@@ -605,7 +608,7 @@ gui_presets_section(Milton* milton)
         if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
             begin_edit();
             preset_capture(milton, p, kind);
-            p->bitmap_pattern = library.bitmap_patterns[kind];
+            p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
             p->bitmap_spacing = library.bitmap_spacing[kind];
         }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current settings to this preset"); }
@@ -828,16 +831,19 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             BrushLibrary& library = milton->brush_library ? *milton->brush_library : user_brush_library();
             const int brush_kind = milton_get_brush_enum(milton);
             i32& pattern = library.bitmap_patterns[brush_kind];
+            const bool bitmap_enabled = milton->settings->enable_bitmap_brushes != 0;
             constexpr int bitmap_type = BrushShape_COUNT;
-            int shape = pattern ? bitmap_type : shape_brush->shape;
+            int shape = bitmap_enabled && pattern ? bitmap_type : shape_brush->shape;
             const char* shapes[] = {"Round", "Rectangle", "Bitmap"};
-            if ( ImGui::Combo("Brush type", &shape, shapes, array_count(shapes)) ) {
+            const int shape_count = bitmap_enabled ? array_count(shapes) : BrushShape_COUNT;
+            if ( ImGui::Combo("Brush type", &shape, shapes, shape_count) ) {
                 const i32 next_pattern = shape == bitmap_type ? (library.patterns.empty() ? -1 : 1) : 0;
-                if ( gui_select_bitmap_pattern(library, pattern, next_pattern) ) {
+                if ( !bitmap_enabled || gui_select_bitmap_pattern(library, pattern, next_pattern) ) {
                     shape_brush->shape = shape == bitmap_type ? BrushShape_ROUND : shape;
                 }
             }
-            if ( pattern ) {
+            const bool bitmap_selected = bitmap_enabled && pattern;
+            if ( bitmap_selected ) {
                 ImGui::Separator();
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.68f, 0.26f, 1.0f));
                 ImGui::TextWrapped("EXPERIMENTAL BITMAP BRUSH");
@@ -847,7 +853,9 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 f32& spacing = library.bitmap_spacing[brush_kind];
                 ImGui::SliderFloat("Spacing", &spacing, BITMAP_SPACING_MIN, BITMAP_SPACING_MAX, "%.2f%%");
                 if ( ImGui::IsItemDeactivatedAfterEdit() ) { gui_save_brush_library(library); }
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Distance between stamps as a percentage of the full-pressure brush diameter"); }
+                if ( ImGui::IsItemHovered() ) {
+                    ImGui::SetTooltip("Stamp spacing relative to the full-pressure brush diameter. At 1%, spacing follows the view at about one pixel or less.");
+                }
             } else if ( shape_brush->shape == BrushShape_RECTANGLE ) {
                 f32 aspect_percent = shape_brush->shape_aspect * 100.0f;
                 if ( ImGui::SliderFloat("Aspect", &aspect_percent, 5.0f, 100.0f, "%.0f%%") ) {
@@ -855,7 +863,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 }
                 shape_brush->shape_aspect = clamp(shape_brush->shape_aspect, 0.05f, 1.0f);
             }
-            if ( pattern || shape_brush->shape == BrushShape_RECTANGLE ) {
+            if ( bitmap_selected || shape_brush->shape == BrushShape_RECTANGLE ) {
                 bool tilt = shape_brush->tilt_angle != 0;
                 if ( ImGui::Checkbox("Tilt rotates tip", &tilt) ) {
                     shape_brush->tilt_angle = tilt ? 1 : 0;
@@ -863,7 +871,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 ImGui::SliderFloat(tilt ? "Angle offset" : "Angle", &shape_brush->shape_angle, 0.0f, 180.0f, "%.0f deg");
                 shape_brush->shape_angle = clamp(shape_brush->shape_angle, 0.0f, 180.0f);
             }
-            if ( pattern ) { gui_brush_patterns(library, pattern, s); }
+            if ( bitmap_selected ) { gui_brush_patterns(library, pattern, s); }
         }
 
         if ( milton->current_mode == MiltonMode::PRIMITIVE_GRID ) {
@@ -873,7 +881,8 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
 
         if ( !cut_eraser ) {
             int brush_enum = milton_get_brush_enum(milton);
-            const bool bitmap = (brush_enum == BrushEnum_PEN || brush_enum == BrushEnum_ERASER)
+            const bool bitmap = milton->settings->enable_bitmap_brushes
+                             && (brush_enum == BrushEnum_PEN || brush_enum == BrushEnum_ERASER)
                              && milton->brush_library && milton->brush_library->bitmap_patterns[brush_enum];
             if ( bitmap ) {
                 milton->working_stroke.flags &= ~StrokeFlag_DISTANCE_TO_OPACITY;

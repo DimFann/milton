@@ -197,6 +197,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     }
     loaded.perspective_snap_sample_index =
         clamp(loaded.perspective_snap_sample_index, 0, 3);
+    loaded.enable_bitmap_brushes = loaded.enable_bitmap_brushes == 1;
     *settings = loaded;
     return true;
 }

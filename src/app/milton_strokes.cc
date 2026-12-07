@@ -353,7 +353,8 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         f32 bitmap_spacing = ws->brush.bitmap_spacing;
         b32 in_progress = ws->num_points > 0;
         ws->brush = milton_get_brush(milton);
-        if ( !in_progress && milton->brush_library && !(ws->flags & StrokeFlag_CUT) ) {
+        if ( !in_progress && milton->settings->enable_bitmap_brushes
+             && milton->brush_library && !(ws->flags & StrokeFlag_CUT) ) {
             int kind = milton_get_brush_enum(milton);
             if ( kind == BrushEnum_PEN || kind == BrushEnum_ERASER ) {
                 const BrushLibrary& library = *milton->brush_library;

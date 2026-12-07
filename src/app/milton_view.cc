@@ -187,6 +187,7 @@ settings_init(MiltonSettings* s, u64 dedicated_vram_bytes)
     s->perspective_gradient_transparency = 0.125f;
     s->perspective_upward_bias = 0.5f;
     s->perspective_snap_sample_index = 1;
+    s->enable_bitmap_brushes = 0;
     s->high_precision_canvas = dedicated_vram_bytes >= 4ULL * 1024 * 1024 * 1024;
 }
 

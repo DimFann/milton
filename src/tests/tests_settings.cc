@@ -408,6 +408,7 @@ test_preserve_opacity_settings()
     saved.perspective_snap_sample_index = 2;
     saved.perspective_gradient_transparency = 0.71f;
     saved.high_precision_canvas = 1;
+    saved.enable_bitmap_brushes = 1;
     strcpy(saved.ffmpeg_path, "C:\\Video tools\\ffmpeg.exe");
     binding_with_release(&saved.bindings, Modifier_ALT, 'p', Action_PEEK_OUT, ActionRelease_PEEK_OUT);
     binding(&saved.bindings, Modifier_CTRL, 'k', Action_TOGGLE_PRESERVE_OPACITY);
@@ -418,7 +419,7 @@ test_preserve_opacity_settings()
     // A count of -1 omits only Membrane.
     // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
     auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded,
-                         bool pre_nav = false, bool pre_precision = false) {
+                         bool pre_nav = false, bool pre_precision = false, bool pre_bitmap = false) {
         FILE* file = tmpfile();
         if ( !file ) { return false; }
         bool ok = false;
@@ -440,7 +441,8 @@ test_preserve_opacity_settings()
                  && fwrite(bytes, 1, offset, file) == offset
                  && fwrite(bytes + offset + binding_missing * sizeof(Binding), 1, size - offset, file) == size - offset;
         } else {
-            const u16 size = pre_precision ? offsetof(MiltonSettings, high_precision_canvas) : sizeof(source);
+            const u16 size = pre_precision ? offsetof(MiltonSettings, high_precision_canvas)
+                           : pre_bitmap ? offsetof(MiltonSettings, enable_bitmap_brushes) : sizeof(source);
             ok = fwrite(&size, sizeof(size), 1, file) == 1 && fwrite(&source, size, 1, file) == 1;
         }
         rewind(file);
@@ -479,8 +481,12 @@ test_preserve_opacity_settings()
              && loaded.perspective_snap_sample_index
                 == saved.perspective_snap_sample_index
              && loaded.high_precision_canvas == 1
+             && loaded.enable_bitmap_brushes == 1
              && loaded.perspective_gradient_transparency == saved.perspective_gradient_transparency
              && strcmp(loaded.ffmpeg_path, saved.ffmpeg_path) == 0;
+    settings_init(&loaded);
+    passed = passed && round_trip(saved, 0, &loaded, false, false, true)
+             && !loaded.enable_bitmap_brushes && loaded.high_precision_canvas;
     settings_init(&loaded);
     passed = passed && round_trip(saved, 0, &loaded, false, true)
              && !loaded.high_precision_canvas

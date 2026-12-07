@@ -105,3 +105,8 @@ full-pressure brush diameter, from 1% through 200%. Version 15 reads as
 18.75%. Bitmap strokes can also use the existing per-sample tilt records
 in version 16. Tilt interpolates over a full turn because bitmap tips can
 be asymmetric.
+
+The current renderer limits 1% spacing to approximately one output pixel and
+blends back to diameter-based spacing by 3%. It raises the interval for tips
+whose projected diameter exceeds roughly 4,096 pixels to bound dab sampling.
+This is a rendering rule and uses the same stored spacing percentage.
