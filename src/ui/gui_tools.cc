@@ -254,7 +254,7 @@ preset_capture(Milton* milton, BrushPreset* p, int kind)
 }
 
 static void
-preset_apply(Milton* milton, const BrushPreset* p)
+preset_apply(Milton* milton, const BrushPreset* p, f32 corner_radius = 0)
 {
     int kind = p->kind;
     Brush* b = &milton->brushes[kind];
@@ -266,6 +266,7 @@ preset_apply(Milton* milton, const BrushPreset* p)
     b->pressure_size_min = clamp(p->pressure_size_min, 0.0f, 1.0f);
     b->shape_aspect = clamp(p->shape_aspect, 0.05f, 1.0f);
     b->shape_angle = p->shape_angle;
+    b->corner_radius = corner_radius;
     b->tilt_angle = p->tilt_angle;
 
     if ( kind == BrushEnum_ERASER ) { milton->eraser_pressure_opacity = p->pressure_opacity != 0; }
@@ -283,6 +284,7 @@ preset_apply(Milton* milton, const BrushPreset* p)
 
 // ---- Tool options persistence. The optional third record keeps older pen/eraser files readable.
 static BrushPreset g_tool_saved[3];
+static f32 g_tool_saved_corners[3];
 static bool g_tool_loaded = false;
 static u32  g_tool_last_write = 0;
 
@@ -310,7 +312,15 @@ read_tool_state(Milton* milton, FILE* fd)
         milton_log("Could not read blur tool options\n");
         return false;
     }
-    for ( int i = 0; i < (bytes ? 3 : 2); ++i ) { preset_apply(milton, &in[i]); }
+    f32 corners[3] = {};
+    if ( bytes ) {
+        const size_t corner_bytes = fread(corners, 1, sizeof(corners), fd);
+        if ( ferror(fd) || (corner_bytes != 0 && corner_bytes != sizeof(corners)) ) { return false; }
+        for ( f32 corner : corners ) {
+            if ( !(corner >= 0 && corner <= 1) ) { return false; }
+        }
+    }
+    for ( int i = 0; i < (bytes ? 3 : 2); ++i ) { preset_apply(milton, &in[i], corners[i]); }
     return true;
 }
 
@@ -330,6 +340,7 @@ tool_state_tick(Milton* milton, bool flush = false)
         preset_capture(milton, &g_tool_saved[0], BrushEnum_PEN);
         preset_capture(milton, &g_tool_saved[1], BrushEnum_ERASER);
         preset_capture(milton, &g_tool_saved[2], BrushEnum_BLUR);
+        for ( int i = 0; i < 3; ++i ) { g_tool_saved_corners[i] = milton->brushes[g_tool_saved[i].kind].corner_radius; }
         return;
     }
     BrushPreset cur[3];
@@ -337,7 +348,11 @@ tool_state_tick(Milton* milton, bool flush = false)
     preset_capture(milton, &cur[0], BrushEnum_PEN);
     preset_capture(milton, &cur[1], BrushEnum_ERASER);
     preset_capture(milton, &cur[2], BrushEnum_BLUR);
-    if ( memcmp(cur, g_tool_saved, sizeof(cur)) == 0 ) { return; }
+    const f32 corners[] = {milton->brushes[BrushEnum_PEN].corner_radius,
+                           milton->brushes[BrushEnum_ERASER].corner_radius,
+                           milton->brushes[BrushEnum_BLUR].corner_radius};
+    if ( memcmp(cur, g_tool_saved, sizeof(cur)) == 0
+         && memcmp(corners, g_tool_saved_corners, sizeof(corners)) == 0 ) { return; }
     // Writes are throttled while a slider is dragged; the frame is kept alive so the last value is written.
     if ( milton->platform ) { milton->platform->force_next_frame = true; }
     u32 now = SDL_GetTicks();
@@ -347,10 +362,12 @@ tool_state_tick(Milton* milton, bool flush = false)
     if ( fd ) {
         u32 sz = sizeof(BrushPreset);
         bool ok = fwrite(&sz, sizeof(sz), 1, fd) == 1
-                  && fwrite(cur, sizeof(BrushPreset), 3, fd) == 3;
+                  && fwrite(cur, sizeof(BrushPreset), 3, fd) == 3
+                  && fwrite(corners, sizeof(corners), 1, fd) == 1;
         if ( fclose(fd) != 0 ) { ok = false; }
         if ( ok ) {
             memcpy(g_tool_saved, cur, sizeof(cur));
+            memcpy(g_tool_saved_corners, corners, sizeof(corners));
         } else {
             milton_log("Could not write tool options\n");
         }
@@ -550,6 +567,7 @@ gui_presets_section(Milton* milton)
         NamedBrushPreset* p = &presets.back();
         snprintf(p->name, sizeof(p->name), "%s %d", kind == BrushEnum_PEN ? "Brush" : "Eraser", n + 1);
         preset_capture(milton, p, kind);
+        p->corner_radius = milton->brushes[kind].corner_radius;
         p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
         p->bitmap_spacing = library.bitmap_spacing[kind];
     }
@@ -589,7 +607,7 @@ gui_presets_section(Milton* milton)
                     spacing = p->bitmap_spacing;
                 }
                 if ( (pattern == previous_pattern && spacing == previous_spacing) || gui_save_brush_library(library) ) {
-                    preset_apply(milton, p);
+                    preset_apply(milton, p, p->corner_radius);
                     milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
                 } else {
                     pattern = previous_pattern;
@@ -609,6 +627,7 @@ gui_presets_section(Milton* milton)
         if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
             begin_edit();
             preset_capture(milton, p, kind);
+            p->corner_radius = milton->brushes[kind].corner_radius;
             p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
             p->bitmap_spacing = library.bitmap_spacing[kind];
         }
@@ -889,6 +908,14 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                     shape_brush->shape_aspect = clamp(aspect_percent, 5.0f, 100.0f) / 100.0f;
                 }
                 shape_brush->shape_aspect = clamp(shape_brush->shape_aspect, 0.05f, 1.0f);
+                f32 corner_percent = shape_brush->corner_radius * 100.0f;
+                if ( ImGui::SliderFloat("Corner Radius", &corner_percent, 0.0f, 100.0f, "%.0f%%") ) {
+                    shape_brush->corner_radius = corner_percent / 100.0f;
+                    gui->flags |= MiltonGuiFlags_SHOWING_PREVIEW;
+                }
+                if ( ImGui::IsItemHovered() ) {
+                    ImGui::SetTooltip("Rounds the four corners. 0%% keeps a sharp rectangle.");
+                }
             }
             if ( bitmap_selected || shape_brush->shape == BrushShape_RECTANGLE ) {
                 bool tilt = shape_brush->tilt_angle != 0;

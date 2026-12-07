@@ -549,11 +549,20 @@ read_brushes(Brush* brushes, i32 num_brushes, FILE* fd, u32 version = MILTON_MIN
     b32 ok = fread_checked(&size, sizeof(size), 1, fd);
 
     if ( version >= MLT_VERSION_WIDE_BRUSH ) {
-        if ( !ok || size != sizeof(PersistBrushV14) ) { return false; }
+        const bool rounded_rect = version >= MLT_VERSION_ROUNDED_RECT;
+        const size_t expected = sizeof(PersistBrushV14) + (rounded_rect ? sizeof(f32) : 0);
+        if ( !ok || size < 0 || (size_t)size != expected ) { return false; }
         for ( i32 i = 0; i < num_brushes; ++i ) {
             PersistBrushV14 saved = {};
             if ( !fread_checked(&saved, sizeof(saved), 1, fd) || saved.radius < 0 ) { return false; }
             brushes[i] = restore_brush_v14(saved);
+            if ( rounded_rect ) {
+                f32 corner;
+                if ( !fread_checked(&corner, sizeof(corner), 1, fd) || !(corner >= 0 && corner <= 1) ) {
+                    return false;
+                }
+                brushes[i].corner_radius = corner;
+            }
         }
         return true;
     }
@@ -574,7 +583,9 @@ read_brushes(Brush* brushes, i32 num_brushes, FILE* fd, u32 version = MILTON_MIN
 static bool
 write_brushes(Brush* brushes, i32 count, FILE* fd, u32 version)
 {
+    const bool rounded_rect = version >= MLT_VERSION_ROUNDED_RECT;
     i32 size = version >= MLT_VERSION_WIDE_BRUSH ? sizeof(PersistBrushV14) : sizeof(PersistBrushV13);
+    if ( rounded_rect ) { size += sizeof(f32); }
     if ( !write_data(&size, sizeof(size), 1, fd) ) { return false; }
     for ( i32 i = 0; i < count; ++i ) {
         if ( version >= MLT_VERSION_WIDE_BRUSH ) {
@@ -583,7 +594,8 @@ write_brushes(Brush* brushes, i32 count, FILE* fd, u32 version)
                 return false;
             }
             PersistBrushV14 saved = persist_brush_v14(brushes[i]);
-            if ( !write_data(&saved, sizeof(saved), 1, fd) ) { return false; }
+            if ( !write_data(&saved, sizeof(saved), 1, fd)
+                 || (rounded_rect && !write_data(&brushes[i].corner_radius, sizeof(f32), 1, fd)) ) { return false; }
         } else {
             PersistBrushV13 saved = {};
             if ( !persist_brush_v13(brushes[i], &saved) || !write_data(&saved, sizeof(saved), 1, fd) ) {

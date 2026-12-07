@@ -37,6 +37,75 @@ test_long_segment_tools()
     gpu_resize(r, view);
     glViewport(0, 0, size, size);
     Layer* layer = milton.canvas->working_layer;
+    {
+        gpu_update_canvas(r, milton.canvas, view);
+        v2l points[] = {raster_to_canvas(view, {39, 64}), raster_to_canvas(view, {88, 64})};
+        f32 pressures[] = {1, 1};
+        Stroke rect = {};
+        rect.id = milton.canvas->stroke_id_count++;
+        rect.layer_id = layer->id;
+        rect.points = points;
+        rect.pressures = pressures;
+        rect.num_points = 2;
+        rect.brush = default_brush();
+        rect.brush.shape = BrushShape_RECTANGLE;
+        rect.brush.shape_aspect = 0.6f;
+        rect.brush.shape_axis_x = 1;
+        rect.brush.shape_axis_y = 0;
+        rect.brush.pressure_size = 0;
+        rect.brush.radius = 20 * view->scale;
+        rect.brush.color = to_premultiplied(v3f{1, 0, 0}, 1);
+        rect.bounding_rect = bounding_box_for_stroke(&rect);
+        Stroke* drawn = layer::layer_push_stroke(layer, rect);
+
+        auto render_rounded_rect = [&](f32 corner, f32 hardness) {
+            drawn->brush.corner_radius = corner;
+            drawn->brush.hardness = hardness;
+            drawn->flags = hardness < k_max_hardness ? StrokeFlag_DISTANCE_TO_OPACITY : 0;
+            gpu_free_strokes(drawn, 1, r);
+            gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
+                                        &milton.working_stroke, 0, 0, size, size);
+            gpu_render_canvas(r, 0, 0, size, size, 0);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+        };
+        auto alpha = [&](i32 x, i32 y) {
+            u8 pixel[4] = {};
+            glReadPixels(x, size - 1 - y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+            return (int)pixel[3];
+        };
+        render_rounded_rect(0, k_max_hardness);
+        const bool sharp = alpha(106, 74) >= 250;
+        render_rounded_rect(1, k_max_hardness);
+        const bool rounded = alpha(106, 74) <= 5 && alpha(106, 64) >= 250 && alpha(64, 74) >= 250;
+        render_rounded_rect(0, 4);
+        const int soft_side = alpha(64, 70);
+        render_rounded_rect(0.7f, 4);
+        bool bridges = abs(alpha(64, 70) - soft_side) <= 2 && soft_side > 0 && soft_side < 250;
+        for ( i32 x = 39; x <= 88; ++x ) { bridges &= alpha(x, 64) >= 250; }
+
+        // Read the new brush record and a legacy record from the same fixture.
+        FILE* file = tmpfile();
+        Brush restored[2] = {};
+        bool persisted = false;
+        if ( file ) {
+            begin_data_tracking();
+            persisted = write_brushes(&drawn->brush, 1, file, MLT_VERSION_ROUNDED_RECT)
+                        && write_brushes(&drawn->brush, 1, file, MLT_VERSION_WIDE_BRUSH);
+            rewind(file);
+            persisted = persisted && read_brushes(&restored[0], 1, file, MLT_VERSION_ROUNDED_RECT)
+                        && read_brushes(&restored[1], 1, file, MLT_VERSION_WIDE_BRUSH)
+                        && restored[0].corner_radius == 0.7f && restored[1].corner_radius == 0;
+            fclose(file);
+        }
+        if ( !sharp || !rounded || !bridges || !persisted ) {
+            fprintf(stderr, "Rounded rectangle FAILED: sharp %d, corners %d, bridge %d, persisted %d.\n",
+                    sharp, rounded, bridges, persisted);
+            passed = false;
+        }
+        gpu_free_strokes(drawn, 1, r);
+        pop(&layer->strokes);
+        list_refresh_bounds(layer);
+    }
     v2l background_points[5][2] = {};
     f32 background_pressures[5][2] = {};
     for ( int i = 0; i < 5; ++i ) {

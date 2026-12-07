@@ -37,6 +37,7 @@ struct NamedBrushPreset : BrushPreset
 {
     i32 bitmap_pattern = 0;
     f32 bitmap_spacing = BITMAP_SPACING_DEFAULT;
+    f32 corner_radius = 0.0f;
 };
 
 struct BrushLibrary

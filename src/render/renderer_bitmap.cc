@@ -121,7 +121,7 @@ void
 gpu_update_brush_outline(RenderBackend* r, i32 cx, i32 cy, i32 radius,
                          BrushOutlineEnum outline_enum, v4f color,
                          i32 shape, f32 shape_aspect, f32 shape_angle_deg,
-                         const BrushPattern* bitmap, bool flipped)
+                         const BrushPattern* bitmap, bool flipped, f32 corner_radius)
 {
     r->brush_outline_visible = radius >= 0;
     if ( !r->brush_outline_visible ) { return; }
@@ -183,6 +183,7 @@ gpu_update_brush_outline(RenderBackend* r, i32 cx, i32 cy, i32 radius,
     gl::set_uniform_vec2(r->outline_program, "u_shape_axis",
                          cosf(shape_angle_deg * 3.14159265f / 180.0f), sinf(shape_angle_deg * 3.14159265f / 180.0f));
     gl::set_uniform_f(r->outline_program, "u_shape_aspect", shape_aspect);
+    gl::set_uniform_f(r->outline_program, "u_corner_radius", corner_radius);
     if ( outline_enum == BrushOutline_FILL ) {
         gl::set_uniform_i(r->outline_program, "u_fill", true);
         gl::set_uniform_vec4(r->outline_program, "u_color", 1, color.d);

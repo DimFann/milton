@@ -9,6 +9,7 @@ struct CutCap
     b32 is_rect;
     i32 np;
     double hx[8], hy[8];
+    double corner;
 };
 
 static void
@@ -21,7 +22,8 @@ sel_cap_build_rect_hull(CutCap* c, Stroke* cutter, i32 k, i32 k2)
     double aspect = (double)cutter->brush.shape_aspect;
     double ends[2] = { sel_radius_at(cutter, k, false), sel_radius_at(cutter, k2, false) };
     double r = max(ends[0], ends[1]);
-    double hl = r, hw = r * aspect;  // Half extents along the long axis and the short axis.
+    c->corner = r * aspect * cutter->brush.corner_radius;
+    double hl = r - c->corner, hw = r * aspect - c->corner;
     double pts[16][2];
     i32 n = 0;
     for ( int e = 0; e < 2; ++e ) {
@@ -64,7 +66,7 @@ sel_cap_build_rect_hull(CutCap* c, Stroke* cutter, i32 k, i32 k2)
     h -= 1;
     c->np = h > 8 ? 8 : h;
     for ( i32 i = 0; i < c->np; ++i ) { c->hx[i] = pts[hull[i]][0]; c->hy[i] = pts[hull[i]][1]; }
-    c->is_rect = c->np >= 3;
+    c->is_rect = c->np >= 3 || c->corner > 0;
 }
 
 // Parameter range [lo, hi] of segment A + tD (t in 0..1) that lies within `Rs` of the capsule.
@@ -72,6 +74,31 @@ sel_cap_build_rect_hull(CutCap* c, Stroke* cutter, i32 k, i32 k2)
 static b32
 sel_cap_interval(const CutCap* c, double Rs, double Ax, double Ay, double Dx, double Dy, double* out_lo, double* out_hi)
 {
+    if ( c->is_rect && c->corner > 0 ) {
+        // The rounded footprint is the union of the inset hull and a capsule along each edge.
+        CutCap core = *c;
+        core.corner = 0;
+        double lo = 2.0, hi = -1.0;
+        if ( core.np >= 3 ) { sel_cap_interval(&core, 0, Ax, Ay, Dx, Dy, &lo, &hi); }
+        for ( i32 i = 0; i < c->np; ++i ) {
+            const i32 j = (i + 1) % c->np;
+            CutCap edge = {};
+            edge.ax = c->hx[i]; edge.ay = c->hy[i];
+            edge.bx = c->hx[j]; edge.by = c->hy[j];
+            edge.R = c->corner;
+            const double dx = edge.bx - edge.ax, dy = edge.by - edge.ay;
+            edge.L = hypot(dx, dy);
+            if ( edge.L > 0 ) { edge.ux = dx / edge.L; edge.uy = dy / edge.L; }
+            double first, last;
+            if ( sel_cap_interval(&edge, Rs, Ax, Ay, Dx, Dy, &first, &last) ) {
+                lo = min(lo, first);
+                hi = max(hi, last);
+            }
+        }
+        *out_lo = lo;
+        *out_hi = hi;
+        return lo <= hi;
+    }
     if ( c->is_rect ) {
         // Cyrus-Beck against the swept rectangle, with every edge pushed out by Rs.
         double t0 = 0.0, t1 = 1.0;
@@ -165,6 +192,7 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
         c->ax = (double)cutter->points[k].x;  c->ay = (double)cutter->points[k].y;
         c->bx = (double)cutter->points[k2].x; c->by = (double)cutter->points[k2].y;
         c->is_rect = false;
+        c->corner = 0;
         c->R = max(sel_radius_at(cutter, k, false), sel_radius_at(cutter, k2, false));
         double dx = c->bx - c->ax, dy = c->by - c->ay;
         c->L = sqrt(dx * dx + dy * dy);

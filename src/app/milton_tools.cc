@@ -261,6 +261,7 @@ milton_get_brush(Milton const* milton)
 
     Brush brush = milton->brushes[brush_enum];
     brush.shape_aspect = clamp(brush.shape_aspect, 0.05f, 1.0f);
+    if ( brush.shape != BrushShape_RECTANGLE ) { brush.corner_radius = 0; }
     brush.pressure_size_min = clamp(brush.pressure_size_min, 0.0f, 1.0f);
     if ( brush_enum == BrushEnum_BLUR ) {
         // Bake the response into new strokes so existing saved blur keeps its appearance.
@@ -294,6 +295,15 @@ get_outline_shape(Milton const* milton, i32* shape, f32* aspect, f32* angle)
         *aspect = clamp(b.shape_aspect, 0.05f, 1.0f);
         *angle = brush_effective_angle(b);
     }
+}
+
+static f32
+get_outline_corner_radius(const Milton* milton)
+{
+    const int kind = milton_get_brush_enum(milton);
+    const Brush& brush = milton->brushes[kind];
+    return (kind == BrushEnum_PEN || kind == BrushEnum_ERASER) && brush.shape == BrushShape_RECTANGLE
+           ? brush.corner_radius : 0.0f;
 }
 
 static const BrushPattern*

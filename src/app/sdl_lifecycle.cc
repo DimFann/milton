@@ -556,7 +556,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                               milton->current_mode == MiltonMode::LIQUEFY ||
                               mode_is_for_primitives(milton->current_mode) ) {
                         #if MILTON_HARDWARE_BRUSH_CURSOR
-                            if ( get_outline_bitmap(milton) ) {
+                            if ( get_outline_bitmap(milton) || get_outline_corner_radius(milton) > 0 ) {
                                 platform_cursor_hide();
                             } else {
                                 cursor_set_and_show(platform.cursor_brush_outline

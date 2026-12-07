@@ -30,7 +30,9 @@ main()
     float len_ab = length(ab);
 
     float dist;
-    if ( u_shape == 1 ) {
+    if ( u_shape == 1 && u_corner_radius > 0.0 ) {
+        dist = rounded_rect_distance(canvas_point, v_pointa, v_pointb);
+    } else if ( u_shape == 1 ) {
         vec2 rm = rect_metric(canvas_point, a, b, v_pointa.w, v_pointb.w);
         float metric = rm.x;
         float pressure = mix(v_pointa.z, v_pointb.z, rm.y);

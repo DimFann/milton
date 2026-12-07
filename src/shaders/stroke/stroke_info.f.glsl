@@ -137,7 +137,13 @@ main()
         dist = distance(stroke_point, canvas_point);
         rad = u_radius * mix(1.0, mix(u_size_min, 1.0, pressure), float(u_size_pressure));
     }
-    if (dist >= rad + 0.5 * aa) {
+    float edge = dist - rad;
+    bool rounded = u_shape == 1 && u_corner_radius > 0.0;
+    if ( rounded ) {
+        edge = rounded_rect_distance(canvas_point, v_pointa, v_pointb);
+        aa = float(u_scale);
+    }
+    if (rounded ? edge >= 0.5 * aa : dist >= rad + 0.5 * aa) {
         discard;
     }
     // In the round caps, continue the pressure gradient instead of holding it flat. A flat cap
@@ -164,13 +170,16 @@ main()
     float shape = 1.0;
     float shape_mean = 1.0;
     if (u_use_distance != 0) {
-        shape = feather(clamp(dist / rad, 0.0, 1.0), h);
+        float profile = dist / rad;
+        // Keep the rectangle's existing hardness profile along the straight edges.
+        if ( rounded ) { profile = max(profile, 1.0 + edge / max(rad, 0.0001)); }
+        shape = feather(clamp(profile, 0.0, 1.0), h);
         shape_mean = 0.0;
         for (int k = 0; k < 8; ++k) {
             shape_mean += feather((float(k) + 0.5) / 8.0, h) / 8.0;
         }
     }
-    float coverage = clamp(0.5 + (rad - dist) / aa, 0.0, 1.0);
+    float coverage = clamp(0.5 + (rounded ? -edge : rad - dist) / aa, 0.0, 1.0);
     float alpha = coverage * pressure_opacity * shape;
 
     // Weight so that a straight pass sums to about the single-segment profile.

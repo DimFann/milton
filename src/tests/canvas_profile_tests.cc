@@ -212,7 +212,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
     u32 resolution = MLT_RESOLUTION_LEGACY;
     CanvasView saved = {};
     bool valid = file && fread(header, sizeof(header), 1, file) == 1
-                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_BITMAP_DRAW_SCALE
+                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_ROUNDED_RECT
                  && (header[1] < MLT_VERSION_WIDE_BRUSH
                      || (fread(&resolution, sizeof(resolution), 1, file) == 1
                          && (resolution == MLT_RESOLUTION_LEGACY || resolution == MLT_RESOLUTION_DEEP)))

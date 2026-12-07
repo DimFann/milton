@@ -48,7 +48,7 @@ write_bitmap_tips_footer(CanvasState* canvas, FILE* file)
     }
 
     const u32 count = (u32)tips.size();
-    if ( !count || !write_data(&BITMAP_TIPS_FOOTER_MAGIC, sizeof(u32), 1, file)
+    if ( !write_data(&BITMAP_TIPS_FOOTER_MAGIC, sizeof(u32), 1, file)
          || !write_data(&count, sizeof(count), 1, file) ) { return false; }
     for ( const BitmapTip* tip : tips ) {
         const u32 dimensions[] = {tip->width, tip->height};
@@ -72,7 +72,7 @@ static bool
 read_bitmap_tips_footer(CanvasState* canvas, FILE* file, u32 version, i64 saved_view_scale)
 {
     u32 count = 0;
-    if ( !fread_checked(&count, sizeof(count), 1, file) || !count || count > BITMAP_TIP_MAX_COUNT ) {
+    if ( !fread_checked(&count, sizeof(count), 1, file) || (!count && version < MLT_VERSION_ROUNDED_RECT) || count > BITMAP_TIP_MAX_COUNT ) {
         return false;
     }
 
@@ -96,7 +96,7 @@ read_bitmap_tips_footer(CanvasState* canvas, FILE* file, u32 version, i64 saved_
     for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) { stroke_count += layer->strokes.count; }
     u64 references = 0;
     if ( !fread_checked(&references, sizeof(references), 1, file)
-         || !references || references > stroke_count ) { return false; }
+         || (count != 0 && !references) || references > stroke_count ) { return false; }
     Layer* layer = nullptr;
     for ( u64 i = 0; i < references; ++i ) {
         BitmapTipReference ref = {};

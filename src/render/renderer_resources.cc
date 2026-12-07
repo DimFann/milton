@@ -87,6 +87,7 @@ struct RenderElement
             i32     pressure_size;
             f32     pressure_size_min;
             f32     shape_aspect;
+            f32     corner_radius;
             f32     shape_axis_x;
             f32     shape_axis_y;
             f32     master_alpha;  // Eraser strength; the pen bakes its alpha into color.
@@ -104,7 +105,7 @@ struct StrokeShaderLocations
 {
     GLint a_pointa, a_pointb, a_position;
     GLint u_brush_color, u_radius, u_shape, u_dynamic_angle;
-    GLint u_size_pressure, u_size_min, u_shape_axis, u_shape_aspect;
+    GLint u_size_pressure, u_size_min, u_shape_axis, u_shape_aspect, u_corner_radius;
     GLint u_use_pressure, u_use_distance, u_master_alpha, u_opacity_min, u_hardness;
     GLint u_from_info, u_aa_rim, u_bitmap_tip, u_bitmap_tip_size, u_bitmap_spacing, u_use_bitmap;
 };
@@ -123,6 +124,7 @@ cache_stroke_shader_locations(GLuint program, StrokeShaderLocations* loc)
     loc->u_size_min = glGetUniformLocation(program, "u_size_min");
     loc->u_shape_axis = glGetUniformLocation(program, "u_shape_axis");
     loc->u_shape_aspect = glGetUniformLocation(program, "u_shape_aspect");
+    loc->u_corner_radius = glGetUniformLocation(program, "u_corner_radius");
     loc->u_use_pressure = glGetUniformLocation(program, "u_use_pressure");
     loc->u_use_distance = glGetUniformLocation(program, "u_use_distance");
     loc->u_master_alpha = glGetUniformLocation(program, "u_master_alpha");

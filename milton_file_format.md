@@ -85,6 +85,10 @@ by their five `int32` screen-space sizes. Stroke point, tilt, group, effect,
 and history records retain their version-13 layouts. Versions through 13 keep
 their original 32-bit brush records and three saved tool brushes.
 
+### Rounded rectangle brush corners (MLT version 18)
+
+Version 18 appends a float32 corner-radius fraction to each brush record, increasing its size from 68 to 72 bytes. Zero preserves the original rectangular profile. Positive values are relative to the shorter half-extent. A version-18 canvas without bitmap tips has an empty BTP1 footer.
+
 ### Bitmap tips (MLT version 15)
 
 Version 15 introduced bitmap strokes and retains the version-14 main

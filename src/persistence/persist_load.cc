@@ -196,7 +196,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
         }
 
-        if ( milton_binary_version > MLT_VERSION_BITMAP_DRAW_SCALE ) {
+        if ( milton_binary_version > MLT_VERSION_ROUNDED_RECT ) {
             platform_dialog("This file was created with a newer version of Milton.", "Could not open.");
 
             // Stop loading, but exit without prompting.

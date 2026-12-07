@@ -394,7 +394,10 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         ws->brush.bitmap = bitmap;
         ws->brush.bitmap_spacing = bitmap ? bitmap_spacing : 0.0f;
         ws->brush.bitmap_draw_scale = bitmap ? bitmap_draw_scale : 0;
-        if ( bitmap ) { ws->brush.shape = BrushShape_ROUND; }
+        if ( bitmap ) {
+        ws->brush.shape = BrushShape_ROUND;
+        ws->brush.corner_radius = 0;
+    }
         if ( in_progress ) {
             ws->brush.shape_axis_x = ax;
             ws->brush.shape_axis_y = ay;

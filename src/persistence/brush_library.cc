@@ -4,7 +4,7 @@
 static u32 g_brush_pattern_serial;
 
 static constexpr u32 BRUSH_LIBRARY_MAGIC = 0x4c52424d; // MBRL
-static constexpr u32 BRUSH_LIBRARY_VERSION = 3;
+static constexpr u32 BRUSH_LIBRARY_VERSION = 4;
 static constexpr size_t BRUSH_PATTERN_MAX_BYTES = 64 * 1024 * 1024;
 static constexpr size_t BRUSH_PATTERN_MAX_COUNT = 1024;
 static_assert(sizeof(BrushPreset) == 84, "Legacy preset layout changed");
@@ -83,6 +83,12 @@ brush_library_read(FILE* file, BrushLibrary* library, u32* version = nullptr)
             if ( fread(&spacing, sizeof(spacing), 1, file) != 1 || !bitmap_spacing_valid(spacing) ) { return false; }
         }
     }
+    if ( header[1] >= 4 ) {
+        for ( NamedBrushPreset& preset : library->presets ) {
+            if ( fread(&preset.corner_radius, sizeof(f32), 1, file) != 1
+                 || !(preset.corner_radius >= 0 && preset.corner_radius <= 1) ) { return false; }
+        }
+    }
     if ( version ) { *version = header[1]; }
     return fgetc(file) == EOF && !ferror(file);
 }
@@ -90,7 +96,9 @@ brush_library_read(FILE* file, BrushLibrary* library, u32* version = nullptr)
 static bool
 brush_library_write(FILE* file, const BrushLibrary& library)
 {
-    const u32 header[] = {BRUSH_LIBRARY_MAGIC, BRUSH_LIBRARY_VERSION, sizeof(BrushPreset),
+    bool has_rounding = false;
+    for ( const NamedBrushPreset& preset : library.presets ) { has_rounding |= preset.corner_radius > 0; }
+    const u32 header[] = {BRUSH_LIBRARY_MAGIC, has_rounding ? BRUSH_LIBRARY_VERSION : 3, sizeof(BrushPreset),
                           (u32)library.presets.size()};
     const u32 count = (u32)library.patterns.size();
     if ( fwrite(header, sizeof(u32), array_count(header), file) != array_count(header) ) { return false; }
@@ -114,8 +122,14 @@ brush_library_write(FILE* file, const BrushLibrary& library)
     for (const NamedBrushPreset& preset : library.presets) {
         if ( fwrite(&preset.bitmap_spacing, sizeof(f32), 1, file) != 1 ) { return false; }
     }
-    return fwrite(library.bitmap_spacing, sizeof(f32), array_count(library.bitmap_spacing), file)
-        == array_count(library.bitmap_spacing);
+    if ( fwrite(library.bitmap_spacing, sizeof(f32), array_count(library.bitmap_spacing), file)
+         != array_count(library.bitmap_spacing) ) { return false; }
+    if ( has_rounding ) {
+        for ( const NamedBrushPreset& preset : library.presets ) {
+            if ( fwrite(&preset.corner_radius, sizeof(f32), 1, file) != 1 ) { return false; }
+        }
+    }
+    return true;
 }
 
 bool

@@ -36,6 +36,7 @@ test_brush_library()
     static_cast<BrushPreset&>(named) = preset;
     named.bitmap_pattern = 2;
     named.bitmap_spacing = 75.0f;
+    named.corner_radius = 0.45f;
     source.presets.push_back(named);
     source.bitmap_patterns[BrushEnum_PEN] = 1;
     source.bitmap_spacing[BrushEnum_PEN] = 120.0f;
@@ -63,7 +64,7 @@ test_brush_library()
          && restored.bitmap_patterns[BrushEnum_PEN] == 1 && restored.bitmap_patterns[BrushEnum_ERASER] == -1
          && restored.bitmap_spacing[BrushEnum_PEN] == 120.0f
          && restored.bitmap_spacing[BrushEnum_ERASER] == BITMAP_SPACING_DEFAULT
-         && restored.presets[0].bitmap_spacing == 75.0f;
+         && restored.presets[0].bitmap_spacing == 75.0f && restored.presets[0].corner_radius == 0.45f;
     for (size_t i = 0; ok && i < source.patterns.size(); ++i) {
         const BrushPattern& pattern = restored.patterns[i];
         ok = pattern.width == 2 && pattern.height == 1
@@ -385,6 +386,19 @@ test_tool_pressure_persistence()
     passed = passed && !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED)
              && restored.canvas->working_layer->strokes.count == 1
              && get(&restored.canvas->working_layer->strokes, 0)->angles == NULL;
+
+    saved_stroke->brush.shape = BrushShape_RECTANGLE;
+    saved_stroke->brush.corner_radius = 0.35f;
+    source.brushes[BrushEnum_PEN].shape = BrushShape_RECTANGLE;
+    source.brushes[BrushEnum_PEN].corner_radius = 0.65f;
+    milton_save(&source);
+    milton_load(&restored, false, false);
+    passed = passed && !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED)
+             && restored.persist->mlt_binary_version == MLT_VERSION_ROUNDED_RECT
+             && restored.canvas->bitmap_tips.count == 0
+             && restored.canvas->working_layer->strokes.count == 1
+             && get(&restored.canvas->working_layer->strokes, 0)->brush.corner_radius == 0.35f
+             && restored.brushes[BrushEnum_PEN].corner_radius == 0.65f;
     arena_free(&source.root_arena);
     arena_free(&restored.root_arena);
     fprintf(passed ? stdout : stderr, "Pen/eraser/blur pressure options, legacy/current tool files, and canvas loading: %s\n", passed ? "passed" : "FAILED");

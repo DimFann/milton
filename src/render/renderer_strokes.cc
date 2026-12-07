@@ -551,6 +551,7 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             re->pressure_size = stroke->brush.pressure_size;
             re->pressure_size_min = clamp(stroke->brush.pressure_size_min, 0.0f, 1.0f);
             re->shape_aspect = stroke->brush.shape_aspect;
+            re->corner_radius = stroke->brush.corner_radius;
             re->shape_axis_x = stroke->brush.shape_axis_x;
             re->shape_axis_y = stroke->brush.shape_axis_y;
             re->master_alpha = clamp(stroke->brush.alpha, 0.0f, 1.0f);

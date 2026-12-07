@@ -128,6 +128,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         if ( loc->u_size_min >= 0 ) { glUniform1f(loc->u_size_min, re->pressure_size_min); }
         if ( loc->u_shape_axis >= 0 ) { glUniform2f(loc->u_shape_axis, re->shape_axis_x, re->shape_axis_y); }
         if ( loc->u_shape_aspect >= 0 ) { glUniform1f(loc->u_shape_aspect, re->shape_aspect); }
+        if ( loc->u_corner_radius >= 0 ) { glUniform1f(loc->u_corner_radius, re->corner_radius); }
 
         DEBUG_gl_validate_buffer(re->vbo_stroke);
         DEBUG_gl_validate_buffer(re->vbo_pointa);

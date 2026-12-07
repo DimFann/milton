@@ -22,6 +22,7 @@ uniform int   u_size_pressure;  // 0: pressure does not change the brush size.
 uniform vec2  u_shape_axis;
 uniform int   u_dynamic_angle;
 uniform float u_shape_aspect;
+uniform float u_corner_radius;
 
 vec2
 canvas_to_raster_gl(vec2 cp)
@@ -117,4 +118,88 @@ rect_metric(vec2 p, vec2 a, vec2 b, float angle_a, float angle_b)
         if ( candidate.x < best.x ) { best = vec2(candidate.x, t); }
     }
     return best;
+}
+// A rounded tip is an inset box expanded by a disk. Along a fixed-axis
+// segment, the center, box extents and disk radius are all linear in t.
+float
+rounded_rect_at(vec2 offset, vec2 motion, vec2 inset, vec2 inset_change,
+                float corner, float corner_change, float t)
+{
+    t = clamp(t, 0.0, 1.0);
+    vec2 d = abs(offset + motion * t) - (inset + inset_change * t);
+    return length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0) - (corner + corner_change * t);
+}
+
+float
+rounded_rect_axis(vec2 p, vec2 a, vec2 b, vec2 axis, vec2 radius)
+{
+    vec2 normal = vec2(-axis.y, axis.x);
+    vec2 offset = vec2(dot(p - a, axis), dot(p - a, normal));
+    vec2 motion = vec2(dot(a - b, axis), dot(a - b, normal));
+    float corner_ratio = u_shape_aspect * u_corner_radius;
+    vec2 inset_ratio = vec2(1.0, u_shape_aspect) - vec2(corner_ratio);
+    float radius_change = radius.y - radius.x;
+    vec2 inset = inset_ratio * radius.x;
+    vec2 inset_change = inset_ratio * radius_change;
+    float corner = corner_ratio * radius.x;
+    float corner_change = corner_ratio * radius_change;
+
+    float best = min(rounded_rect_at(offset, motion, inset, inset_change, corner, corner_change, 0.0),
+                     rounded_rect_at(offset, motion, inset, inset_change, corner, corner_change, 1.0));
+    if ( abs(motion.x) > 1e-6 ) {
+        best = min(best, rounded_rect_at(offset, motion, inset, inset_change, corner, corner_change, -offset.x / motion.x));
+    }
+    if ( abs(motion.y) > 1e-6 ) {
+        best = min(best, rounded_rect_at(offset, motion, inset, inset_change, corner, corner_change, -offset.y / motion.y));
+    }
+    // Face regions are linear. The minimum lies at a region boundary or
+    // at a stationary point of the Euclidean corner distance.
+    for ( int i = 0; i < 4; ++i ) {
+        vec2 side = vec2(i < 2 ? -1.0 : 1.0, (i == 0 || i == 2) ? -1.0 : 1.0);
+        vec2 d = side * offset - inset;
+        vec2 v = side * motion - inset_change;
+        if ( abs(v.x) > 1e-6 ) {
+            best = min(best, rounded_rect_at(offset, motion, inset, inset_change, corner, corner_change, -d.x / v.x));
+        }
+        if ( abs(v.y) > 1e-6 ) {
+            best = min(best, rounded_rect_at(offset, motion, inset, inset_change, corner, corner_change, -d.y / v.y));
+        }
+        if ( abs(v.x - v.y) > 1e-6 ) {
+            best = min(best, rounded_rect_at(offset, motion, inset, inset_change, corner, corner_change,
+                                            (d.y - d.x) / (v.x - v.y)));
+        }
+        float speed = length(v);
+        if ( speed > abs(corner_change) + 1e-6 ) {
+            vec2 direction = v / speed;
+            float perpendicular = abs(dot(d, vec2(-direction.y, direction.x)));
+            float slope = corner_change / speed;
+            float t = (-dot(d, direction) + perpendicular * slope / sqrt(1.0 - slope * slope)) / speed;
+            best = min(best, rounded_rect_at(offset, motion, inset, inset_change, corner, corner_change, t));
+        }
+    }
+    return best;
+}
+
+float
+rounded_rect_distance(vec2 p, vec4 a, vec4 b)
+{
+    vec2 radius = u_radius * mix(vec2(1.0), mix(vec2(u_size_min), vec2(1.0), vec2(a.z, b.z)),
+                                 float(u_size_pressure));
+    if ( u_dynamic_angle == 0 ) { return rounded_rect_axis(p, a.xy, b.xy, u_shape_axis, radius); }
+    float delta = mod(b.w - a.w + 1.570796327, 3.141592654) - 1.570796327;
+    if ( abs(delta) < 0.00001 ) {
+        return rounded_rect_axis(p, a.xy, b.xy, vec2(cos(a.w), sin(a.w)), radius);
+    }
+    int pieces = int(clamp(ceil(abs(delta) / 0.196349541), 1.0, 8.0));
+    float best = 1e30;
+    for ( int i = 0; i < 8; ++i ) {
+        if ( i >= pieces ) { break; }
+        float t0 = float(i) / float(pieces);
+        float t1 = float(i + 1) / float(pieces);
+        float angle = a.w + delta * (t0 + t1) * 0.5;
+        best = min(best, rounded_rect_axis(p, mix(a.xy, b.xy, t0), mix(a.xy, b.xy, t1),
+                                          vec2(cos(angle), sin(angle)), mix(vec2(radius.x), vec2(radius.y), vec2(t0, t1))));
+    }
+    best = min(best, rounded_rect_axis(p, a.xy, a.xy, vec2(cos(a.w), sin(a.w)), vec2(radius.x)));
+    return min(best, rounded_rect_axis(p, b.xy, b.xy, vec2(cos(b.w), sin(b.w)), vec2(radius.y)));
 }

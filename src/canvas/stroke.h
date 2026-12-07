@@ -23,6 +23,7 @@ struct Brush
     i32 shape;          // BrushShape
     i32 pressure_size;  // Non-zero: pen pressure scales the brush size.
     f32 pressure_size_min;  // Size fraction (0-1) at zero pressure.
+    f32 corner_radius;  // Fraction of the short half-extent, for rectangular tips.
     f32 shape_aspect;   // Short / long extent of the rectangle.
     f32 shape_angle;    // Degrees, relative to the screen. Set in the UI.
     f32 shape_axis_x;   // Canvas-space direction of the long axis for fixed-angle strokes.
@@ -43,6 +44,7 @@ brush_equal(const Brush& a, const Brush& b)
         && a.alpha == b.alpha && a.pressure_opacity_min == b.pressure_opacity_min
         && a.hardness == b.hardness && a.shape == b.shape && a.pressure_size == b.pressure_size
         && a.pressure_size_min == b.pressure_size_min && a.shape_aspect == b.shape_aspect
+        && a.corner_radius == b.corner_radius
         && a.shape_angle == b.shape_angle && a.shape_axis_x == b.shape_axis_x
         && a.shape_axis_y == b.shape_axis_y && a.tilt_angle == b.tilt_angle
         && a.bitmap == b.bitmap && a.bitmap_spacing == b.bitmap_spacing && a.bitmap_phase == b.bitmap_phase

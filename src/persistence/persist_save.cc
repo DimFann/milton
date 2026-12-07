@@ -121,7 +121,7 @@ milton_save(Milton* milton)
     u32 milton_binary_version = 0;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
 
-    if ( milton->persist->mlt_binary_version > MLT_VERSION_BITMAP_DRAW_SCALE
+    if ( milton->persist->mlt_binary_version > MLT_VERSION_ROUNDED_RECT
          || (milton->persist->coordinate_resolution != MLT_RESOLUTION_LEGACY
              && !(milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
                   && milton->persist->mlt_binary_version >= MLT_VERSION_WIDE_BRUSH)) ) {
@@ -146,6 +146,19 @@ milton_save(Milton* milton)
 
         if ( write_data(&milton_magic, sizeof(u32), 1, fd) ) {
             milton_binary_version = bitmap_tip_save_version(milton->canvas, milton->persist->mlt_binary_version);
+            for ( int i = 0; i < BrushEnum_COUNT; ++i ) {
+                if ( milton->brushes[i].corner_radius > 0 ) { milton_binary_version = MLT_VERSION_ROUNDED_RECT; }
+            }
+            for ( Layer* layer = milton->canvas->root_layer;
+                  layer && milton_binary_version < MLT_VERSION_ROUNDED_RECT; layer = layer->next ) {
+                StrokeIterator it = {};
+                for ( Stroke* s = stroke_iter_init(&layer->strokes, &it); s; s = stroke_iter_next(&it) ) {
+                    if ( s->brush.corner_radius > 0 ) {
+                        milton_binary_version = MLT_VERSION_ROUNDED_RECT;
+                        break;
+                    }
+                }
+            }
             i32 num_layers = layer::number_of_layers(milton->canvas->root_layer);
 
             mlt_assert(sizeof(CanvasView) == milton->view->size);
