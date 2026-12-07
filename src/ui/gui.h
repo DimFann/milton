@@ -139,7 +139,7 @@ struct MiltonGui
     b32 menu_visible;
     b32 visible;
     b32 show_help_widget;
-    b32 show_pen_settings;
+    b32 focus_tablet_settings;
     b32 show_hotkeys;
     b32 show_flight_path;
     b32 show_perspective;
@@ -213,7 +213,6 @@ struct MiltonGui
 
     MiltonSettings* original_settings;
 
-    char scratch_binding_key[Action_COUNT][2];
 };
 
 //

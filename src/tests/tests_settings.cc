@@ -459,13 +459,16 @@ test_preserve_opacity_settings()
     saved.show_tile_boundaries = 1;
     const bool rotation_defaults = saved.rotate_key == 'w' && saved.rotate_alt_key == 'r';
     saved.rotate_alt_key = 'x';
+    const bool tilt_smoothing_default = saved.tilt_smoothing_percent == 0;
+    saved.tilt_smoothing_percent = 72;
     MiltonSettings pre_liquefy = {};
-    bool passed = rotation_defaults && fast_preview_default && tile_boundaries_default && round_trip(saved, -2, &pre_liquefy)
+    bool passed = tilt_smoothing_default && rotation_defaults && fast_preview_default && tile_boundaries_default && round_trip(saved, -2, &pre_liquefy)
                   && pre_liquefy.bindings.bindings[Action_MODE_LIQUEFY].bound_key == 'q'
                   && pre_liquefy.bindings.bindings[ActionRelease_PEEK_OUT].action == ActionRelease_PEEK_OUT
                   && pre_liquefy.high_precision_canvas && pre_liquefy.enable_bitmap_brushes
                   && pre_liquefy.liquefy_fast_preview == 1
-                  && pre_liquefy.show_tile_boundaries == 0 && pre_liquefy.rotate_alt_key == 'r';
+                  && pre_liquefy.show_tile_boundaries == 0 && pre_liquefy.rotate_alt_key == 'r'
+                  && pre_liquefy.tilt_smoothing_percent == 0;
     MiltonSettings r_in_use = saved;
     binding(&r_in_use.bindings, Modifier_NONE, 'r', Action_MODE_ERASER);
     passed = passed && round_trip(r_in_use, -2, &pre_liquefy) && pre_liquefy.rotate_alt_key == 0
@@ -506,6 +509,7 @@ test_preserve_opacity_settings()
              && loaded.high_precision_canvas == 1
              && loaded.enable_bitmap_brushes == 1 && loaded.liquefy_fast_preview == 0
              && loaded.show_tile_boundaries == 1 && loaded.rotate_alt_key == 'x'
+             && loaded.tilt_smoothing_percent == 72
              && loaded.perspective_gradient_transparency == saved.perspective_gradient_transparency
              && strcmp(loaded.ffmpeg_path, saved.ffmpeg_path) == 0;
     settings_init(&loaded);

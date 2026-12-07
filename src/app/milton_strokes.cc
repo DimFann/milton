@@ -172,6 +172,22 @@ milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_st
     }
 }
 
+// Filter the shortest turn in the tip's angular period. Larger turns catch up
+// faster, while every sample still contributes at maximum smoothing.
+static f32
+smooth_tilt_angle(f32 previous, f32 target, f32 strength, bool bitmap)
+{
+    if ( strength <= 0 ) { return target; }
+    constexpr f32 pi = 3.14159265f;
+    const f32 period = bitmap ? 2.0f * pi : pi;
+    const f32 delta = remainderf(target - previous, period);
+    const f32 turn = clamp((fabsf(delta) - pi / 90.0f) / (pi / 6.0f), 0.0f, 1.0f);
+    const f32 adaptive = turn * turn * (3.0f - 2.0f * turn);
+    const f32 slow_gain = 0.018f + 0.052f * adaptive;
+    const f32 gain = powf(slow_gain, strength);
+    return remainderf(previous + gain * delta, 2.0f * pi);
+}
+
 void
 stroke_append_point(Stroke* stroke, v2l canvas_point, f32 pressure)
 {
@@ -328,6 +344,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         clear_smooth_filter(milton->smooth_filter, input->points[0]);
     }
     if ( ws->num_points == 0 ) {
+        milton->working_tilt_initialized = false;
         gui->perspective_snap_pending = perspective->enabled && perspective->snap
                                      && perspective->initialized
                                      && (perspective->mode == PerspectiveMode_1_POINT
@@ -588,8 +605,13 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         stroke_append_point(ws, canvas_point, pressure);
         if ( ws->angles && ws->num_points > index ) {
             f32 angle;
-            if ( input->tilt_valid[input_i] ) {
+            if ( input->tilt_valid[input_i] && isfinite(input->tilt_angles[input_i]) ) {
                 angle = brush_canvas_angle(milton->view, ws->brush.shape_angle + input->tilt_angles[input_i] + 90.0f);
+                if ( index > 0 && milton->working_tilt_initialized ) {
+                    const f32 strength = milton->settings->tilt_smoothing_percent / 100.0f;
+                    angle = smooth_tilt_angle(ws->angles[index - 1], angle, strength, ws->brush.bitmap != nullptr);
+                }
+                milton->working_tilt_initialized = true;
             } else if ( index > 0 ) {
                 angle = ws->angles[index - 1];
             } else {

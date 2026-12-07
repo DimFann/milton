@@ -19,7 +19,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Rebindable hotkeys.
 * Reorganized UI, with dark mode. Drag a title bar to float Color, Layers, Bookmarks, Tool Options, or Perspective, or dock it at either edge. Drop panes near the outside edge to dock them between the toolbar and the window edge. Drag the toolbar by its top grip to switch sides or drop it just inside a pane column.
 * Resource usage readout.
-* Pressure response tuning, pressure and position smoothing available in settings.
+* Pressure response tuning and pressure, position, and tilt smoothing under Tablet Input in Settings.
 * 16 bit color values (up from 8) for smoother stroke appearances.
 * Improved/expanded color picker.
 * Better precision for stroke placement.

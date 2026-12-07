@@ -318,6 +318,7 @@ struct MiltonSettings
     u8    liquefy_fast_preview;
     u8    show_tile_boundaries;
     char  rotate_alt_key;       // Alternate hold-to-rotate key. Lowercase ASCII.
+    u8    tilt_smoothing_percent;
 };
 #pragma pack(pop)
 
@@ -467,6 +468,7 @@ struct Milton
     PrimitiveFSM primitive_fsm;
 
     SmoothFilter* smooth_filter;
+    bool working_tilt_initialized;
     bool drawing_interaction_active;
     bool drawing_interaction_contact;  // Block the rest of a navigation or eyedropper contact.
 

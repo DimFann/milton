@@ -805,6 +805,9 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--tool-pressure") == 0 ) {
         return test_tool_pressure_persistence() ? 0 : 1;
     }
+    if ( argc == 2 && strcmp(argv[1], "--tilt-smoothing") == 0 ) {
+        return test_tilt_stroke() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--tilt") == 0 ) {
 #if defined(_WIN32)
         if ( !test_windows_ink() ) { return 1; }

@@ -221,6 +221,10 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         }
         loaded.rotate_alt_key = r_in_use ? 0 : 'r';
     }
+    if ( struct_size + missing * sizeof(Binding) <= offsetof(MiltonSettings, tilt_smoothing_percent) ) {
+        loaded.tilt_smoothing_percent = 0;
+    }
+    loaded.tilt_smoothing_percent = min(loaded.tilt_smoothing_percent, (u8)100);
     *settings = loaded;
     return true;
 }

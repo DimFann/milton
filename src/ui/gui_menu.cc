@@ -97,9 +97,6 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     milton_set_gui_visibility(milton, true);
                     show_settings = true;
                     *gui->original_settings = *milton->settings;
-                    for (sz i = Action_FIRST; i < Action_COUNT; ++i) {
-                        gui->scratch_binding_key[i][0] = gui->original_settings->bindings.bindings[i].bound_key;
-                    }
                 }
                 if ( ImGui::MenuItem(loc(TXT_quit)) ) {
                     milton_try_quit(milton);
@@ -139,8 +136,10 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     gui->show_hotkeys = true;
                     milton_set_gui_visibility(milton, true);
                 }
-                if ( ImGui::MenuItem("Pen & Input Settings...") ) {
-                    gui->show_pen_settings = true;
+                if ( ImGui::MenuItem("Tablet Input Settings...") ) {
+                    if ( !show_settings ) { *gui->original_settings = *milton->settings; }
+                    show_settings = true;
+                    gui->focus_tablet_settings = true;
                     milton_set_gui_visibility(milton, true);
                 }
                 // Brush
@@ -316,6 +315,3 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
         ImGui::PopStyleColor(menu_style_stack);
     }
 }
-
-
-static void

@@ -696,6 +696,51 @@ test_tilt_stroke()
     brush->alpha = 1;
     brush->color = to_premultiplied(v3f{1, 0, 0}, 1);
     milton.flags &= ~MiltonStateFlags_BRUSH_SMOOTHING;
+
+    // Synthetic tablet packets exercise the same path as live tilt input.
+    milton.settings->tilt_smoothing_percent = 100;
+    auto sample = [&](int x, f32 angle, bool valid = true) {
+        MiltonInput packet = {};
+        packet.input_count = 1;
+        packet.points[0] = {x, 64};
+        packet.pressures[0] = 1;
+        packet.tilt_valid[0] = valid;
+        packet.tilt_angles[0] = angle - 90.0f;
+        milton_stroke_input(&milton, &packet);
+        const Stroke& stroke = milton.working_stroke;
+        return stroke.angles[stroke.num_points - 1];
+    };
+    sample(20, 0, false);
+    const f32 initial = sample(21, 20);
+    const f32 unchanged = sample(22, 0, false);
+    f32 jitter = 0;
+    for ( int i = 0; i < 16; ++i ) {
+        jitter = max(jitter, fabsf(sample(23 + i, 20 + (i % 2 ? -2 : 2)) - initial));
+    }
+    f32 angle = sample(39, 80);
+    const f32 target = brush_canvas_angle(view, 80);
+    bool smoothing_passed = initial == brush_canvas_angle(view, 20) && unchanged == initial
+                            && jitter < 0.005f && angle > initial && angle < initial + 0.1f;
+    for ( int i = 0; i < 180; ++i ) {
+        const f32 next = sample(40 + i, 80);
+        smoothing_passed &= next >= angle && next <= target;
+        angle = next;
+    }
+    smoothing_passed &= target - angle < 0.02f;
+    reset_working_stroke(&milton);
+    smoothing_passed &= sample(20, -60) == brush_canvas_angle(view, -60);
+    milton.settings->tilt_smoothing_percent = 0;
+    smoothing_passed &= sample(21, 55) == brush_canvas_angle(view, 55);
+    reset_working_stroke(&milton);
+
+    constexpr f32 radians = 3.14159265f / 180.0f;
+    const f32 bitmap_wrap = smooth_tilt_angle(179 * radians, -179 * radians, 1, true);
+    const f32 rect_wrap = smooth_tilt_angle(89 * radians, -89 * radians, 1, false);
+    smoothing_passed &= bitmap_wrap > 179 * radians && bitmap_wrap < 180 * radians
+                        && rect_wrap > 89 * radians && rect_wrap < 90 * radians;
+    fprintf(smoothing_passed ? stdout : stderr, "Tilt smoothing jitter, turns, wrapping, and reset: %s\n",
+            smoothing_passed ? "passed" : "FAILED");
+
     MiltonInput input = {};
     input.input_count = 3;
     for ( int i = 0; i < 3; ++i ) {
@@ -706,7 +751,7 @@ test_tilt_stroke()
     }
     milton_stroke_input(&milton, &input);
     Stroke* working = &milton.working_stroke;
-    bool passed = working->num_points == 3 && working->angles
+    bool passed = smoothing_passed && working->num_points == 3 && working->angles
                   && fabsf(working->angles[0]) < 0.01f
                   && fabsf(working->angles[1] - 0.785398f) < 0.01f
                   && fabsf(working->angles[2] - 1.570796f) < 0.01f;
