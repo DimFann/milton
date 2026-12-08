@@ -1,5 +1,15 @@
 static void
-gui_settings_window(Milton* milton, b32* opened)
+gui_smoothing_slider(const char* label, f32* alpha)
+{
+    constexpr f32 alpha_range = 0.95f;
+    f32 percent = clamp((1.0f - *alpha) / alpha_range * 100.0f, 0.0f, 100.0f);
+    if ( ImGui::SliderFloat(label, &percent, 0.0f, 100.0f, "%.0f%%") ) {
+        *alpha = 1.0f - alpha_range * (clamp(percent, 0.0f, 100.0f) / 100.0f);
+    }
+}
+
+static void
+gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
 {
     MiltonGui* gui = milton->gui;
     MiltonSettings* settings = milton->settings;
@@ -7,6 +17,11 @@ gui_settings_window(Milton* milton, b32* opened)
     ImGui::SetNextWindowSize(ImVec2(ui_scale*480, ui_scale*540), ImGuiSetCond_FirstUseEver);
     if ( ImGui::Begin(loc(TXT_settings)) ) {
         if ( ImGui::Button(loc(TXT_ok)) ) {
+            if ( settings->light_theme != gui->original_settings->light_theme
+                 && !settings->custom_background_color && !milton->canvas->background_color_set ) {
+                milton_set_background_color(milton, milton_default_background_color(settings));
+                input->flags |= MiltonInputFlags_FULL_REFRESH;
+            }
             milton_settings_save(settings);
             *opened = false;
         }
@@ -26,12 +41,14 @@ gui_settings_window(Milton* milton, b32* opened)
             gui->focus_tablet_settings = false;
         }
         if ( ImGui::CollapsingHeader("Tablet Input", ImGuiTreeNodeFlags_DefaultOpen) ) {
-            ImGui::SliderFloat("Pressure smoothing", &settings->pressure_smoothing, 0.05f, 1.0f, "%.2f");
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Lower values smooth more. 1.0 uses raw pressure."); }
-            ImGui::SliderFloat("Minimum pressure", &settings->pressure_min, 0.0f, 0.5f, "%.3f");
-            ImGui::SliderFloat("Position smoothing", &settings->position_smoothing, 0.05f, 1.0f, "%.2f");
+            gui_smoothing_slider("Pressure smoothing", &settings->pressure_smoothing);
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Applies when stroke smoothing is enabled. 1.0 uses raw positions.");
+                ImGui::SetTooltip("0%% skips smoothing. 100%% gives maximum smoothing. The pressure curve and minimum still apply.");
+            }
+            ImGui::SliderFloat("Minimum pressure", &settings->pressure_min, 0.0f, 0.5f, "%.3f");
+            gui_smoothing_slider("Position smoothing", &settings->position_smoothing);
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Applies when stroke smoothing is enabled. 0%% uses raw positions. 100%% gives maximum smoothing.");
             }
             int tilt = settings->tilt_smoothing_percent;
             if ( ImGui::SliderInt("Tilt smoothing", &tilt, 0, 100, "%d%%") ) {
@@ -134,10 +151,15 @@ gui_settings_window(Milton* milton, b32* opened)
         if ( ImGui::CollapsingHeader("Canvas Defaults") ) {
             ImGui::Text(loc(TXT_default_background_color));
 
-            ImGui::ColorEdit3(loc(TXT_color), settings->background_color.d);
+            v3f background_color = milton_default_background_color(settings);
+            if ( ImGui::ColorEdit3(loc(TXT_color), background_color.d) ) {
+                settings->background_color = background_color;
+                settings->custom_background_color = 1;
+            }
 
             if ( ImGui::Button(loc(TXT_set_current_background_color_as_default)) ) {
                 settings->background_color = milton->view->background_color;
+                settings->custom_background_color = 1;
             }
         }
         if ( ImGui::CollapsingHeader("Perspective Guides") ) {

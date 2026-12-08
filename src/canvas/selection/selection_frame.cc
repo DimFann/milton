@@ -195,16 +195,17 @@ selection_tick(Milton* milton, MiltonInput const* input)
                 rejected = true;
                 break;
             }
+            const bool smoothing = (milton->flags & MiltonStateFlags_BRUSH_SMOOTHING)
+                                   && milton->settings->position_smoothing < 1.0f;
             for ( i32 i = 0; i < input->input_count; ++i ) {
                 v2l raw = input->points[i];
-                v2f p = (milton->flags & MiltonStateFlags_BRUSH_SMOOTHING)
+                v2f p = smoothing
                         ? smooth_filter(&s->lasso_filter, raw, milton->settings->position_smoothing)
                         : v2f{(f32)raw.x, (f32)raw.y};
                 f32 dx = p.x - s->last_lasso_raster.x;
                 f32 dy = p.y - s->last_lasso_raster.y;
                 if ( dx*dx + dy*dy >= 9 ) {
                     v2l point;
-                    b32 smoothing = (milton->flags & MiltonStateFlags_BRUSH_SMOOTHING) != 0;
                     if ( smoothing ? !try_raster_to_canvas_f(milton->view, p, &point)
                          : !try_raster_to_canvas_with_scale(milton->view, raw, milton->view->scale, &point) ) {
                         sel_reject_input(milton, released);

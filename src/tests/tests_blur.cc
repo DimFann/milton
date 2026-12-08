@@ -834,7 +834,9 @@ test_tilt_stroke()
         return pixel[1];
     };
     int erase_start = green(80, 172), erase_middle = green(160, 169), erase_end = green(240, 172);
-    passed = passed && erase_start < 20 && erase_middle > 200 && erase_end > 200;
+    const int background_green = (int)roundf(255.0f * view->background_color.g);
+    passed = passed && erase_start < 20 && abs(erase_middle - background_green) <= 2
+             && abs(erase_end - background_green) <= 2;
     gpu_free_strokes(erased, 1, r);
     pop(&layer->strokes);
     gpu_free_strokes(drawn, 1, r);

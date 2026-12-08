@@ -248,6 +248,7 @@ struct CanvasState
     DArray<HistoryElement> history;
     DArray<HistoryElement> redo_stack;
     DArray<BackgroundColorChange> background_changes;
+    bool background_color_set;  // A loaded or explicitly edited canvas keeps its own color.
     DArray<ViewBookmark>   bookmarks;
     DArray<FlightPathKeyframe> flight_path;
     DArray<BitmapTip*>      bitmap_tips;
@@ -319,6 +320,7 @@ struct MiltonSettings
     u8    show_tile_boundaries;
     char  rotate_alt_key;       // Alternate hold-to-rotate key. Lowercase ASCII.
     u8    tilt_smoothing_percent;
+    u8    custom_background_color;
 };
 #pragma pack(pop)
 
@@ -644,6 +646,7 @@ void milton_set_working_layer(Milton* milton, Layer* layer);
 void milton_delete_working_layer(Milton* milton);
 void milton_set_background_color(Milton* milton, v3f background_color);
 void milton_commit_background_color(Milton* milton, v3f background_color);
+v3f milton_default_background_color(const MiltonSettings* settings);
 
 // Set the center of the zoom
 b32 milton_set_zoom_at_point(Milton* milton, v2i zoom_center);

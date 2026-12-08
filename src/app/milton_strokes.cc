@@ -418,7 +418,8 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             milton_reject_stroke(milton, false);
             return;
         }
-        if (milton->flags & MiltonStateFlags_BRUSH_SMOOTHING) {
+        if ( (milton->flags & MiltonStateFlags_BRUSH_SMOOTHING)
+             && milton->settings->position_smoothing < 1.0f ) {
             v2f smoothed = smooth_filter(milton->smooth_filter, in_point, milton->settings->position_smoothing);
             if ( !try_raster_to_canvas_f(milton->view, smoothed, &canvas_point) ) {
                 milton_reject_stroke(milton, false);
@@ -594,9 +595,9 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             f32 curved = pressure_curve_eval(milton->settings, clamp(input->pressures[input_i], 0.0f, 1.0f));
             pressure = pressure_min + curved * (1.0f - pressure_min);
 
-            // Low-pass the raw tablet pressure against the previous point of this stroke.
-            if ( ws->num_points > 0 ) {
-                const f32 pressure_smoothing = milton->settings->pressure_smoothing;  // 1.0 = raw
+            // Low-pass the mapped pressure against the previous point of this stroke.
+            const f32 pressure_smoothing = milton->settings->pressure_smoothing;
+            if ( ws->num_points > 0 && pressure_smoothing < 1.0f ) {
                 f32 prev = ws->pressures[ws->num_points - 1];
                 pressure = prev + pressure_smoothing * (pressure - prev);
             }

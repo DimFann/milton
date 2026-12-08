@@ -221,8 +221,9 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         }
         loaded.rotate_alt_key = r_in_use ? 0 : 'r';
     }
-    if ( struct_size + missing * sizeof(Binding) <= offsetof(MiltonSettings, tilt_smoothing_percent) ) {
-        loaded.tilt_smoothing_percent = 0;
+    if ( struct_size + missing * sizeof(Binding) <= offsetof(MiltonSettings, custom_background_color) ) {
+        // Older settings always stored a color. White was the built-in default.
+        loaded.custom_background_color = loaded.background_color != v3f{1, 1, 1};
     }
     loaded.tilt_smoothing_percent = min(loaded.tilt_smoothing_percent, (u8)100);
     *settings = loaded;

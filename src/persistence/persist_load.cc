@@ -236,7 +236,8 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             milton->view->size = sizeof(CanvasView);
         }
         else if ( milton_binary_version >= 4 && milton_binary_version < 9) {
-            init_view(milton->view, milton->settings->background_color, milton->view->screen_size.x, milton->view->screen_size.y, MILTON_DEFAULT_SCALE); // defaults
+            init_view(milton->view, milton_default_background_color(milton->settings),
+                      milton->view->screen_size.x, milton->view->screen_size.y, MILTON_DEFAULT_SCALE);
 
             size_t bytes_offset = offsetof(CanvasView, screen_size);
 
@@ -1085,6 +1086,7 @@ END:
             }
             milton_reset_canvas_and_set_default(milton);
         } else {
+            milton->canvas->background_color_set = true;
             i32 id = milton->view->working_layer_id;
             {  // Use working_layer_id to make working_layer point to the correct thing
                 Layer* layer = milton->canvas->root_layer;

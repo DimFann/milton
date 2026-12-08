@@ -518,7 +518,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                 milton_settings_save(milton->settings);
             }
         }
-        if ( show_settings ) { gui_settings_window(milton, &show_settings); }
+        if ( show_settings ) { gui_settings_window(input, milton, &show_settings); }
 
         // History window
         if ( milton->current_mode == MiltonMode::HISTORY ) {

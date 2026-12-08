@@ -414,6 +414,15 @@ test_preserve_opacity_settings()
     const bool default_a_is_contextual =
         saved.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY].bound_key == 'a'
         && saved.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING].bound_key == 'a';
+    const bool tablet_defaults = saved.pressure_min == 0.0f
+        && fabsf((1.0f - saved.pressure_smoothing) / 0.95f - 0.70f) < 0.0001f
+        && fabsf((1.0f - saved.position_smoothing) / 0.95f - 0.65f) < 0.0001f
+        && saved.tilt_smoothing_percent == 100;
+    constexpr f32 dark = 85.0f / 255.0f;
+    bool background_defaults = milton_default_background_color(&saved) == v3f{dark, dark, dark};
+    saved.light_theme = 1;
+    background_defaults = background_defaults && milton_default_background_color(&saved) == v3f{1, 1, 1};
+    saved.light_theme = 0;
     saved.preserve_opacity = 1;
     saved.position_smoothing = 0.73f;
     saved.pressure_smoothing = 0.61f;
@@ -473,16 +482,23 @@ test_preserve_opacity_settings()
     saved.show_tile_boundaries = 1;
     const bool rotation_defaults = saved.rotate_key == 'w' && saved.rotate_alt_key == 'r';
     saved.rotate_alt_key = 'x';
-    const bool tilt_smoothing_default = saved.tilt_smoothing_percent == 0;
     saved.tilt_smoothing_percent = 72;
     MiltonSettings pre_liquefy = {};
-    bool passed = tilt_smoothing_default && rotation_defaults && fast_preview_default && tile_boundaries_default && round_trip(saved, -2, &pre_liquefy)
+    settings_init(&pre_liquefy);
+    bool passed = tablet_defaults && background_defaults && rotation_defaults && fast_preview_default
+                  && tile_boundaries_default && round_trip(saved, -2, &pre_liquefy)
                   && pre_liquefy.bindings.bindings[Action_MODE_LIQUEFY].bound_key == 'q'
                   && pre_liquefy.bindings.bindings[ActionRelease_PEEK_OUT].action == ActionRelease_PEEK_OUT
                   && pre_liquefy.high_precision_canvas && pre_liquefy.enable_bitmap_brushes
                   && pre_liquefy.liquefy_fast_preview == 1
                   && pre_liquefy.show_tile_boundaries == 0 && pre_liquefy.rotate_alt_key == 'r'
-                  && pre_liquefy.tilt_smoothing_percent == 0;
+                  && pre_liquefy.tilt_smoothing_percent == 100
+                  && !pre_liquefy.custom_background_color;
+    MiltonSettings legacy_color = saved;
+    legacy_color.background_color = {0.2f, 0.3f, 0.4f};
+    passed = passed && round_trip(legacy_color, -2, &pre_liquefy)
+             && pre_liquefy.custom_background_color
+             && milton_default_background_color(&pre_liquefy) == legacy_color.background_color;
     MiltonSettings r_in_use = saved;
     binding(&r_in_use.bindings, Modifier_NONE, 'r', Action_MODE_ERASER);
     passed = passed && round_trip(r_in_use, -2, &pre_liquefy) && pre_liquefy.rotate_alt_key == 0
@@ -718,6 +734,7 @@ test_settings_startup_persistence()
     MiltonSettings saved = {};
     settings_init(&saved);
     set_default_bindings(&saved.bindings);
+    saved.custom_background_color = 1;  // Explicit white must survive in dark mode.
     saved.perspective_gradient_transparency = 0.71f;
     strcpy(saved.ffmpeg_path, "C:\\Video tools\\ffmpeg.exe");
     milton_settings_save(&saved);
@@ -727,7 +744,8 @@ test_settings_startup_persistence()
     MiltonSettings loaded = {};
     settings_init(&loaded);
     bool passed = milton_settings_load(&loaded)
-               && memcmp(&loaded, &saved, sizeof(saved)) == 0;
+               && memcmp(&loaded, &saved, sizeof(saved)) == 0
+               && milton_default_background_color(&loaded) == v3f{1, 1, 1};
     arena_free(&milton.canvas->arena);
     arena_free(&milton.root_arena);
 

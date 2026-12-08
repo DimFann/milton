@@ -423,6 +423,7 @@ milton_commit_background_color(Milton* milton, v3f background_color)
     push(&milton->canvas->history, HistoryElement{HistoryElement_BACKGROUND_COLOR, index});
     clear_stroke_redo(milton);
     milton_set_background_color(milton, background_color);
+    milton->canvas->background_color_set = true;
 }
 
 void reset_working_stroke(Milton* milton);  // forward declaration

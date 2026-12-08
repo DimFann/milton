@@ -102,7 +102,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
 
     milton->view = arena_alloc_elem(&milton->root_arena, CanvasView);
 
-    init_view(milton->view, milton->settings->background_color, width, height, milton_initial_scale(milton));
+    init_view(milton->view, milton_default_background_color(milton->settings), width, height, milton_initial_scale(milton));
     gui_anchor_picker_top_right(milton->gui, width);
     if ( init_graphics ) {
         gpu_init(milton->renderer, milton->view, &milton->gui->picker,
@@ -312,11 +312,10 @@ milton_reset_canvas_and_set_default(Milton* milton)
 
     // New View
     init_view(milton->view,
-        milton->settings->background_color,
+        milton_default_background_color(milton->settings),
         milton->view->screen_size.x,
         milton->view->screen_size.y,
         milton_initial_scale(milton));
-    milton->view->background_color = milton->settings->background_color;
     gpu_update_background(milton->renderer, milton->view->background_color);
 
     // Reset color buttons

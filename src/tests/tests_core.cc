@@ -70,9 +70,11 @@ test_windows_ink()
     HWND hwnd = GetDesktopWindow();
     PlatformState platform = {};
     MiltonSettings settings = {};
+    MiltonGui gui = {};
     Milton milton = {};
     milton.current_mode = MiltonMode::PEN;
     milton.settings = &settings;
+    milton.gui = &gui;
 
     test_ink_message(hwnd, WM_POINTERUPDATE, 1, 4, false, true);
     MiltonInput tilt = sdl_event_loop(&milton, &platform);
@@ -292,6 +294,10 @@ test_save_load()
 
     milton_init(&milton, 0, 0, 1, path, MiltonInit_FOR_TEST);
     milton_reset_canvas_and_set_default(&milton);
+    const bool new_background_uses_default = !milton.canvas->background_color_set
+        && milton.view->background_color == milton_default_background_color(milton.settings);
+    const v3f canvas_background = {0.2f, 0.3f, 0.4f};
+    milton_commit_background_color(&milton, canvas_background);
     auto& picker = milton.gui->picker;
     picker.controls_height = 80;
     bool layout_ok = true;
@@ -349,6 +355,13 @@ test_save_load()
     INVALIDATE_COUNT(loaded_milton.brush_sizes, 3); // We only save PEN, ERASER and PRIMITIVE
 
     milton_load(&loaded_milton);
+
+    if ( !new_background_uses_default || !milton.canvas->background_color_set
+         || !loaded_milton.canvas->background_color_set
+         || loaded_milton.view->background_color != canvas_background ) {
+        fprintf(stderr, "Canvas background default or saved color did not survive the round-trip\n");
+        return false;
+    }
 
     EXPECT_TRUE( COMPARE_BYTES(milton.view, loaded_milton.view) );
 

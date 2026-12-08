@@ -154,19 +154,28 @@ milton_get_brush_alpha(Milton const* milton)
     return alpha;
 }
 
+v3f
+milton_default_background_color(const MiltonSettings* settings)
+{
+    if ( settings->custom_background_color ) { return settings->background_color; }
+    constexpr f32 dark = 85.0f / 255.0f;
+    return settings->light_theme ? v3f{1, 1, 1} : v3f{dark, dark, dark};
+}
+
 void
 settings_init(MiltonSettings* s, u64 dedicated_vram_bytes)
 {
-    s->background_color = v3f{1,1,1};
+    s->background_color = {1, 1, 1};
+    s->custom_background_color = 0;
     s->peek_out_increment = DEFAULT_PEEK_OUT_INCREMENT_LOG;
-    s->pressure_smoothing = 0.35f;
-    s->pressure_min = 0.01f;
-    s->position_smoothing = 0.5f;
+    s->pressure_smoothing = 1.0f - 0.95f * 0.70f;
+    s->pressure_min = 0.0f;
+    s->position_smoothing = 1.0f - 0.95f * 0.65f;
     s->brush_scrub_speed = 0.5f;
     s->zoom_drag_speed = 0.005f;
     s->rotate_key = 'w';
     s->rotate_alt_key = 'r';
-    s->tilt_smoothing_percent = 0;
+    s->tilt_smoothing_percent = 100;
     s->hardness_min_percent = 75.0f;
     s->light_theme = 0;
     s->picker_triangle_rotates = 0;

@@ -1051,6 +1051,15 @@ test_selection_mask_region()
             check(selection.state == SelState_LASSO && selection.lasso.count > 3 && max_dev < raw_span * 3 / 4,
                   "lasso points are smoothed like brush strokes");
             tick(false, NULL, MiltonInputFlags_END_STROKE);
+
+            settings.position_smoothing = 1.0f;
+            v2l raw_start = {100, 100}, raw_next = {104, 106};
+            tick(true, &raw_start);
+            tick(true, &raw_next);
+            check(selection.state == SelState_LASSO && selection.lasso.count == 2
+                  && selection.lasso.data[1] == canvas_at(raw_next.x, raw_next.y),
+                  "zero position smoothing records raw lasso points");
+            tick(false, NULL, MiltonInputFlags_END_STROKE);
             milton.flags = saved_flags;
             settings.position_smoothing = saved_smoothing;
         }
