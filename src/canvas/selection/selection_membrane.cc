@@ -1,7 +1,3 @@
-#include <algorithm>
-#include <deque>
-#include <vector>
-
 // Raster work is bounded even when the canvas itself extends beyond the viewport.
 static constexpr i64 k_membrane_max_pixels = 32LL*1024*1024;
 static constexpr size_t k_membrane_max_vertices = 65536;

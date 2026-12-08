@@ -73,27 +73,22 @@ if errorlevel 1 exit /b 1
 pushd build
 if errorlevel 1 exit /b 1
 
-copy "..\milton_icon.ico" "milton_icon.ico"
+copy "..\resources\milton_icon.ico" "milton_icon.ico"
 if errorlevel 1 (
    popd
    exit /b 1
 )
-copy "..\third_party\Carlito.ttf" "Carlito.ttf"
+copy "..\resources\Carlito.ttf" "Carlito.ttf"
 if errorlevel 1 (
    popd
    exit /b 1
 )
-copy "..\third_party\Carlito.LICENSE" "Carlito.LICENSE"
+copy "..\resources\Carlito.LICENSE" "Carlito.LICENSE"
 if errorlevel 1 (
    popd
    exit /b 1
 )
-copy ..\Milton.rc Milton.rc
-if errorlevel 1 (
-   popd
-   exit /b 1
-)
-rc Milton.rc
+rc /i .. /fo Milton.res ..\Milton.rc
 if errorlevel 1 (
    popd
    exit /b 1

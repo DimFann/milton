@@ -34,6 +34,18 @@
   unity order. Do not mix a refactor with behavior changes unless the behavior
   change is covered by focused tests.
 
+# Cross-platform build verification
+
+- During development, build and test on your development platform. When the
+  change is complete, run the normal application build on the development
+  platform and every other supported platform. Verify Windows and Linux
+  regardless of where development took place. Use WSL for the Linux build when
+  developing on Windows. Include macOS once the project supports it, regardless
+  of which platform you develop on.
+- Fix build failures and rerun the affected builds until all supported platform
+  builds pass. If a platform cannot be verified, report the specific blocker
+  and which builds passed.
+
 # Documentation
 
 - Keep the main `README.md` concise and focused on an overview, getting started,

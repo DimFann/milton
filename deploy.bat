@@ -8,7 +8,7 @@ if exist "OUTPUT" goto OUTPUT_EXISTS
 set "builddir=build"
 set "sdlbindir=third_party\bin\x64"
 
-for %%F in ("%builddir%\milton.exe" "%builddir%\milton.pdb" "%builddir%\Carlito.ttf" "%builddir%\Carlito.LICENSE" "%sdlbindir%\SDL2.lib" "%sdlbindir%\SDL2.pdb" "Milton.iss" "milton_icon.ico" "LICENSE.txt") do (
+for %%F in ("%builddir%\milton.exe" "%builddir%\milton.pdb" "%builddir%\Carlito.ttf" "%builddir%\Carlito.LICENSE" "%sdlbindir%\SDL2.lib" "%sdlbindir%\SDL2.pdb" "Milton.iss" "%builddir%\milton_icon.ico" "LICENSE.txt") do (
     if not exist "%%~F" (
         echo ERROR: Required package file %%~F does not exist. Build Milton for x64 first.
         goto failed
@@ -21,7 +21,7 @@ copy /y "%builddir%\milton.pdb" "OUTPUT\Milton.pdb" >nul
 copy /y "Milton.iss" "OUTPUT\Milton.iss" >nul
 copy /y "%sdlbindir%\SDL2.lib" "OUTPUT\SDL2.lib" >nul
 copy /y "%sdlbindir%\SDL2.pdb" "OUTPUT\SDL2.pdb" >nul
-copy /y "milton_icon.ico" "OUTPUT\milton_icon.ico" >nul
+copy /y "%builddir%\milton_icon.ico" "OUTPUT\milton_icon.ico" >nul
 copy /y "LICENSE.txt" "OUTPUT\LICENSE.txt" >nul
 copy /y "%builddir%\Carlito.LICENSE" "OUTPUT\Carlito.LICENSE" >nul
 copy /y "%builddir%\Carlito.ttf" "OUTPUT\Carlito.ttf" >nul

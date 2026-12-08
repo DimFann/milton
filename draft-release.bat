@@ -9,7 +9,7 @@ if errorlevel 1 (
     goto failed
 )
 
-for %%F in ("build\milton.exe" "build\Carlito.ttf" "build\Carlito.LICENSE" "LICENSE.txt" "milton_icon.ico") do (
+for %%F in ("build\milton.exe" "build\Carlito.ttf" "build\Carlito.LICENSE" "LICENSE.txt" "build\milton_icon.ico") do (
     if not exist "%%~F" (
         echo ERROR: Required package file %%~F does not exist. Build Milton first.
         goto failed
@@ -24,7 +24,7 @@ if not defined version (
 )
 
 set "archive=build\milton-%version%.zip"
-powershell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; Compress-Archive -LiteralPath 'build\milton.exe', 'build\Carlito.ttf', 'build\Carlito.LICENSE', 'LICENSE.txt', 'milton_icon.ico' -DestinationPath $env:archive"
+powershell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; Compress-Archive -LiteralPath 'build\milton.exe', 'build\Carlito.ttf', 'build\Carlito.LICENSE', 'LICENSE.txt', 'build\milton_icon.ico' -DestinationPath $env:archive"
 if errorlevel 1 (
     echo ERROR: Could not create the release ZIP.
     goto failed

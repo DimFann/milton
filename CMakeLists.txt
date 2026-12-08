@@ -141,9 +141,9 @@ endif()
 
 add_custom_command(TARGET Milton POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy
-    ${CMAKE_CURRENT_LIST_DIR}/milton_icon.ico
-    ${CMAKE_CURRENT_LIST_DIR}/third_party/Carlito.ttf
-    ${CMAKE_CURRENT_LIST_DIR}/third_party/Carlito.LICENSE
+    ${CMAKE_CURRENT_LIST_DIR}/resources/milton_icon.ico
+    ${CMAKE_CURRENT_LIST_DIR}/resources/Carlito.ttf
+    ${CMAKE_CURRENT_LIST_DIR}/resources/Carlito.LICENSE
     $<TARGET_FILE_DIR:Milton>
 )
 
