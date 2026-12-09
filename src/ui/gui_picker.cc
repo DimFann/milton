@@ -331,7 +331,6 @@ void
 exporter_init(Exporter* exporter)
 {
     *exporter = Exporter{};
-    exporter->scale = 1;
 }
 
 b32
@@ -343,6 +342,7 @@ exporter_input(Exporter* exporter, MiltonInput const* input)
         v2i point = VEC2I(input->points[input->input_count - 1]);
         if ( exporter->state == ExporterState_EMPTY ||
              exporter->state == ExporterState_SELECTED ) {
+            exporter->resolution = {};
             exporter->pivot = point;
             exporter->needle = point;
             exporter->state = ExporterState_GROWING_RECT;

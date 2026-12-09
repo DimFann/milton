@@ -7,5 +7,6 @@
 #include "gui_tools.cc"
 #include "gui_menu.cc"
 #include "gui_settings.cc"
+#include "gui_export.cc"
 #include "gui_main.cc"
 #include "gui_picker.cc"

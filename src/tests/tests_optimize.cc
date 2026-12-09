@@ -94,6 +94,54 @@ test_optimize()
         check(g_opt.phase == 3, "optimization completes");
     };
 
+    // Export through the normal compositor with a nonrectangular selection over three layers.
+    view->scale = 256;
+    add(milton.canvas->working_layer, 0, {1, 0, 0}, 1, 6, {40, 50}, {90, 50});
+    milton_new_layer(&milton);
+    add(milton.canvas->working_layer, 0, {0, 1, 0}, 1, 6, {40, 65}, {90, 65});
+    milton_new_layer(&milton);
+    add(milton.canvas->working_layer, 0, {0, 0, 1}, 1, 6, {40, 50}, {90, 50});
+    milton.canvas->working_layer->flags &= ~LayerFlags_VISIBLE;
+    v2l export_outline[] = {raster_to_canvas(view, {32, 32}), raster_to_canvas(view, {96, 32}),
+                             raster_to_canvas(view, {32, 96})};
+    StrokeMask* export_mask = stroke_mask_create(export_outline, array_count(export_outline));
+    Rect export_bounds = rect_from_xywh(32, 32, 64, 64);
+    const int export_size = 128;
+    u8 exported[export_size * export_size * 4] = {};
+    check(export_mask && gpu_render_image_to_buffer(&milton, exported, export_bounds, {export_size, export_size}, 0.0f, export_mask),
+          "render a selected area at 2x");
+    auto export_pixel = [&](int x, int y) { return exported + (y * export_size + x) * 4; };
+    check(export_pixel(36, 36)[0] > 240 && export_pixel(36, 36)[2] < 10,
+          "selected area includes the lower visible layer and excludes the hidden layer");
+    check(export_pixel(36, 66)[1] > 240, "selected area includes the upper visible layer");
+    check(export_pixel(100, 36)[3] == 0, "selected area clears visible paint outside its outline");
+    gpu_update_background(renderer, {0.2f, 0.4f, 0.6f});
+    check(export_mask && gpu_render_image_to_buffer(&milton, exported, export_bounds, {export_size, export_size}, 1.0f, export_mask),
+          "render a selected area over the canvas background");
+    const u8 expected_background[] = {51, 102, 153, 255};
+    check(memcmp(export_pixel(100, 36), expected_background, sizeof(expected_background)) == 0,
+          "canvas background covers paint outside the selection");
+    check(memcmp(export_pixel(8, 8), expected_background, sizeof(expected_background)) == 0,
+          "canvas background fills blank pixels inside the selection");
+    check(export_pixel(36, 36)[0] > 240 && export_pixel(36, 36)[3] == 255,
+          "canvas background preserves selected paint");
+    const int custom_size = 93;
+    u8 custom[custom_size * custom_size * 4] = {};
+    check(gpu_render_image_to_buffer(&milton, custom, export_bounds, {custom_size, custom_size}, 1.0f, export_mask),
+          "render at a resolution between integer zoom levels");
+    auto custom_pixel = [&](int x, int y) { return custom + (y * custom_size + x) * 4; };
+    check(custom_pixel(26, 26)[0] > 240 && custom_pixel(26, 47)[1] > 240,
+          "custom resolution preserves artwork positions");
+    check(memcmp(custom_pixel(73, 26), expected_background, sizeof(expected_background)) == 0,
+          "custom resolution preserves the selection outline and opaque background");
+    u8 small_crop[6 * 4 * 4] = {};
+    check(gpu_render_image_to_buffer(&milton, small_crop, rect_from_xywh(40, 44, 24, 16), {6, 4}, 1.0f, NULL)
+          && small_crop[(1 * 6 + 3) * 4] > 240,
+          "rectangular export supports downscaling");
+    gpu_update_background(renderer, view->background_color);
+    stroke_mask_free(export_mask);
+    reset_canvas();
+
     Layer* large_layer = milton.canvas->working_layer;
     view->scale = 256;
     view->zoom_center = {size / 2, size / 2};
@@ -722,8 +770,11 @@ main(int argc, char** argv)
     if ( argc == 2 && (strcmp(argv[1], "--membrane") == 0 || strcmp(argv[1], "--magic-wand") == 0) ) {
         return test_membrane() ? 0 : 1;
     }
+    if ( argc == 2 && strcmp(argv[1], "--export-resolution") == 0 ) {
+        return test_export_resolution() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--lasso-precision") == 0 ) {
-        return test_lasso_precision() && test_selection_mask_region() ? 0 : 1;
+        return test_lasso_precision() && test_selection_mask_region() && test_selection_export_mask() ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--legacy-resolution-migration") == 0 ) {
         return test_legacy_resolution_migration() && test_deep_zoom_documents() ? 0 : 1;

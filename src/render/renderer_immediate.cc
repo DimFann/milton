@@ -1,3 +1,4 @@
+void
 gpu_release_data(RenderBackend* r)
 {
     glDeleteTextures(1, &r->liquefy_preview_texture);

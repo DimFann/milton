@@ -89,12 +89,16 @@ enum ExporterState
 struct Exporter
 {
     ExporterState state;
+    b32 use_selection;
     // Pivot: The raster point where we click to begin the rectangle
     v2i pivot;
     // Needle, the point that we drag.
     v2i needle;
 
-    int scale;
+    v2i resolution;
+    i32 resolution_axis;
+    char resolution_text[2][24];
+    bool editing_resolution[2];
 };
 
 // State machine for gui

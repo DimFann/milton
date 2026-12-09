@@ -372,6 +372,9 @@ milton_leave_mode(Milton* milton)
         }
     }
     MiltonMode leaving = milton->current_mode;
+    if ( leaving == MiltonMode::EXPORTING ) {
+        exporter_init(&milton->gui->exporter);
+    }
     milton->current_mode = pop_mode(milton);
     return leaving;
 }

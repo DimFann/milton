@@ -520,7 +520,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                               && milton_perspective_control_hovered(milton, {x, y}) ) {
                         cursor_set_and_show(platform.cursor_sizeall);
                     }
-                    else if ( milton->current_mode == MiltonMode::EXPORTING ) {
+                    else if ( milton->current_mode == MiltonMode::EXPORTING && !milton->gui->exporter.use_selection ) {
                         cursor_set_and_show(platform.cursor_crosshair);
                         was_exporting = true;
                     }

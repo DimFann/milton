@@ -877,3 +877,87 @@ test_brush_resize_priority()
     return passed;
 }
 
+
+static bool
+test_export_resolution()
+{
+    v2l landscape = {3, 2};
+    v2i limits = {4096, 4096};
+    auto matches = [](v2i size, i32 width, i32 height) {
+        return size.w == width && size.h == height;
+    };
+    bool passed = matches(export_linked_resolution(landscape, limits, 0, 3000), 3000, 2000)
+               && matches(export_linked_resolution(landscape, limits, 1, 2000), 3000, 2000)
+               && matches(export_linked_resolution(landscape, limits, 0, 1), 2, 1)
+               && matches(export_linked_resolution({2, 3}, limits, 1, 0), 1, 2)
+               && matches(export_linked_resolution({1, 100}, limits, 1, -4), 1, 100)
+               && matches(export_linked_resolution(landscape, {4096, 2000}, 0, INT64_MAX), 3000, 2000)
+               && matches(export_linked_resolution({100, 1}, {80, 80}, 0, 1), 0, 0);
+    if ( !passed ) {
+        fprintf(stderr, "Export resolution constraints failed.\n");
+        return false;
+    }
+
+    init_localization();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    io.DisplaySize = ImVec2(600, 400);
+    io.KeyMap[ImGuiKey_Enter] = SDL_SCANCODE_RETURN;
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+
+    Exporter exporter = {};
+    ImVec2 width, height, minus, plus;
+    auto frame = [&](ImVec2 mouse, bool down = false, const char* text = NULL, bool enter = false) {
+        io.MousePos = mouse;
+        io.MouseDown[0] = down;
+        io.KeysDown[SDL_SCANCODE_RETURN] = enter;
+        if ( text ) { io.AddInputCharactersUTF8(text); }
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(20, 20));
+        ImGui::SetNextWindowSize(ImVec2(350, 240));
+        ImGui::Begin("Export resolution test");
+        ImVec2 start = ImGui::GetCursorScreenPos();
+        float row = ImGui::GetFrameHeightWithSpacing();
+        width = ImVec2(start.x + 5, start.y + ImGui::GetTextLineHeightWithSpacing() + 5);
+        height = ImVec2(width.x, width.y + row);
+        minus = ImVec2(width.x, height.y + row);
+        plus = ImVec2(minus.x + ImGui::CalcTextSize("-").x + 2 * ImGui::GetStyle().FramePadding.x
+                                + ImGui::GetStyle().ItemSpacing.x, minus.y);
+        gui_export_resolution(&exporter, {300, 200}, limits);
+        ImGui::End();
+        ImGui::Render();
+    };
+    auto click = [&](ImVec2 pos) {
+        frame(pos, true);
+        frame(pos);
+    };
+
+    frame(ImVec2(0, 0));
+    passed &= matches(exporter.resolution, 300, 200);
+    click(width);
+    frame(width, false, "3000");
+    frame(width, false, NULL, true);
+    passed &= matches(exporter.resolution, 3000, 2000);
+    frame(width);
+    click(minus);
+    passed &= matches(exporter.resolution, 1500, 1000);
+    click(plus);
+    passed &= matches(exporter.resolution, 3000, 2000);
+
+    click(height);
+    frame(height, false, "3");
+    passed &= matches(exporter.resolution, 3000, 2000);
+    click(ImVec2(325, 210));
+    passed &= matches(exporter.resolution, 5, 3);
+    click(width);
+    frame(width, false, "1");
+    passed &= matches(exporter.resolution, 5, 3);
+    frame(width, false, NULL, true);
+    passed &= matches(exporter.resolution, 2, 1);
+
+    ImGui::DestroyContext();
+    if ( !passed ) { fprintf(stderr, "Export resolution widget interaction failed.\n"); }
+    return passed;
+}

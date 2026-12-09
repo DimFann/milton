@@ -6,6 +6,7 @@
 #include "common.h"
 #include "system_includes.h"
 #include "vector.h"
+#include "utils.h"
 
 struct LayerEffect;
 
@@ -30,6 +31,7 @@ struct ColorPicker;
 struct RenderBackend;
 struct CanvasView;
 struct Exporter;
+struct StrokeMask;
 struct Stroke;
 struct BrushPattern;
 struct Layer;
@@ -133,6 +135,8 @@ void gpu_queue_liquefy_preview(RenderBackend* renderer, v2f center, v2f delta, f
 void gpu_render(RenderBackend* renderer,  i32 view_x, i32 view_y, i32 view_width, i32 view_height);
 bool gpu_get_last_rendered_canvas(RenderBackend* renderer, const u8** pixels, CanvasView* view);
 bool gpu_render_to_buffer(Milton* milton, u8* buffer, i32 scale, i32 x, i32 y, i32 w, i32 h, f32 background_alpha);
+bool gpu_render_image_to_buffer(Milton* milton, u8* buffer, Rect bounds, v2i resolution,
+                                f32 background_alpha, const StrokeMask* selection);
 
 void gpu_release_data(RenderBackend* renderer);
 

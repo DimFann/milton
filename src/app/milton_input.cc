@@ -624,9 +624,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
     if ( milton->current_mode == MiltonMode::EXPORTING ) {
         Exporter* exporter = &milton->gui->exporter;
-        b32 changed = exporter_input(exporter, input);
-
-        {
+        if ( !exporter->use_selection ) {
+            exporter_input(exporter, input);
             i32 x = min(exporter->pivot.x, exporter->needle.x);
             i32 y = min(exporter->pivot.y, exporter->needle.y);
             i32 w = MLT_ABS(exporter->pivot.x - exporter->needle.x);

@@ -1173,3 +1173,41 @@ test_selection_mask_region()
     return passed;
 }
 
+
+static bool
+test_selection_export_mask()
+{
+    CanvasView view = {};
+    view.screen_size = {6, 6};
+    view.zoom_center = {3, 3};
+    view.pan_center = {(i64)1 << 55, -((i64)1 << 55)};
+    view.scale = 128;
+    view.flipped = true;
+    v2l outline[] = {
+        {1, 1}, {5, 1}, {5, 5}, {1, 5}, {1, 1},
+        {2, 2}, {4, 2}, {4, 4}, {2, 4}, {2, 2}
+    };
+    for ( v2l& point : outline ) { point = raster_to_canvas(&view, point); }
+    StrokeMask* mask = stroke_mask_create(outline, array_count(outline));
+    if ( !mask ) { return false; }
+
+    Rect bounds = {};
+    bool passed = selection_export_bounds(&view, mask, &bounds)
+               && bounds.left == 1 && bounds.right == 5 && bounds.top == 1 && bounds.bottom == 5;
+    u8 pixels[6 * 6 * 4];
+    memset(pixels, 255, sizeof(pixels));
+    selection_clip_export(&view, mask, rect_from_xywh(0, 0, 6, 6), {6, 6}, pixels, {});
+    for ( int y = 0; y < 6; ++y ) {
+        for ( int x = 0; x < 6; ++x ) {
+            bool in_outline = x >= 1 && x < 5 && y >= 1 && y < 5;
+            bool in_hole = x >= 2 && x < 4 && y >= 2 && y < 4;
+            u8 expected = in_outline && !in_hole ? 255 : 0;
+            for ( int channel = 0; channel < 4; ++channel ) {
+                passed &= pixels[(y * 6 + x) * 4 + channel] == expected;
+            }
+        }
+    }
+    stroke_mask_free(mask);
+    if ( !passed ) { fprintf(stderr, "Selected area export bounds or clipping failed.\n"); }
+    return passed;
+}

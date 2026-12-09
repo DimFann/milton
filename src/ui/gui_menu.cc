@@ -92,6 +92,12 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                 }
                 if ( ImGui::MenuItem(loc(TXT_export_to_image_DOTS)) ) {
                     milton_enter_mode(milton, MiltonMode::EXPORTING);
+                    gui->exporter.use_selection = false;
+                }
+                if ( ImGui::MenuItem("Export Selected Area...", NULL, false,
+                                     selection_export_region(milton) != NULL) ) {
+                    milton_enter_mode(milton, MiltonMode::EXPORTING);
+                    gui->exporter.use_selection = true;
                 }
                 if ( ImGui::MenuItem(loc(TXT_settings)) && !show_settings ) {
                     milton_set_gui_visibility(milton, true);

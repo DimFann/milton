@@ -539,86 +539,74 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
     // Note: The export window is drawn regardless of gui visibility.
     if ( milton->current_mode == MiltonMode::EXPORTING ) {
         bool opened = true;
-        b32 reset = false;
+        Exporter* exporter = &milton->gui->exporter;
+        const StrokeMask* selection = exporter->use_selection ? selection_export_region(milton) : NULL;
 
         ImGui::SetNextWindowPos(ImVec2(100, 30), ImGuiSetCond_FirstUseEver);
-        ImGui::SetNextWindowSize({ui_scale*350, ui_scale*235}, ImGuiSetCond_FirstUseEver);  // We don't want to set it *every* time, the user might have preferences
+        ImGui::SetNextWindowSize({ui_scale*350, ui_scale*275}, ImGuiSetCond_FirstUseEver);
 
-        // Export window
-        if ( ImGui::Begin(loc(TXT_export_DOTS), &opened, ImGuiWindowFlags_NoCollapse) ) {
-            ImGui::Text(loc(TXT_MSG_click_and_drag_instruction));
-
-            Exporter* exporter = &milton->gui->exporter;
-            if ( exporter->state == ExporterState_SELECTED ) {
-                i32 x = min( exporter->needle.x, exporter->pivot.x );
-                i32 y = min( exporter->needle.y, exporter->pivot.y );
-                int raster_w = MLT_ABS(exporter->needle.x - exporter->pivot.x);
-                int raster_h = MLT_ABS(exporter->needle.y - exporter->pivot.y);
-
-                ImGui::Text("%s: %dx%d\n",
-                            loc(TXT_current_selection),
-                            raster_w, raster_h);
-                if (ImGui::InputInt(loc(TXT_scale_up), &exporter->scale, 1, /*step_fast=*/2)) {}
-                if ( exporter->scale <= 0 ) {
-                    exporter->scale = 1;
+        const char* title = exporter->use_selection ? "Export Selected Area" : loc(TXT_export_DOTS);
+        if ( ImGui::Begin(title, &opened, ImGuiWindowFlags_NoCollapse) ) {
+            Rect bounds = {};
+            bool has_bounds = false;
+            if ( exporter->use_selection ) {
+                has_bounds = selection_export_bounds(milton->view, selection, &bounds);
+                if ( !has_bounds ) {
+                    ImGui::TextWrapped("The selected area cannot be exported at this zoom level.");
                 }
+            } else {
+                ImGui::Text(loc(TXT_MSG_click_and_drag_instruction));
+                has_bounds = exporter->state == ExporterState_SELECTED;
+                bounds.left = min(exporter->needle.x, exporter->pivot.x);
+                bounds.top = min(exporter->needle.y, exporter->pivot.y);
+                bounds.right = max(exporter->needle.x, exporter->pivot.x);
+                bounds.bottom = max(exporter->needle.y, exporter->pivot.y);
+            }
+
+            if ( has_bounds ) {
+                i64 raster_w = bounds.right - bounds.left;
+                i64 raster_h = bounds.bottom - bounds.top;
                 float viewport_limits[2] = {};
                 gpu_get_viewport_limits(milton->renderer, viewport_limits);
+                v2l extent = {raster_w, raster_h};
+                v2i limits = {(i32)viewport_limits[0], (i32)viewport_limits[1]};
+                ImGui::Text("%s: %lldx%lld", loc(TXT_current_selection),
+                            (long long)raster_w, (long long)raster_h);
+                if ( !gui_export_resolution(exporter, extent, limits) ) {
+                    ImGui::TextWrapped("The export area exceeds the image size limits at this zoom level.");
+                } else {
+                    i32 w = exporter->resolution.w;
+                    i32 h = exporter->resolution.h;
+                    ImGui::Text(loc(TXT_background_COLON));
+                    static int radio_v = 0;
+                    ImGui::RadioButton(loc(TXT_background_color), &radio_v, 0);
+                    ImGui::RadioButton(loc(TXT_transparent_background), &radio_v, 1);
 
-                while ( exporter->scale*raster_w > viewport_limits[0]
-                        || exporter->scale*raster_h > viewport_limits[1] ) {
-                    --exporter->scale;
-                }
-                i32 max_scale = milton->view->scale / 2;
-                if ( exporter->scale > max_scale) {
-                    exporter->scale = max_scale;
-                }
-                ImGui::Text("%s: %dx%d\n", loc(TXT_final_image_resolution), raster_w*exporter->scale, raster_h*exporter->scale);
-
-                ImGui::Text(loc(TXT_background_COLON));
-                static int radio_v = 0;
-                ImGui::RadioButton(loc(TXT_background_color), &radio_v, 0);
-                ImGui::RadioButton(loc(TXT_transparent_background), &radio_v, 1);
-                bool transparent_background = radio_v == 1;
-
-                if ( ImGui::Button(loc(TXT_export_selection_to_image_DOTS)) ) {
-                    // Render to buffer
-                    int bpp = 4;  // bytes per pixel
-                    i32 w = raster_w * exporter->scale;
-                    i32 h = raster_h * exporter->scale;
-                    size_t size = (size_t)w * h * bpp;
-                    u8* buffer = (u8*)mlt_calloc(1, size, "Bitmap");
-                    if ( buffer ) {
-                        if ( gpu_render_to_buffer(milton, buffer, exporter->scale,
-                                                  x,y, raster_w, raster_h, transparent_background ? 0.0f : 1.0f) ) {
-                            opened = false;
-                            PATH_CHAR* fname = platform_save_dialog(FileKind_IMAGE);
-                            if ( fname ) {
-                                milton_save_buffer_to_file(fname, buffer, w, h);
+                    if ( ImGui::Button(loc(TXT_export_selection_to_image_DOTS)) ) {
+                        u8* buffer = (u8*)mlt_calloc(1, (size_t)w * h * 4, "Bitmap");
+                        if ( buffer ) {
+                            if ( gpu_render_image_to_buffer(milton, buffer, bounds, exporter->resolution,
+                                                            radio_v == 1 ? 0.0f : 1.0f, selection) ) {
+                                opened = false;
+                                PATH_CHAR* fname = platform_save_dialog(FileKind_IMAGE);
+                                if ( fname ) {
+                                    milton_save_buffer_to_file(fname, buffer, w, h);
+                                }
+                            } else {
+                                platform_dialog("Cannot export this selection: invalid dimensions or canvas coordinate limit.",
+                                                "Export error");
                             }
+                            mlt_free(buffer, "Bitmap");
                         } else {
-                            platform_dialog("Cannot export this selection: invalid dimensions or canvas coordinate limit.", "Export error");
+                            platform_dialog(loc(TXT_MSG_memerr_did_not_write), loc(TXT_error));
                         }
-                        mlt_free (buffer, "Bitmap");
-                    } else {
-                        platform_dialog(loc(TXT_MSG_memerr_did_not_write), loc(TXT_error));
                     }
                 }
             }
+            if ( ImGui::Button(loc(TXT_cancel)) ) { opened = false; }
         }
-
-        if ( ImGui::Button(loc(TXT_cancel)) ) {
-            reset = true;
-            milton_leave_mode(milton);
-        }
-        ImGui::End(); // Export...
-        if ( !opened ) {
-            reset = true;
-            milton_leave_mode(milton);
-        }
-        if ( reset ) {
-            exporter_init(&milton->gui->exporter);
-        }
+        ImGui::End();
+        if ( !opened ) { milton_leave_mode(milton); }
     } // exporting
     gui_commit_background_picker(input, milton);
 

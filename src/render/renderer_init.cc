@@ -32,8 +32,10 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         GLfloat viewport_dims[2] = {};
         glGetFloatv(GL_MAX_VIEWPORT_DIMS, viewport_dims);
         milton_log("Maximum viewport dimensions, %fx%f\n", viewport_dims[0], viewport_dims[1]);
-        r->viewport_limits[0] = viewport_dims[0];
-        r->viewport_limits[1] = viewport_dims[1];
+        GLint texture_limit = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &texture_limit);
+        r->viewport_limits[0] = min(viewport_dims[0], (float)texture_limit);
+        r->viewport_limits[1] = min(viewport_dims[1], (float)texture_limit);
     }
 
     // r->current_color = {-1,-1,-1,-1};
