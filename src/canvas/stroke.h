@@ -71,6 +71,7 @@ enum StrokeFlag
     StrokeFlag_BLUR                 = (1<<6),
     StrokeFlag_FILL                 = (1<<7),  // Selection fill: a capsule covering its mask's outline.
     StrokeFlag_OPACITY_SMOOTH       = (1<<8),
+    StrokeFlag_SPECTRAL_BLUR        = (1<<10), // Modifier for StrokeFlag_BLUR.
 };
 
 static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;

@@ -574,6 +574,9 @@ test_blur_tool_ui()
     Milton milton = {};
     milton_init(&milton, 1000, 800, 1, NULL, MiltonInit_FOR_TEST);
     milton.current_mode = MiltonMode::BLUR;
+    u8 saved_spectral = milton.settings->blur_spectral_mixing;
+    milton.settings->blur_spectral_mixing = 0;
+    milton.settings->blur_opacity_smoothing = 0;
     milton.brushes[BrushEnum_BLUR].alpha = 0.9f;
     MiltonInput input = {};
     input.mode_to_set = MiltonMode::MODE_COUNT;
@@ -596,6 +599,12 @@ test_blur_tool_ui()
         frame(strength, false);
         passed = milton.brushes[BrushEnum_BLUR].alpha > 0.4f
                  && milton.brushes[BrushEnum_BLUR].alpha < 0.6f;
+        ImVec2 spectral_option(options->Pos.x + 14, strength.y + 3 * (ImGui::GetFontSize() + 7));
+        frame(spectral_option, true);
+        frame(spectral_option, false);
+        passed = passed && milton.settings->blur_spectral_mixing;
+        milton.settings->blur_spectral_mixing = saved_spectral;
+        milton_settings_save(milton.settings);
         ImVec2 blur_button(tools->Pos.x + 4 + 15,
                            tools->Pos.y + 4 + 2 * (30 + ImGui::GetStyle().ItemSpacing.y) + 15);
         frame(blur_button, true);
@@ -641,7 +650,7 @@ test_blur_tool_ui()
         fprintf(stderr, "Blur UI: tools=%p options=%p alpha=%f mode=%d scale=%f\n",
                 tools, options, milton.brushes[BrushEnum_BLUR].alpha, (int)input.mode_to_set, milton.gui->scale);
     }
-    fprintf(passed ? stdout : stderr, "Blur toolbar, tool-pane title and strength slider: %s\n", passed ? "passed" : "FAILED");
+    fprintf(passed ? stdout : stderr, "Blur toolbar, tool-pane title, strength and spectral mixing: %s\n", passed ? "passed" : "FAILED");
     arena_free(&milton.root_arena);
     ImGui::DestroyContext();
     return passed;

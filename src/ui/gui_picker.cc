@@ -561,7 +561,7 @@ gui_anchor_picker_top_right(MiltonGui* gui, i32 screen_width)
     const i32 menu_top = gui_menu_bar_height(ui_scale);
     const i32 title_h = gui_panel_title_height(ui_scale);
     gui->picker_title_y = placement.side == GuiDock_FLOATING ? max(menu_top, (i32)placement.position.y)
-        : (i32)gui_dock_contents_top(gui, gui_dock_column(gui, placement.side), (f32)menu_top);
+        : (i32)ceilf(gui_dock_contents_top(gui, gui_dock_column(gui, placement.side), (f32)menu_top));
     const i32 top = gui->picker_title_y + title_h;
     const f32 left = placement.side == GuiDock_FLOATING
                      ? clamp(placement.position.x, 0.0f, (f32)(screen_width - 2*half))

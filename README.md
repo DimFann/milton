@@ -26,7 +26,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Allow for deeper zoom, start canvas zoom further out for more in/out by default.
 * Variable hardness for brush and eraser + other brush options & tilt support.
 * Round and rectangular brushes. Use Corner Radius to round the rectangle's corners. Enable experimental bitmap brushes in Settings to import and paint with PNG tips. Tight stamp spacing is set at the drawing zoom.
-* Blur brush (F).
+* Blur brush (F), with optional **Spectral mixing** for pigment-like color blends.
 * Liquefy (Q) pushes strokes on the active layer, including fills and clipping boundaries. Enable All visible layers in Tool Options to push across layers. Resize its circular brush with the usual shortcuts, adjust Strength in Tool Options, or turn off Fast preview to render the edited strokes live.
 * Selection:
     * Arm with S and drag to outline an area; drawing is clipped to it. The tool stays active:

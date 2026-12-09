@@ -1,6 +1,7 @@
 // Unity fragment group; keep includes in this order.
 #include "tests_core.cc"
 #include "tests_ui.cc"
+#include "tests_spectral_blur.cc"
 #include "tests_blur.cc"
 #include "tests_settings.cc"
 #include "canvas_worker_tests.cc"

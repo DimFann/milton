@@ -4,6 +4,7 @@
 #include "renderer_init.cc"
 #include "renderer_strokes.cc"
 #include "renderer_culling.cc"
+#include "renderer_spectral_blur.cc"
 #include "renderer_frame.cc"
 #include "renderer_export.cc"
 #include "renderer_immediate.cc"

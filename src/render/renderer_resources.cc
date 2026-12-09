@@ -44,6 +44,7 @@ enum RenderElementFlags
     RenderElementFlags_GROUP_RESUME         = 1<<9,
     RenderElementFlags_GROUP_COMPOSITE      = 1<<10,
     RenderElementFlags_OPACITY_SMOOTH       = 1<<11,
+    RenderElementFlags_SPECTRAL_BLUR        = 1<<12,
 };
 
 struct RenderElement
@@ -221,6 +222,7 @@ struct RenderBackend
     GLuint postproc_program;
     GLuint blur_program;
     GLuint blur_brush_program;
+    GLuint spectral_blur_program;
 #if MILTON_DEBUG
     GLuint simple_program;
 #endif
@@ -264,6 +266,9 @@ struct RenderBackend
     GLuint stroke_info_texture;
     GLuint opacity_stroke_texture;
     GLuint blur_brush_textures[2];
+    GLuint spectral_blur_textures[4]; // Three pigment groups and one shared filter target.
+    v2i spectral_blur_size;
+    GLuint spectral_blur_fbo;
     GLuint replay_layer_texture;
     GLuint replay_canvas_texture;
     DArray<ReplayCacheElement> replay_elements;

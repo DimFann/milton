@@ -277,6 +277,7 @@ main(int argc, char** argv)
         output_shader(outfd, "src/shaders/effects/postproc.f.glsl", "third_party/Fxaa3_11.f.glsl");
         output_shader(outfd, "src/shaders/effects/blur.f.glsl");
         output_shader(outfd, "src/shaders/effects/blur_brush.f.glsl");
+        output_shader(outfd, "src/shaders/effects/spectral_blur.f.glsl");
 
         fclose(outfd);
     }

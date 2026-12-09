@@ -833,6 +833,16 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 ImGui::SetTooltip("Instead of softening edges, move nearby paint opacity toward a predominant\n"
                                   "local opacity. Fully transparent and fully opaque samples are deliberately biased away from.");
             }
+            if ( !opacity_smoothing ) {
+                bool spectral = milton->settings->blur_spectral_mixing != 0;
+                if ( ImGui::Checkbox("Spectral mixing", &spectral) ) {
+                    milton->settings->blur_spectral_mixing = spectral;
+                    milton_settings_save(milton->settings);
+                }
+                if ( ImGui::IsItemHovered() ) {
+                    ImGui::SetTooltip("Mix nearby colors like pigments. Blue and yellow can blend into green.");
+                }
+            }
             Brush* brush = &milton->brushes[BrushEnum_BLUR];
             bool size_pressure = brush->pressure_size != 0;
             if ( ImGui::Checkbox("Size from pressure", &size_pressure) ) {

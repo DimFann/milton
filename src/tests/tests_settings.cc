@@ -430,6 +430,7 @@ test_preserve_opacity_settings()
     saved.perspective_upward_bias = 0.64f;
     saved.perspective_snap_sample_index = 2;
     saved.perspective_gradient_transparency = 0.71f;
+    saved.blur_spectral_mixing = 1;
     saved.high_precision_canvas = 1;
     saved.enable_bitmap_brushes = 1;
     strcpy(saved.ffmpeg_path, "C:\\Video tools\\ffmpeg.exe");

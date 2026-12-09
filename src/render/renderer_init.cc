@@ -295,6 +295,17 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         gl::set_uniform_i(r->blur_brush_program, "u_blurred", 1);
         gl::set_uniform_i(r->blur_brush_program, "u_mask", 2);
     }
+    {
+        GLuint program = r->spectral_blur_program = glCreateProgram();
+        GLuint objs[] = { gl::compile_shader(g_simple_v, GL_VERTEX_SHADER),
+                          gl::compile_shader(g_spectral_blur_f, GL_FRAGMENT_SHADER) };
+        gl::link_program(program, objs, array_count(objs));
+        gl::set_uniform_i(program, "u_canvas", 0);
+        gl::set_uniform_i(program, "u_absorption0", 1);
+        gl::set_uniform_i(program, "u_mask", 2);
+        gl::set_uniform_i(program, "u_absorption1", 3);
+        gl::set_uniform_i(program, "u_residual", 4);
+    }
 #if MILTON_DEBUG
     {  // Simple program
         r->simple_program = glCreateProgram();
@@ -549,6 +560,7 @@ set_screen_size(RenderBackend* r, float* fscreen)
         r->postproc_program,
         r->blur_program,
         r->blur_brush_program,
+        r->spectral_blur_program,
     };
     for ( u64 pi = 0; pi < array_count(programs); ++pi ) {
         gl::set_uniform_vec2(programs[pi], "u_screen_size", 1, fscreen);

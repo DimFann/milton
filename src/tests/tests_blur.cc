@@ -1,5 +1,5 @@
 static bool
-test_blur_performance(Milton* milton)
+test_blur_performance(Milton* milton, bool compare_spectral)
 {
     const int width = 1920, height = 1080;
     auto* r = milton->renderer;
@@ -32,6 +32,7 @@ test_blur_performance(Milton* milton)
     };
     for ( int i = 0; i < 12; ++i ) { add(i, 0); }
     for ( int i = 0; i < 12; ++i ) { add(i, StrokeFlag_BLUR); }
+    if ( compare_spectral ) { return test_spectral_blur_performance(milton, width, height); }
     float background_alpha = 0.0f;
     auto draw = [&](bool uncached = false, bool preview = false) {
         if ( uncached ) { r->replay_valid = false; }
@@ -320,7 +321,7 @@ test_blur_banding(Milton* milton, SDL_Window* window)
 }
 
 static bool
-test_blur(bool benchmark = false, bool high_precision = false)
+test_blur(bool benchmark = false, bool high_precision = false, bool compare_spectral = false)
 {
     if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
         fprintf(stderr, "Cannot initialize blur test video: %s\n", SDL_GetError());
@@ -361,7 +362,7 @@ test_blur(bool benchmark = false, bool high_precision = false)
     gpu_update_canvas(r, milton.canvas, view);
     if ( benchmark ) {
         fprintf(stdout, "Blur benchmark (%s precision)\n", high_precision ? "high" : "standard");
-        bool passed = test_blur_performance(&milton);
+        bool passed = test_blur_performance(&milton, compare_spectral);
         gpu_free_strokes(r, milton.canvas);
         gpu_release_data(r);
         arena_free(&milton.root_arena);
@@ -371,6 +372,7 @@ test_blur(bool benchmark = false, bool high_precision = false)
         return passed;
     }
     const bool banding = test_blur_banding(&milton, window);
+    const bool spectral = test_spectral_blur_gpu(&milton);
     Layer* layer = milton.canvas->working_layer;
     v2l line[] = {raster_to_canvas(view, v2l{100, 160}), raster_to_canvas(view, v2l{220, 160})};
     f32 pressure[] = {1, 1};
@@ -553,7 +555,7 @@ test_blur(bool benchmark = false, bool high_precision = false)
         SDL_GL_DeleteContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
-        return passed && banding;
+        return passed && banding && spectral;
     }
 }
 
@@ -598,6 +600,7 @@ test_blur_continuous()
         milton.flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
         milton.mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = false;
         milton.current_mode = MiltonMode::BLUR;
+        milton.settings->blur_spectral_mixing = 1;
         milton.settings->blur_continuous = 1;
         milton.settings->blur_continuous_rate = 10.0f;
         milton_update_brushes(&milton);
@@ -616,7 +619,8 @@ test_blur_continuous()
         frame({160, 160}, 0, true);
         frame({160, 160}, 0, true);
         u32 due = milton.blur_repeat_due_ms;
-        bool held = milton.working_stroke.num_points > 0 && due != 0 && platform.wake_after_ms > 0;
+        bool held = milton.working_stroke.num_points > 0 && due != 0 && platform.wake_after_ms > 0
+                 && (milton.working_stroke.flags & StrokeFlag_SPECTRAL_BLUR);
         blur_continuous_tick(&milton, due);
         blur_continuous_tick(&milton, due + 100);
         held = held && layer->strokes.count == strokes_before + 2
@@ -636,6 +640,9 @@ test_blur_continuous()
         frame({}, MiltonInputFlags_REDO, false);
         held = held && layer->strokes.count == strokes_before + 3
                && milton.canvas->history.count == history_before + 3 && milton.canvas->redo_stack.count == 0;
+        for ( i64 i = strokes_before; i < layer->strokes.count; ++i ) {
+            held = held && (get(&layer->strokes, i)->flags & StrokeFlag_SPECTRAL_BLUR);
+        }
         milton.settings->blur_continuous = 0;
         milton.platform = NULL;
         if ( !held ) { fprintf(stderr, "Continuous blur repeats/undo FAILED\n"); }

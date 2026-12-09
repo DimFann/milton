@@ -1,6 +1,13 @@
 void
 gpu_release_data(RenderBackend* r)
 {
+    glDeleteTextures(array_count(r->spectral_blur_textures), r->spectral_blur_textures);
+    for ( GLuint& texture : r->spectral_blur_textures ) { texture = 0; }
+    r->spectral_blur_size = {};
+    if ( r->spectral_blur_fbo ) {
+        glDeleteFramebuffersEXT(1, &r->spectral_blur_fbo);
+        r->spectral_blur_fbo = 0;
+    }
     glDeleteTextures(1, &r->liquefy_preview_texture);
     r->liquefy_preview_texture = 0;
     r->liquefy_preview_valid = false;

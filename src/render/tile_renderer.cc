@@ -199,8 +199,9 @@ gpu_clear_tile_cache(RenderBackend* r)
                          w->opacity_stroke_texture, w->stencil_texture,
                          w->tile_paint_texture, cache->underlay, w->blur_brush_textures[0], w->blur_brush_textures[1]};
     glDeleteTextures(array_count(textures), textures);
-    GLuint fbos[] = {w->fbo, cache->fbo};
-    glDeleteFramebuffersEXT(2, fbos);
+    glDeleteTextures(array_count(w->spectral_blur_textures), w->spectral_blur_textures);
+    GLuint fbos[] = {w->fbo, cache->fbo, w->spectral_blur_fbo};
+    glDeleteFramebuffersEXT(array_count(fbos), fbos);
     if ( cache->quad ) { glDeleteBuffers(1, &cache->quad); }
     GLuint display_textures[] = {cache->display_history, cache->display_from, cache->navigation_texture};
     glDeleteTextures(array_count(display_textures), display_textures);
@@ -793,6 +794,9 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
         w->replay_elements = {}; w->replay_effects = {};
         w->group_textures = {};
         for ( GLuint& texture : w->blur_brush_textures ) { texture = 0; }
+        for ( GLuint& texture : w->spectral_blur_textures ) { texture = 0; }
+        w->spectral_blur_size = {};
+        w->spectral_blur_fbo = 0;
         w->width = w->height = 0;
         w->allocated_width = w->allocated_height = 0;
         w->cook_deadline = 0;

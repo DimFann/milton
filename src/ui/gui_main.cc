@@ -383,7 +383,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
          && platform->pointer.y >= 0 && platform->pointer.y < platform->height
          && !platform->imgui_pointer_captured
          && !gui_point_hovers(milton->gui, platform->pointer) ) {
-        const char* marker = milton->settings->blur_opacity_smoothing ? "S" : "B";
+        const char* marker = milton->settings->blur_opacity_smoothing ? "S"
+                           : milton->settings->blur_spectral_mixing ? "P" : "B";
         const ImFont* font = ImGui::GetFont();
         const f32 font_size = max(ui_scale * 10.0f, ImGui::GetFontSize() * 0.75f);
         const ImVec2 text_size = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, marker);

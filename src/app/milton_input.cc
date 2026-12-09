@@ -520,17 +520,16 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( milton->working_stroke.num_points == 0 ) {
         milton->blur_repeat_due_ms = 0;
         milton->blur_repeat_count = 0;
+        milton->working_stroke.flags &= ~(StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH | StrokeFlag_SPECTRAL_BLUR);
         if ( milton->current_mode == MiltonMode::BLUR ) {
             if ( milton->settings->blur_opacity_smoothing ) {
                 milton->working_stroke.flags |= StrokeFlag_OPACITY_SMOOTH;
-                milton->working_stroke.flags &= ~StrokeFlag_BLUR;
             } else {
                 milton->working_stroke.flags |= StrokeFlag_BLUR;
-                milton->working_stroke.flags &= ~StrokeFlag_OPACITY_SMOOTH;
+                if ( milton->settings->blur_spectral_mixing ) {
+                    milton->working_stroke.flags |= StrokeFlag_SPECTRAL_BLUR;
+                }
             }
-        } else {
-            milton->working_stroke.flags &= ~StrokeFlag_BLUR;
-            milton->working_stroke.flags &= ~StrokeFlag_OPACITY_SMOOTH;
         }
         if ( milton->current_mode == MiltonMode::PEN && milton->settings->preserve_opacity ) {
             milton->working_stroke.flags |= StrokeFlag_PRESERVE_OPACITY;

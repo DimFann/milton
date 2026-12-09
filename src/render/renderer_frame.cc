@@ -1,3 +1,4 @@
+static void
 gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                   i32 view_width, i32 view_height, float background_alpha=1.0f,
                   bool navigation_preview = false)
@@ -264,7 +265,6 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
         GLuint program = r->blur_brush_program;
-        gl::use_program(program);
         float sigma = (float)re->radius / (6.0f * r->scale);
         int stages = 1;
         float variance = 1.0f;
@@ -273,32 +273,35 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             ++stages;
         }
         float first_step = sigma / sqrtf(variance);
-        gl::vertex_attrib_v2f(program, "a_position", r->vbo_screen_quad);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(texture_target, 0);
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(texture_target, 0);
         glActiveTexture(GL_TEXTURE0);
         // The cascaded filter's support is less than 0.6 brush radii on each axis.
-        scissor_stroke(re, (int)ceilf(0.6f * re->radius / r->scale) + 2);
-        for ( int pass = 0; pass < 2 * stages; ++pass ) {
-            glBindTexture(texture_target, pass == 0 ? target : r->blur_brush_textures[(pass - 1) % 2]);
-            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
-                                      r->blur_brush_textures[pass % 2], 0);
-            gl::set_uniform_i(program, "u_pass", pass / stages);
-            gl::set_uniform_f(program, "u_step", ldexpf(first_step, pass % stages));
-            glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        int padding = (int)ceilf(0.6f * re->radius / r->scale) + 2;
+        bool spectral = !opacity_smoothing && (re->flags & RenderElementFlags_SPECTRAL_BLUR);
+        if ( spectral ) {
+            gpu_prepare_spectral_blur(r, target, re->raster_bounds, padding, stages, first_step);
+        } else {
+            scissor_stroke(re, padding);
+            gpu_filter_brush_blur(r, target, r->blur_brush_textures[0], r->blur_brush_textures[1],
+                                  stages, first_step);
         }
         scissor_stroke(re, 1);
         glActiveTexture(GL_TEXTURE1);
-        glBindTexture(texture_target, r->blur_brush_textures[1]);
+        glBindTexture(texture_target, spectral ? r->spectral_blur_textures[0] : r->blur_brush_textures[1]);
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(texture_target, r->opacity_stroke_texture);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(texture_target, target);
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->blur_brush_textures[0], 0);
-        gl::set_uniform_i(program, "u_pass", opacity_smoothing ? 4 : 2);
-        glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        if ( spectral ) {
+            gpu_composite_spectral_blur(r);
+        } else {
+            gl::set_uniform_i(program, "u_pass", opacity_smoothing ? 4 : 2);
+            glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        }
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(texture_target, 0);
         glActiveTexture(GL_TEXTURE1);

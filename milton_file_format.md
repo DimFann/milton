@@ -17,6 +17,7 @@ RGBA `float32` swatches) for the additional colors.
 Stroke flag bit 5 enables Preserve opacity: the stroke's colour blends over the
 layer normally, but the resulting alpha is capped at max(existing, stroke).
 Older files with this bit set use the same rendering. Bit 6 denotes blur.
+Bit 10 on a blur stroke selects spectral pigment mixing.
 No stroke layout or file-format version change is required.
 
 ### Isolated layer merges (MLT minor version 11)

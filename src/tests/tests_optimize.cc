@@ -837,6 +837,9 @@ main(int argc, char** argv)
         return test_vram_stats() ? 0 : 1;
     }
 #endif
+    if ( argc == 2 && strcmp(argv[1], "--spectral-blur-performance") == 0 ) {
+        return test_blur(true, false, true) && test_blur(true, true, true) ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--blur-performance") == 0 ) {
         return test_navigation_preview() && test_input_priority() && test_brush_resize_priority()
                && test_blur(true) && test_blur(true, true) ? 0 : 1;

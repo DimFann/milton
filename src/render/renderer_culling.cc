@@ -298,5 +298,3 @@ box_filter_pass(RenderBackend* r, i64 kernel_size, int direction, bool large_ker
         }
     }
 }
-
-static void

@@ -321,6 +321,7 @@ struct MiltonSettings
     char  rotate_alt_key;       // Alternate hold-to-rotate key. Lowercase ASCII.
     u8    tilt_smoothing_percent;
     u8    custom_background_color;
+    u8    blur_spectral_mixing;
 };
 #pragma pack(pop)
 

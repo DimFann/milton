@@ -570,6 +570,9 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             }
             if (stroke->flags & StrokeFlag_BLUR) {
                 re->flags |= RenderElementFlags_BLUR;
+                if ( stroke->flags & StrokeFlag_SPECTRAL_BLUR ) {
+                    re->flags |= RenderElementFlags_SPECTRAL_BLUR;
+                }
             }
             if (stroke->flags & StrokeFlag_OPACITY_SMOOTH) {
                 re->flags |= RenderElementFlags_OPACITY_SMOOTH;
