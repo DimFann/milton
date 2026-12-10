@@ -559,9 +559,6 @@ gui_presets_section(Milton* milton)
     ImGui::AlignTextToFramePadding();
     ImGui::Text("Presets");
     ImGui::SameLine();
-    static float brush_preview_size_val = 64.f;
-    ImGui::SliderFloat("##brush_preview_size", &brush_preview_size_val, 32.0f, 128.0f);
-
     if ( gui_small_icon_button("add_preset", GuiIcon_ADD, "+") && presets.size() < MAX_BRUSH_PRESETS ) {
         begin_edit();
         int n = 0;
@@ -600,35 +597,6 @@ gui_presets_section(Milton* milton)
         }
         else {
             ImGui::AlignTextToFramePadding();
-#if defined(_WIN32)
-            // Brush preview rendering (using overlay drawlist for immediate mode OpenGL)
-            if ( !p->bitmap_pattern ) {  // Draw preview only for round/rect brushes, not bitmaps
-                constexpr float k_min_size = 32.0f;
-                constexpr float k_max_size = 128.0f;
-                
-                // Determine preview color based on brush type (round vs rect)
-                bool is_round = p->shape == 0;
-                ImU32 preview_color_32 = IM_COL32(
-                    is_round ? 175 : 110,
-                    is_round ? 198 : 186,
-                    is_round ? 249 : 198,
-                    (ImU32)(brush_preview_size_val / 2.0f));
-                
-                // Calculate icon diameter normalized to slider range (32-128px)
-                float icon_diameter = max((p->size / k_max_size) * brush_preview_size_val, 0.1f);
-                
-                // Get cursor position from ImGui and draw overlay circle before selectable text
-                ImVec2 cursor_pos = ImGui::GetCursorPos();
-                float radius = icon_diameter + 8.0f;
-                
-                // Draw filled circle overlay at adjusted position - small gap offset for visual separation
-                ImGui::GetOverlayDrawList()->AddCircleFilled(
-                    cursor_pos - ImVec2(radius + 16.0f, 0.0f), radius * 0.45f, preview_color_32);
-            }
-#else
-            // Brush preview rendering placeholder for non-Windows platforms
-#endif
-
             if ( ImGui::Selectable(p->name, false, 0, ImVec2(w, 0)) ) {
                 i32& pattern = library.bitmap_patterns[kind];
                 f32& spacing = library.bitmap_spacing[kind];

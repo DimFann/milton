@@ -279,9 +279,6 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
 
     ImGui::PushStyleColor(ImGuiCol_CheckMark,      color_slider); ++color_stack;
 
-    // Brush preview icon colors - light theme defaults
-    const auto color_preview_round     = ImVec4(0.68f, 0.796f, 1.0f, 255 * 0.32f);
-    const auto color_preview_rect      = ImVec4(0.43f, 0.76f, 1.0f, 255 * 0.32f);
 
     static b32 show_settings = false;
     b32 reset_gui = false;
