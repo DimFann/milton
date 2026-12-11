@@ -97,7 +97,9 @@ gui_dock_toolbar(MiltonGui* gui, f32 mouse_x, f32 screen_width)
     gui->toolbar_on_right = mouse_x >= screen_width*0.5f;
     const GuiDockSide inner = gui->toolbar_on_right ? GuiDock_RIGHT : GuiDock_LEFT;
     const GuiDockSide outer = gui->toolbar_on_right ? GuiDock_OUTER_RIGHT : GuiDock_OUTER_LEFT;
+    static int g_brush_preview_size = 64;
     const f32 pane_width = gui_docked_pane_width(gui, screen_width);
+
     const f32 toolbar_left = mouse_x - gui->toolbar_grab_offset;
     const f32 edge_distance = gui->toolbar_on_right
                               ? screen_width - toolbar_left - gui->scale*kToolsPanelWidth
@@ -532,6 +534,67 @@ gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
     ImGui::EndChild();
 }
 
+static int g_brush_preview_size = 64;
+
+static void
+draw_brush_stamp_preview(ImDrawList* draw, ImVec2 pos, const BrushPreset* p, int preview_size)
+{
+    if ( p->shape != BrushShape_ROUND && p->shape != BrushShape_RECTANGLE ) { return; }
+
+    const float aspect = p->shape_aspect;
+    const float angle = p->shape_angle;
+    const float hardness = p->hardness;
+
+    // Use a slightly transparent color to indicate it's a preview.
+    const ImU32 color = IM_COL32(150, 150, 150, 180);
+
+    if ( p->shape == BrushShape_ROUND ) {
+        float radius = (float)preview_size / 2.0f;
+        draw->AddCircleFilled(pos, radius, color, 32);
+    } else {
+        float w, h;
+        if ( aspect >= 1.0f ) {
+            w = (float)preview_size;
+            h = w / aspect;
+        } else {
+            h = (float)preview_size;
+            w = h * aspect;
+        }
+        const ImVec2 corners[4] = {
+            ImVec2(pos.x - w * 0.5f, pos.y - h * 0.5f),
+            ImVec2(pos.x + w * 0.5f, pos.y - h * 0.5f),
+            ImVec2(pos.x + w * 0.5f, pos.y + h * 0.5f),
+            ImVec2(pos.x - w * 0.5f, pos.y + h * 0.5f)
+        };
+
+        const float cos_a = cosf(angle);
+        const float sin_a = sinf(angle);
+
+        ImVec2 rotated_corners[4];
+        float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f;
+        for ( int i = 0; i < 4; ++i ) {
+            const float dx = corners[i].x - pos.x;
+            const float dy = corners[i].y - pos.y;
+            rotated_corners[i].x = pos.x + dx * cos_a - dy * sin_a;
+            rotated_corners[i].y = pos.y + dx * sin_a + dy * cos_a;
+            min_x = fminf(min_x, rotated_corners[i].x);
+            max_x = fmaxf(max_x, rotated_corners[i].x);
+            min_y = fminf(min_y, rotated_corners[i].y);
+            max_y = fmaxf(max_y, rotated_corners[i].y);
+        }
+
+        float bb_w = max_x - min_x;
+        float bb_h = max_y - min_y;
+        float scale = (float)preview_size / fmaxf(bb_w, bb_h);
+
+        for ( int i = 0; i < 4; ++i ) {
+            rotated_corners[i].x = pos.x + (rotated_corners[i].x - pos.x) * scale;
+            rotated_corners[i].y = pos.y + (rotated_corners[i].y - pos.y) * scale;
+        }
+        draw->AddConvexPolyFilled(rotated_corners, 4, color);
+    }
+}
+
 static void
 gui_presets_section(Milton* milton)
 {
@@ -571,78 +634,118 @@ gui_presets_section(Milton* milton)
         p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
         p->bitmap_spacing = library.bitmap_spacing[kind];
     }
-    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("New preset from the current settings"); }
+    ImGui::SameLine();
+    ImGui::Dummy(ImVec2(10.0f, 0.0f)); // Space between button and slider
+    ImGui::PushItemWidth(150);
+    if ( ImGui::SliderInt("##preview_size", &g_brush_preview_size, 32, 128) ) {
+        milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
+    }
+    ImGui::PopItemWidth();
+    ImGui::Dummy(ImVec2(0, 10));
 
-    const ImGuiStyle& st = ImGui::GetStyle();
-    const f32 small_w = ImGui::GetFrameHeight();
-    const f32 buttons_w = 3 * (small_w + st.ItemSpacing.x);
-    int to_remove = -1;
     for ( int i = 0; i < (int)presets.size(); ++i ) {
-        NamedBrushPreset* p = &presets[i];
-        if ( p->kind != kind || (p->bitmap_pattern && !bitmap_enabled) ) { continue; }
-        ImGui::PushID(i);
-        const f32 w = max(ImGui::GetContentRegionAvailWidth() - buttons_w, small_w);
-        if ( rename_idx == i ) {
-            if ( rename_grace == 2 ) { ImGui::SetKeyboardFocusHere(); }
-            ImGui::PushItemWidth(w);
-            bool done = ImGui::InputText("##rename", rename_buffer, sizeof(rename_buffer), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-            ImGui::PopItemWidth();
-            if ( rename_grace > 0 ) { --rename_grace; }
-            else if ( !ImGui::IsItemActive() ) { done = true; }
-            if ( done ) {
-                begin_edit();
-                snprintf(p->name, sizeof(p->name), "%s", rename_buffer[0] ? rename_buffer : "Preset");
-                rename_idx = -1;
+        auto& preset = presets[i];
+        if ( preset.kind != kind ) { continue; }
+
+        const bool is_bitmap = (preset.bitmap_pattern != 0);
+        const bool is_round = (preset.shape == BrushShape_ROUND);
+        const bool is_rect = (preset.shape == BrushShape_RECTANGLE);
+
+        float w = 0, h = 0;
+        if ( is_round || is_rect ) {
+            const float radius = g_brush_preview_size / 2.0f;
+            const float aspect = preset.shape_aspect;
+            if ( aspect >= 1.0f ) {
+                w = radius * 2.0f;
+                h = w / aspect;
+            } else {
+                h = radius * 2.0f;
+                w = h * aspect;
             }
         }
-        else {
-            ImGui::AlignTextToFramePadding();
-            if ( ImGui::Selectable(p->name, false, 0, ImVec2(w, 0)) ) {
-                i32& pattern = library.bitmap_patterns[kind];
-                f32& spacing = library.bitmap_spacing[kind];
-                const i32 previous_pattern = pattern;
-                const f32 previous_spacing = spacing;
-                if ( bitmap_enabled ) {
-                    pattern = p->bitmap_pattern;
-                    spacing = p->bitmap_spacing;
-                }
-                if ( (pattern == previous_pattern && spacing == previous_spacing) || gui_save_brush_library(library) ) {
-                    preset_apply(milton, p, p->corner_radius);
-                    milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
-                } else {
-                    pattern = previous_pattern;
-                    spacing = previous_spacing;
-                }
-            }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Use %s", p->name); }
-        }
+
+        const ImVec2 preview_pos = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(preview_pos);
+        
+        // Add a subtle border to the preview square
+        ImGui::Dummy(ImVec2(g_brush_preview_size, g_brush_preview_size));
+        ImGui::GetWindowDrawList()->AddRect(
+            {preview_pos.x, preview_pos.y},
+            {preview_pos.x + g_brush_preview_size, preview_pos.y + g_brush_preview_size},
+            IM_COL32(100, 100, 100, 255),
+            1.0f
+        );
+
+        const bool is_selected = (rename_idx == i);
+
         ImGui::SameLine();
-        if ( gui_small_icon_button("rename", GuiIcon_RENAME, "r") ) {
-            memcpy(rename_buffer, p->name, sizeof(rename_buffer));
+        
+        // Calculate the available width for the text and name
+        const float available_width = ImGui::GetContentRegionAvail().x - g_brush_preview_size - 16.0f;
+        const float final_width = max(0.0f, available_width);
+        
+        if ( ImGui::Selectable(preset.name, is_selected, 0, ImVec2(final_width, 0)) ) {
+            begin_edit(); // Start editing a preset
             rename_idx = i;
-            rename_grace = 2;
+
+            // Update active tool settings from the selected preset
+            auto& active_brush = milton->brushes[kind];
+            active_brush.radius = preset.size;
+            active_brush.alpha = preset.alpha;
+            active_brush.hardness = preset.hardness;
+            active_brush.pressure_opacity_min = preset.pressure_opacity_min;
+            active_brush.shape = preset.shape;
+            active_brush.pressure_size = preset.pressure_size;
+            active_brush.pressure_size_min = preset.pressure_size_min;
+            active_brush.shape_aspect = preset.shape_aspect;
+            active_brush.shape_angle = preset.shape_angle;
+            active_brush.tilt_angle = preset.tilt_angle;
+            
+            // NamedBrushPreset specific fields
+            active_brush.bitmap_spacing = preset.bitmap_spacing;
+            active_brush.corner_radius = preset.corner_radius;
         }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
-        ImGui::SameLine();
-        if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
-            begin_edit();
-            preset_capture(milton, p, kind);
-            p->corner_radius = milton->brushes[kind].corner_radius;
-            p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
-            p->bitmap_spacing = library.bitmap_spacing[kind];
+
+        // If the row is active/selected, we also want the preview area to be active
+        // Use a slightly larger hitbox to ensure it's clickable
+        if ( (rename_idx == i || ImGui::IsItemActive()) ) {
+            ImGui::SetCursorScreenPos(preview_pos);
+            ImGui::InvisibleButton("##square_hitbox", ImVec2(g_brush_preview_size + 2.0f, g_brush_preview_size + 2.0f));
+            if ( ImGui::IsItemActive() ) {
+                rename_idx = i;
+            }
         }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current settings to this preset"); }
+
+        if ( !is_bitmap && (is_round || is_rect) ) {
+            ImGui::PushClipRect(preview_pos, 
+                                {preview_pos.x + g_brush_preview_size, preview_pos.y + g_brush_preview_size}, 
+                                true);
+            draw_brush_stamp_preview(ImGui::GetWindowDrawList(), {preview_pos.x + g_brush_preview_size * 0.5f, preview_pos.y + g_brush_preview_size * 0.5f}, &preset, g_brush_preview_size);
+            ImGui::PopClipRect();
+        }
+    }
+
+    // Editing controls
+    if ( rename_idx != -1 ) {
+        auto& p = presets[rename_idx];
+        ImGui::PushItemWidth(-FLT_MIN);
+        ImGui::Separator();
+        ImGui::InputText("##rename", rename_buffer, sizeof(rename_buffer));
+        
+        if ( ImGui::Button("Save") ) {
+            strncpy(p.name, rename_buffer, sizeof(p.name) - 1);
+            p.name[sizeof(p.name) - 1] = '\0';
+            changed = false;
+            rename_idx = -1;
+        }
         ImGui::SameLine();
-        if ( gui_small_icon_button("delete", GuiIcon_TRASH, "-") ) { to_remove = i; }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete"); }
-        ImGui::PopID();
+        if ( ImGui::Button("Delete") ) {
+            presets.erase(presets.begin() + rename_idx);
+            changed = false;
+            rename_idx = -1;
+        }
+        ImGui::PopItemWidth();
     }
-    if ( to_remove >= 0 ) {
-        begin_edit();
-        presets.erase(presets.begin() + to_remove);
-        rename_idx = -1;
-    }
-    if ( changed && !gui_save_brush_library(library) ) { presets = std::move(previous); }
 }
 // Returns the height of the window.
 i32
