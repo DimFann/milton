@@ -616,6 +616,7 @@ gui_presets_section(Milton* milton)
 
     static int rename_idx = -1;
     static int rename_grace = 0;
+    static int selected_idx = -1;
     static char rename_buffer[sizeof(BrushPreset::name)] = {};
 
     ImGui::Separator();
@@ -676,7 +677,7 @@ gui_presets_section(Milton* milton)
             1.0f
         );
 
-        const bool is_selected = (rename_idx == i);
+        const bool is_selected = (selected_idx == i || rename_idx == i);
 
         ImGui::SameLine();
         
@@ -684,33 +685,67 @@ gui_presets_section(Milton* milton)
         const float available_width = ImGui::GetContentRegionAvail().x - g_brush_preview_size - 16.0f;
         const float final_width = max(0.0f, available_width);
         
-        if ( ImGui::Selectable(preset.name, is_selected, 0, ImVec2(final_width, 0)) ) {
-            begin_edit(); // Start editing a preset
-            rename_idx = i;
+        if ( rename_idx == i ) {
+            ImGui::PushItemWidth(final_width);
+            ImGui::InputText("##rename", rename_buffer, sizeof(rename_buffer));
+            ImGui::PopItemWidth();
+        } else {
+            if ( ImGui::Selectable(preset.name, is_selected, 0, ImVec2(final_width, 0)) ) {
+                begin_edit(); // Start editing a preset
+                selected_idx = i;
+                rename_idx = i;
 
-            // Update active tool settings from the selected preset
-            auto& active_brush = milton->brushes[kind];
-            active_brush.radius = preset.size;
-            active_brush.alpha = preset.alpha;
-            active_brush.hardness = preset.hardness;
-            active_brush.pressure_opacity_min = preset.pressure_opacity_min;
-            active_brush.shape = preset.shape;
-            active_brush.pressure_size = preset.pressure_size;
-            active_brush.pressure_size_min = preset.pressure_size_min;
-            active_brush.shape_aspect = preset.shape_aspect;
-            active_brush.shape_angle = preset.shape_angle;
-            active_brush.tilt_angle = preset.tilt_angle;
-            
-            // NamedBrushPreset specific fields
-            active_brush.bitmap_spacing = preset.bitmap_spacing;
-            active_brush.corner_radius = preset.corner_radius;
+                // Update active tool settings from the selected preset
+                auto& active_brush = milton->brushes[kind];
+                active_brush.radius = preset.size;
+                active_brush.alpha = preset.alpha;
+                active_brush.hardness = preset.hardness;
+                active_brush.pressure_opacity_min = preset.pressure_opacity_min;
+                active_brush.shape = preset.shape;
+                active_brush.pressure_size = preset.pressure_size;
+                active_brush.pressure_size_min = preset.pressure_size_min;
+                active_brush.shape_aspect = preset.shape_aspect;
+                active_brush.shape_angle = preset.shape_angle;
+                active_brush.tilt_angle = preset.tilt_angle;
+                
+                // NamedBrushPreset specific fields
+                active_brush.bitmap_spacing = preset.bitmap_spacing;
+                active_brush.corner_radius = preset.corner_radius;
+            }
+        }
+
+        ImGui::SameLine();
+
+        // Row controls
+        if ( gui_small_icon_button("##rename_btn", GuiIcon_RENAME, "Rename") ) {
+            rename_idx = i;
+            strncpy(rename_buffer, preset.name, sizeof(rename_buffer) - 1);
+            rename_buffer[sizeof(rename_buffer) - 1] = '\0';
+        }
+        ImGui::SameLine();
+        if ( gui_small_icon_button("##save_btn", GuiIcon_SAVE, "Save") ) {
+            if ( rename_idx != -1 ) {
+                auto& p = presets[rename_idx];
+                strncpy(p.name, rename_buffer, sizeof(p.name) - 1);
+                p.name[sizeof(p.name) - 1] = '\0';
+                changed = false;
+                rename_idx = -1;
+            }
+        }
+        ImGui::SameLine();
+        if ( gui_small_icon_button("##trash_btn", GuiIcon_TRASH, "Trash") ) {
+            if ( rename_idx != -1 ) {
+                presets.erase(presets.begin() + rename_idx);
+                changed = false;
+                rename_idx = -1;
+            }
         }
 
         // If the row is active/selected, we also want the preview area to be active
         // Use a slightly larger hitbox to ensure it's clickable
         if ( (rename_idx == i || ImGui::IsItemActive()) ) {
             ImGui::SetCursorScreenPos(preview_pos);
-            ImGui::InvisibleButton("##square_hitbox", ImVec2(g_brush_preview_size + 2.0f, g_brush_preview_size + 2.0f));
+            ImGui::InvisibleButton("##square_hitbox", ImVec2(g_brush_preview_size + final_width, g_brush_preview_size + 2.0f));
             if ( ImGui::IsItemActive() ) {
                 rename_idx = i;
             }
@@ -725,27 +760,7 @@ gui_presets_section(Milton* milton)
         }
     }
 
-    // Editing controls
-    if ( rename_idx != -1 ) {
-        auto& p = presets[rename_idx];
-        ImGui::PushItemWidth(-FLT_MIN);
-        ImGui::Separator();
-        ImGui::InputText("##rename", rename_buffer, sizeof(rename_buffer));
-        
-        if ( ImGui::Button("Save") ) {
-            strncpy(p.name, rename_buffer, sizeof(p.name) - 1);
-            p.name[sizeof(p.name) - 1] = '\0';
-            changed = false;
-            rename_idx = -1;
-        }
-        ImGui::SameLine();
-        if ( ImGui::Button("Delete") ) {
-            presets.erase(presets.begin() + rename_idx);
-            changed = false;
-            rename_idx = -1;
-        }
-        ImGui::PopItemWidth();
-    }
+    // Editing controls block removed - integrated into row layout
 }
 // Returns the height of the window.
 i32
