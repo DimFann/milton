@@ -174,7 +174,7 @@ profile_bristle_subpixel(Milton* milton, const char* output)
     std::vector<u8> images[2] = {std::vector<u8>(bytes), std::vector<u8>(bytes)};
     bool passed = true;
     for ( int variant = 0; variant < 2; ++variant ) {
-        gpu_bristle_cull_subpixel = variant != 0;
+        r->legacy_bristle_cutoff = variant != 0;
         gpu_free_strokes(r, milton->canvas);
         glFinish();
         u64 start = SDL_GetPerformanceCounter();
@@ -200,10 +200,10 @@ profile_bristle_subpixel(Milton* milton, const char* output)
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, images[variant].data());
         fprintf(stdout, "%s: cold %.2f ms (cook %.2f), warm uncached %.2f ms, %lld elements\n",
-                variant ? "Skip under 1 px" : "All bristles", cold, cook, warm / 3, (long long)elements);
+                variant ? "Legacy cutoff" : "All bristles", cold, cook, warm / 3, (long long)elements);
         passed &= glGetError() == GL_NO_ERROR;
     }
-    gpu_bristle_cull_subpixel = true;
+    r->legacy_bristle_cutoff = false;
     gpu_free_strokes(r, milton->canvas);
     std::vector<u8> diff(bytes);
     size_t changed = 0, changed_over_2 = 0;

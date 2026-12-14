@@ -300,6 +300,7 @@ struct RenderBackend
     int opacity_stroke_runs;
     bool separate_bristle_fill;
     bool cpu_bristles;
+    bool legacy_bristle_cutoff;
     bool tile_cache_unlimited;
     int tile_job_limit;
     bool disable_display_transitions;

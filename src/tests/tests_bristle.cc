@@ -182,7 +182,6 @@ test_bristle()
                              StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY,
                              StrokeFlag_PRESERVE_OPACITY | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY};
         f32 angles[] = {0, 0};
-        gpu_bristle_cull_subpixel = false;
         for ( int diagonal = 0; diagonal < 2; ++diagonal ) {
             for ( int ellipse = 0; ellipse < 2; ++ellipse ) {
                 map.tips[0].minor = ellipse ? 250 : 0;
@@ -208,7 +207,6 @@ test_bristle()
                 }
             }
         }
-        gpu_bristle_cull_subpixel = true;
         gpu_free_strokes(ws, 1, r);
         *ws = saved_working;
     }
@@ -239,15 +237,15 @@ test_bristle()
             }
             return count;
         };
-        check(visible_tips(1024) == 2, "subpixel tips are skipped but one-pixel tips remain visible");
-        check(visible_tips(2048) == 0, "zooming out skips newly subpixel tips");
-        check(visible_tips(512) == 3, "zooming in restores previously skipped tips");
-        check(visible_tips(1024) == 2, "returning to the original zoom restores its cutoff");
+        for ( i64 scale : {512, 1024, 2048, 4096, 1024} ) {
+            check(visible_tips(scale) == map.count, "zooming keeps all working tips across the one-pixel boundary");
+        }
         gpu_free_strokes(ws, 1, r);
         // Compare even and odd runs against resolving every tip back to the layer.
         ws->flags = StrokeFlag_PRESERVE_OPACITY;
         ws->brush.color = {0.5f, 0, 0, 0.5f};
         for ( int tips : {2, 3} ) {
+            map.count = tips;
             ws->brush.radius = tips == 2 ? view->scale : view->scale * 8;
             ws->bounding_rect = bounding_box_for_stroke(ws);
             std::vector<u8> grouped, separate(size * size * 4);
@@ -284,11 +282,11 @@ test_bristle()
         map.count = 1;
         std::vector<u8> output((size_t)size * size * 4 * 4);
         check(gpu_render_to_buffer(&m, output.data(), 1, 0, 0, size, size, 0)
-              && output[4 * (160 * size + 160) + 3] == 0,
-              "export omits a tip smaller than one output pixel");
+              && output[4 * (160 * size + 160) + 3] > 0,
+              "export retains a tip smaller than one output pixel");
         check(gpu_render_to_buffer(&m, output.data(), 2, 0, 0, size, size, 0)
               && output[4 * (320 * size * 2 + 320) + 3] > 0,
-              "higher-resolution export restores the same tip");
+              "higher-resolution export retains the same tip");
         gpu_free_strokes(ws, 1, r);
         *ws = saved_working;
     }
@@ -422,8 +420,8 @@ test_bristle()
             }
             return count;
         };
-        check(committed_tips(threshold + 1) == 3 && committed_tips(threshold) == 4,
-              "committed strokes apply the same one-pixel cutoff");
+        check(committed_tips(threshold) == 4 && committed_tips(threshold + 1) == 4
+              && committed_tips(threshold * 4) == 4, "committed bristles retain subpixel tips");
     }
     draw();
     check(r->replay_cache_hit, "committed strand geometry reuses the replay cache");

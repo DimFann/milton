@@ -1,7 +1,3 @@
-#if defined(TESTING)
-static bool gpu_bristle_cull_subpixel = true;
-#endif
-
 // Append independent GPU tip geometry while retaining one document stroke and render handle.
 static void
 gpu_append_stroke(RenderBackend* r, CanvasView* view, Stroke* stroke, bool working = false)
@@ -12,13 +8,13 @@ gpu_append_stroke(RenderBackend* r, CanvasView* view, Stroke* stroke, bool worki
     const i64 first = r->clip_array.count;
     for ( i32 i = 0; i < count; ++i ) {
         RenderElement element = stroke->bristles ? root->bristle_elements[i] : *root;
-        if ( stroke->bristles
+        // Even a subpixel tip contributes fractional coverage. Only the
+        // comparison benchmark reproduces the former one-pixel cutoff.
 #if defined(TESTING)
-             && gpu_bristle_cull_subpixel
-#endif
-             && 2.0 * element.radius < (double)view->scale ) {
+        if ( r->legacy_bristle_cutoff && stroke->bristles && 2.0 * element.radius < view->scale ) {
             continue;
         }
+#endif
         element.group_id = stroke->group_id;
         if ( stroke->bristles ) {
             if ( r->clip_array.count > first ) {
