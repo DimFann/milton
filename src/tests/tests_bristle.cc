@@ -275,6 +275,30 @@ test_bristle()
             check(worst_delta <= 1, "bristle composite agrees with the separate opacity fill within one level");
         }
         gpu_free_strokes(ws, 1, r);
+        // Two full batches and a single trailing tip. The left cap extends
+        // outside the view and the mask cuts through every tip.
+        points[0] = raster_to_canvas(view, {-5, 160});
+        points[1] = raster_to_canvas(view, {48, 160});
+        v2l box[] = {raster_to_canvas(view, {20, 120}), raster_to_canvas(view, {70, 120}),
+                     raster_to_canvas(view, {70, 200}), raster_to_canvas(view, {20, 200})};
+        ws->mask = stroke_mask_create(box, 4);
+        map.count = 33;
+        for ( int i = 3; i < map.count; ++i ) { map.tips[i] = map.tips[i % 3]; }
+        ws->bounding_rect = bounding_box_for_stroke(ws);
+        std::vector<u8> batched, individual;
+        draw(&batched);
+        GLuint program = r->batch_program;
+        check(!program || r->opacity_stroke_runs == 3, "33 tips fit two batches and one single draw");
+        check(alpha(10, 160) == 0 && alpha(30, 160) > 0, "batch composite respects the stroke mask");
+        r->batch_program = 0;
+        draw(&individual);
+        r->batch_program = program;
+        check(r->opacity_stroke_runs == 33 && batched == individual, "masked batches match single tip fallback");
+        gpu_free_strokes(ws, 1, r);
+        stroke_mask_free(ws->mask);
+        ws->mask = nullptr;
+        points[0] = raster_to_canvas(view, {80, 160});
+        points[1] = raster_to_canvas(view, {240, 160});
         ws->flags = 0;
         ws->brush.color = {1, 0, 0, 1};
         ws->brush.radius = view->scale;

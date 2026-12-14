@@ -18,7 +18,13 @@ out vec3 v_debug_color;
 
 
 // w is zero for pre-expanded geometry, otherwise it is the tip depth.
+#ifdef TIP_BATCH
+uniform vec4 u_tips[16];
+vec4 u_tip;
+out float v_slot;
+#else
 uniform vec4 u_tip;
+#endif
 uniform float u_tip_padding;
 
 vec4
@@ -38,6 +44,16 @@ tip_endpoint(vec4 point, vec2 low)
 void
 main()
 {
+#ifdef TIP_BATCH
+#if __VERSION__ >= 330
+    int slot = gl_InstanceID;
+#else
+    int slot = gl_InstanceIDARB;
+#endif
+    v_slot = float(slot);
+    u_tip = u_tips[slot];
+    set_shape(slot);
+#endif
     if (u_tip.w > 0.0) {
         vec2 corner = sign(a_position.xy);
         vec4 low = abs(a_position) - 1.0;
@@ -51,6 +67,9 @@ main()
         vec2 edge = corner.x * axis + corner.y * vec2(axis.y, -axis.x);
         gl_Position = vec4(canvas_to_raster_gl(endpoint + edge * (radius + u_tip_padding)),
                            u_tip.w / MAX_DEPTH_VALUE, 1.0);
+#ifdef TIP_BATCH
+        gl_Position.xy += 2.0 * u_tiles[slot].xy / u_screen_size;
+#endif
         v_bitmap_phase = 0.0;
         return;
     }

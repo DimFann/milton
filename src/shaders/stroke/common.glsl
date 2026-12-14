@@ -12,16 +12,34 @@ uniform vec2  u_pan_center;
 uniform ivec2 u_zoom_center;
 uniform vec2  u_screen_size;
 uniform int   u_scale;
+#ifdef TIP_BATCH
+uniform vec4 u_shapes[16];
+uniform vec2 u_tiles[16];
+float u_radius;
+int u_shape;
+vec2 u_shape_axis;
+float u_shape_aspect;
+
+void set_shape(int slot)
+{
+    vec4 shape = u_shapes[slot];
+    u_radius = shape.w;
+    u_shape_axis = shape.xy;
+    u_shape_aspect = shape.z;
+    u_shape = shape.z > 0.0 ? 3 : 0;
+}
+#else
 uniform float u_radius;
 
 // Brush shape. 0: round. 1: rectangle with its long half-extent along u_shape_axis (canvas space).
 // For rectangles u_radius is the long half-extent and u_shape_aspect the short/long ratio.
 uniform int   u_shape;
+uniform vec2  u_shape_axis;
+uniform float u_shape_aspect;
+#endif
 uniform float u_size_min;       // Minimum size fraction when pressure controls size.
 uniform int   u_size_pressure;  // 0: pressure does not change the brush size.
-uniform vec2  u_shape_axis;
 uniform int   u_dynamic_angle;
-uniform float u_shape_aspect;
 uniform float u_corner_radius;
 uniform int   u_bristle;
 

@@ -217,6 +217,9 @@ struct RenderBackend
 
     GLuint stroke_clear_program;
     GLuint stroke_info_program;
+    GLuint batch_program;
+    StrokeShaderLocations batch_locations;
+    GLint batch_tips, batch_shapes, batch_tiles, batch_bounds, composite_tiles, composite_count;
 
     // TODO: If we add more variations we probably will want to automate this...
     GLuint stroke_fill_program_pressure;

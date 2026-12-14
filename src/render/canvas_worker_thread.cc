@@ -147,7 +147,7 @@ canvas_worker_release_renderer(RenderBackend* r)
     glDeleteFramebuffersEXT(1, &r->fbo);
     if ( r->vao ) { glDeleteVertexArrays(1, &r->vao); }
     GLuint programs[] = {r->stroke_program, r->stroke_eraser_program, r->stroke_clear_program,
-        r->stroke_info_program, r->stroke_fill_program_pressure, r->stroke_fill_program_distance,
+        r->stroke_info_program, r->batch_program, r->stroke_fill_program_pressure, r->stroke_fill_program_distance,
         r->stroke_fill_program_pressure_distance, r->quad_program, r->picker_program,
                 r->hud_picker_program, r->layer_blend_program, r->outline_program, r->exporter_program, r->texture_fill_program,
         r->postproc_program, r->blur_program, r->blur_brush_program, r->spectral_blur_program

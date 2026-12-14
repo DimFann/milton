@@ -6,6 +6,23 @@ uniform float u_step;
 uniform int u_pass;
 uniform vec4 u_preserve_color;
 uniform float u_levels;
+#ifdef TIP_BATCH
+uniform vec2 u_tiles[16];
+uniform int u_tip_count;
+#else
+const int u_tip_count = 1;
+#endif
+
+vec4 quantize(vec4 color)
+{
+    return floor(clamp(color, 0.0, 1.0) * u_levels + 0.5) * (1.0 / u_levels);
+}
+
+vec4 preserve(vec4 dst, vec4 src)
+{
+    vec4 over = src + dst * (1.0 - src.a);
+    return over.a > 0.0 ? over * (max(dst.a, src.a) / over.a) : vec4(0.0);
+}
 
 void main()
 {
@@ -23,19 +40,23 @@ void main()
             float alpha = mix(dst.a, local_alpha, strength);
             out_color = vec4(dst.rgb * (alpha / dst.a), alpha);
         }
-    } else if (u_pass == 3 || u_pass == 5) {
-        // Preserve opacity: the color of a normal over-blend at alpha max(layer, stroke).
+    } else if (u_pass == 3) {
+        out_color = preserve(texture(u_canvas, uv), texture(u_mask, uv));
+    } else if (u_pass == 5) {
+        // One accumulator per tip. Reproduce the normalized texture writes
+        // between successive blends, including the original stroke fill.
         vec4 dst = texture(u_canvas, uv);
-        vec4 src = texture(u_mask, uv);
-        if (u_pass == 5) {
-            // Resolve stroke_info as in stroke_fill and retain the normalized
-            // intermediate texture's precision before compositing each tip.
-            float alpha = max(src.g, min(src.a, src.r));
-            vec4 scaled = clamp(u_preserve_color * alpha, 0.0, 1.0) * u_levels;
-            src = floor(scaled + 0.5) * (1.0 / u_levels);
+        for (int i = 0; i < u_tip_count; ++i) {
+            vec2 pos = gl_FragCoord.xy;
+#ifdef TIP_BATCH
+            if (u_tip_count > 1) { pos += u_tiles[i]; }
+#endif
+            vec4 info = texture(u_mask, pos / u_screen_size);
+            float alpha = max(info.g, min(info.a, info.r));
+            dst = preserve(dst, quantize(u_preserve_color * alpha));
+            if (i + 1 < u_tip_count) { dst = quantize(dst); }
         }
-        vec4 over = src + dst * (1.0 - src.a);
-        out_color = over.a > 0.0 ? over * (max(dst.a, src.a) / over.a) : vec4(0.0);
+        out_color = dst;
     } else {
         // Cascaded binomial filters approximate a Gaussian without skipping
         // thin paint when zoom makes the blur radius larger than a few pixels.

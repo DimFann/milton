@@ -73,7 +73,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     DArray<RenderElement>* clip_array = &r->clip_array;
 
     GLuint stencil_source = 0;
-    auto stroke_pass = [r, &stencil_source](RenderElement* re, GLuint program, const StrokeShaderLocations* loc) {
+    auto prepare_stencil = [r, &stencil_source](RenderElement* re) {
         if ( re->mask.enabled ) {
             if ( re->mask.hidden ) { return; }
             // Even-odd fill of each clip level into its own stencil bit, then draw only where all levels pass.
@@ -115,6 +115,10 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             glStencilFunc(GL_EQUAL, re->mask.ref, bits);
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         }
+    };
+    auto stroke_pass = [&](RenderElement* re, GLuint program, const StrokeShaderLocations* loc, int instances = 0) {
+        if ( re->mask.enabled && re->mask.hidden ) { return; }
+        if ( !instances ) { prepare_stencil(re); }
         gl::use_program(program);
         glUniform4fv(loc->u_tip, 1, re->tip.d);
         if ( re->tip.w ) { glUniform1f(loc->u_tip_padding, (f32)re->padding_scale); }
@@ -164,7 +168,11 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
         }
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, re->indices);
-        glDrawElements(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0);
+        if ( instances ) {
+            glDrawElementsInstanced(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0, instances);
+        } else {
+            glDrawElements(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0);
+        }
         // A deleted VBO leaves its offset looking like a client pointer in a
         // compatibility context. Do not leave those arrays enabled for later draws.
         if ( re->attribute_offset ) {
@@ -175,9 +183,9 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         if ( re->mask.enabled ) { glDisable(GL_STENCIL_TEST); }
     };
 
-    auto set_stroke_info = [r](RenderElement* re, f32 master_alpha) {
-        const StrokeShaderLocations* loc = &r->stroke_info_locations;
-        gl::use_program(r->stroke_info_program);
+    auto set_stroke_info = [r](RenderElement* re, f32 master_alpha, int instances = 0) {
+        const StrokeShaderLocations* loc = instances ? &r->batch_locations : &r->stroke_info_locations;
+        gl::use_program(instances ? r->batch_program : r->stroke_info_program);
         if ( loc->u_use_pressure >= 0 ) {
             glUniform1i(loc->u_use_pressure, (re->flags & RenderElementFlags_PRESSURE_TO_OPACITY) != 0);
         }
@@ -201,20 +209,26 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         }
     };
 
-    auto scissor_stroke = [&](RenderElement* re, int padding) {
+    auto scissor_stroke = [&](RenderElement* re, int padding, i64 available = 0) {
         int left = max(x, re->raster_bounds.left - padding);
         int right = min(x + w, re->raster_bounds.right + padding);
         int top = max(r->height - y - h, re->raster_bounds.top - padding);
         int bottom = min(r->height - y, re->raster_bounds.bottom + padding);
+        if ( available > 1 ) {
+            BristleDrawBatch batch = gpu_prepare_bristle_batch(r, re, available, left, r->height - bottom,
+                                                                 right - left, bottom - top);
+            if ( batch.count ) { return batch; }
+        }
         glScissor(left, r->height - bottom, max(0, right - left), max(0, bottom - top));
+        return BristleDrawBatch{};
     };
     // Accumulate overlapping segments once. Preserve Opacity can resolve a bristle
     // directly in the composite shader instead of drawing its geometry again.
-    auto render_opacity_stroke = [&](RenderElement* re, f32 master_alpha, v4f color, bool resolve_in_composite) {
+    auto render_opacity_stroke = [&](RenderElement* re, f32 master_alpha, v4f color, bool resolve_in_composite, i64 available = 0) {
 #if defined(TESTING)
         ++r->opacity_stroke_runs;
 #endif
-        scissor_stroke(re, 2);
+        BristleDrawBatch batch = scissor_stroke(re, 2, available);
         glClearColor(0,0,0,0);
         if ( !resolve_in_composite ) {
             if ( !r->opacity_stroke_texture ) {
@@ -229,9 +243,13 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glEnable(GL_BLEND);
         glBlendEquationSeparate(GL_MAX, GL_FUNC_ADD);
         glBlendFunc(GL_ONE, GL_ONE);
-        set_stroke_info(re, master_alpha);
-        stroke_pass(re, r->stroke_info_program, &r->stroke_info_locations);
-        if ( resolve_in_composite ) { return; }
+        set_stroke_info(re, master_alpha, batch.count);
+        if ( batch.count ) {
+            stroke_pass(re, r->batch_program, &r->batch_locations, batch.count);
+        } else {
+            stroke_pass(re, r->stroke_info_program, &r->stroke_info_locations);
+        }
+        if ( resolve_in_composite ) { return batch; }
 
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->opacity_stroke_texture, 0);
         glBindTexture(texture_target, r->stroke_info_texture);
@@ -241,11 +259,12 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         RenderElement fill = *re;
         fill.color = color;
         stroke_pass(&fill, r->stroke_fill_program_pressure, &r->stroke_fill_pressure_locations);
+        return batch;
     };
     // All visible tips in a master cover the same scissor. Alternate destinations
     // within that rectangle, restoring the layer before any cache or layer boundary.
     bool preserve_in_scratch = false;
-    auto apply_preserve_opacity = [&](RenderElement* re, GLuint target, bool resolve_in_composite) {
+    auto apply_preserve_opacity = [&](RenderElement* re, GLuint target, bool resolve_in_composite, BristleDrawBatch& batch) {
         if ( !r->blur_brush_textures[0] ) {
             for ( GLuint& texture : r->blur_brush_textures ) {
                 texture = gl::new_color_texture(r->width, r->height, r->color_format);
@@ -253,10 +272,14 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         }
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
+        scissor_stroke(re, 2);
+        // Stencil stays in canvas coordinates. Mask every destination write,
+        // including a single trailing tip and the final scratch copy.
+        bool masked = resolve_in_composite && re->mask.enabled && !re->mask.hidden;
+        if ( masked ) { prepare_stencil(re); }
         GLuint program = r->blur_brush_program;
         gl::use_program(program);
         gl::vertex_attrib_v2f(program, "a_position", r->vbo_screen_quad);
-        scissor_stroke(re, 2);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(texture_target, 0);
         glActiveTexture(GL_TEXTURE2);
@@ -266,7 +289,9 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glBindTexture(texture_target, preserve_in_scratch ? scratch : target);
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
                                   preserve_in_scratch ? target : scratch, 0);
+        if ( batch.count ) { glUniform2fv(r->composite_tiles, batch.count, batch.tiles[0].d); }
         glUniform1i(r->blur_pass_location, resolve_in_composite ? 5 : 3);
+        if ( resolve_in_composite ) { glUniform1i(r->composite_count, max(batch.count, 1)); }
         if ( resolve_in_composite ) { glUniform4fv(r->preserve_color_location, 1, re->color.d); }
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
         glActiveTexture(GL_TEXTURE2);
@@ -279,6 +304,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             gpu_fill_with_texture(r);
             preserve_in_scratch = false;
         }
+        if ( masked ) { glDisable(GL_STENCIL_TEST); }
         glScissor(x, y, w, h);
         // No other stroke consumes depth until this master ends.
         if ( !(re->flags & RenderElementFlags_MORE_TIPS) ) { glClear(GL_DEPTH_BUFFER_BIT); }
@@ -642,8 +668,11 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 #if defined(TESTING)
                         resolve_in_composite &= !r->separate_bristle_fill;
 #endif
-                        render_opacity_stroke(re, 1.0f, re->color, resolve_in_composite);
-                        apply_preserve_opacity(re, layer_texture, resolve_in_composite);
+                        i64 end = i < cache_end ? cache_end : clip_array->count;
+                        BristleDrawBatch batch = render_opacity_stroke(re, 1.0f, re->color, resolve_in_composite,
+                                                                       resolve_in_composite ? end - i : 0);
+                        if ( batch.count ) { i += batch.count - 1; }
+                        apply_preserve_opacity(&clip_array->data[i], layer_texture, resolve_in_composite, batch);
                     }
                     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, layer_texture, 0);
                     continue;

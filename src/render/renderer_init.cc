@@ -163,21 +163,38 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         gl::set_uniform_i(r->stroke_eraser_program, "u_info", 1);
     }
     // Stroke info program
-    {
-        GLuint objs[2];
-        objs[0] = stroke_vs;
-        objs[1] = gl::compile_shader(g_stroke_info_f, GL_FRAGMENT_SHADER,
-#if USE_GL_3_2
-                                     "");
-#else
-                                     "#ifdef GL_ARB_shader_texture_lod\n"
-                                     "#extension GL_ARB_shader_texture_lod : enable\n"
-                                     "#endif\n");
+    char* info_config = "";
+    char* instance_config = "";
+    char* batch_config = "#define TIP_BATCH 1\n";
+    bool instancing = glDrawElementsInstanced != nullptr;
+#if !USE_GL_3_2
+    info_config = "#ifdef GL_ARB_shader_texture_lod\n"
+                  "#extension GL_ARB_shader_texture_lod : enable\n"
+                  "#endif\n";
+    instance_config = "#extension GL_ARB_draw_instanced : require\n";
+    // Legacy contexts may lack instancing or space for the two fragment
+    // uniform arrays in addition to the existing brush uniforms.
+    GLint components = 0;
+    glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &components);
+    instancing = instancing && components >= 256 && SDL_GL_ExtensionSupported("GL_ARB_draw_instanced");
 #endif
-
+    {
+        GLuint objs[] = {stroke_vs, gl::compile_shader(g_stroke_info_f, GL_FRAGMENT_SHADER, info_config)};
         r->stroke_info_program = glCreateProgram();
         gl::link_program(r->stroke_info_program, objs, array_count(objs));
-
+    }
+    if ( instancing ) {
+        GLuint shaders[] = {
+            gl::compile_shader(g_stroke_raster_v, GL_VERTEX_SHADER, instance_config, batch_config),
+            gl::compile_shader(g_stroke_info_f, GL_FRAGMENT_SHADER, info_config, batch_config)
+        };
+        r->batch_program = glCreateProgram();
+        gl::link_program(r->batch_program, shaders, array_count(shaders));
+        cache_stroke_shader_locations(r->batch_program, &r->batch_locations);
+        r->batch_tips = glGetUniformLocation(r->batch_program, "u_tips");
+        r->batch_shapes = glGetUniformLocation(r->batch_program, "u_shapes");
+        r->batch_bounds = glGetUniformLocation(r->batch_program, "u_bounds");
+        r->batch_tiles = glGetUniformLocation(r->batch_program, "u_tiles");
     }
     // Stroke fill program
     {
@@ -288,13 +305,17 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
     }
     {
         r->blur_brush_program = glCreateProgram();
+        char* composite_config = "";
+        if ( instancing ) { composite_config = batch_config; }
         GLuint objs[] = { gl::compile_shader(g_simple_v, GL_VERTEX_SHADER),
-                          gl::compile_shader(g_blur_brush_f, GL_FRAGMENT_SHADER) };
+                          gl::compile_shader(g_blur_brush_f, GL_FRAGMENT_SHADER, composite_config) };
         gl::link_program(r->blur_brush_program, objs, array_count(objs));
         gl::set_uniform_i(r->blur_brush_program, "u_canvas", 0);
         gl::set_uniform_i(r->blur_brush_program, "u_blurred", 1);
         gl::set_uniform_i(r->blur_brush_program, "u_mask", 2);
         gl::set_uniform_f(r->blur_brush_program, "u_levels", r->color_format == GL_RGBA16 ? 65535.0f : 255.0f);
+        r->composite_count = glGetUniformLocation(r->blur_brush_program, "u_tip_count");
+        r->composite_tiles = glGetUniformLocation(r->blur_brush_program, "u_tiles");
         r->preserve_color_location = glGetUniformLocation(r->blur_brush_program, "u_preserve_color");
         r->blur_pass_location = glGetUniformLocation(r->blur_brush_program, "u_pass");
     }
@@ -409,12 +430,14 @@ gpu_update_scale(RenderBackend* r, i32 scale)
         r->stroke_program,
         r->stroke_eraser_program,
         r->stroke_info_program,
+        r->batch_program,
         r->stroke_fill_program_pressure,
         r->stroke_fill_program_pressure_distance,
         r->stroke_fill_program_distance,
         r->stroke_clear_program,
     };
     for (sz i = 0; i < array_count(ps); ++i) {
+        if ( !ps[i] ) { continue; }
         gl::set_uniform_i(ps[i], "u_scale", scale);
     }
 }
@@ -551,6 +574,7 @@ set_screen_size(RenderBackend* r, float* fscreen)
         r->stroke_program,
         r->stroke_eraser_program,
         r->stroke_info_program,
+        r->batch_program,
         r->stroke_fill_program_pressure,
         r->stroke_fill_program_pressure_distance,
         r->stroke_fill_program_distance,
@@ -566,6 +590,7 @@ set_screen_size(RenderBackend* r, float* fscreen)
         r->spectral_blur_program,
     };
     for ( u64 pi = 0; pi < array_count(programs); ++pi ) {
+        if ( !programs[pi] ) { continue; }
         gl::set_uniform_vec2(programs[pi], "u_screen_size", 1, fscreen);
     }
 }
@@ -614,6 +639,7 @@ gpu_update_view(RenderBackend* r, CanvasView* view)
         r->stroke_program,
         r->stroke_eraser_program,
         r->stroke_info_program,
+        r->batch_program,
         r->stroke_fill_program_pressure,
         r->stroke_fill_program_pressure_distance,
         r->stroke_fill_program_distance,
@@ -631,6 +657,7 @@ gpu_update_view(RenderBackend* r, CanvasView* view)
     f32 matrix_inverse[] = { flip * cos_angle, -sin_angle, flip * sin_angle, cos_angle };
 
     for (sz i = 0; i < array_count(ps); ++i) {
+        if ( !ps[i] ) { continue; }
         gl::set_uniform_mat2(ps[i], "u_rotation", matrix);
         gl::set_uniform_mat2(ps[i], "u_rotation_inverse", matrix_inverse);
         gl::set_uniform_vec2(ps[i], "u_pan_center", 1, relative_to_render_center(r, pan).d);

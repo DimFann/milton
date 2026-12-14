@@ -272,10 +272,11 @@ profile_bristle_costs(Milton* milton)
         glBufferDataProc* buffer_data;
         glDrawElementsProc* draw_elements;
         glReadPixelsProc* read_pixels;
+        glDrawElementsInstancedProc* instanced;
         u64 buffers, bytes, draws, indices, reads;
     };
     static Calls calls;
-    calls = {glBufferData, glDrawElements, glReadPixels};
+    calls = {glBufferData, glDrawElements, glReadPixels, glDrawElementsInstanced};
     glBufferData = [](GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
         ++calls.buffers;
         if ( data ) { calls.bytes += size; }
@@ -286,6 +287,13 @@ profile_bristle_costs(Milton* milton)
         calls.indices += count;
         calls.draw_elements(mode, count, type, indices);
     };
+    if ( calls.instanced ) {
+        glDrawElementsInstanced = [](GLenum mode, GLsizei count, GLenum type, const void* indices, GLsizei n) {
+            ++calls.draws;
+            calls.indices += (u64)count * n;
+            calls.instanced(mode, count, type, indices, n);
+        };
+    }
     glReadPixels = [](GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* pixels) {
         ++calls.reads;
         calls.read_pixels(x, y, w, h, format, type, pixels);
@@ -445,6 +453,7 @@ profile_bristle_costs(Milton* milton)
     working->pressures = working_pressures;
     glBufferData = calls.buffer_data;
     glDrawElements = calls.draw_elements;
+    glDrawElementsInstanced = calls.instanced;
     glReadPixels = calls.read_pixels;
     return passed && glGetError() == GL_NO_ERROR;
 }

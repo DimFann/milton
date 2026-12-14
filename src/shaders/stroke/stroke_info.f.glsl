@@ -4,6 +4,10 @@
 in vec4 v_pointa;
 in vec4 v_pointb;
 in float v_bitmap_phase;
+#ifdef TIP_BATCH
+in float v_slot;
+uniform vec4 u_bounds;
+#endif
 
 uniform float u_opacity_min;
 uniform float u_hardness;
@@ -100,7 +104,15 @@ bitmap_segment(vec2 point, vec2 a, vec2 delta, float segment_length)
 void
 main()
 {
-    vec2 screen_point = vec2(gl_FragCoord.x, u_screen_size.y - gl_FragCoord.y);
+    vec2 pixel = gl_FragCoord.xy;
+#ifdef TIP_BATCH
+    int slot = int(floor(v_slot + 0.5));
+    pixel -= u_tiles[slot].xy;
+    // Geometry clipped at the edge of the view must not touch adjacent tips.
+    if (any(lessThan(pixel, u_bounds.xy)) || any(greaterThanEqual(pixel, u_bounds.zw))) { discard; }
+    set_shape(slot);
+#endif
+    vec2 screen_point = vec2(pixel.x, u_screen_size.y - pixel.y);
 
     vec2 canvas_point = raster_to_canvas_gl(screen_point);
     vec2 a = v_pointa.xy;

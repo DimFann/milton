@@ -1,3 +1,46 @@
+// Subdivide the existing stroke-info texture into equal scissors. Only
+// GPU-expanded tips of the same master share geometry and brush settings.
+struct BristleDrawBatch
+{
+    static constexpr int capacity = 16; // Matches u_tiles in both shaders.
+    int count;
+    v2f tiles[capacity];
+};
+
+static BristleDrawBatch
+gpu_prepare_bristle_batch(RenderBackend* r, RenderElement* first, i64 available,
+                          int left, int bottom, int width, int height)
+{
+    BristleDrawBatch batch = {};
+    if ( !r->batch_program || !first->tip.w || first->mask.hidden || width <= 0 || height <= 0 ) {
+        return batch;
+    }
+    int cols = min(r->width / width, BristleDrawBatch::capacity);
+    int rows = min(r->height / height, BristleDrawBatch::capacity);
+    int limit = min(cols * rows, BristleDrawBatch::capacity);
+    int n = 1;
+    while ( n < limit && n < available && (first[n-1].flags & RenderElementFlags_MORE_TIPS) ) { ++n; }
+    if ( n < 2 ) { return batch; }
+
+    batch.count = n;
+    v4f tips[BristleDrawBatch::capacity], shapes[BristleDrawBatch::capacity];
+    for ( int j = 0; j < n; ++j ) {
+        const RenderElement& tip = first[j];
+        tips[j] = tip.tip;
+        shapes[j] = {tip.shape_axis_x, tip.shape_axis_y,
+                     tip.shape == BrushShape_ELLIPSE ? tip.shape_aspect : 0.0f, (f32)tip.radius};
+        batch.tiles[j] = {(f32)((j % cols) * width - left), (f32)((j / cols) * height - bottom)};
+    }
+    glScissor(0, 0, min(cols, n) * width, ((n + cols - 1) / cols) * height);
+    gl::use_program(r->batch_program);
+    v4f bounds = {(f32)left, (f32)bottom, (f32)(left + width), (f32)(bottom + height)};
+    glUniform4fv(r->batch_bounds, 1, bounds.d);
+    glUniform4fv(r->batch_tips, n, tips[0].d);
+    glUniform4fv(r->batch_shapes, n, shapes[0].d);
+    glUniform2fv(r->batch_tiles, n, batch.tiles[0].d);
+    return batch;
+}
+
 // Append independent GPU tip geometry while retaining one document stroke and render handle.
 static void
 gpu_append_stroke(RenderBackend* r, CanvasView* view, Stroke* stroke, bool working = false)

@@ -81,6 +81,7 @@
     X(void,     glDepthFunc,              GLenum func) \
     X(void,     glDisable,                GLenum cap) \
     X(void,     glDrawArrays, GLenum mode, GLint first, GLsizei count)\
+    X(void,     glDrawElementsInstanced,  GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instances)\
     X(void,     glDrawElements,           GLenum mode, GLsizei count, GLenum type, const void *indices)\
     X(void,     glEnableVertexAttribArray, GLuint index)                                          \
     X(void,     glDisableVertexAttribArray, GLuint index)                                         \
