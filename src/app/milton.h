@@ -252,6 +252,7 @@ struct CanvasState
     DArray<ViewBookmark>   bookmarks;
     DArray<FlightPathKeyframe> flight_path;
     DArray<BitmapTip*>      bitmap_tips;
+    DArray<const SpeckleMap*> speckle_maps;
     size_t                  bitmap_tip_bytes;
     DArray<StrokeMask*>    masks;  // Owns every mask referenced by strokes, history or the selection.
     //Layer**         layer_graveyard;

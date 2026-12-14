@@ -3,6 +3,7 @@
 #include <vector>
 #include "platform.h"
 #include "bitmap_tip.h"
+#include "speckle.h"
 
 struct BrushPreset
 {
@@ -35,6 +36,7 @@ struct BrushPattern
 
 struct NamedBrushPreset : BrushPreset
 {
+    SpeckleMap bristles = DEFAULT_BRISTLES;
     i32 bitmap_pattern = 0;
     f32 bitmap_spacing = BITMAP_SPACING_DEFAULT;
     f32 corner_radius = 0.0f;
@@ -42,6 +44,7 @@ struct NamedBrushPreset : BrushPreset
 
 struct BrushLibrary
 {
+    SpeckleMap bristles = DEFAULT_BRISTLES;
     std::vector<NamedBrushPreset> presets;
     // Indexed by pen and eraser. Zero means Round/Rectangle, -1 means Bitmap without a pattern.
     // Positive values are one-based indices into patterns.

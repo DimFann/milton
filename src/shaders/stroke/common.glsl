@@ -69,6 +69,10 @@ rect_metric_axis(vec2 p, vec2 a, vec2 b, vec2 axis)
     vec2 normal = vec2(-axis.y, axis.x);
     vec2 d0 = vec2(dot(p - a, axis) * u_shape_aspect, dot(p - a, normal));
     vec2 e = vec2(dot(b - a, axis) * u_shape_aspect, dot(b - a, normal));
+    if ( u_shape == 3 ) {
+        float t = clamp(dot(d0, e) / max(dot(e, e), 1e-20), 0.0, 1.0);
+        return vec2(length(d0 - t * e), t);
+    }
     float ts[6];
     ts[0] = 0.0;
     ts[1] = 1.0;

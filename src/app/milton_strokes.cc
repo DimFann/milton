@@ -398,11 +398,28 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         ws->brush.shape = BrushShape_ROUND;
         ws->brush.corner_radius = 0;
     }
+        if ( !in_progress && !bitmap && ws->brush.shape == BrushShape_BRISTLE
+             && milton_get_brush_enum(milton) == BrushEnum_PEN ) {
+            SpeckleMap map = milton->brush_library ? milton->brush_library->bristles : DEFAULT_BRISTLES;
+            if ( milton->view->flipped ) {
+                for ( i32 i = 0; i < map.count; ++i ) {
+                    map.tips[i].y = -map.tips[i].y;
+                    map.tips[i].angle = -map.tips[i].angle;
+                }
+            }
+            ws->bristles = canvas_speckle_map(milton->canvas, map);
+            if ( !ws->bristles ) {
+                reset_working_stroke(milton);
+                milton->flags |= MiltonStateFlags_STROKE_INPUT_ERROR;
+                platform_dialog("The speckle map is invalid or this canvas has too many maps.", "Bristle brush");
+                return;
+            }
+        }
         if ( in_progress ) {
             ws->brush.shape_axis_x = ax;
             ws->brush.shape_axis_y = ay;
         }
-        else if ( (bitmap || ws->brush.shape == BrushShape_RECTANGLE) && ws->brush.tilt_angle ) {
+        else if ( (bitmap || ws->bristles || ws->brush.shape == BrushShape_RECTANGLE) && ws->brush.tilt_angle ) {
             ws->angles = milton->working_angles;
         }
     }
@@ -613,7 +630,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                 angle = brush_canvas_angle(milton->view, ws->brush.shape_angle + input->tilt_angles[input_i] + 90.0f);
                 if ( index > 0 && milton->working_tilt_initialized ) {
                     const f32 strength = milton->settings->tilt_smoothing_percent / 100.0f;
-                    angle = smooth_tilt_angle(ws->angles[index - 1], angle, strength, ws->brush.bitmap != nullptr);
+                    angle = smooth_tilt_angle(ws->angles[index - 1], angle, strength, ws->brush.bitmap || ws->bristles);
                 }
                 milton->working_tilt_initialized = true;
             } else if ( index > 0 ) {
@@ -622,6 +639,14 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                 angle = brush_canvas_angle(milton->view, ws->brush.shape_angle);
             }
             ws->angles[index] = angle;
+        }
+    }
+    if ( ws->bristles ) {
+        for ( i32 i = 0; i < ws->num_points; ++i ) {
+            if ( !bristle_point_fits(ws->points[i], ws->brush.radius) ) {
+                milton_reject_stroke(milton, false);
+                return;
+            }
         }
     }
 }

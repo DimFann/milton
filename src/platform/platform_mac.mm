@@ -88,6 +88,9 @@ mac_panel(NSSavePanel *panel, FileKind kind)
         case FileKind_MILTON_CANVAS:
             panel.allowedFileTypes = @[@"mlt"];
             break;
+        case FileKind_SPECKLE_MAP:
+            panel.allowedFileTypes = @[@"spkl"];
+            break;
         case FileKind_VIDEO_AVI:
             panel.allowedFileTypes = @[@"avi"];
             break;

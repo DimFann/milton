@@ -55,7 +55,9 @@ enum BrushShape
 {
     BrushShape_ROUND = 0,
     BrushShape_RECTANGLE = 1,
+    BrushShape_BRISTLE = 2,
     BrushShape_COUNT,
+    BrushShape_ELLIPSE = 3, // Internal render geometry, not a selectable brush.
 };
 
 
@@ -100,6 +102,7 @@ void        stroke_mask_free(StrokeMask* mask);
 
 struct Stroke
 {
+    const struct SpeckleMap* bristles; // Immutable map owned by the canvas.
     i32             id;
 
     Brush           brush;

@@ -13,6 +13,7 @@ canvas_tile_bytes(const RenderBackend* r)
 
 struct TileStrokeKey
 {
+    const SpeckleMap* bristles;
     Stroke* stroke;
     i32 id;
     Brush brush;
@@ -104,6 +105,7 @@ tile_stroke_key(Stroke* stroke, i64 position)
 {
     TileStrokeKey key = {};
     key.stroke = stroke;
+    key.bristles = stroke->bristles;
     key.id = stroke->id;
     key.brush = stroke->brush;
     key.bounds = stroke->bounding_rect;
@@ -119,7 +121,7 @@ tile_stroke_key(Stroke* stroke, i64 position)
 static bool
 tile_key_equal(const TileStrokeKey& a, const TileStrokeKey& b)
 {
-    return a.stroke == b.stroke && a.id == b.id && a.points == b.points && a.flags == b.flags
+    return a.stroke == b.stroke && a.bristles == b.bristles && a.id == b.id && a.points == b.points && a.flags == b.flags
         && a.group_id == b.group_id
         && a.revision == b.revision && a.mask == b.mask && a.position == b.position
         && brush_equal(a.brush, b.brush)
@@ -517,9 +519,7 @@ tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int padding, boo
     for ( const TileStrokeKey& key : keys ) {
         gpu_cook_stroke(r->tile_arena, w, key.stroke,
                         key.stroke == r->tile_working ? CookStroke_UPDATE_WORKING_STROKE : CookStroke_NEW);
-        RenderElement element = *get_render_element(key.stroke->render_handle);
-        element.raster_bounds = canvas_to_raster_bounding_rect(&view, key.stroke->bounding_rect);
-        push(&w->clip_array, element);
+        gpu_append_stroke(w, &view, key.stroke);
     }
     RenderElement marker = {};
     marker.flags = RenderElementFlags_LAYER;

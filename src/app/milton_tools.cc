@@ -284,7 +284,7 @@ milton_get_brush(Milton const* milton)
 }
 
 // Outline shape for the pen and eraser; other tools use a circle.
-static void
+static const SpeckleMap*
 get_outline_shape(Milton const* milton, i32* shape, f32* aspect, f32* angle)
 {
     int brush_enum = milton_get_brush_enum(milton);
@@ -293,7 +293,11 @@ get_outline_shape(Milton const* milton, i32* shape, f32* aspect, f32* angle)
         *shape = b.shape;
         *aspect = clamp(b.shape_aspect, 0.05f, 1.0f);
         *angle = brush_effective_angle(b.shape_angle, b.tilt_angle != 0);
+        if ( brush_enum == BrushEnum_PEN && b.shape == BrushShape_BRISTLE ) {
+            return milton->brush_library ? &milton->brush_library->bristles : &DEFAULT_BRISTLES;
+        }
     }
+    return nullptr;
 }
 
 static f32

@@ -45,10 +45,13 @@ enum RenderElementFlags
     RenderElementFlags_GROUP_COMPOSITE      = 1<<10,
     RenderElementFlags_OPACITY_SMOOTH       = 1<<11,
     RenderElementFlags_SPECTRAL_BLUR        = 1<<12,
+    RenderElementFlags_BRISTLE              = 1<<13,
 };
 
 struct RenderElement
 {
+    RenderElement* bristle_elements;
+    i32 bristle_count;
     GLuint  vbo_stroke;
     GLuint  vbo_pointa;
     GLuint  vbo_pointb;

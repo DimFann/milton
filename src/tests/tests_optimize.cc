@@ -752,6 +752,9 @@ test_optimize()
 extern "C" int
 main(int argc, char** argv)
 {
+    if ( argc == 2 && strcmp(argv[1], "--bristle") == 0 ) {
+        return test_bristle() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--long-segment-precision") == 0 ) {
         return test_long_segment_precision() ? 0 : 1;
     }

@@ -6,6 +6,7 @@
 #include "app/bindings.cc"
 #include "canvas/canvas.cc"
 #include "canvas/bitmap_tip.cc"
+#include "canvas/speckle.cc"
 #include "canvas/color.cc"
 #include "render/gl_helpers.cc"
 #include "ui/gui.cc"

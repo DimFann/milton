@@ -1,3 +1,4 @@
+bool
 gpu_needs_navigation_preview(RenderBackend* r)
 {
     for ( const RenderElement& element : r->clip_array ) {
@@ -144,10 +145,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                                 }
                                 if ( needs_cook ) { cooked_this_pass++; r->cook_burst_done++; }
                                 gpu_cook_stroke(arena, r, s);
-                                RenderElement element = *get_render_element(s->render_handle);
-                                element.group_id = s->group_id;
-                                element.raster_bounds = canvas_to_raster_bounding_rect(&render_view, s->bounding_rect);
-                                push(clip_array, element);
+                                gpu_append_stroke(r, &render_view, s);
                             }
                             else if ( stroke_outside && ( flags & ClipFlags_UPDATE_GPU_DATA ) ) {
                                 if ( gpu_stroke_far_from_view(bounds, screen_bounds) ) {
@@ -193,11 +191,13 @@ gpu_clip_strokes_and_update(Arena* arena,
                         }
                     } else {
                         gpu_cook_stroke(arena, r, working_stroke, CookStroke_UPDATE_WORKING_STROKE);
-                        element = *get_render_element(working_stroke->render_handle);
+                        gpu_append_stroke(r, &render_view, working_stroke, true);
                     }
-                    element.flags |= RenderElementFlags_WORKING;
-                    element.raster_bounds = canvas_to_raster_bounding_rect(&render_view, bounding_box_for_stroke(working_stroke));
-                    push(clip_array, element);
+                    if ( (flags & ClipFlags_TILE_SCENE) || element.flags ) {
+                        element.flags |= RenderElementFlags_WORKING;
+                        element.raster_bounds = canvas_to_raster_bounding_rect(&render_view, bounding_box_for_stroke(working_stroke));
+                        push(clip_array, element);
+                    }
                 }
             }
 

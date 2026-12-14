@@ -17,4 +17,5 @@
 #include "tests_membrane.cc"
 #include "tests_documents.cc"
 #include "tests_bitmap.cc"
+#include "tests_bristle.cc"
 #include "tests_optimize.cc"

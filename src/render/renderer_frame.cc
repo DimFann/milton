@@ -329,6 +329,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         }
         cache_has_expensive_strokes |= (element.count > 0 && element.bitmap)
                                     || (element.flags & (RenderElementFlags_BLUR
+                                                        | RenderElementFlags_BRISTLE
                                                         | RenderElementFlags_OPACITY_SMOOTH)) != 0;
     }
     // The prefix cache stores paint and backdrop, not the exact child composite.

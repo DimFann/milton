@@ -123,7 +123,7 @@ main()
     float rad;
     float pressure;
     float aa = float(u_scale);
-    if ( u_shape == 1 ) {
+    if ( u_shape == 1 || u_shape == 3 ) {
         // Rectangle: dist and rad are in rectangle space (see rect_metric).
         vec2 rm = rect_metric(canvas_point, a, b, v_pointa.w, v_pointb.w);
         dist = rm.x;
@@ -184,9 +184,9 @@ main()
 
     // Weight so that a straight pass sums to about the single-segment profile.
     float seg_len = len_ab;
-    if ( u_shape == 1 ) {
+    if ( u_shape == 1 || u_shape == 3 ) {
         vec2 eq = shape_q(ab);
-        seg_len = max(abs(eq.x), abs(eq.y));
+        seg_len = u_shape == 3 ? length(eq) : max(abs(eq.x), abs(eq.y));
     }
     float weight = min(seg_len, rad) / max(2.0 * rad * shape_mean, 0.0001);
     // The ceiling is feathered too (with a wider profile than a single segment, so it can fill the

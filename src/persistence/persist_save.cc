@@ -121,7 +121,7 @@ milton_save(Milton* milton)
     u32 milton_binary_version = 0;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
 
-    if ( milton->persist->mlt_binary_version > MLT_VERSION_ROUNDED_RECT
+    if ( milton->persist->mlt_binary_version > MLT_VERSION_SPECKLE_MAPS
          || (milton->persist->coordinate_resolution != MLT_RESOLUTION_LEGACY
              && !(milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
                   && milton->persist->mlt_binary_version >= MLT_VERSION_WIDE_BRUSH)) ) {
@@ -157,6 +157,11 @@ milton_save(Milton* milton)
                         milton_binary_version = MLT_VERSION_ROUNDED_RECT;
                         break;
                     }
+                }
+            }
+            for ( Layer* layer = milton->canvas->root_layer; layer; layer = layer->next ) {
+                for ( i64 i = 0; i < layer->strokes.count; ++i ) {
+                    if ( get(&layer->strokes, i)->bristles ) { milton_binary_version = MLT_VERSION_SPECKLE_MAPS; }
                 }
             }
             i32 num_layers = layer::number_of_layers(milton->canvas->root_layer);
@@ -394,6 +399,9 @@ milton_save(Milton* milton)
                                         }
                                         if ( wrote_history && milton_binary_version >= MLT_VERSION_BITMAP_TIPS ) {
                                             wrote_history = write_bitmap_tips_footer(milton->canvas, fd);
+                                        }
+                                        if ( wrote_history && milton_binary_version >= MLT_VERSION_SPECKLE_MAPS ) {
+                                            wrote_history = write_speckle_maps_footer(milton->canvas, fd);
                                         }
                                         if ( wrote_history && milton->canvas->flight_path.count > 0 ) {
                                             if ( milton->canvas->flight_path.count > MAX_FLIGHT_PATH_KEYFRAMES

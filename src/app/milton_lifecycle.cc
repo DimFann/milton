@@ -3,6 +3,7 @@ reset_working_stroke(Milton* milton)
     milton->working_stroke.group_id = 0;
     milton->working_stroke.num_points = 0;
     milton->working_stroke.angles = NULL;
+    milton->working_stroke.bristles = nullptr;
     milton->working_stroke.mask = NULL;
     milton->working_stroke.brush.bitmap = NULL;
     if ( milton->gui ) {
@@ -279,7 +280,9 @@ milton_reset_canvas(Milton* milton)
     release(&canvas->masks);
     for (BitmapTip* tip : canvas->bitmap_tips) { bitmap_tip_release(tip); }
     release(&canvas->bitmap_tips);
+    release(&canvas->speckle_maps);
     milton->working_stroke.brush.bitmap = NULL;
+    milton->working_stroke.bristles = nullptr;
     release(&canvas->stroke_graveyard);
 
     size_t size = canvas->arena.min_block_size;

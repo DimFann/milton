@@ -374,7 +374,9 @@ sel_apply(Milton* milton)
         if ( !identity ) {
             for ( i32 p = 0; p < it->num_points; ++p ) {
                 v2l point;
-                if ( !sel_transformed_point(s, it->orig_pts[p], cs, sn, &point) ) {
+                Stroke* stroke = get(&l->strokes, it->index);
+                if ( !sel_transformed_point(s, it->orig_pts[p], cs, sn, &point)
+                     || (stroke->bristles && !bristle_point_fits(point, radius)) ) {
                     s->toast_n = -1;
                     s->toast_until = SDL_GetTicks() + 3000;
                     return false;

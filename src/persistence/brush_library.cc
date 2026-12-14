@@ -4,7 +4,7 @@
 static u32 g_brush_pattern_serial;
 
 static constexpr u32 BRUSH_LIBRARY_MAGIC = 0x4c52424d; // MBRL
-static constexpr u32 BRUSH_LIBRARY_VERSION = 4;
+static constexpr u32 BRUSH_LIBRARY_VERSION = 5;
 static constexpr size_t BRUSH_PATTERN_MAX_BYTES = 64 * 1024 * 1024;
 static constexpr size_t BRUSH_PATTERN_MAX_COUNT = 1024;
 static_assert(sizeof(BrushPreset) == 84, "Legacy preset layout changed");
@@ -88,6 +88,18 @@ brush_library_read(FILE* file, BrushLibrary* library, u32* version = nullptr)
             if ( fread(&preset.corner_radius, sizeof(f32), 1, file) != 1
                  || !(preset.corner_radius >= 0 && preset.corner_radius <= 1) ) { return false; }
         }
+        if ( header[1] >= 5 ) {
+            if ( !read_speckle_map(file, &library->bristles) ) { return false; }
+            for ( NamedBrushPreset& preset : library->presets ) {
+                if ( preset.shape == BrushShape_BRISTLE
+                     && (preset.kind != BrushEnum_PEN || preset.bitmap_pattern
+                         || !read_speckle_map(file, &preset.bristles)) ) { return false; }
+            }
+        } else {
+            for ( const NamedBrushPreset& preset : library->presets ) {
+                if ( preset.shape == BrushShape_BRISTLE ) { return false; }
+            }
+        }
     }
     if ( version ) { *version = header[1]; }
     return fgetc(file) == EOF && !ferror(file);
@@ -98,7 +110,9 @@ brush_library_write(FILE* file, const BrushLibrary& library)
 {
     bool has_rounding = false;
     for ( const NamedBrushPreset& preset : library.presets ) { has_rounding |= preset.corner_radius > 0; }
-    const u32 header[] = {BRUSH_LIBRARY_MAGIC, has_rounding ? BRUSH_LIBRARY_VERSION : 3, sizeof(BrushPreset),
+    bool has_bristles = !speckle_map_equal(library.bristles, DEFAULT_BRISTLES);
+    for ( const NamedBrushPreset& preset : library.presets ) { has_bristles |= preset.shape == BrushShape_BRISTLE; }
+    const u32 header[] = {BRUSH_LIBRARY_MAGIC, has_bristles ? BRUSH_LIBRARY_VERSION : has_rounding ? 4u : 3u, sizeof(BrushPreset),
                           (u32)library.presets.size()};
     const u32 count = (u32)library.patterns.size();
     if ( fwrite(header, sizeof(u32), array_count(header), file) != array_count(header) ) { return false; }
@@ -124,9 +138,15 @@ brush_library_write(FILE* file, const BrushLibrary& library)
     }
     if ( fwrite(library.bitmap_spacing, sizeof(f32), array_count(library.bitmap_spacing), file)
          != array_count(library.bitmap_spacing) ) { return false; }
-    if ( has_rounding ) {
+    if ( has_rounding || has_bristles ) {
         for ( const NamedBrushPreset& preset : library.presets ) {
             if ( fwrite(&preset.corner_radius, sizeof(f32), 1, file) != 1 ) { return false; }
+        }
+        if ( has_bristles ) {
+            if ( !write_speckle_map(file, library.bristles) ) { return false; }
+            for ( const NamedBrushPreset& preset : library.presets ) {
+                if ( preset.shape == BrushShape_BRISTLE && !write_speckle_map(file, preset.bristles) ) { return false; }
+            }
         }
     }
     return true;

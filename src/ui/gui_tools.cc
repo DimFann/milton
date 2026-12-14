@@ -559,6 +559,7 @@ gui_presets_section(Milton* milton)
         p->corner_radius = milton->brushes[kind].corner_radius;
         p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
         p->bitmap_spacing = library.bitmap_spacing[kind];
+        p->bristles = library.bristles;
     }
     if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("New preset from the current settings"); }
     ImGui::SameLine();
@@ -623,16 +624,20 @@ gui_presets_section(Milton* milton)
                 f32& spacing = library.bitmap_spacing[kind];
                 const i32 previous_pattern = pattern;
                 const f32 previous_spacing = spacing;
+                const SpeckleMap previous_map = library.bristles;
+                if ( p->shape == BrushShape_BRISTLE ) { library.bristles = p->bristles; }
                 if ( bitmap_enabled ) {
                     pattern = p->bitmap_pattern;
                     spacing = p->bitmap_spacing;
                 }
-                if ( (pattern == previous_pattern && spacing == previous_spacing) || gui_save_brush_library(library) ) {
+                if ( (pattern == previous_pattern && spacing == previous_spacing
+                      && speckle_map_equal(previous_map, library.bristles)) || gui_save_brush_library(library) ) {
                     preset_apply(milton, p, p->corner_radius);
                     milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
                 } else {
                     pattern = previous_pattern;
                     spacing = previous_spacing;
+                    library.bristles = previous_map;
                 }
             }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Use %s", p->name); }
@@ -653,6 +658,7 @@ gui_presets_section(Milton* milton)
             p->corner_radius = milton->brushes[kind].corner_radius;
             p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
             p->bitmap_spacing = library.bitmap_spacing[kind];
+            p->bristles = library.bristles;
         }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current settings to this preset"); }
         ImGui::SameLine();
@@ -923,15 +929,20 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             const bool bitmap_enabled = milton->settings->enable_bitmap_brushes != 0;
             constexpr int bitmap_type = BrushShape_COUNT;
             int shape = bitmap_enabled && pattern ? bitmap_type : shape_brush->shape;
-            const char* shapes[] = {"Round", "Rectangle", "Bitmap"};
-            const int shape_count = bitmap_enabled ? array_count(shapes) : BrushShape_COUNT;
-            if ( ImGui::Combo("Brush type", &shape, shapes, shape_count) ) {
+            const bool pen = brush_kind == BrushEnum_PEN;
+            const char* shapes[] = {"Round", "Rectangle", "Bristle", "Bitmap"};
+            const char* eraser_shapes[] = {"Round", "Rectangle", "Bitmap"};
+            if ( !pen && shape == bitmap_type ) { shape = 2; }
+            const int shape_count = (pen ? 3 : 2) + (bitmap_enabled ? 1 : 0);
+            if ( ImGui::Combo("Brush type", &shape, pen ? shapes : eraser_shapes, shape_count) ) {
+                if ( !pen && shape == 2 ) { shape = bitmap_type; }
                 const i32 next_pattern = shape == bitmap_type ? (library.patterns.empty() ? -1 : 1) : 0;
                 if ( !bitmap_enabled || gui_select_bitmap_pattern(library, pattern, next_pattern) ) {
                     shape_brush->shape = shape == bitmap_type ? BrushShape_ROUND : shape;
                 }
             }
             const bool bitmap_selected = bitmap_enabled && pattern;
+            const bool bristle = pen && !bitmap_selected && shape_brush->shape == BrushShape_BRISTLE;
             if ( bitmap_selected ) {
                 ImGui::Separator();
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.68f, 0.26f, 1.0f));
@@ -945,28 +956,48 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 if ( ImGui::IsItemHovered() ) {
                     ImGui::SetTooltip("Stamp spacing relative to the full-pressure brush diameter. At 1%, spacing follows the view at about one pixel or less.");
                 }
-            } else if ( shape_brush->shape == BrushShape_RECTANGLE ) {
+            } else if ( bristle ) {
+                ImGui::Text("%d bristles", library.bristles.count);
+                if ( ImGui::Button("Import SPKL...") ) {
+                    PATH_CHAR* path = platform_open_dialog(FileKind_SPECKLE_MAP);
+                    if ( path ) {
+                        SpeckleMap map = {};
+                        if ( !speckle_map_load(path, &map) ) {
+                            platform_dialog("Invalid SPKL map. Use 1-64 circles or ellipses inside the brush radius.", "Bristle brush");
+                        } else {
+                            const SpeckleMap previous = library.bristles;
+                            library.bristles = map;
+                            if ( !gui_save_brush_library(library) ) { library.bristles = previous; }
+                        }
+                        mlt_free(path, "Strings");
+                    }
+                }
+            }
+            if ( bristle || (!bitmap_selected && shape_brush->shape == BrushShape_RECTANGLE) ) {
                 f32 aspect_percent = shape_brush->shape_aspect * 100.0f;
                 if ( ImGui::SliderFloat("Aspect", &aspect_percent, 5.0f, 100.0f, "%.0f%%") ) {
                     shape_brush->shape_aspect = clamp(aspect_percent, 5.0f, 100.0f) / 100.0f;
                 }
                 shape_brush->shape_aspect = clamp(shape_brush->shape_aspect, 0.05f, 1.0f);
-                f32 corner_percent = shape_brush->corner_radius * 100.0f;
-                if ( ImGui::SliderFloat("Corner Radius", &corner_percent, 0.0f, 100.0f, "%.0f%%") ) {
-                    shape_brush->corner_radius = corner_percent / 100.0f;
-                    gui->flags |= MiltonGuiFlags_SHOWING_PREVIEW;
-                }
-                if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Rounds the four corners. 0%% keeps a sharp rectangle.");
+                if ( !bristle ) {
+                    f32 corner_percent = shape_brush->corner_radius * 100.0f;
+                    if ( ImGui::SliderFloat("Corner Radius", &corner_percent, 0.0f, 100.0f, "%.0f%%") ) {
+                        shape_brush->corner_radius = corner_percent / 100.0f;
+                        gui->flags |= MiltonGuiFlags_SHOWING_PREVIEW;
+                    }
+                    if ( ImGui::IsItemHovered() ) {
+                        ImGui::SetTooltip("Rounds the four corners. 0%% keeps a sharp rectangle.");
+                    }
                 }
             }
-            if ( bitmap_selected || shape_brush->shape == BrushShape_RECTANGLE ) {
+            if ( bitmap_selected || bristle || shape_brush->shape == BrushShape_RECTANGLE ) {
                 bool tilt = shape_brush->tilt_angle != 0;
                 if ( ImGui::Checkbox("Tilt rotates tip", &tilt) ) {
                     shape_brush->tilt_angle = tilt ? 1 : 0;
                 }
-                ImGui::SliderFloat(tilt ? "Angle offset" : "Angle", &shape_brush->shape_angle, 0.0f, 180.0f, "%.0f deg");
-                shape_brush->shape_angle = clamp(shape_brush->shape_angle, 0.0f, 180.0f);
+                const f32 max_angle = bristle ? 360.0f : 180.0f;
+                ImGui::SliderFloat(tilt ? "Angle offset" : "Angle", &shape_brush->shape_angle, 0.0f, max_angle, "%.0f deg");
+                shape_brush->shape_angle = clamp(shape_brush->shape_angle, 0.0f, max_angle);
             }
             if ( bitmap_selected ) { gui_brush_patterns(library, pattern, s); }
         }

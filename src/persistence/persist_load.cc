@@ -196,7 +196,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
         }
 
-        if ( milton_binary_version > MLT_VERSION_ROUNDED_RECT ) {
+        if ( milton_binary_version > MLT_VERSION_SPECKLE_MAPS ) {
             platform_dialog("This file was created with a newer version of Milton.", "Could not open.");
 
             // Stop loading, but exit without prompting.
@@ -592,6 +592,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 
             reset(&canvas->bookmarks);
             bool read_bitmap_tips = false;
+            bool read_speckle_maps = false;
             u32 footer_magic = 0;
             while ( ok && fread(&footer_magic, 1, sizeof(footer_magic), fd) == sizeof(footer_magic) ) {
               if ( footer_magic == VIEW_BOOKMARKS_FOOTER_MAGIC ) {
@@ -614,6 +615,14 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     milton_log("Invalid stroke mask footer.\n");
                     goto END;
                 }
+              } else if ( footer_magic == SPECKLE_MAPS_FOOTER_MAGIC ) {
+                ok = milton_binary_version >= MLT_VERSION_SPECKLE_MAPS && !read_speckle_maps
+                     && read_speckle_maps_footer(canvas, fd);
+                if ( !ok ) {
+                    milton_log("Invalid embedded speckle map footer.\n");
+                    goto END;
+                }
+                read_speckle_maps = true;
               } else if ( footer_magic == BITMAP_TIPS_FOOTER_MAGIC ) {
                 ok = milton_binary_version >= MLT_VERSION_BITMAP_TIPS && !read_bitmap_tips
                      && read_bitmap_tips_footer(canvas, fd, milton_binary_version, milton->view->scale);
@@ -1066,8 +1075,18 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 break;
               }
             }
-            if ( ferror(fd) || (milton_binary_version >= MLT_VERSION_BITMAP_TIPS && !read_bitmap_tips) ) {
+            if ( ferror(fd) || (milton_binary_version >= MLT_VERSION_BITMAP_TIPS && !read_bitmap_tips)
+                 || (milton_binary_version >= MLT_VERSION_SPECKLE_MAPS && !read_speckle_maps) ) {
                 ok = false;
+            }
+            for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
+                for ( i64 i = 0; i < layer->strokes.count; ++i ) {
+                    Stroke* stroke = get(&layer->strokes, i);
+                    if ( stroke->brush.shape == BrushShape_BRISTLE && !stroke->bristles ) {
+                        milton_log("Bristle stroke has no embedded speckle map.\n");
+                        ok = false;
+                    }
+                }
             }
         }
 

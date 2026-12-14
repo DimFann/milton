@@ -336,11 +336,17 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
         SDL_AtomicIncRef(&previous->refs);
         return previous;
     }
-    CanvasSnapshotStroke* copy = (CanvasSnapshotStroke*)calloc(1, sizeof(*copy));
+    const size_t extra = stroke->bristles ? sizeof(SpeckleMap) : 0;
+    CanvasSnapshotStroke* copy = (CanvasSnapshotStroke*)calloc(1, sizeof(*copy) + extra);
     if ( !copy ) { milton_die_gracefully("Cannot allocate canvas stroke snapshot."); }
     SDL_AtomicSet(&copy->refs, 1);
     copy->key = tile_stroke_key(stroke, position);
     copy->data = *stroke;
+    if ( stroke->bristles ) {
+        SpeckleMap* map = reinterpret_cast<SpeckleMap*>(copy + 1);
+        *map = *stroke->bristles;
+        copy->data.bristles = map;
+    }
     bitmap_tip_retain(copy->data.brush.bitmap);
     copy->data.render_handle = 0;
     size_t count = (size_t)stroke->num_points;
@@ -506,6 +512,8 @@ canvas_snapshot_continues_drawing(CanvasSnapshot* previous, CanvasSnapshot* scen
                 Stroke& stroke = next.strokes[old.strokes.count]->data;
                 Stroke& working = previous->working->data;
                 if ( stroke.flags != working.flags
+                     || (!!stroke.bristles != !!working.bristles)
+                     || (stroke.bristles && !speckle_map_equal(*stroke.bristles, *working.bristles))
                      || !brush_equal(stroke.brush, working.brush) ) { return false; }
             }
             committed = true;
@@ -515,6 +523,8 @@ canvas_snapshot_continues_drawing(CanvasSnapshot* previous, CanvasSnapshot* scen
         Stroke& old = previous->working->data;
         Stroke& next = scene->working->data;
         if ( old.layer_id != next.layer_id || old.flags != next.flags || next.num_points < old.num_points
+             || (!!old.bristles != !!next.bristles)
+             || (old.bristles && !speckle_map_equal(*old.bristles, *next.bristles))
              || !brush_equal(old.brush, next.brush) ) { return false; }
     }
     // Removing an uncommitted stroke must discard frames that still contain it.

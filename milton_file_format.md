@@ -90,6 +90,39 @@ their original 32-bit brush records and three saved tool brushes.
 
 Version 18 appends a float32 corner-radius fraction to each brush record, increasing its size from 68 to 72 bytes. Zero preserves the original rectangular profile. Positive values are relative to the shorter half-extent. A version-18 canvas without bitmap tips has an empty BTP1 footer.
 
+### Embedded bristle maps (version 19)
+
+Bristles are one master stroke (brush shape 2), with the ordinary points, pressure,
+optional tilt angles, brush controls and clip mask. Strands are expanded only for
+rendering, not saved as separate strokes. Selection and undo operate on the master.
+No external tip file or brush-library entry is needed to reopen or export it.
+
+Version 19 retains the version-18 brush layout and requires both BTP1 (possibly
+empty) and SPK1 footers. SPK1 contains a `uint32` map count (1-4096), followed by
+each map: `int32` tip count (1-64) and that many five-`int32` records
+`x, y, radius, minor, angle`. A `uint64` reference count follows, then records
+`int32 layer ID, int64 stroke index, uint32 map index`. Every bristle stroke
+must have exactly one reference. Only used maps are saved, shared across strokes.
+Duplicate references, invalid maps, missing footers and references to other brush
+shapes are rejected. Older applications reject version 19 rather than misrendering it.
+
+The import format is whitespace-separated ASCII. `SPKL 1` accepts
+`circle x y radius`; `SPKL 2` also accepts `ellipse x y radius minor angle`.
+Coordinates and radii are integer thousandths of the master radius. Y increases
+downward; angles are clockwise degrees from -360 to 360. There must be 1-64 tips.
+The major radius is 1-1000; an ellipse's minor radius is positive, no larger than
+the major radius, and at least 1/20 of it. Each tip's enclosing circle must fit
+inside the unit brush disk. Circles store zero minor radius and angle.
+The import limit is 8192 bytes. See [the ellipse example](patterns/bristle.spkl)
+and [the circle example](patterns/four-circles.spkl).
+
+Select Bristle in the pen's Brush type control, then Import SPKL. Aspect compresses
+the layout's Y offsets; individual tips retain their own aspect. Angle and pen tilt
+rotate the layout and its ellipses together. Presets save their map independently
+of the currently imported map. Bristles apply to the freehand pen; primitive tools
+continue to use ordinary solid strokes. Brush-library version 5 extends version 4 with the
+active map followed by one map per bristle preset, using the same binary tip records.
+
 ### Bitmap tips (MLT version 15)
 
 Version 15 introduced bitmap strokes and retains the version-14 main

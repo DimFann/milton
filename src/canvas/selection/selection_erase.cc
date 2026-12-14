@@ -313,7 +313,7 @@ sel_angle_at(Stroke* stroke, i32 i, f32 t)
 {
     if ( !stroke->angles ) { return 0.0f; }
     f32 a = stroke->angles[i], b = stroke->angles[min(i + 1, stroke->num_points - 1)];
-    if ( stroke->brush.bitmap ) { return a + bitmap_angle_delta(a, b) * t; }
+    if ( stroke->brush.bitmap || stroke->bristles ) { return a + bitmap_angle_delta(a, b) * t; }
     f32 delta = fmodf(b - a + 1.570796327f, 3.14159265f);
     if ( delta < 0 ) { delta += 3.14159265f; }
     delta -= 1.570796327f;

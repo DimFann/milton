@@ -41,7 +41,7 @@ gpu_clip_segment(RenderBackend* r, Stroke* stroke, i64 index, ClippedSegment* cl
     bool varying_rectangle_angle = false;
     f32 angle_delta = 0.0f;
     int angle_pieces = 1;
-    if ( stroke->brush.shape == BrushShape_RECTANGLE ) {
+    if ( stroke->brush.shape == BrushShape_RECTANGLE || stroke->brush.shape == BrushShape_ELLIPSE ) {
         if ( !(stroke->brush.shape_aspect >= 0.05f && stroke->brush.shape_aspect <= 1.0f) ) {
             return false;
         }
@@ -130,6 +130,16 @@ gpu_clip_segment(RenderBackend* r, Stroke* stroke, i64 index, ClippedSegment* cl
 static bool
 gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
 {
+    if ( stroke->bristles ) {
+        if ( !element || element->bristle_count != stroke->bristles->count ) { return true; }
+        for ( i32 i = 0; i < element->bristle_count; ++i ) {
+            RenderElement& child = element->bristle_elements[i];
+            if ( !child.vbo_stroke || child.padding_scale < r->scale
+                 || child.precision_tested_extent != r->precision_view_extent
+                 || child.precision_tested_scale != r->scale ) { return true; }
+        }
+        return false;
+    }
     if ( !element || !element->vbo_stroke || element->padding_scale < r->scale
          || (stroke->brush.bitmap && element->bitmap_spacing
              != (f32)bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing, stroke->brush.bitmap_draw_scale))
@@ -253,9 +263,31 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
     RenderElement* render_element = *p_render_element;
     if (render_element == NULL) {
         render_element = arena_alloc_elem(arena, RenderElement);
+        *render_element = {};
         *p_render_element = render_element;
     }
 
+    if ( stroke->bristles ) {
+        if ( cook_option == CookStroke_NEW && !gpu_stroke_needs_cook(render_element, r, stroke) ) { return; }
+        if ( render_element->bristle_count != stroke->bristles->count ) {
+            gpu_free_strokes(stroke, 1, r, false);
+            render_element->bristle_count = stroke->bristles->count;
+            render_element->bristle_elements = arena_alloc_array(arena, render_element->bristle_count, RenderElement);
+            memset(render_element->bristle_elements, 0, render_element->bristle_count * sizeof(RenderElement));
+        }
+        std::vector<v2l> points(stroke->num_points);
+        std::vector<f32> angles(stroke->num_points);
+        for ( i32 i = 0; i < render_element->bristle_count; ++i ) {
+            Stroke strand = {};
+            if ( !bristle_strand(*stroke, stroke->bristles->tips[i], points.data(), angles.data(), &strand) ) {
+                milton_die_gracefully("Bristle geometry exceeds canvas limits.");
+            }
+            strand.render_handle = reinterpret_cast<RenderHandle>(&render_element->bristle_elements[i]);
+            gpu_cook_stroke(arena, r, &strand, CookStroke_UPDATE_WORKING_STROKE);
+        }
+        render_element->revision = ++r->stroke_revision;
+        return;
+    }
     r->stroke_z = (r->stroke_z + 1) % (MAX_DEPTH_VALUE-1);
     const i32 stroke_z = r->stroke_z + 1;
 
@@ -347,7 +379,8 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
                     angle_b = clipped.angle_b;
                     precision_clip_extent = r->precision_view_extent;
                 }
-                else if ( stroke->brush.shape == BrushShape_ROUND || stroke->brush.shape == BrushShape_RECTANGLE ) {
+                else if ( stroke->brush.shape == BrushShape_ROUND || stroke->brush.shape == BrushShape_RECTANGLE
+                          || stroke->brush.shape == BrushShape_ELLIPSE ) {
                     double ax = fabs(canvas_coordinate_difference(source_i.x, r->render_center.x));
                     double ay = fabs(canvas_coordinate_difference(source_i.y, r->render_center.y));
                     double bx = fabs(canvas_coordinate_difference(source_j.x, r->render_center.x));
@@ -597,6 +630,13 @@ gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* r, bool content_chan
         Stroke* s = &strokes[i];
         if ( content_changed ) { ++s->content_revision; }
         RenderElement* re = get_render_element(s->render_handle);
+        if ( re && re->bristle_elements ) {
+            for ( i32 tip = 0; tip < re->bristle_count; ++tip ) {
+                Stroke strand = {};
+                strand.render_handle = reinterpret_cast<RenderHandle>(&re->bristle_elements[tip]);
+                gpu_free_strokes(&strand, 1, r, content_changed);
+            }
+        }
         u64 content_revision = re ? re->content_revision + (content_changed ? 1 : 0) : 0;
         if ( re && re->vbo_stroke != 0 ) {
             mlt_assert(re->vbo_pointa != 0);
@@ -665,5 +705,3 @@ gpu_get_cook_progress(RenderBackend* r, i64* pending, i64* done)
     *pending = r->cook_pending;
     *done = r->cook_burst_done;
 }
-
-bool

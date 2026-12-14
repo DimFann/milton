@@ -1,0 +1,359 @@
+static bool
+test_bristle()
+{
+    bool passed = true;
+    auto check = [&](bool result, const char* message) {
+        if ( !result ) { fprintf(stderr, "Bristle FAILED: %s\n", message); }
+        passed &= result;
+    };
+    SpeckleMap circles = {}, imported = {};
+    check(speckle_map_load(TO_PATH_STR("patterns/four-circles.spkl"), &circles)
+          && speckle_map_equal(circles, DEFAULT_BRISTLES), "SPKL 1 circles");
+    check(speckle_map_load(TO_PATH_STR("patterns/bristle.spkl"), &imported)
+          && imported.count == MAX_BRISTLES && imported.tips[0].minor > 0, "SPKL 2 64 ellipses");
+    SpeckleMap invalid = circles;
+    invalid.count = MAX_BRISTLES + 1;
+    check(!speckle_map_valid(invalid), "65 tips rejected");
+    invalid = circles;
+    invalid.tips[0] = {0, 0, 100, 101, 45};
+    check(!speckle_map_valid(invalid), "invalid ellipse rejected");
+    invalid.tips[0] = {950, 0, 100, 50, 0};
+    check(!speckle_map_valid(invalid), "tips must fit inside the master radius");
+
+    BrushLibrary library;
+    library.bristles = imported;
+    library.presets.emplace_back();
+    NamedBrushPreset& preset = library.presets.back();
+    preset.kind = BrushEnum_PEN;
+    preset.shape = BrushShape_BRISTLE;
+    preset.bristles = circles;
+    FILE* file = tmpfile();
+    if ( !file ) { return false; }
+    check(brush_library_write(file, library), "write bristle preset");
+    rewind(file);
+    BrushLibrary restored;
+    check(brush_library_read(file, &restored) && restored.presets.size() == 1
+          && speckle_map_equal(restored.bristles, imported)
+          && speckle_map_equal(restored.presets[0].bristles, circles), "active map and preset independently persist");
+    fclose(file);
+    library.bristles = circles;
+    PATH_CHAR invalid_path[MAX_PATH] = TO_PATH_STR("invalid_bristle_test.spkl");
+    platform_fname_at_config(invalid_path, MAX_PATH);
+    file = platform_fopen(invalid_path, TO_PATH_STR("wb"));
+    if ( file ) {
+        fputs("SPKL 2\n", file);
+        for ( i32 i = 0; i < 65; ++i ) { fputs("circle 0 0 100\n", file); }
+        fclose(file);
+        SpeckleMap unchanged = circles;
+        check(!speckle_map_load(invalid_path, &unchanged) && speckle_map_equal(unchanged, circles),
+              "SPKL import rejects 65 tips without changing the map");
+    } else { check(false, "temporary import test file"); }
+    platform_delete_file_at_config(TO_PATH_STR("invalid_bristle_test.spkl"), DeleteErrorTolerance_OK_NOT_EXIST);
+
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+#if USE_GL_3_2
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+    const i32 size = 320;
+    SDL_Window* window = SDL_CreateWindow("Master bristle test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
+    if ( !context || !gl::load() ) {
+        fprintf(stderr, "Cannot initialize bristle test OpenGL: %s\n", SDL_GetError());
+        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( window ) { SDL_DestroyWindow(window); }
+        SDL_Quit();
+        return false;
+    }
+    Milton m = {};
+    milton_init(&m, size, size, 1, nullptr, MiltonInit_FOR_TEST);
+    milton_reset_canvas_and_set_default(&m);
+    m.brush_library = &library;
+    m.flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
+    m.flags &= ~MiltonStateFlags_BRUSH_SMOOTHING;
+    m.mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = false;
+    m.settings->pressure_smoothing = 1;
+    CanvasView* view = m.view;
+    view->scale = 1024;
+    RenderBackend* r = m.renderer;
+    if ( !gpu_init(r, view, &m.gui->picker) ) { return false; }
+    gpu_resize(r, view);
+    gpu_update_canvas(r, m.canvas, view);
+    glViewport(0, 0, size, size);
+    PlatformState platform = {};
+    platform.window = window;
+    platform.width = platform.height = size;
+    m.platform = &platform;
+    Brush& brush = m.brushes[BrushEnum_PEN];
+    brush.shape = BrushShape_BRISTLE;
+    brush.shape_aspect = 1;
+    brush.shape_angle = 0;
+    brush.pressure_size = 0;
+    m.brush_sizes[BrushEnum_PEN] = 60;
+    milton_update_brushes(&m);
+    Stroke* ws = &m.working_stroke;
+    auto input_path = [&] {
+        MiltonInput input = {};
+        input.input_count = 2;
+        input.points[0] = {80, 160};
+        input.points[1] = {240, 160};
+        input.pressures[0] = input.pressures[1] = 1;
+        milton_stroke_input(&m, &input);
+        ws->bounding_rect = bounding_box_for_stroke(ws);
+    };
+    auto draw = [&](std::vector<u8>* pixels = nullptr) {
+        gpu_clip_strokes_and_update(&m.root_arena, r, view, view->scale, m.canvas->root_layer, ws, 0, 0, size, size);
+        gpu_render_canvas(r, 0, 0, size, size, 0);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+        if ( pixels ) {
+            pixels->resize(size * size * 4);
+            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, pixels->data());
+        }
+    };
+    auto alpha = [&](i32 x, i32 y) {
+        u8 pixel[4] = {};
+        glReadPixels(x, size - 1 - y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        return pixel[3];
+    };
+    auto frame = [&](i32 flags) {
+        MiltonInput input = {};
+        input.mode_to_set = MiltonMode::MODE_COUNT;
+        input.flags = flags | MiltonInputFlags_IMGUI_GRABBED_INPUT;
+        milton_update_and_render(&m, &input);
+    };
+    check(gpu_start_canvas_worker(r, window), "start canvas worker");
+    input_path();
+    check(ws->bristles && ws->bristles != &library.bristles, "pen-down freezes the map");
+    const SpeckleMap* frozen = ws->bristles;
+    library.bristles = imported;
+    check(speckle_map_equal(*frozen, circles), "imports do not alter an in-progress stroke");
+    std::vector<u8> live, committed;
+    draw(&live);
+    check(alpha(160, 160) == 0 && alpha(160, 128) > 240 && alpha(160, 195) > 240,
+          "live rendering preserves gaps and offset strands");
+    auto* snapshot = canvas_snapshot_stroke(ws, 0, nullptr, true);
+    check(snapshot->data.bristles != ws->bristles && speckle_map_equal(*snapshot->data.bristles, circles),
+          "worker snapshot owns its immutable map");
+    canvas_snapshot_stroke_release(snapshot);
+    frame(MiltonInputFlags_END_STROKE);
+    Layer* layer = m.canvas->working_layer;
+    check(layer->strokes.count == 1 && m.canvas->history.count == 1, "one master stroke and history entry");
+    draw(&committed);
+    check(live == committed, "committing keeps exactly the same pixels");
+    draw();
+    check(r->replay_cache_hit, "committed strand geometry reuses the replay cache");
+    frame(MiltonInputFlags_UNDO);
+    check(layer->strokes.count == 0, "one undo removes the master");
+    frame(MiltonInputFlags_REDO);
+    check(layer->strokes.count == 1 && get(&layer->strokes, 0)->bristles == frozen, "one redo restores the master");
+
+    Selection* selection = m.selection;
+    selection->active = true;
+    selection->layer_id = layer->id;
+    selection->n = 1;
+    selection->items = (SelItem*)calloc(1, sizeof(SelItem));
+    if ( !selection->items ) { milton_die_gracefully("Cannot allocate bristle selection test."); }
+    sel_snapshot(&m);
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {(f32)size, (f32)size};
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+    ImGui::NewFrame();
+    selection_draw_overlay(&m);
+    ImDrawList* dl = ImGui::GetOverlayDrawList();
+    const ImU32 accent = IM_COL32(0, 190, 255, 255);
+    i32 accent_vertices = 0;
+    for ( const ImDrawVert& vertex : dl->VtxBuffer ) {
+        if ( vertex.col == accent ) {
+            ++accent_vertices;
+            check(fabsf(vertex.pos.y - 160) < 3, "selection highlights only the master centerline");
+        }
+    }
+    check(accent_vertices > 0, "master selection highlight is visible");
+    ImGui::Render();
+    ImGui::DestroyContext();
+    selection->cx += 10 * view->scale;
+    check(sel_apply(&m), "transform master path");
+    sel_deselect(&m);
+    check(layer->strokes.count == 1 && get(&layer->strokes, 0)->bristles == frozen, "transform does not expand strands");
+    check(selection_undo_op(&m), "undo master transform");
+    check(selection_redo_op(&m), "redo master transform");
+    check(selection_undo_op(&m), "restore original placement");
+    selection_reset(&m);
+    m.settings->lasso_whole = false;
+    for ( v2l point : {v2l{145, 50}, v2l{175, 50}, v2l{175, 250}, v2l{145, 250}} ) {
+        push(&selection->lasso, raster_to_canvas(view, point));
+    }
+    sel_set_region_from_lasso(&m);
+    sel_pick_from_region(&m);
+    check(layer->strokes.count == 2 && selection->n == 1
+          && get(&layer->strokes, 0)->bristles == frozen && get(&layer->strokes, 1)->bristles == frozen,
+          "partial selection creates two clipped masters, not separate tips");
+    draw(&live);
+    check(live == committed, "partial selection masks preserve all strand pixels");
+    sel_deselect(&m);
+    check(selection_undo_op(&m) && layer->strokes.count == 1, "undo partial master selection");
+    selection_reset(&m);
+    // Selection tests manipulate their own undo stack, so discard that test history before saving.
+    reset(&m.canvas->history);
+    push(&m.canvas->history, HistoryElement{HistoryElement_STROKE_ADD, layer->id});
+
+    library.bristles = {1, {{0, 0, 400, 100, 90}}};
+    input_path();
+    draw();
+    frame(MiltonInputFlags_END_STROKE);
+    check(layer->strokes.count == 2, "ellipse layout is also one stroke");
+    // A one-point master exercises the ellipse's rotated end cap without a swept segment.
+    Stroke* ellipse = get(&layer->strokes, 1);
+    ellipse->num_points = 1;
+    ellipse->points[0] = raster_to_canvas(view, {270, 75});
+    ellipse->bounding_rect = bounding_box_for_stroke(ellipse);
+    gpu_free_strokes(ellipse, 1, r);
+    list_refresh_bounds(layer);
+    draw();
+    check(alpha(270, 93) > 240 && alpha(288, 75) == 0, "vertical ellipse has the expected major/minor axes");
+
+    library.bristles = imported;
+    m.brush_sizes[BrushEnum_PEN] = 20;
+    milton_update_brushes(&m);
+    MiltonInput dense_input = {};
+    dense_input.input_count = 2;
+    dense_input.points[0] = {35, 275};
+    dense_input.points[1] = {115, 275};
+    dense_input.pressures[0] = dense_input.pressures[1] = 1;
+    milton_stroke_input(&m, &dense_input);
+    ws->bounding_rect = bounding_box_for_stroke(ws);
+    draw(&live);
+    frame(MiltonInputFlags_END_STROKE);
+    draw(&committed);
+    check(layer->strokes.count == 3 && live == committed, "64 ellipse tips commit as one master without changing pixels");
+    gpu_clip_strokes_and_update(&m.root_arena, r, view, view->scale, layer, ws, 0, 0, size, size, ClipFlags_TILE_SCENE);
+    r->tile_cache_unlimited = true;
+    check(gpu_render_tile_cache(r, 0, 0, size, size), "tiled rendering of multiple embedded layouts");
+
+    PATH_CHAR path[MAX_PATH] = TO_PATH_STR("master_bristle_test.mlt");
+    platform_fname_at_config(path, MAX_PATH);
+    m.persist->mlt_file_path = path;
+    draw(&committed);
+    check(milton_save(&m) > 0 && !(m.flags & MiltonStateFlags_LAST_SAVE_FAILED), "save embedded maps");
+    library.bristles = imported;
+    m.brush_library = nullptr;
+    milton_load(&m, false, false);
+    layer = m.canvas->working_layer;
+    check(m.persist->mlt_binary_version == MLT_VERSION_SPECKLE_MAPS && layer->strokes.count == 3
+          && m.canvas->speckle_maps.count == 3, "version 19 reload keeps master strokes and distinct maps");
+    check(get(&layer->strokes, 0)->bristles && speckle_map_equal(*get(&layer->strokes, 0)->bristles, circles)
+          && get(&layer->strokes, 1)->bristles && get(&layer->strokes, 1)->bristles->tips[0].minor == 100,
+          "reloaded maps do not depend on the user library or source SPKL file");
+    gpu_update_canvas(r, m.canvas, view);
+    draw(&live);
+    check(live == committed, "embedded maps reproduce the saved pixels exactly");
+    std::vector<u8> exported(size * size * 4);
+    check(gpu_render_to_buffer(&m, exported.data(), 1, 0, 0, size, size, 0), "export embedded bristles");
+    check(exported[4 * (93 * size + 270) + 3] > 240 && exported[4 * (75 * size + 288) + 3] == 0,
+          "export retains ellipse geometry");
+    optimize_request(&m);
+    g_opt.scope = OptScope_LAYER;
+    g_opt.min_pct = 5;
+    g_opt.phase = 2;
+    g_opt.stage = 0;
+    i32 steps = 0;
+    while ( g_opt.phase == 2 && steps++ < 10000 ) { opt_step(&m); }
+    check(g_opt.phase == 3 && !g_opt.skipped_layers && layer->strokes.count == 3,
+          "bristle layers can be optimized without trimming master paths");
+    opt_free(&g_opt);
+    draw(&live);
+    check(live == committed, "optimization preserves embedded bristle pixels");
+
+    // Truncated and duplicate references must fail, rather than producing round fallback strokes.
+    file = tmpfile();
+    if ( file ) {
+        check(write_speckle_maps_footer(m.canvas, file), "write standalone map footer");
+        rewind(file);
+        u32 magic = 0;
+        fread(&magic, sizeof(magic), 1, file);
+        check(!read_speckle_maps_footer(m.canvas, file), "duplicate map references rejected");
+        fclose(file);
+    } else { check(false, "temporary footer test file"); }
+    file = tmpfile();
+    if ( file ) {
+        const u32 count = 1;
+        fwrite(&count, sizeof(count), 1, file);
+        rewind(file);
+        check(!read_speckle_maps_footer(m.canvas, file), "truncated embedded map rejected");
+        fclose(file);
+    } else { check(false, "temporary truncated-map test file"); }
+    file = tmpfile();
+    if ( file ) {
+        check(write_speckle_maps_footer(m.canvas, file), "write footer for brush validation");
+        rewind(file);
+        u32 magic = 0;
+        check(fread(&magic, sizeof(magic), 1, file) == 1, "read footer magic");
+        Stroke* malformed = get(&layer->strokes, 0);
+        const SpeckleMap* map = malformed->bristles;
+        const f32 minimum = malformed->brush.pressure_size_min;
+        malformed->bristles = nullptr;
+        malformed->brush.pressure_size_min = NAN;
+        check(!read_speckle_maps_footer(m.canvas, file), "non-finite bristle brush controls rejected");
+        malformed->bristles = map;
+        malformed->brush.pressure_size_min = minimum;
+        fclose(file);
+    } else { check(false, "temporary brush-validation test file"); }
+    m.brush_library = &library;
+    library.bristles = circles;
+    view->flipped = true;
+    m.brush_sizes[BrushEnum_PEN] = 60;
+    milton_update_brushes(&m);
+    gpu_update_canvas(r, m.canvas, view);
+    input_path();
+    check(ws->bristles && ws->bristles->tips[0].y == -circles.tips[0].y,
+          "a flipped view freezes the reflected asymmetric layout");
+    draw();
+    check(alpha(160, 128) > 240 && alpha(160, 195) > 240, "flipped painting matches the screen-space tip layout");
+    reset_working_stroke(&m);
+    brush.pressure_size = 1;
+    brush.pressure_size_min = 0.1f;
+    brush.tilt_angle = 1;
+    m.settings->tilt_smoothing_percent = 0;
+    MiltonInput tilted = {};
+    tilted.input_count = 2;
+    tilted.points[0] = {35, 40};
+    tilted.points[1] = {115, 40};
+    tilted.pressures[0] = 0.2f;
+    tilted.pressures[1] = 1;
+    tilted.tilt_valid[0] = tilted.tilt_valid[1] = true;
+    tilted.tilt_angles[0] = -60;
+    tilted.tilt_angles[1] = 30;
+    milton_stroke_input(&m, &tilted);
+    ws->bounding_rect = bounding_box_for_stroke(ws);
+    check(ws->angles && fabsf(ws->angles[1] - ws->angles[0]) > 1
+          && ws->pressures[0] < ws->pressures[1], "the master retains per-sample pressure and tilt");
+    draw();
+    reset_working_stroke(&m);
+    view->pan_center = {INT64_MAX - 100, 0};
+    MiltonInput edge = {};
+    edge.input_count = 1;
+    edge.points[0] = VEC2L(view->zoom_center);
+    edge.pressures[0] = 1;
+    milton_stroke_input(&m, &edge);
+    check(ws->num_points == 0 && (m.flags & MiltonStateFlags_STROKE_INPUT_ERROR),
+          "a brush footprint beyond the coordinate limit cancels before rendering");
+    check(glGetError() == GL_NO_ERROR, "OpenGL state");
+    gpu_stop_canvas_worker(r);
+    gpu_free_strokes(r, m.canvas);
+    gpu_free_strokes(ws, 1, r);
+    gpu_release_data(r);
+    canvas_worker_release_renderer(r);
+    platform_delete_file_at_config(TO_PATH_STR("master_bristle_test.mlt"), DeleteErrorTolerance_OK_NOT_EXIST);
+    release(&m.canvas->speckle_maps);
+    arena_free(&m.canvas->arena);
+    arena_free(&m.root_arena);
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    printf("Master bristles: %s\n", passed ? "passed" : "FAILED");
+    return passed;
+}

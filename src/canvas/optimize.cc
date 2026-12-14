@@ -90,7 +90,8 @@ opt_invalid_layer(Layer* layer)
              || !(s->brush.color.r >= 0.0f && s->brush.color.r <= s->brush.color.a + 0.00001f)
              || !(s->brush.color.g >= 0.0f && s->brush.color.g <= s->brush.color.a + 0.00001f)
              || !(s->brush.color.b >= 0.0f && s->brush.color.b <= s->brush.color.a + 0.00001f)
-             || (s->brush.shape != BrushShape_ROUND && s->brush.shape != BrushShape_RECTANGLE)
+             || (s->brush.shape != BrushShape_ROUND && s->brush.shape != BrushShape_RECTANGLE
+                 && !(s->brush.shape == BrushShape_BRISTLE && s->bristles && speckle_map_valid(*s->bristles)))
              || (s->brush.shape == BrushShape_RECTANGLE
                  && !(s->brush.shape_aspect > 0.0f && s->brush.shape_aspect <= 1.0f)) ) { return true; }
         for ( i32 j = 0; j < s->num_points; ++j ) {
@@ -284,6 +285,7 @@ opt_discard_piece(Milton* milton, OptLayer* target, i64 index, Stroke* candidate
             layer_alpha = min(1.0, layer_alpha * (1.0 - erased) + (erased > 0.0 && erased < 1.0 ? 1.0 / 255.0 : 0.0));
         } else {
             double alpha = clamp((double)s->brush.color.a, 0.0, 1.0);
+            if ( s->bristles ) { alpha = 1.0; }
             if ( alpha > 0.0 ) { alpha = min(1.0, alpha + 1.0 / 255.0); }
             layer_alpha += (1.0 - layer_alpha) * alpha;
             if ( alpha > 0.0 ) { layer_alpha = min(1.0, layer_alpha + 1.0 / 255.0); }
@@ -331,7 +333,8 @@ opt_evaluate(Milton* milton, OptLayer* plan, i64 index)
 {
     OptState* o = &g_opt;
     Stroke* source = get(&plan->layer->strokes, index);
-    if ( source->num_points <= 0 || source->brush.bitmap || (source->flags & StrokeFlag_ERASER) ) { return; }
+    if ( source->num_points <= 0 || source->brush.bitmap || source->bristles
+         || (source->flags & StrokeFlag_ERASER) ) { return; }
     u32 start = SDL_GetTicks();
     b32 timed_out = false;
     double scale = (double)milton->view->scale;

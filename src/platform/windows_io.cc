@@ -10,6 +10,10 @@
         ofn->lpstrFilter = L"PNG images (*.png)\0*.png\0";
         ofn->lpstrDefExt = L"png";
     } break;
+    case FileKind_SPECKLE_MAP: {
+        ofn->lpstrFilter = L"Speckle maps (*.spkl)\0*.spkl\0";
+        ofn->lpstrDefExt = L"spkl";
+    } break;
     case FileKind_MILTON_CANVAS: {
         ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_milton;
         ofn->lpstrDefExt = L"mlt";

@@ -34,6 +34,17 @@ gui_stamp_coverage(const NamedBrushPreset& p, f32 x, f32 y)
                 profile = max(profile, 1.0f + edge / aspect);
             }
         }
+    } else if ( p.shape == BrushShape_BRISTLE ) {
+        profile = 1;
+        for ( i32 i = 0; i < p.bristles.count; ++i ) {
+            const Speckle& tip = p.bristles.tips[i];
+            const f32 dx = x * 1000 - tip.x;
+            const f32 dy = y * 1000 - tip.y * p.shape_aspect;
+            const f32 c = cosf(tip.radians()), s = sinf(tip.radians());
+            const f32 u = (dx*c + dy*s) / tip.radius;
+            const f32 v = (dy*c - dx*s) / (tip.minor ? tip.minor : tip.radius);
+            profile = min(profile, sqrtf(u*u + v*v));
+        }
     } else {
         profile = sqrtf(x*x + y*y);
     }
@@ -54,11 +65,13 @@ gui_stamp_texture(int index, const NamedBrushPreset& p)
         GLuint texture;
         i32 shape;
         f32 aspect, corner, hardness;
+        SpeckleMap bristles;
     };
     static Stamp stamps[MAX_BRUSH_PRESETS] = {};
     Stamp& stamp = stamps[index];
     if ( stamp.texture && stamp.shape == p.shape && stamp.aspect == p.shape_aspect
-         && stamp.corner == p.corner_radius && stamp.hardness == p.hardness ) {
+         && stamp.corner == p.corner_radius && stamp.hardness == p.hardness
+         && (p.shape != BrushShape_BRISTLE || speckle_map_equal(stamp.bristles, p.bristles)) ) {
         return stamp.texture;
     }
 
@@ -81,7 +94,7 @@ gui_stamp_texture(int index, const NamedBrushPreset& p)
         }
     }
     stamp = {gui_upload_thumbnail(pixels, size, stamp.texture), p.shape, p.shape_aspect,
-             p.corner_radius, p.hardness};
+             p.corner_radius, p.hardness, p.bristles};
     return stamp.texture;
 }
 
@@ -99,7 +112,7 @@ gui_preset_preview(int index, const NamedBrushPreset& p, f32 side)
     // Fit the diagonal at the saved angle, independent of live pen tilt.
     const bool rect = p.shape == BrushShape_RECTANGLE;
     const f32 aspect = rect ? clamp(p.shape_aspect, 0.05f, 1.0f) : 0.0f;
-    const f32 angle = rect ? p.shape_angle * 3.14159265f / 180.0f : 0;
+    const f32 angle = p.shape != BrushShape_ROUND ? p.shape_angle * 3.14159265f / 180.0f : 0;
     const f32 radius = side * 0.5f / sqrtf(1.0f + aspect*aspect);
     const ImVec2 center = (pos + end) * 0.5f;
     const ImVec2 u(cosf(angle) * radius, sinf(angle) * radius);

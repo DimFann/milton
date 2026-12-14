@@ -121,7 +121,7 @@ void
 gpu_update_brush_outline(RenderBackend* r, i32 cx, i32 cy, i32 radius,
                          BrushOutlineEnum outline_enum, v4f color,
                          i32 shape, f32 shape_aspect, f32 shape_angle_deg,
-                         const BrushPattern* bitmap, bool flipped, f32 corner_radius)
+                         const BrushPattern* bitmap, bool flipped, f32 corner_radius, const SpeckleMap* bristles)
 {
     r->brush_outline_visible = radius >= 0;
     if ( !r->brush_outline_visible ) { return; }
@@ -141,6 +141,22 @@ gpu_update_brush_outline(RenderBackend* r, i32 cx, i32 cy, i32 radius,
         gl::set_uniform_f(r->outline_program, "u_bitmap_y_sign", flipped ? -1.0f : 1.0f);
     }
     gl::set_uniform_i(r->outline_program, "u_use_bitmap", r->brush_outline_bitmap);
+    const i32 count = bristles && !r->brush_outline_bitmap ? bristles->count : 0;
+    gl::set_uniform_i(r->outline_program, "u_bristle_count", count);
+    if ( count ) {
+        f32 tips[MAX_BRISTLES][4] = {}, axes[MAX_BRISTLES][4] = {};
+        for ( i32 i = 0; i < count; ++i ) {
+            const Speckle& tip = bristles->tips[i];
+            tips[i][0] = radius * (tip.x / 1000.0f);
+            tips[i][1] = radius * (tip.y / 1000.0f) * shape_aspect;
+            tips[i][2] = radius * (tip.radius / 1000.0f);
+            tips[i][3] = tip.minor ? (f32)tip.radius / tip.minor : 1;
+            axes[i][0] = cosf(tip.radians());
+            axes[i][1] = sinf(tip.radians());
+        }
+        gl::set_uniform_vec4(r->outline_program, "u_bristles[0]", count, &tips[0][0]);
+        gl::set_uniform_vec4(r->outline_program, "u_tip_axes[0]", count, &axes[0][0]);
+    }
     if ( r->vbo_outline == 0 ) {
         mlt_assert(r->vbo_outline_sizes == 0);
         glGenBuffers(1, &r->vbo_outline);
