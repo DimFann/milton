@@ -378,27 +378,6 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         dl->AddCircleFilled(c, ui_scale * 4.5f, dot, 16);
     }
 
-    if ( milton->current_mode == MiltonMode::BLUR
-         && platform->pointer.x >= 0 && platform->pointer.x < platform->width
-         && platform->pointer.y >= 0 && platform->pointer.y < platform->height
-         && !platform->imgui_pointer_captured
-         && !gui_point_hovers(milton->gui, platform->pointer) ) {
-        const char* marker = milton->settings->blur_opacity_smoothing ? "S"
-                           : milton->settings->blur_spectral_mixing ? "P" : "B";
-        const ImFont* font = ImGui::GetFont();
-        const f32 font_size = max(ui_scale * 10.0f, ImGui::GetFontSize() * 0.75f);
-        const ImVec2 text_size = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, marker);
-        const i64 brush_radius = milton_get_brush_radius(milton);
-        const f32 x = (f32)platform->pointer.x - text_size.x * 0.5f;
-        const f32 y = min((f32)platform->pointer.y + (f32)brush_radius + ui_scale * 2,
-                          (f32)platform->height - text_size.y - ui_scale * 2);
-        ImDrawList* dl = ImGui::GetOverlayDrawList();
-        const ImVec2 pos = ImVec2(x, y);
-        dl->AddText(font, font_size, pos + ImVec2(ui_scale, ui_scale),
-                    IM_COL32(0, 0, 0, 90), marker);
-        dl->AddText(font, font_size, pos, IM_COL32(255, 255, 255, 120), marker);
-    }
-
     // GUI Windows ----
 
     b32 should_show_windows = milton->current_mode != MiltonMode::EXPORTING

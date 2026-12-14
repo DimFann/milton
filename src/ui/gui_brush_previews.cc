@@ -1,4 +1,4 @@
-static f32 brush_effective_angle(f32 angle, bool tilt);
+static void gui_brush_preview_slider(MiltonSettings* settings, bool compact = false);
 
 static GLuint
 gui_upload_thumbnail(const u8* pixels, int size, GLuint texture = 0)
@@ -15,8 +15,6 @@ gui_upload_thumbnail(const u8* pixels, int size, GLuint texture = 0)
     glBindTexture(GL_TEXTURE_2D, previous_texture);
     return texture;
 }
-
-static constexpr int PRESET_PREVIEW_SIZE = 48;
 
 // Full-pressure stamp in units of the long radius. Match the distance profile
 // and feather function in stroke_info.f.glsl, including the rounded corners.
@@ -51,7 +49,7 @@ static GLuint
 gui_stamp_texture(int index, const NamedBrushPreset& p)
 {
     // Reuse each library slot even after a preset is overwritten or removed.
-    // Tilt, angle and opacity are applied at draw time.
+    // Angle and opacity are applied at draw time.
     struct Stamp {
         GLuint texture;
         i32 shape;
@@ -64,8 +62,8 @@ gui_stamp_texture(int index, const NamedBrushPreset& p)
         return stamp.texture;
     }
 
-    constexpr int size = PRESET_PREVIEW_SIZE;
-    constexpr f32 radius = size * 0.5f - 4;
+    constexpr int size = 64; // Cache at the largest display size.
+    constexpr f32 radius = size * 5.0f / 12.0f;
     u8 pixels[size * size * 4];
     for (int y = 0; y < size; ++y) {
         for (int x = 0; x < size; ++x) {
@@ -98,10 +96,10 @@ gui_preset_preview(int index, const NamedBrushPreset& p, f32 side)
     const ImVec2 end = pos + ImVec2(side, side);
     draw->AddRectFilled(pos, end, ImGui::GetColorU32(ImGuiCol_FrameBg));
 
-    // Fit the tip's diagonal so it stays the same size as the pen rotates.
+    // Fit the diagonal at the saved angle, independent of live pen tilt.
     const bool rect = p.shape == BrushShape_RECTANGLE;
     const f32 aspect = rect ? clamp(p.shape_aspect, 0.05f, 1.0f) : 0.0f;
-    const f32 angle = rect ? brush_effective_angle(p.shape_angle, p.tilt_angle != 0) * 3.14159265f / 180.0f : 0;
+    const f32 angle = rect ? p.shape_angle * 3.14159265f / 180.0f : 0;
     const f32 radius = side * 0.5f / sqrtf(1.0f + aspect*aspect);
     const ImVec2 center = (pos + end) * 0.5f;
     const ImVec2 u(cosf(angle) * radius, sinf(angle) * radius);

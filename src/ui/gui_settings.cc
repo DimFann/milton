@@ -9,6 +9,41 @@ gui_smoothing_slider(const char* label, f32* alpha)
 }
 
 static void
+gui_brush_preview_slider(MiltonSettings* settings, bool compact)
+{
+    constexpr int sizes[] = {0, BRUSH_PREVIEW_FIT, 48, 64};
+    const char* labels[] = {"Off", "Fit", "48px", "64px"};
+    int index = 0;
+    for (int i = 0; i < array_count(sizes); ++i) {
+        if ( settings->brush_preview_size == sizes[i] ) { index = i; }
+    }
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const f32 width = ImGui::CalcItemWidth();
+    if ( ImGui::SliderInt(compact ? "##preview_size" : "Brush preview size", &index, 0, 3, "") ) {
+        settings->brush_preview_size = sizes[ImClamp(index, 0, 3)];
+    }
+    if ( compact ) {
+        if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(settings); }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Brush preview size"); }
+        ImGui::RenderTextClipped(pos, pos + ImVec2(width, ImGui::GetFrameHeight()),
+                                 labels[ImClamp(index, 0, 3)], nullptr, nullptr, ImVec2(0.5f, 0.5f));
+        return;
+    }
+    // ImGui's integer slider reserves two pixels at each end of the track.
+    const f32 step = (width - 4) / 4;
+    const f32 y = pos.y + ImGui::GetFrameHeight();
+    const f32 tick = floorf(ImGui::GetFontSize() * 0.3f);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    for (int i = 0; i < array_count(labels); ++i) {
+        const f32 x = floorf(pos.x + 2 + (i + 0.5f) * step);
+        const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text, i == index ? 1.0f : 0.75f);
+        draw->AddLine(ImVec2(x, y), ImVec2(x, y + tick), color);
+        draw->AddText(ImVec2(x - ImGui::CalcTextSize(labels[i]).x * 0.5f, y + tick), color, labels[i]);
+    }
+    ImGui::Dummy(ImVec2(width, ImGui::GetFontSize() + tick));
+}
+
+static void
 gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
 {
     MiltonGui* gui = milton->gui;
@@ -94,6 +129,7 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
             }
         }
         if ( ImGui::CollapsingHeader("Brushes") ) {
+            gui_brush_preview_slider(settings);
             ImGui::SliderFloat("Minimum hardness (%)", &settings->hardness_min_percent, 0.0f, 95.0f, "%.0f");
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("The brush panel hardness slider spans this value (shown as 0%%) to 100%%.");

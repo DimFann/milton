@@ -101,6 +101,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     }
 
     MiltonSettings loaded = *settings;
+    loaded.blur_smoothing_unbound_migrated = 0; // Older files lack this trailing flag.
     if ( missing ) {
         // Press actions are inserted before the sentinel and release bindings.
         auto* bytes = reinterpret_cast<u8*>(&loaded);
@@ -127,7 +128,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
                 continue;
             }
             if ( action == Action_TOGGLE_BLUR_OPACITY_SMOOTHING ) {
-                binding(&loaded.bindings, Modifier_NONE, 'a',
+                binding(&loaded.bindings, Modifier_NONE, Binding::UNBOUND,
                         Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
                 continue;
             }
@@ -175,18 +176,13 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         }
         binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : 'a', Action_TOGGLE_PRESERVE_OPACITY);
     }
-    if ( loaded.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING].action
-         != Action_TOGGLE_BLUR_OPACITY_SMOOTHING ) {
-        bool in_use = loaded.rotate_key == 'a';
-        for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
-            const Binding& existing = loaded.bindings.bindings[i];
-            in_use |= i != Action_TOGGLE_PRESERVE_OPACITY
-                   && i != Action_TOGGLE_BLUR_OPACITY_SMOOTHING
-                   && existing.bound_key == 'a' && existing.modifiers == Modifier_NONE;
-        }
-        binding(&loaded.bindings, Modifier_NONE, in_use ? (i8)Binding::UNBOUND : 'a',
-                Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+    const Binding& smoothing = loaded.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING];
+    if ( smoothing.action != Action_TOGGLE_BLUR_OPACITY_SMOOTHING
+         || (!loaded.blur_smoothing_unbound_migrated && smoothing.bound_key == 'a'
+             && smoothing.modifiers == Modifier_NONE) ) {
+        binding(&loaded.bindings, Modifier_NONE, Binding::UNBOUND, Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
     }
+    loaded.blur_smoothing_unbound_migrated = 1;
     int valid_binding_actions = 0;
     for ( int action = Action_FIRST; action < Action_COUNT; ++action ) {
         valid_binding_actions +=
@@ -226,6 +222,10 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         loaded.custom_background_color = loaded.background_color != v3f{1, 1, 1};
     }
     loaded.tilt_smoothing_percent = min(loaded.tilt_smoothing_percent, (u8)100);
+    const i32 preview = loaded.brush_preview_size;
+    if ( preview != 0 && preview != BRUSH_PREVIEW_FIT && preview != 48 && preview != 64 ) {
+        loaded.brush_preview_size = 48;
+    }
     *settings = loaded;
     return true;
 }

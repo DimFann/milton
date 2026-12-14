@@ -411,9 +411,9 @@ test_preserve_opacity_settings()
     MiltonSettings saved = {};
     settings_init(&saved);
     set_default_bindings(&saved.bindings);
-    const bool default_a_is_contextual =
+    const bool default_opacity_keys =
         saved.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY].bound_key == 'a'
-        && saved.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING].bound_key == 'a';
+        && saved.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING].bound_key == Binding::UNBOUND;
     const bool tablet_defaults = saved.pressure_min == 0.0f
         && fabsf((1.0f - saved.pressure_smoothing) / 0.95f - 0.70f) < 0.0001f
         && fabsf((1.0f - saved.position_smoothing) / 0.95f - 0.65f) < 0.0001f
@@ -431,6 +431,7 @@ test_preserve_opacity_settings()
     saved.perspective_snap_sample_index = 2;
     saved.perspective_gradient_transparency = 0.71f;
     saved.blur_spectral_mixing = 1;
+    saved.brush_preview_size = 64;
     saved.high_precision_canvas = 1;
     saved.enable_bitmap_brushes = 1;
     strcpy(saved.ffmpeg_path, "C:\\Video tools\\ffmpeg.exe");
@@ -510,16 +511,16 @@ test_preserve_opacity_settings()
              && pre_liquefy.bindings.bindings[Action_MODE_LIQUEFY].bound_key == Binding::UNBOUND
              && pre_liquefy.bindings.bindings[Action_MODE_ERASER].bound_key == 'q';
     passed = passed && round_trip(saved, 3, &loaded);
-    passed = passed && default_a_is_contextual;
+    passed = passed && default_opacity_keys;
     const Binding& preserve = loaded.bindings.bindings[Action_TOGGLE_PRESERVE_OPACITY];
     const Binding& release = loaded.bindings.bindings[ActionRelease_PEEK_OUT];
     const Binding& fill = loaded.bindings.bindings[Action_MODE_FILL];
     const Binding& blur_smoothing =
         loaded.bindings.bindings[Action_TOGGLE_BLUR_OPACITY_SMOOTHING];
-    // Files predating the action gain the default A.
+    // Only Preserve opacity gets A in files predating the actions.
     passed = passed && preserve.bound_key == 'a' && preserve.modifiers == Modifier_NONE
              && preserve.action == Action_TOGGLE_PRESERVE_OPACITY
-             && blur_smoothing.bound_key == 'a'
+             && blur_smoothing.bound_key == Binding::UNBOUND
              && blur_smoothing.action == Action_TOGGLE_BLUR_OPACITY_SMOOTHING
              && release.action == ActionRelease_PEEK_OUT && release.modifiers == Modifier_ALT
              && release.bound_key == 'p' && release.on_release
@@ -528,6 +529,16 @@ test_preserve_opacity_settings()
              && loaded.perspective_upward_bias == 0.5f
              && loaded.perspective_snap_sample_index == 1
              && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT && fill.action == Action_MODE_FILL;
+    MiltonSettings old_keys = saved;
+    old_keys.blur_smoothing_unbound_migrated = 0;
+    binding(&old_keys.bindings, Modifier_NONE, 'a', Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+    passed = passed && round_trip(old_keys, 0, &loaded) && blur_smoothing.bound_key == Binding::UNBOUND;
+    MiltonSettings rebound = loaded;
+    binding(&rebound.bindings, Modifier_NONE, 'a', Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+    passed = passed && round_trip(rebound, 0, &loaded) && blur_smoothing.bound_key == 'a';
+    binding(&old_keys.bindings, Modifier_CTRL, 'a', Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+    passed = passed && round_trip(old_keys, 0, &loaded) && blur_smoothing.bound_key == 'a'
+             && blur_smoothing.modifiers == Modifier_CTRL;
     binding(&saved.bindings, Modifier_NONE, 'a', Action_MODE_PEN);
     passed = passed && round_trip(saved, 3, &loaded) && preserve.bound_key == Binding::UNBOUND
              && loaded.bindings.bindings[Action_MODE_PEN].bound_key == 'a';
@@ -541,11 +552,13 @@ test_preserve_opacity_settings()
              && loaded.enable_bitmap_brushes == 1 && loaded.liquefy_fast_preview == 0
              && loaded.show_tile_boundaries == 1 && loaded.rotate_alt_key == 'x'
              && loaded.tilt_smoothing_percent == 72
+             && loaded.brush_preview_size == 64
              && loaded.perspective_gradient_transparency == saved.perspective_gradient_transparency
              && strcmp(loaded.ffmpeg_path, saved.ffmpeg_path) == 0;
     settings_init(&loaded);
     passed = passed && round_trip(saved, 0, &loaded, false, false, true)
-             && !loaded.enable_bitmap_brushes && loaded.high_precision_canvas;
+             && !loaded.enable_bitmap_brushes && loaded.high_precision_canvas
+             && loaded.brush_preview_size == 48;
     settings_init(&loaded);
     passed = passed && round_trip(saved, 0, &loaded, false, true)
              && !loaded.high_precision_canvas

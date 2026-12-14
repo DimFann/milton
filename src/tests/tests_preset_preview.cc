@@ -61,6 +61,9 @@ test_preset_preview()
         gui_presets_section(&milton);
         const ImVec2 end = ImGui::GetCursorScreenPos();
         center = end + ImVec2(27, -27 - style.ItemSpacing.y);
+        ImGui::PushItemWidth(164);
+        gui_brush_preview_slider(milton.settings);
+        ImGui::PopItemWidth();
         ImGui::End();
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -99,7 +102,7 @@ test_preset_preview()
     tablet.PenInProximity = tablet.TiltValid = true;
     tablet.TiltAngleDeg = 0;
     frame();
-    check(sample(12, 0) > 240 && sample(0, 12) < 10, "tilt rotates the eraser tip");
+    check(sample(12, 0) < 10 && sample(0, 12) > 240, "preview keeps its saved angle during pen tilt");
     library.presets[1].shape_aspect = 1;
     library.presets[1].alpha = 0.5f;
     frame();
@@ -127,6 +130,30 @@ test_preset_preview()
               light ? "muted dark border on light panel" : "dark border on dark panel");
         check(abs(sample(-24, 0) - sample(-22, 0)) > 50, "distinct stamp outline");
     }
+    f32 previous_bottom = 0;
+    int notch = 0;
+    for (int size : {0, BRUSH_PREVIEW_FIT, 48, 64}) {
+        const f32 slider_y = frame();
+        io.MousePos = ImVec2(style.WindowPadding.x + 22 + 40 * notch++, slider_y + 8);
+        io.MouseDown[0] = true;
+        frame();
+        io.MouseDown[0] = false;
+        const f32 row_bottom = frame();
+        check(milton.settings->brush_preview_size == size && row_bottom > previous_bottom,
+              "each slider notch selects its corresponding preview layout");
+        if ( size == BRUSH_PREVIEW_FIT ) {
+            const int fit = 2 * (int)ImGui::GetFrameHeight() + 3;
+            check(sample(-10, 24 - fit) < 180 && sample(-10, 23) < 180,
+                  "fit stamp spans both rows of controls");
+        }
+        previous_bottom = row_bottom;
+    }
+    io.MousePos = ImVec2(110, 25);
+    io.MouseDown[0] = true;
+    frame();
+    io.MouseDown[0] = false;
+    frame();
+    check(milton.settings->brush_preview_size == 0, "preset header slider updates the shared size");
     EasyTab = previous;
     arena_free(&milton.canvas->arena);
     arena_free(&milton.root_arena);

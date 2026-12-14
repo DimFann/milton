@@ -271,6 +271,8 @@ enum PrimitiveFSM
     Primitive_DONE,
 };
 
+static constexpr i32 BRUSH_PREVIEW_FIT = 32; // Reuse the former 32px setting in existing files.
+
 #pragma pack(push, 1)
 struct MiltonSettings
 {
@@ -322,6 +324,8 @@ struct MiltonSettings
     u8    tilt_smoothing_percent;
     u8    custom_background_color;
     u8    blur_spectral_mixing;
+    i32   brush_preview_size; // 0 hides stamps, BRUSH_PREVIEW_FIT follows the controls, otherwise UI pixels.
+    u8    blur_smoothing_unbound_migrated;
 };
 #pragma pack(pop)
 

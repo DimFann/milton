@@ -561,27 +561,33 @@ gui_presets_section(Milton* milton)
         p->bitmap_spacing = library.bitmap_spacing[kind];
     }
     if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("New preset from the current settings"); }
+    ImGui::SameLine();
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvailWidth());
+    gui_brush_preview_slider(milton->settings, true);
+    ImGui::PopItemWidth();
 
     const ImGuiStyle& st = ImGui::GetStyle();
     const f32 small_w = ImGui::GetFrameHeight();
     const f32 buttons_w = 3 * (small_w + st.ItemSpacing.x);
-    const f32 side = floorf(PRESET_PREVIEW_SIZE * milton->gui->scale);
     const f32 pad = floorf(3 * milton->gui->scale);
+    const f32 controls_height = 2 * small_w + pad;
+    const i32 preview_size = milton->settings->brush_preview_size;
+    const f32 side = preview_size == BRUSH_PREVIEW_FIT ? controls_height : floorf(preview_size * milton->gui->scale);
     int to_remove = -1;
     for ( int i = 0; i < (int)presets.size(); ++i ) {
         NamedBrushPreset* p = &presets[i];
         if ( p->kind != kind || (p->bitmap_pattern && !bitmap_enabled) ) { continue; }
         ImGui::PushID(i);
-        const bool preview = !p->bitmap_pattern;
+        const bool preview = side > 0 && !p->bitmap_pattern;
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const f32 available = ImGui::GetContentRegionAvailWidth();
-        const ImVec2 end = origin + ImVec2(available, max(side, 2 * small_w + pad) + 2 * pad);
+        const ImVec2 end = origin + ImVec2(available, max(side, controls_height) + 2 * pad);
         bool use_stamp = false;
         f32 w = max(available - buttons_w, small_w);
         if ( preview ) {
             const f32 border_alpha = milton->settings->light_theme ? 0.45f : 0.8f;
             ImGui::GetWindowDrawList()->AddRect(origin, end, ImGui::GetColorU32(ImVec4(0, 0, 0, border_alpha)));
-            ImGui::SetCursorScreenPos(origin + ImVec2(pad, pad));
+            ImGui::SetCursorScreenPos(origin + ImVec2(pad, floorf((end.y - origin.y - side) * 0.5f)));
             use_stamp = gui_preset_preview(i, *p, side);
             ImGui::SetCursorScreenPos(origin + ImVec2(side + 2 * pad, pad));
             w = available - side - small_w - 4 * pad;
@@ -852,8 +858,13 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 milton_settings_save(milton->settings);
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Instead of softening edges, move nearby paint opacity toward a predominant\n"
-                                  "local opacity. Fully transparent and fully opaque samples are deliberately biased away from.");
+                ImGui::BeginTooltip();
+                const ImVec4 highlight = milton->settings->light_theme ? ImVec4(0.65f, 0.25f, 0.02f, 1)
+                                                                      : ImVec4(1, 0.68f, 0.26f, 1);
+                ImGui::TextColored(highlight, "EXPERIMENTAL");
+                ImGui::TextUnformatted("Moves paint opacity toward the most common opacity nearby.\n"
+                                       "Fully transparent and fully opaque samples have less influence.");
+                ImGui::EndTooltip();
             }
             if ( !opacity_smoothing ) {
                 bool spectral = milton->settings->blur_spectral_mixing != 0;

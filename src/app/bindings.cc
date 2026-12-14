@@ -79,7 +79,7 @@ set_default_bindings(MiltonBindings* bs)
     binding(bs, Modifier_NONE, 'a', Action_TOGGLE_PRESERVE_OPACITY);
     binding(bs, Modifier_NONE, 'f', Action_MODE_BLUR);
     binding(bs, Modifier_SHIFT, 'f', Action_MODE_FILL);
-    binding(bs, Modifier_NONE, 'a', Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
+    binding(bs, Modifier_NONE, Binding::UNBOUND, Action_TOGGLE_BLUR_OPACITY_SMOOTHING);
     binding(bs, Modifier_NONE, Binding::ESC, Action_RESET_ROTATION);
     binding(bs, Modifier_NONE, 's', Action_SELECT_LASSO);
     binding(bs, Modifier_NONE, 'd', Action_SELECT_DELETE);
