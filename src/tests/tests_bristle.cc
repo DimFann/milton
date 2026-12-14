@@ -286,7 +286,10 @@ test_bristle()
         for ( int i = 3; i < map.count; ++i ) { map.tips[i] = map.tips[i % 3]; }
         ws->bounding_rect = bounding_box_for_stroke(ws);
         std::vector<u8> batched, individual;
+        int capacity = r->batch_capacity;
+        r->batch_capacity = 16;
         draw(&batched);
+        r->batch_capacity = capacity;
         GLuint program = r->batch_program;
         check(!program || r->opacity_stroke_runs == 3, "33 tips fit two batches and one single draw");
         check(alpha(10, 160) == 0 && alpha(30, 160) > 0, "batch composite respects the stroke mask");
@@ -294,6 +297,19 @@ test_bristle()
         draw(&individual);
         r->batch_program = program;
         check(r->opacity_stroke_runs == 33 && batched == individual, "masked batches match single tip fallback");
+        gpu_free_strokes(ws, 1, r);
+        points[1] = raster_to_canvas(view, {30, 160});
+        ws->brush.radius = view->scale;
+        map.count = MAX_BRISTLES;
+        for ( int i = 3; i < map.count; ++i ) { map.tips[i] = map.tips[i % 3]; }
+        ws->bounding_rect = bounding_box_for_stroke(ws);
+        draw(&batched);
+        check(!program || r->opacity_stroke_runs == MAX_BRISTLES / capacity,
+              "small projected strokes use the full supported batch size");
+        r->batch_program = 0;
+        draw(&individual);
+        r->batch_program = program;
+        check(batched == individual && alpha(26, 160) > 0, "wide batches retain masked subpixel coverage");
         gpu_free_strokes(ws, 1, r);
         stroke_mask_free(ws->mask);
         ws->mask = nullptr;

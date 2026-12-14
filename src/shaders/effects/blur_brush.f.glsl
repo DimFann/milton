@@ -7,7 +7,7 @@ uniform int u_pass;
 uniform vec4 u_preserve_color;
 uniform float u_levels;
 #ifdef TIP_BATCH
-uniform vec2 u_tiles[16];
+uniform vec4 u_grid;
 uniform int u_tip_count;
 #else
 const int u_tip_count = 1;
@@ -49,7 +49,12 @@ void main()
         for (int i = 0; i < u_tip_count; ++i) {
             vec2 pos = gl_FragCoord.xy;
 #ifdef TIP_BATCH
-            if (u_tip_count > 1) { pos += u_tiles[i]; }
+            if (u_tip_count > 1) {
+                // Same row-major layout as stroke_raster.
+                float columns = floor((u_screen_size.x + 0.25) / u_grid.z);
+                float row = floor((float(i) + 0.25) / columns);
+                pos += vec2(float(i) - row * columns, row) * u_grid.zw - u_grid.xy;
+            }
 #endif
             vec4 info = texture(u_mask, pos / u_screen_size);
             float alpha = max(info.g, min(info.a, info.r));

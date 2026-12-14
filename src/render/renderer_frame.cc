@@ -289,7 +289,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glBindTexture(texture_target, preserve_in_scratch ? scratch : target);
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
                                   preserve_in_scratch ? target : scratch, 0);
-        if ( batch.count ) { glUniform2fv(r->composite_tiles, batch.count, batch.tiles[0].d); }
+        if ( batch.count ) { glUniform4fv(r->composite_grid, 1, batch.grid.d); }
         glUniform1i(r->blur_pass_location, resolve_in_composite ? 5 : 3);
         if ( resolve_in_composite ) { glUniform1i(r->composite_count, max(batch.count, 1)); }
         if ( resolve_in_composite ) { glUniform4fv(r->preserve_color_location, 1, re->color.d); }

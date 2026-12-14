@@ -165,7 +165,8 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
     // Stroke info program
     char* info_config = "";
     char* instance_config = "";
-    char* batch_config = "#define TIP_BATCH 1\n";
+    char batch_config[64];
+    r->batch_capacity = MAX_BRISTLES;
     bool instancing = glDrawElementsInstanced != nullptr;
 #if !USE_GL_3_2
     info_config = "#ifdef GL_ARB_shader_texture_lod\n"
@@ -176,6 +177,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
     // uniform arrays in addition to the existing brush uniforms.
     GLint components = 0;
     glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &components);
+    if ( components < 1024 ) { r->batch_capacity = 16; }
     instancing = instancing && components >= 256 && SDL_GL_ExtensionSupported("GL_ARB_draw_instanced");
 #endif
     {
@@ -184,6 +186,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         gl::link_program(r->stroke_info_program, objs, array_count(objs));
     }
     if ( instancing ) {
+        snprintf(batch_config, sizeof(batch_config), "#define TIP_BATCH %d\n", r->batch_capacity);
         GLuint shaders[] = {
             gl::compile_shader(g_stroke_raster_v, GL_VERTEX_SHADER, instance_config, batch_config),
             gl::compile_shader(g_stroke_info_f, GL_FRAGMENT_SHADER, info_config, batch_config)
@@ -193,8 +196,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         cache_stroke_shader_locations(r->batch_program, &r->batch_locations);
         r->batch_tips = glGetUniformLocation(r->batch_program, "u_tips");
         r->batch_shapes = glGetUniformLocation(r->batch_program, "u_shapes");
-        r->batch_bounds = glGetUniformLocation(r->batch_program, "u_bounds");
-        r->batch_tiles = glGetUniformLocation(r->batch_program, "u_tiles");
+        r->batch_grid = glGetUniformLocation(r->batch_program, "u_grid");
     }
     // Stroke fill program
     {
@@ -315,7 +317,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         gl::set_uniform_i(r->blur_brush_program, "u_mask", 2);
         gl::set_uniform_f(r->blur_brush_program, "u_levels", r->color_format == GL_RGBA16 ? 65535.0f : 255.0f);
         r->composite_count = glGetUniformLocation(r->blur_brush_program, "u_tip_count");
-        r->composite_tiles = glGetUniformLocation(r->blur_brush_program, "u_tiles");
+        r->composite_grid = glGetUniformLocation(r->blur_brush_program, "u_grid");
         r->preserve_color_location = glGetUniformLocation(r->blur_brush_program, "u_preserve_color");
         r->blur_pass_location = glGetUniformLocation(r->blur_brush_program, "u_pass");
     }

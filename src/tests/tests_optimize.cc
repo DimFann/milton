@@ -824,6 +824,15 @@ main(int argc, char** argv)
     if ( argc == 3 && strcmp(argv[1], "--profile-bristle-latency") == 0 ) {
         return test_profile_canvas(argv[2], false, false, false, true) ? 0 : 1;
     }
+    if ( argc == 5 && strcmp(argv[1], "--compare-bristle-samples") == 0 ) {
+        char* end = nullptr;
+        double pixels = strtod(argv[4], &end);
+        if ( *end || !(pixels > 0 && pixels <= 1) ) {
+            fprintf(stderr, "Expected a positive pixel tolerance up to 1\n");
+            return 1;
+        }
+        return test_profile_canvas(argv[2], false, false, false, false, argv[3], pixels) ? 0 : 1;
+    }
     if ( argc == 4 && strcmp(argv[1], "--compare-bristle-subpixel") == 0 ) {
         return test_profile_canvas(argv[2], false, false, false, false, argv[3]) ? 0 : 1;
     }

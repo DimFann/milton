@@ -149,9 +149,57 @@ profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample
     return passed;
 }
 
-static bool
-profile_bristle_subpixel(Milton* milton, const char* output)
+// Benchmark only. A small positional error can still cause a large opacity
+// change because the shader accumulates coverage separately for each segment.
+struct BristleSampleTrial
 {
+    Stroke* stroke;
+    Stroke original;
+    std::vector<v2l> points;
+    std::vector<f32> pressures, angles;
+
+    void simplify(double tolerance)
+    {
+        const Stroke& s = original;
+        auto fits = [&](int a, int b) {
+            double dx = canvas_coordinate_difference(s.points[b].x, s.points[a].x);
+            double dy = canvas_coordinate_difference(s.points[b].y, s.points[a].y);
+            double length2 = dx*dx + dy*dy;
+            if ( !length2 ) { return false; }
+            double previous = 0;
+            for ( int i = a + 1; i < b; ++i ) {
+                double x = canvas_coordinate_difference(s.points[i].x, s.points[a].x);
+                double y = canvas_coordinate_difference(s.points[i].y, s.points[a].y);
+                double t = (dx*x + dy*y) / length2;
+                if ( t < previous || t > 1 ) { return false; }
+                previous = t;
+                x -= t * dx;
+                y -= t * dy;
+                double dp = fabs(s.pressures[i] - s.pressures[a] - t*(s.pressures[b] - s.pressures[a]));
+                double da = s.angles ? fabs(s.angles[i] - s.angles[a] - t*(s.angles[b] - s.angles[a])) : 0;
+                if ( dp > 0.005 || sqrt(x*x + y*y) + (dp + da)*s.brush.radius > tolerance ) { return false; }
+            }
+            return true;
+        };
+        for ( int a = 0; a < s.num_points; ) {
+            points.push_back(s.points[a]);
+            pressures.push_back(s.pressures[a]);
+            if ( s.angles ) { angles.push_back(s.angles[a]); }
+            int b = a + 1;
+            while ( b + 1 < s.num_points && b - a < 16 && fits(a, b + 1) ) { ++b; }
+            a = b;
+        }
+        stroke->points = points.data();
+        stroke->pressures = pressures.data();
+        if ( s.angles ) { stroke->angles = angles.data(); }
+        stroke->num_points = (i32)points.size();
+    }
+};
+
+static bool
+profile_bristle_comparison(Milton* milton, const char* output, double sample_error)
+{
+    std::vector<BristleSampleTrial> trials;
     i64 masters = 0, total = 0, skipped = 0;
     CanvasView* view = milton->view;
     RenderBackend* r = milton->renderer;
@@ -160,6 +208,11 @@ profile_bristle_subpixel(Milton* milton, const char* output)
             Stroke* stroke = get(&layer->strokes, i);
             if ( !stroke->bristles ) { continue; }
             ++masters;
+            if ( sample_error > 0 ) {
+                trials.push_back({stroke, *stroke});
+                total += stroke->num_points;
+                continue;
+            }
             for ( i32 tip = 0; tip < stroke->bristles->count; ++tip ) {
                 const Speckle& speckle = stroke->bristles->tips[tip];
                 i64 radius = max((i64)1, (i64)round(stroke->brush.radius * (speckle.radius / 1000.0)));
@@ -173,11 +226,25 @@ profile_bristle_subpixel(Milton* milton, const char* output)
     const size_t bytes = (size_t)width * height * 4;
     std::vector<u8> images[2] = {std::vector<u8>(bytes), std::vector<u8>(bytes)};
     bool passed = true;
+    if ( sample_error > 0 ) {
+        // Prime driver state and allocate the clip array for both paths.
+        // Each timed replay below still rebuilds geometry from scratch.
+        gpu_clip_strokes_and_update(&milton->root_arena, r, view, view->scale, milton->canvas->root_layer,
+                                    &milton->working_stroke, 0, 0, width, height, ClipFlags_JUST_CLIP);
+        gpu_render_canvas(r, 0, 0, width, height, 1, false);
+        glFinish();
+    }
     for ( int variant = 0; variant < 2; ++variant ) {
-        r->legacy_bristle_cutoff = variant != 0;
+        r->legacy_bristle_cutoff = variant != 0 && sample_error == 0;
         gpu_free_strokes(r, milton->canvas);
         glFinish();
         u64 start = SDL_GetPerformanceCounter();
+        if ( variant && sample_error > 0 ) {
+            for ( BristleSampleTrial& trial : trials ) {
+                trial.simplify(sample_error * view->scale);
+                skipped += trial.original.num_points - trial.stroke->num_points;
+            }
+        }
         r->replay_valid = false;
         gpu_clip_strokes_and_update(&milton->root_arena, r, view, view->scale, milton->canvas->root_layer,
                                     &milton->working_stroke, 0, 0, width, height, ClipFlags_JUST_CLIP);
@@ -199,12 +266,19 @@ profile_bristle_subpixel(Milton* milton, const char* output)
         glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, images[variant].data());
+        const char* alternate = sample_error > 0 ? "Simplified" : "Legacy cutoff";
         fprintf(stdout, "%s: cold %.2f ms (cook %.2f), warm uncached %.2f ms, %lld elements\n",
-                variant ? "Legacy cutoff" : "All bristles", cold, cook, warm / 3, (long long)elements);
+                variant ? alternate : "All bristles", cold, cook, warm / 3, (long long)elements);
         passed &= glGetError() == GL_NO_ERROR;
     }
     r->legacy_bristle_cutoff = false;
     gpu_free_strokes(r, milton->canvas);
+    for ( BristleSampleTrial& trial : trials ) {
+        trial.stroke->points = trial.original.points;
+        trial.stroke->pressures = trial.original.pressures;
+        trial.stroke->angles = trial.original.angles;
+        trial.stroke->num_points = trial.original.num_points;
+    }
     std::vector<u8> diff(bytes);
     size_t changed = 0, changed_over_2 = 0;
     u64 sum = 0;
@@ -222,11 +296,12 @@ profile_bristle_subpixel(Milton* milton, const char* output)
         changed_over_2 += pixel_worst > 2;
         worst = max(worst, pixel_worst);
     }
-    fprintf(stdout, "Visible tips omitted: %lld of %lld; changed pixels %zu / %zu (>2 LSB %zu); "
+    if ( sample_error > 0 ) { fprintf(stdout, "Tolerance %.6g px; ", sample_error); }
+    fprintf(stdout, "%s omitted: %lld of %lld; changed pixels %zu / %zu (>2 LSB %zu); "
                     "mean RGB delta %.4f, maximum %d LSB\n",
-            (long long)skipped, (long long)total, changed, bytes / 4, changed_over_2,
+            sample_error > 0 ? "Path samples" : "Visible tips", (long long)skipped, (long long)total, changed, bytes / 4, changed_over_2,
             (double)sum / (3 * (bytes / 4)), worst);
-    const char* suffixes[] = {"_all.png", "_culled.png", "_difference_x4.png"};
+    const char* suffixes[] = {"_all.png", sample_error > 0 ? "_simplified.png" : "_culled.png", "_difference_x4.png"};
     for ( int variant = 0; variant < 3; ++variant ) {
         std::vector<u8>& pixels = variant < 2 ? images[variant] : diff;
         for ( int y = 0; y < height / 2; ++y ) {

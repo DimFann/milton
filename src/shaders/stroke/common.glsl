@@ -13,8 +13,8 @@ uniform ivec2 u_zoom_center;
 uniform vec2  u_screen_size;
 uniform int   u_scale;
 #ifdef TIP_BATCH
-uniform vec4 u_shapes[16];
-uniform vec2 u_tiles[16];
+uniform vec4 u_shapes[TIP_BATCH];
+uniform vec4 u_grid;
 float u_radius;
 int u_shape;
 vec2 u_shape_axis;

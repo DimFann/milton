@@ -5,8 +5,7 @@ in vec4 v_pointa;
 in vec4 v_pointb;
 in float v_bitmap_phase;
 #ifdef TIP_BATCH
-in float v_slot;
-uniform vec4 u_bounds;
+in vec3 v_tile;
 #endif
 
 uniform float u_opacity_min;
@@ -106,11 +105,12 @@ main()
 {
     vec2 pixel = gl_FragCoord.xy;
 #ifdef TIP_BATCH
-    int slot = int(floor(v_slot + 0.5));
-    pixel -= u_tiles[slot].xy;
+    vec3 tile = floor(v_tile + 0.5);
+    pixel -= tile.xy;
     // Geometry clipped at the edge of the view must not touch adjacent tips.
-    if (any(lessThan(pixel, u_bounds.xy)) || any(greaterThanEqual(pixel, u_bounds.zw))) { discard; }
-    set_shape(slot);
+    if (any(lessThan(pixel, vec2(0.0))) || any(greaterThanEqual(pixel, u_grid.zw))) { discard; }
+    pixel += u_grid.xy;
+    set_shape(int(tile.z));
 #endif
     vec2 screen_point = vec2(pixel.x, u_screen_size.y - pixel.y);
 
