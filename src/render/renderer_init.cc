@@ -294,6 +294,9 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         gl::set_uniform_i(r->blur_brush_program, "u_canvas", 0);
         gl::set_uniform_i(r->blur_brush_program, "u_blurred", 1);
         gl::set_uniform_i(r->blur_brush_program, "u_mask", 2);
+        gl::set_uniform_f(r->blur_brush_program, "u_levels", r->color_format == GL_RGBA16 ? 65535.0f : 255.0f);
+        r->preserve_color_location = glGetUniformLocation(r->blur_brush_program, "u_preserve_color");
+        r->blur_pass_location = glGetUniformLocation(r->blur_brush_program, "u_pass");
     }
     {
         GLuint program = r->spectral_blur_program = glCreateProgram();

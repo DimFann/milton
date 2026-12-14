@@ -263,6 +263,18 @@ test_bristle()
             glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, separate.data());
             check(continued == tips - 1 && grouped == separate && alpha(160, 160) > 0,
                   "preserve opacity resolves each visible tip in order");
+
+            // Hardware conversion to a normalized texture can round a half-step
+            // differently from the shader. Compare against the original fill pass.
+            r->separate_bristle_fill = true;
+            r->replay_valid = false;
+            draw(&separate);
+            r->separate_bristle_fill = false;
+            int worst_delta = 0;
+            for ( size_t j = 0; j < separate.size(); ++j ) {
+                worst_delta = max(worst_delta, abs((int)grouped[j] - separate[j]));
+            }
+            check(worst_delta <= 1, "bristle composite agrees with the separate opacity fill within one level");
         }
         gpu_free_strokes(ws, 1, r);
         ws->flags = 0;

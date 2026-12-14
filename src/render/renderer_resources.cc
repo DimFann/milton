@@ -233,6 +233,7 @@ struct RenderBackend
     GLuint postproc_program;
     GLuint blur_program;
     GLuint blur_brush_program;
+    GLint preserve_color_location, blur_pass_location;
     GLuint spectral_blur_program;
 #if MILTON_DEBUG
     GLuint simple_program;
@@ -292,6 +293,7 @@ struct RenderBackend
     bool replay_cache_hit;
     int blur_filter_runs;
     int opacity_stroke_runs;
+    bool separate_bristle_fill;
     bool tile_cache_unlimited;
     int tile_job_limit;
     bool disable_display_transitions;

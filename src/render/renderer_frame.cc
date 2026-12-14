@@ -204,15 +204,21 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         int bottom = min(r->height - y, re->raster_bounds.bottom + padding);
         glScissor(left, r->height - bottom, max(0, right - left), max(0, bottom - top));
     };
-    // Renders one stroke's premultiplied alpha (times color) into opacity_stroke_texture, without self-overlap.
-    auto render_opacity_stroke = [&](RenderElement* re, f32 master_alpha, v4f color) {
+    // Accumulate overlapping segments once. Preserve Opacity can resolve a bristle
+    // directly in the composite shader instead of drawing its geometry again.
+    auto render_opacity_stroke = [&](RenderElement* re, f32 master_alpha, v4f color, bool resolve_in_composite) {
 #if defined(TESTING)
         ++r->opacity_stroke_runs;
 #endif
         scissor_stroke(re, 2);
-        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->opacity_stroke_texture, 0);
         glClearColor(0,0,0,0);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        if ( !resolve_in_composite ) {
+            if ( !r->opacity_stroke_texture ) {
+                r->opacity_stroke_texture = gl::new_color_texture(r->width, r->height, r->color_format);
+            }
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->opacity_stroke_texture, 0);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        }
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->stroke_info_texture, 0);
         glClear(GL_COLOR_BUFFER_BIT);
         glDisable(GL_DEPTH_TEST);
@@ -221,6 +227,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glBlendFunc(GL_ONE, GL_ONE);
         set_stroke_info(re, master_alpha);
         stroke_pass(re, r->stroke_info_program, &r->stroke_info_locations);
+        if ( resolve_in_composite ) { return; }
 
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->opacity_stroke_texture, 0);
         glBindTexture(texture_target, r->stroke_info_texture);
@@ -234,7 +241,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     // All visible tips in a master cover the same scissor. Alternate destinations
     // within that rectangle, restoring the layer before any cache or layer boundary.
     bool preserve_in_scratch = false;
-    auto apply_preserve_opacity = [&](RenderElement* re, GLuint target) {
+    auto apply_preserve_opacity = [&](RenderElement* re, GLuint target, bool resolve_in_composite) {
         if ( !r->blur_brush_textures[0] ) {
             for ( GLuint& texture : r->blur_brush_textures ) {
                 texture = gl::new_color_texture(r->width, r->height, r->color_format);
@@ -249,13 +256,14 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(texture_target, 0);
         glActiveTexture(GL_TEXTURE2);
-        glBindTexture(texture_target, r->opacity_stroke_texture);
+        glBindTexture(texture_target, resolve_in_composite ? r->stroke_info_texture : r->opacity_stroke_texture);
         glActiveTexture(GL_TEXTURE0);
         GLuint scratch = r->blur_brush_textures[0];
         glBindTexture(texture_target, preserve_in_scratch ? scratch : target);
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
                                   preserve_in_scratch ? target : scratch, 0);
-        gl::set_uniform_i(program, "u_pass", 3);
+        glUniform1i(r->blur_pass_location, resolve_in_composite ? 5 : 3);
+        if ( resolve_in_composite ) { glUniform4fv(r->preserve_color_location, 1, re->color.d); }
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(texture_target, 0);
@@ -268,7 +276,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             preserve_in_scratch = false;
         }
         glScissor(x, y, w, h);
-        // The next tip clears depth inside this same scissor before its fill.
+        // No other stroke consumes depth until this master ends.
         if ( !(re->flags & RenderElementFlags_MORE_TIPS) ) { glClear(GL_DEPTH_BUFFER_BIT); }
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
@@ -621,16 +629,17 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             if ( re->count > 0 ) {
                 if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH
                                   | RenderElementFlags_PRESERVE_OPACITY) ) {
-                    if ( !r->opacity_stroke_texture ) {
-                        r->opacity_stroke_texture = gl::new_color_texture(r->width, r->height, r->color_format);
-                    }
                     if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH) ) {
-                        render_opacity_stroke(re, re->master_alpha, {1,1,1,1});
+                        render_opacity_stroke(re, re->master_alpha, {1,1,1,1}, false);
                         apply_blur(re, layer_texture,
                                    (re->flags & RenderElementFlags_OPACITY_SMOOTH) != 0);
                     } else {
-                        render_opacity_stroke(re, 1.0f, re->color);
-                        apply_preserve_opacity(re, layer_texture);
+                        bool resolve_in_composite = (re->flags & RenderElementFlags_BRISTLE) != 0;
+#if defined(TESTING)
+                        resolve_in_composite &= !r->separate_bristle_fill;
+#endif
+                        render_opacity_stroke(re, 1.0f, re->color, resolve_in_composite);
+                        apply_preserve_opacity(re, layer_texture, resolve_in_composite);
                     }
                     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, layer_texture, 0);
                     continue;

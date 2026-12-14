@@ -4,6 +4,8 @@ uniform sampler2D u_mask;
 uniform vec2 u_screen_size;
 uniform float u_step;
 uniform int u_pass;
+uniform vec4 u_preserve_color;
+uniform float u_levels;
 
 void main()
 {
@@ -21,10 +23,17 @@ void main()
             float alpha = mix(dst.a, local_alpha, strength);
             out_color = vec4(dst.rgb * (alpha / dst.a), alpha);
         }
-    } else if (u_pass == 3) {
+    } else if (u_pass == 3 || u_pass == 5) {
         // Preserve opacity: the color of a normal over-blend at alpha max(layer, stroke).
         vec4 dst = texture(u_canvas, uv);
         vec4 src = texture(u_mask, uv);
+        if (u_pass == 5) {
+            // Resolve stroke_info as in stroke_fill and retain the normalized
+            // intermediate texture's precision before compositing each tip.
+            float alpha = max(src.g, min(src.a, src.r));
+            vec4 scaled = clamp(u_preserve_color * alpha, 0.0, 1.0) * u_levels;
+            src = floor(scaled + 0.5) * (1.0 / u_levels);
+        }
         vec4 over = src + dst * (1.0 - src.a);
         out_color = over.a > 0.0 ? over * (max(dst.a, src.a) / over.a) : vec4(0.0);
     } else {
