@@ -72,6 +72,9 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 
     DArray<RenderElement>* clip_array = &r->clip_array;
 
+    // Shared bristle paths can outlive a zoomed-out navigation preview.
+    // Expand their AA rim at the current scale, as a fresh cook would.
+    const f32 tip_padding = (f32)gpu_stroke_padding_scale(r->scale);
     GLuint stencil_source = 0;
     auto prepare_stencil = [r, &stencil_source](RenderElement* re) {
         if ( re->mask.enabled ) {
@@ -121,7 +124,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         if ( !instances ) { prepare_stencil(re); }
         gl::use_program(program);
         glUniform4fv(loc->u_tip, 1, re->tip.d);
-        if ( re->tip.w ) { glUniform1f(loc->u_tip_padding, (f32)re->padding_scale); }
+        if ( re->tip.w ) { glUniform1f(loc->u_tip_padding, tip_padding); }
         if ( loc->u_brush_color >= 0 ) { glUniform4fv(loc->u_brush_color, 1, re->color.d); }
         if ( loc->u_radius >= 0 ) { glUniform1f(loc->u_radius, (f32)re->radius); }
         if ( loc->u_use_bitmap >= 0 ) {

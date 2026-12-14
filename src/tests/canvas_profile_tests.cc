@@ -195,7 +195,8 @@ deep_zoom_drawing_round_trip(Milton* milton, SDL_Window* window, PATH_CHAR* file
 // Read-only, hidden-window drawing benchmark for a supplied canvas.
 static bool
 test_profile_canvas(const char* path, bool merge = false, bool migrate = false, bool bristle_breakdown = false,
-                    bool bristle_latency = false, const char* comparison_output = nullptr, double sample_error = 0)
+                    bool bristle_latency = false, const char* comparison_output = nullptr, double sample_error = 0,
+                    bool bristle_zoom = false)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     PATH_CHAR filename[MAX_PATH] = {};
@@ -315,8 +316,9 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
         SDL_Quit();
         return passed;
     }
-    if ( bristle_latency ) {
-        passed &= profile_bristle_latency(&milton, window, bristle_sample);
+    if ( bristle_latency || bristle_zoom ) {
+        passed &= bristle_zoom ? profile_bristle_zoom(&milton, window)
+                               : profile_bristle_latency(&milton, window, bristle_sample);
         gpu_free_strokes(r, milton.canvas);
         gpu_release_data(r);
         arena_free(&milton.root_arena);

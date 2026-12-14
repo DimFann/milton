@@ -144,7 +144,9 @@ gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
             RenderElement& child = element->bristle_elements[i];
             const Speckle& tip = stroke->bristles->tips[i];
             const i64 radius = max((i64)1, (i64)round(stroke->brush.radius * (tip.radius / 1000.0)));
-            if ( !child.vbo_stroke || child.padding_scale < r->scale
+            // CPU-expanded tips bake the rim into the vertices. Rebuild
+            // after a large zoom-in to bound overdraw on this fallback too.
+            if ( !child.vbo_stroke || child.padding_scale < r->scale || child.padding_scale > 4LL * r->scale
                  || (child.precision_clip_extent
                      && (!r->precision_view_extent || child.precision_clip_extent < r->precision_view_extent
                          || (i64)r->scale * 2 < child.precision_tested_scale

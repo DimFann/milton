@@ -49,6 +49,10 @@ test_bristle()
         root.bristle_count = 1;
         check(!gpu_stroke_needs_cook(&root, &backend, &stroke),
               "view-extent changes alone must not recook nearby bristles");
+        child.padding_scale = 8192;
+        check(gpu_stroke_needs_cook(&root, &backend, &stroke),
+              "CPU bristles must shed oversized preview padding when zooming in");
+        child.padding_scale = 128;
         child.precision_uncut_max_distance = 10000;
         check(gpu_stroke_needs_cook(&root, &backend, &stroke),
               "a newly required precision clip must recook bristles");
@@ -250,6 +254,19 @@ test_bristle()
             ws->bounding_rect = bounding_box_for_stroke(ws);
             std::vector<u8> grouped, separate(size * size * 4);
             draw(&grouped);
+            // Simulate geometry cached by a distant navigation preview.
+            // Pixel comparisons alone cannot detect excessive overdraw.
+            for ( RenderElement& element : r->clip_array ) {
+                if ( element.tip.w ) { element.padding_scale = 64 * view->scale; }
+            }
+            r->replay_valid = false;
+            gpu_render_canvas(r, 0, 0, size, size, 0);
+            using ReadUniform = void (*)(GLuint, GLint, GLfloat*);
+            auto read_uniform = (ReadUniform)platform_get_gl_proc("glGetUniformfv");
+            GLuint program = r->batch_program ? r->batch_program : r->stroke_info_program;
+            GLfloat padding = 0;
+            if ( read_uniform ) { read_uniform(program, glGetUniformLocation(program, "u_tip_padding"), &padding); }
+            check(padding == gpu_stroke_padding_scale(r->scale), "cached tips use current zoom padding");
             int continued = 0;
             for ( RenderElement& element : r->clip_array ) {
                 if ( element.flags & RenderElementFlags_MORE_TIPS ) { ++continued; }

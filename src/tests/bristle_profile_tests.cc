@@ -1,3 +1,75 @@
+// Measure foreground stalls while the worker reuses geometry from a distant
+// view. Finish each cursor frame so queued GPU work is included in the wait.
+static bool
+profile_bristle_zoom(Milton* m, SDL_Window* window)
+{
+    RenderBackend* r = m->renderer;
+    CanvasView* view = m->view;
+    if ( !gpu_start_canvas_worker(r, window) ) { return false; }
+    CanvasWorker* worker = r->canvas_worker;
+    auto scale = [&](int level) {
+        return (i64)llround(milton_default_scale(m) * (pow((double)SCALE_FACTOR, level) - 1.0));
+    };
+    int x = 0;
+    auto frame = [&]() {
+        u64 start = SDL_GetPerformanceCounter();
+        gpu_update_brush_outline(r, ++x % r->width, r->height / 2, 8);
+        gpu_clip_strokes_and_update(&m->root_arena, r, view, view->scale, m->canvas->root_layer,
+                                    &m->working_stroke, 0, 0, r->width, r->height, ClipFlags_TILE_SCENE);
+        gpu_render(r, 0, 0, r->width, r->height);
+        glFinish();
+        return canvas_profile_elapsed(start);
+    };
+    auto replay = [&](int level, bool preview) {
+        view->scale = scale(level);
+        gpu_update_canvas(r, m->canvas, view);
+        r->flags = preview ? RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_CANVAS_TRANSFORMING : 0;
+        u64 start = SDL_GetPerformanceCounter();
+        double worst = frame();
+        double gap = worst;
+        u64 last_frame = SDL_GetPerformanceCounter();
+        int generation = worker->requested_generation;
+        int frames = 1;
+        while ( SDL_AtomicGet(&worker->completed) != generation ) {
+            if ( SDL_AtomicGet(&worker->status) < 0 || canvas_profile_elapsed(start) > 15000 ) { return false; }
+            SDL_Delay(4);
+            double elapsed = frame();
+            worst = max(worst, elapsed);
+            double interval = canvas_profile_elapsed(last_frame);
+            gap = max(gap, interval);
+            last_frame = SDL_GetPerformanceCounter();
+            ++frames;
+        }
+        double last = frame();
+        double interval = canvas_profile_elapsed(last_frame);
+        fprintf(stdout, "Zoom %d %s (scale %lld): %.2f ms total, %.2f ms worst foreground, "
+                        "%.2f ms max interval, %d frames\n",
+                level, preview ? "preview" : "settled", (long long)view->scale,
+                canvas_profile_elapsed(start), max(last, worst), max(gap, interval), frames + 1);
+        return glGetError() == GL_NO_ERROR;
+    };
+    bool ok = replay(5, false) && r->sampling_pixels;
+    std::vector<u8> reference;
+    if ( ok ) {
+        reference.assign(r->sampling_pixels, r->sampling_pixels + canvas_raster_bytes(*view));
+        ok = replay(16, true) && replay(16, false);
+    }
+    if ( ok ) {
+        SDL_Delay(2500);
+        frame();
+        ok = replay(5, true) && replay(5, false) && r->sampling_pixels;
+        if ( ok ) {
+            size_t changed = 0;
+            for ( size_t i = 0; i < reference.size(); i += 4 ) {
+                changed += memcmp(reference.data() + i, r->sampling_pixels + i, 4) != 0;
+            }
+            fprintf(stdout, "Zoom 5 round trip: %zu changed pixels\n", changed);
+        }
+    }
+    gpu_stop_canvas_worker(r);
+    return ok;
+}
+
 static bool
 profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample)
 {

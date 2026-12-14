@@ -821,6 +821,9 @@ main(int argc, char** argv)
     if ( argc == 3 && strcmp(argv[1], "--profile-bristles") == 0 ) {
         return test_profile_canvas(argv[2], false, false, true) ? 0 : 1;
     }
+    if ( argc == 3 && strcmp(argv[1], "--profile-bristle-zoom") == 0 ) {
+        return test_profile_canvas(argv[2], false, false, false, false, nullptr, 0, true) ? 0 : 1;
+    }
     if ( argc == 3 && strcmp(argv[1], "--profile-bristle-latency") == 0 ) {
         return test_profile_canvas(argv[2], false, false, false, true) ? 0 : 1;
     }
