@@ -109,6 +109,7 @@ test_bitmap_brush()
 
     library.bitmap_spacing[BrushEnum_PEN] = 150.0f;
     milton.brushes[BrushEnum_PEN].tilt_angle = 1;
+    milton.settings->tilt_smoothing_percent = 0; // Expect the full 180-degree turn in one packet.
     input.input_count = 2;
     input.points[0] = {30, 40};
     input.points[1] = {110, 40};

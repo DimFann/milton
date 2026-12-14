@@ -232,10 +232,9 @@ eyedropper_sample(Milton* milton)
 
 // Screen-space tip angle in degrees. With tilt enabled the long axis is perpendicular to the pen's lean.
 static f32
-brush_effective_angle(Brush const& b)
+brush_effective_angle(f32 angle, bool tilt)
 {
-    f32 angle = b.shape_angle;
-    if ( b.tilt_angle && EasyTab != NULL && EasyTab->PenInProximity && EasyTab->TiltValid ) {
+    if ( tilt && EasyTab != NULL && EasyTab->PenInProximity && EasyTab->TiltValid ) {
         angle += EasyTab->TiltAngleDeg + 90.0f;
     }
     return angle;
@@ -270,7 +269,7 @@ milton_get_brush(Milton const* milton)
     }
 
     // The angle is relative to the screen; strokes store the axis in canvas space.
-    const float rad = brush_effective_angle(brush) * 3.14159265f / 180.0f;
+    const float rad = brush_effective_angle(brush.shape_angle, brush.tilt_angle != 0) * 3.14159265f / 180.0f;
     v2f dir = { cosf(rad), sinf(rad) };
     CanvasView local = *milton->view;
     local.pan_center = {};
@@ -293,7 +292,7 @@ get_outline_shape(Milton const* milton, i32* shape, f32* aspect, f32* angle)
         Brush const& b = milton->brushes[brush_enum];
         *shape = b.shape;
         *aspect = clamp(b.shape_aspect, 0.05f, 1.0f);
-        *angle = brush_effective_angle(b);
+        *angle = brush_effective_angle(b.shape_angle, b.tilt_angle != 0);
     }
 }
 

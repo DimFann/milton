@@ -433,18 +433,7 @@ gui_upload_brush_thumbnail(const BrushPattern& pattern)
         }
     }
 
-    GLint previous_texture = 0;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, previous_texture);
-    return texture;
+    return gui_upload_thumbnail(pixels, size);
 }
 
 static void
@@ -576,12 +565,28 @@ gui_presets_section(Milton* milton)
     const ImGuiStyle& st = ImGui::GetStyle();
     const f32 small_w = ImGui::GetFrameHeight();
     const f32 buttons_w = 3 * (small_w + st.ItemSpacing.x);
+    const f32 side = floorf(PRESET_PREVIEW_SIZE * milton->gui->scale);
+    const f32 pad = floorf(3 * milton->gui->scale);
     int to_remove = -1;
     for ( int i = 0; i < (int)presets.size(); ++i ) {
         NamedBrushPreset* p = &presets[i];
         if ( p->kind != kind || (p->bitmap_pattern && !bitmap_enabled) ) { continue; }
         ImGui::PushID(i);
-        const f32 w = max(ImGui::GetContentRegionAvailWidth() - buttons_w, small_w);
+        const bool preview = !p->bitmap_pattern;
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const f32 available = ImGui::GetContentRegionAvailWidth();
+        const ImVec2 end = origin + ImVec2(available, max(side, 2 * small_w + pad) + 2 * pad);
+        bool use_stamp = false;
+        f32 w = max(available - buttons_w, small_w);
+        if ( preview ) {
+            const f32 border_alpha = milton->settings->light_theme ? 0.45f : 0.8f;
+            ImGui::GetWindowDrawList()->AddRect(origin, end, ImGui::GetColorU32(ImVec4(0, 0, 0, border_alpha)));
+            ImGui::SetCursorScreenPos(origin + ImVec2(pad, pad));
+            use_stamp = gui_preset_preview(i, *p, side);
+            ImGui::SetCursorScreenPos(origin + ImVec2(side + 2 * pad, pad));
+            w = available - side - small_w - 4 * pad;
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(pad, pad));
+        }
         if ( rename_idx == i ) {
             if ( rename_grace == 2 ) { ImGui::SetKeyboardFocusHere(); }
             ImGui::PushItemWidth(w);
@@ -596,8 +601,18 @@ gui_presets_section(Milton* milton)
             }
         }
         else {
-            ImGui::AlignTextToFramePadding();
-            if ( ImGui::Selectable(p->name, false, 0, ImVec2(w, 0)) ) {
+            bool selected;
+            if ( preview ) {
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0, 0.5f));
+                ImGui::PushStyleColor(ImGuiCol_Button, st.Colors[ImGuiCol_FrameBg]);
+                selected = ImGui::Button(p->name, ImVec2(w, small_w));
+                ImGui::PopStyleColor();
+                ImGui::PopStyleVar();
+            } else {
+                ImGui::AlignTextToFramePadding();
+                selected = ImGui::Selectable(p->name, false, 0, ImVec2(w, 0));
+            }
+            if ( selected || use_stamp ) {
                 i32& pattern = library.bitmap_patterns[kind];
                 f32& spacing = library.bitmap_spacing[kind];
                 const i32 previous_pattern = pattern;
@@ -623,7 +638,9 @@ gui_presets_section(Milton* milton)
             rename_grace = 2;
         }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
-        ImGui::SameLine();
+        if ( preview ) {
+            ImGui::SetCursorScreenPos(end - ImVec2(2 * (small_w + pad), small_w + pad));
+        } else { ImGui::SameLine(); }
         if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
             begin_edit();
             preset_capture(milton, p, kind);
@@ -635,6 +652,11 @@ gui_presets_section(Milton* milton)
         ImGui::SameLine();
         if ( gui_small_icon_button("delete", GuiIcon_TRASH, "-") ) { to_remove = i; }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete"); }
+        if ( preview ) {
+            ImGui::PopStyleVar();
+            ImGui::SetCursorScreenPos(origin);
+            ImGui::Dummy(end - origin);
+        }
         ImGui::PopID();
     }
     if ( to_remove >= 0 ) {

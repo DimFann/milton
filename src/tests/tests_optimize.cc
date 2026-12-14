@@ -856,6 +856,9 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--brush-library") == 0 ) {
         return test_brush_library() ? 0 : 1;
     }
+    if ( argc == 2 && strcmp(argv[1], "--preset-preview") == 0 ) {
+        return test_preset_preview() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--tool-pressure") == 0 ) {
         return test_tool_pressure_persistence() ? 0 : 1;
     }
