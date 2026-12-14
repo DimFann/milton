@@ -249,13 +249,17 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
     Milton milton = {};
     milton.root_arena = arena_init(8 * 1024 * 1024);
     milton_init(&milton, width, height, 1, filename, MiltonInit_FOR_TEST);
+    const u64 load_started = SDL_GetPerformanceCounter();
     milton_load(&milton, false, false);
+    fprintf(stdout, "Canvas load: %.2f ms\n", canvas_profile_elapsed(load_started));
     milton.flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
     RenderBackend* r = milton.renderer;
     CanvasView* view = milton.view;
     bool passed = (milton.flags & MiltonStateFlags_JUST_SAVED) != 0;
     if ( !passed ) { fprintf(stderr, "Canvas loading failed\n"); }
-    if ( !gpu_init(r, view, &milton.gui->picker) ) {
+    const char* precision = getenv("MILTON_PROFILE_RGBA16");
+    bool high_precision = precision && strcmp(precision, "1") == 0;
+    if ( !gpu_init(r, view, &milton.gui->picker, high_precision) ) {
         fprintf(stderr, "Cannot initialize profiling renderer\n");
         arena_free(&milton.root_arena);
         SDL_GL_DeleteContext(context);
@@ -271,6 +275,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
     r->tile_cache_unlimited = true;
     r->disable_display_transitions = true;
     i64 strokes = 0, points = 0, blur = 0, bitmaps = 0, bristles = 0, tips = 0, strand_points = 0;
+    i64 masked = 0, preserve = 0;
     const Stroke* bitmap_sample = nullptr;
     const Stroke* bristle_sample = nullptr;
     for ( Layer* layer = milton.canvas->root_layer; layer; layer = layer->next ) {
@@ -284,6 +289,8 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
             }
             if ( s->bristles ) {
                 ++bristles;
+                masked += s->mask != nullptr;
+                preserve += (s->flags & StrokeFlag_PRESERVE_OPACITY) != 0;
                 tips += s->bristles->count;
                 strand_points += (i64)s->num_points * s->bristles->count;
                 if ( !bristle_sample || (layer == milton.canvas->working_layer
@@ -294,7 +301,9 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
     fprintf(stdout, "Canvas profile: %dx%d scale %lld angle %.3f; %lld strokes, %lld samples, %lld blur, %lld bitmap; GPU %s\n",
             width, height, (long long)view->scale, view->angle, (long long)strokes, (long long)points,
             (long long)blur, (long long)bitmaps, (const char*)glGetString(GL_RENDERER));
-    fprintf(stdout, "Bristles: %lld masters, %lld rendered tips, %lld expanded samples\n",
+    fprintf(stdout, "Canvas format: %s; masked bristles %lld, preserve opacity %lld\n",
+            r->color_format == GL_RGBA16 ? "RGBA16" : "RGBA8", (long long)masked, (long long)preserve);
+    fprintf(stdout, "Bristles: %lld masters, %lld source tips, %lld expanded samples\n",
             (long long)bristles, (long long)tips, (long long)strand_points);
     if ( subpixel_output ) {
         passed &= profile_bristle_subpixel(&milton, subpixel_output);
@@ -355,7 +364,10 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
             cold_replay_ms, r->blur_filter_runs);
     fprintf(stdout, "Cold replay: clip/cook submission %.2f ms, render/drain %.2f ms, %lld render elements\n",
             cold_cook_ms, cold_replay_ms - cold_cook_ms, (long long)r->clip_array.count);
-    if ( bristle_breakdown ) { passed &= profile_bristle_costs(&milton); }
+    if ( bristle_breakdown ) {
+        fprintf(stdout, "Cold replay opacity passes: %d\n", r->opacity_stroke_runs);
+        passed &= profile_bristle_costs(&milton);
+    }
     if ( migrate && passed ) {
         CanvasView original_view = *view;
         CanvasView views[3] = {original_view, original_view, original_view};

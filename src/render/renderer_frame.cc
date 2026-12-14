@@ -72,40 +72,45 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 
     DArray<RenderElement>* clip_array = &r->clip_array;
 
-    auto stroke_pass = [r](RenderElement* re, GLuint program, const StrokeShaderLocations* loc) {
-        if ( re->masked ) {
-            if ( re->mask_hidden ) { return; }
+    GLuint stencil_source = 0;
+    auto stroke_pass = [r, &stencil_source](RenderElement* re, GLuint program, const StrokeShaderLocations* loc) {
+        if ( re->mask.enabled ) {
+            if ( re->mask.hidden ) { return; }
             // Even-odd fill of each clip level into its own stencil bit, then draw only where all levels pass.
-            GLuint bits = (1u << re->mask_levels) - 1u;
-            GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
+            GLuint bits = (1u << re->mask.levels) - 1u;
             glEnable(GL_STENCIL_TEST);
-            glStencilMask(0xFF);
-            glClearStencil(0);
-            glClear(GL_STENCIL_BUFFER_BIT);
-            if ( re->mask_levels ) {
-                glDisable(GL_DEPTH_TEST);
-                glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                glStencilFunc(GL_ALWAYS, 0, 0xFF);
-                glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
-                GLuint mask_program = r->stroke_clear_program;
-                gl::use_program(mask_program);
-                // Arrays left enabled by stroke programs are shorter than the fans; disable them all.
-                for ( GLuint loc = 0; loc < 8; ++loc ) { glDisableVertexAttribArray(loc); }
-                if ( r->stroke_clear_locations.a_position >= 0 ) {
-                    GLuint attr = (GLuint)r->stroke_clear_locations.a_position;
-                    glBindBuffer(GL_ARRAY_BUFFER, re->vbo_mask);
-                    glEnableVertexAttribArray(attr);
-                    glVertexAttribPointer(attr, 3, GL_FLOAT, GL_FALSE, 0, 0);
-                }
-                for ( i32 k = 0; k < re->mask_levels; ++k ) {
-                    glStencilMask(1u << k);
-                    glDrawArrays(GL_TRIANGLE_FAN, re->mask_first[k], re->mask_count[k]);
-                }
+            // Passes for a master share its scissor and leave stencil bits intact.
+            if ( !re->mask.vbo || stencil_source != re->mask.vbo ) {
+                stencil_source = re->mask.vbo;
                 glStencilMask(0xFF);
-                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                if ( depth_test ) { glEnable(GL_DEPTH_TEST); }
+                glClearStencil(0);
+                glClear(GL_STENCIL_BUFFER_BIT);
+                if ( re->mask.levels ) {
+                    GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
+                    glDisable(GL_DEPTH_TEST);
+                    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                    glStencilFunc(GL_ALWAYS, 0, 0xFF);
+                    glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+                    GLuint mask_program = r->stroke_clear_program;
+                    gl::use_program(mask_program);
+                    // Arrays left enabled by stroke programs are shorter than the fans; disable them all.
+                    for ( GLuint loc = 0; loc < 8; ++loc ) { glDisableVertexAttribArray(loc); }
+                    if ( r->stroke_clear_locations.a_position >= 0 ) {
+                        GLuint attr = (GLuint)r->stroke_clear_locations.a_position;
+                        glBindBuffer(GL_ARRAY_BUFFER, re->mask.vbo);
+                        glEnableVertexAttribArray(attr);
+                        glVertexAttribPointer(attr, 3, GL_FLOAT, GL_FALSE, 0, 0);
+                    }
+                    for ( i32 k = 0; k < re->mask.levels; ++k ) {
+                        glStencilMask(1u << k);
+                        glDrawArrays(GL_TRIANGLE_FAN, re->mask.first[k], re->mask.count[k]);
+                    }
+                    glStencilMask(0xFF);
+                    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                    if ( depth_test ) { glEnable(GL_DEPTH_TEST); }
+                }
             }
-            glStencilFunc(GL_EQUAL, re->mask_ref, bits);
+            glStencilFunc(GL_EQUAL, re->mask.ref, bits);
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         }
         gl::use_program(program);
@@ -140,23 +145,30 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             GLuint attr = (GLuint)loc->a_pointa;
             glBindBuffer(GL_ARRAY_BUFFER, re->vbo_pointa);
             glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, 0);
+            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
         }
         if ( loc->a_pointb >= 0 ) {
             GLuint attr = (GLuint)loc->a_pointb;
             glBindBuffer(GL_ARRAY_BUFFER, re->vbo_pointb);
             glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, 0);
+            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
         }
         if ( loc->a_position >= 0 ) {
             GLuint attr = (GLuint)loc->a_position;
             glBindBuffer(GL_ARRAY_BUFFER, re->vbo_stroke);
             glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, 0);
+            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
         }
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, re->indices);
         glDrawElements(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0);
-        if ( re->masked ) { glDisable(GL_STENCIL_TEST); }
+        // A deleted VBO leaves its offset looking like a client pointer in a
+        // compatibility context. Do not leave those arrays enabled for later draws.
+        if ( re->attribute_offset ) {
+            if ( loc->a_pointa >= 0 ) { glDisableVertexAttribArray(loc->a_pointa); }
+            if ( loc->a_pointb >= 0 ) { glDisableVertexAttribArray(loc->a_pointb); }
+            if ( loc->a_position >= 0 ) { glDisableVertexAttribArray(loc->a_position); }
+        }
+        if ( re->mask.enabled ) { glDisable(GL_STENCIL_TEST); }
     };
 
     auto set_stroke_info = [r](RenderElement* re, f32 master_alpha) {
@@ -219,6 +231,9 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         fill.color = color;
         stroke_pass(&fill, r->stroke_fill_program_pressure, &r->stroke_fill_pressure_locations);
     };
+    // All visible tips in a master cover the same scissor. Alternate destinations
+    // within that rectangle, restoring the layer before any cache or layer boundary.
+    bool preserve_in_scratch = false;
     auto apply_preserve_opacity = [&](RenderElement* re, GLuint target) {
         if ( !r->blur_brush_textures[0] ) {
             for ( GLuint& texture : r->blur_brush_textures ) {
@@ -236,19 +251,25 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(texture_target, r->opacity_stroke_texture);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(texture_target, target);
-        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->blur_brush_textures[0], 0);
+        GLuint scratch = r->blur_brush_textures[0];
+        glBindTexture(texture_target, preserve_in_scratch ? scratch : target);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
+                                  preserve_in_scratch ? target : scratch, 0);
         gl::set_uniform_i(program, "u_pass", 3);
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(texture_target, 0);
         glActiveTexture(GL_TEXTURE0);
-        // The shader can't read the layer it writes, so the result is copied back over the stroke's bounds.
-        glBindTexture(texture_target, r->blur_brush_textures[0]);
-        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, target, 0);
-        gpu_fill_with_texture(r);
+        preserve_in_scratch = !preserve_in_scratch;
+        if ( preserve_in_scratch && !(re->flags & RenderElementFlags_MORE_TIPS) ) {
+            glBindTexture(texture_target, scratch);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, target, 0);
+            gpu_fill_with_texture(r);
+            preserve_in_scratch = false;
+        }
         glScissor(x, y, w, h);
-        glClear(GL_DEPTH_BUFFER_BIT);
+        // The next tip clears depth inside this same scissor before its fill.
+        if ( !(re->flags & RenderElementFlags_MORE_TIPS) ) { glClear(GL_DEPTH_BUFFER_BIT); }
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);

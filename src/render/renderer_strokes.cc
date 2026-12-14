@@ -229,15 +229,15 @@ gpu_clip_mask_polygon(RenderBackend* r, const StrokeMask* mask, double lo_x, dou
 }
 
 static void
-gpu_cook_stroke_mask(RenderBackend* r, Stroke* stroke, RenderElement* re, GLenum hint)
+gpu_cook_stroke_mask(RenderBackend* r, Stroke* stroke, RenderMask* re, GLenum hint)
 {
     StrokeMask* mask = stroke->mask;
-    re->masked = mask != NULL;
-    re->mask_hidden = false;
-    re->mask_levels = 0;
-    re->mask_ref = 0;
+    re->enabled = mask != NULL;
+    re->hidden = false;
+    re->levels = 0;
+    re->ref = 0;
     if ( !mask ) {
-        if ( re->vbo_mask ) { glDeleteBuffers(1, &re->vbo_mask); re->vbo_mask = 0; }
+        if ( re->vbo ) { glDeleteBuffers(1, &re->vbo); re->vbo = 0; }
         return;
     }
     // Clip to the stroke footprint (and the precise view window) so the f32 fans stay accurate.
@@ -252,31 +252,40 @@ gpu_cook_stroke_mask(RenderBackend* r, Stroke* stroke, RenderElement* re, GLenum
         lo_y = max(lo_y, -limit); hi_y = min(hi_y, limit);
     }
     DArray<v3f> fan = {};
-    for ( StrokeMask* level = mask; level && !re->mask_hidden; level = level->parent ) {
+    for ( StrokeMask* level = mask; level && !re->hidden; level = level->parent ) {
         double* points = NULL;
         i64 n = gpu_clip_mask_polygon(r, level, lo_x, hi_x, lo_y, hi_y, &points);
         if ( n < 3 ) {
             // The window misses the polygon: an inverted level passes everything, a normal one nothing.
-            if ( !level->inverted ) { re->mask_hidden = true; }
-        } else if ( re->mask_levels < STROKE_MASK_MAX_DEPTH ) {
-            i32 k = re->mask_levels++;
-            re->mask_first[k] = (i32)fan.count;
-            re->mask_count[k] = (i32)n;
-            if ( !level->inverted ) { re->mask_ref |= 1 << k; }
+            if ( !level->inverted ) { re->hidden = true; }
+        } else if ( re->levels < STROKE_MASK_MAX_DEPTH ) {
+            i32 k = re->levels++;
+            re->first[k] = (i32)fan.count;
+            re->count[k] = (i32)n;
+            if ( !level->inverted ) { re->ref |= 1 << k; }
             for ( i64 i = 0; i < n; ++i ) { push(&fan, v3f{ (f32)points[2*i], (f32)points[2*i + 1], 0.0f }); }
         }
         free(points);
     }
-    if ( !re->mask_hidden && fan.count ) {
-        if ( !re->vbo_mask ) { glGenBuffers(1, &re->vbo_mask); }
-        glBindBuffer(GL_ARRAY_BUFFER, re->vbo_mask);
+    if ( !re->hidden && fan.count ) {
+        if ( !re->vbo ) { glGenBuffers(1, &re->vbo); }
+        glBindBuffer(GL_ARRAY_BUFFER, re->vbo);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(fan.count * sizeof(v3f)), fan.data, hint);
     }
     release(&fan);
 }
 
-void
-gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt cook_option)
+// Tip paths have identical topology. Keep their independent draws and depth values,
+// but stream consecutive attributes together and share the local u16 indices.
+struct BristleBatch
+{
+    RenderElement* first;
+    v4f* attributes;
+    i32 index, count;
+};
+
+static void
+gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt cook_option, BristleBatch* batch)
 {
 
     RenderElement** p_render_element = reinterpret_cast<RenderElement**>(&stroke->render_handle);
@@ -297,6 +306,11 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
         }
         std::vector<v2l> points(stroke->num_points);
         std::vector<f32> angles(stroke->num_points);
+        // Bound temporary storage even for very long paths. Fixed groups keep buffer
+        // ownership stable as the working stroke grows.
+        constexpr i32 batch_size = STROKE_DEBUG_VIZ ? 1 : 16;
+        size_t vertices = 4 * (size_t)max(1, stroke->num_points - 1);
+        std::vector<v4f> attributes(3 * vertices * min(batch_size, render_element->bristle_count));
         for ( i32 i = 0; i < render_element->bristle_count; ++i ) {
             if ( gpu_render_cancelled(r) ) {
                 gpu_free_strokes(stroke, 1, r, false);
@@ -306,9 +320,19 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             if ( !bristle_strand(*stroke, stroke->bristles->tips[i], points.data(), angles.data(), &strand) ) {
                 milton_die_gracefully("Bristle geometry exceeds canvas limits.");
             }
+            strand.mask = nullptr;
             strand.render_handle = reinterpret_cast<RenderHandle>(&render_element->bristle_elements[i]);
-            gpu_cook_stroke(arena, r, &strand, CookStroke_UPDATE_WORKING_STROKE);
+            i32 start = i - i % batch_size;
+            BristleBatch group = {render_element->bristle_elements + start, attributes.data(),
+                                  i - start, min(batch_size, render_element->bristle_count - start)};
+            gpu_cook_geometry(arena, r, &strand, CookStroke_UPDATE_WORKING_STROKE, &group);
         }
+        if ( gpu_render_cancelled(r) ) {
+            gpu_free_strokes(stroke, 1, r, false);
+            return;
+        }
+        // The selection clips the whole stroke. All tips use the same stencil fans.
+        gpu_cook_stroke_mask(r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
         render_element->revision = ++r->stroke_revision;
         return;
     }
@@ -335,7 +359,7 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
                 duplicate.angles = angles;
             }
 
-            gpu_cook_stroke(arena, r, &duplicate, cook_option);
+            gpu_cook_geometry(arena, r, &duplicate, cook_option, batch);
             stroke->render_handle = duplicate.render_handle;
         }
         else if ( npoints > 1 ) {
@@ -355,15 +379,14 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             v4f* bpoints;
             v3f* debug = NULL;
             u16* indices;
-            Arena scratch_arena = arena_push(arena,
-                                             count_attribs*sizeof(decltype(*bounds))  // Bounds
-                                             + 2*count_attribs*sizeof(decltype(*apoints)) // Attributes a,b
-                                             + count_debug*sizeof(decltype(*debug))    // Visualization
-                                             + count_indices*sizeof(decltype(*indices)));  // Interpolation points
-
-            bounds  = arena_alloc_array(&scratch_arena, count_attribs, v4f);
-            apoints = arena_alloc_array(&scratch_arena, count_attribs, v4f);
-            bpoints = arena_alloc_array(&scratch_arena, count_attribs, v4f);
+            size_t attribute_count = count_attribs * (batch ? batch->count : 1);
+            size_t offset = batch ? count_attribs * batch->index : 0;
+            Arena scratch_arena = arena_push(arena, (batch ? 0 : 3 * count_attribs * sizeof(v4f))
+                                             + count_debug * sizeof(v3f) + count_indices * sizeof(u16));
+            v4f* attributes = batch ? batch->attributes : arena_alloc_array(&scratch_arena, 3 * count_attribs, v4f);
+            bounds = attributes + offset;
+            apoints = bounds + attribute_count;
+            bpoints = apoints + attribute_count;
             indices = arena_alloc_array(&scratch_arena, count_indices, u16);
 #if STROKE_DEBUG_VIZ
             debug = arena_alloc_array(&scratch_arena, count_debug, v3f);
@@ -520,78 +543,43 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
 
             // TODO: check for GL_OUT_OF_MEMORY
 
-            GLuint vbo_stroke = 0;
-            GLuint vbo_pointa = 0;
-            GLuint vbo_pointb = 0;
-            GLuint indices_buffer = 0;
-            GLuint vbo_debug = 0;
-
-
-            GLenum hint = GL_STATIC_DRAW;
-            if ( cook_option == CookStroke_UPDATE_WORKING_STROKE ) {
-                hint = GL_DYNAMIC_DRAW;
+            RenderElement* re = render_element;
+            RenderElement* owner = batch ? batch->first : re;
+            GLenum hint = cook_option == CookStroke_UPDATE_WORKING_STROKE ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW;
+            if ( !owner->vbo_stroke ) {
+                glGenBuffers(1, &owner->vbo_stroke);
+                glGenBuffers(1, &owner->vbo_pointa);
+                glGenBuffers(1, &owner->vbo_pointb);
+                glGenBuffers(1, &owner->indices);
+                DEBUG_gl_mark_buffer(owner->vbo_stroke);
+                DEBUG_gl_mark_buffer(owner->vbo_pointa);
+                DEBUG_gl_mark_buffer(owner->vbo_pointb);
+                DEBUG_gl_mark_buffer(owner->indices);
+#if STROKE_DEBUG_VIZ
+                glGenBuffers(1, &owner->vbo_debug);
+#endif
             }
-            if ( render_element->vbo_stroke != 0 ) {
-                vbo_stroke = render_element->vbo_stroke;
-                vbo_pointa = render_element->vbo_pointa;
-                vbo_pointb = render_element->vbo_pointb;
-                indices_buffer = render_element->indices;
-                #if STROKE_DEBUG_VIZ
-                    vbo_debug = render_element->vbo_debug;
-                #endif
-
-                auto clear_array_buffer = [hint](GLint vbo, size_t size) {
+            re->attribute_offset = offset * sizeof(v4f);
+            re->vbo_stroke = owner->vbo_stroke;
+            re->vbo_pointa = owner->vbo_pointa;
+            re->vbo_pointb = owner->vbo_pointb;
+            re->indices = owner->indices;
+            if ( !batch || batch->index + 1 == batch->count ) {
+                auto upload = [hint](GLuint vbo, size_t size, const void* data) {
                     glBindBuffer(GL_ARRAY_BUFFER, vbo);
-                    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(size), NULL, hint);
+                    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)size, data, hint);
                 };
-                clear_array_buffer(vbo_stroke, bounds_i*sizeof(decltype(*bounds)));
-                clear_array_buffer(vbo_pointa, bounds_i*sizeof(decltype(*apoints)));
-                clear_array_buffer(vbo_pointb, bounds_i*sizeof(decltype(*bpoints)));
-                clear_array_buffer(indices_buffer, indices_i*sizeof(decltype(*indices)));
-                #if STROKE_DEBUG_VIZ
-                    clear_array_buffer(vbo_debug, debug_i*sizeof(decltype(*debug)));
-                #endif
+                size_t bytes = attribute_count * sizeof(v4f);
+                upload(re->vbo_stroke, bytes, attributes);
+                upload(re->vbo_pointa, bytes, attributes + attribute_count);
+                upload(re->vbo_pointb, bytes, attributes + 2 * attribute_count);
+                upload(re->indices, indices_i * sizeof(u16), indices);
+#if STROKE_DEBUG_VIZ
+                upload(re->vbo_debug, debug_i * sizeof(v3f), debug);
+#endif
             }
-            else {
-                glGenBuffers(1, &vbo_stroke);
-                glGenBuffers(1, &vbo_pointa);
-                glGenBuffers(1, &vbo_pointb);
-                glGenBuffers(1, &indices_buffer);
-                #if STROKE_DEBUG_VIZ
-                    glGenBuffers(1, &vbo_debug);
-                #endif
-
-                DEBUG_gl_mark_buffer(vbo_stroke);
-                DEBUG_gl_mark_buffer(vbo_pointa);
-                DEBUG_gl_mark_buffer(vbo_pointb);
-                DEBUG_gl_mark_buffer(indices_buffer);
-            }
-
-            /*Send data to GPU*/ {
-                auto send_buffer_data = [hint](GLint vbo, size_t size, void* data) {
-                    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-                    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(size), data, hint);
-                };
-
-                send_buffer_data(vbo_stroke, bounds_i*sizeof(decltype(*bounds)), bounds);
-                send_buffer_data(vbo_pointa, bounds_i*sizeof(decltype(*apoints)), apoints);
-                send_buffer_data(vbo_pointb, bounds_i*sizeof(decltype(*bpoints)), bpoints);
-                send_buffer_data(indices_buffer, indices_i*sizeof(decltype(*indices)), indices);
-                #if STROKE_DEBUG_VIZ
-                    send_buffer_data(vbo_debug, debug_i*sizeof(decltype(*debug)), debug);
-                #endif
-            }
-
-            RenderElement* re = get_render_element(stroke->render_handle);
-            re->vbo_stroke = vbo_stroke;
-            re->vbo_pointa = vbo_pointa;
-            re->vbo_pointb = vbo_pointb;
-            re->indices = indices_buffer;
-            #if STROKE_DEBUG_VIZ
-                re->vbo_debug = vbo_debug;
-            #endif
             re->count = (i64)(indices_i);
-            gpu_cook_stroke_mask(r, stroke, re, hint);
+            gpu_cook_stroke_mask(r, stroke, &re->mask, hint);
             re->padding_scale = padding_scale;
             re->precision_clip_extent = precision_clip_extent;
             re->precision_tested_extent = r->precision_view_extent;
@@ -648,6 +636,12 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
 }
 
 void
+gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt cook_option)
+{
+    gpu_cook_geometry(arena, r, stroke, cook_option, nullptr);
+}
+
+void
 gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* r, bool content_changed)
 {
     for ( i64 i = 0; i < count; ++i ) {
@@ -662,7 +656,11 @@ gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* r, bool content_chan
             }
         }
         u64 content_revision = re ? re->content_revision + (content_changed ? 1 : 0) : 0;
-        if ( re && re->vbo_stroke != 0 ) {
+        if ( re && re->mask.vbo ) {
+            glDeleteBuffers(1, &re->mask.vbo);
+            re->mask = {};
+        }
+        if ( re && re->vbo_stroke && !re->attribute_offset ) {
             mlt_assert(re->vbo_pointa != 0);
             mlt_assert(re->vbo_pointb != 0);
             mlt_assert(re->indices != 0);
@@ -681,10 +679,8 @@ gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* r, bool content_chan
             glDeleteBuffers(1, &re->vbo_pointa);
             glDeleteBuffers(1, &re->vbo_pointb);
             glDeleteBuffers(1, &re->indices);
-            if ( re->vbo_mask ) { glDeleteBuffers(1, &re->vbo_mask); }
-
-            *re = {};
         }
+        if ( re && re->vbo_stroke ) { *re = {}; }
         if ( re ) { re->content_revision = content_revision; }
     }
 }

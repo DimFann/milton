@@ -46,12 +46,25 @@ enum RenderElementFlags
     RenderElementFlags_OPACITY_SMOOTH       = 1<<11,
     RenderElementFlags_SPECTRAL_BLUR        = 1<<12,
     RenderElementFlags_BRISTLE              = 1<<13,
+    RenderElementFlags_MORE_TIPS            = 1<<14,
+};
+
+struct RenderMask
+{
+    GLuint  vbo;     // Triangle fans of the stroke's clip chain, relative to render_center.
+    i32     enabled; // Non-zero: pixels are limited by the clip chain.
+    i32     hidden;  // The clip chain excludes the whole stroke.
+    i32     levels;  // Fans in vbo; level k uses stencil bit k.
+    i32     ref;     // Stencil bits that must be set (non-inverted levels); the others must be clear.
+    i32     first[STROKE_MASK_MAX_DEPTH];
+    i32     count[STROKE_MASK_MAX_DEPTH];
 };
 
 struct RenderElement
 {
     RenderElement* bristle_elements;
     i32 bristle_count;
+    size_t attribute_offset; // Byte offset in shared tip buffers. Offset zero owns the buffers.
     GLuint  vbo_stroke;
     GLuint  vbo_pointa;
     GLuint  vbo_pointb;
@@ -70,13 +83,7 @@ struct RenderElement
     double  precision_uncut_max_distance;
     Rect    raster_bounds;
     i32     group_id;
-    GLuint  vbo_mask;     // Triangle fans of the stroke's clip chain, relative to render_center.
-    i32     masked;       // Non-zero: pixels are limited by the clip chain.
-    i32     mask_hidden;  // The clip chain excludes the whole stroke.
-    i32     mask_levels;  // Fans in vbo_mask; level k uses stencil bit k.
-    i32     mask_ref;     // Stencil bits that must be set (non-inverted levels); the others must be clear.
-    i32     mask_first[STROKE_MASK_MAX_DEPTH];
-    i32     mask_count[STROKE_MASK_MAX_DEPTH];
+    RenderMask mask;
 
     union {
         struct {  // For when element is a stroke.

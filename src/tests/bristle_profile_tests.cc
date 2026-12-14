@@ -252,14 +252,18 @@ profile_bristle_costs(Milton* milton)
         Stroke* stroke;
         const SpeckleMap* map;
         SpeckleMap temporary;
+        StrokeMask* mask;
+        u32 flags;
     };
     std::vector<Saved> saved;
     Stroke* sample = nullptr;
+    bool grouped = false;
     for ( Layer* layer = milton->canvas->root_layer; layer; layer = layer->next ) {
+        grouped |= (layer->flags & LayerFlags_VISIBLE) && layer->groups;
         for ( i64 i = 0; i < layer->strokes.count; ++i ) {
             Stroke* stroke = get(&layer->strokes, i);
             if ( !stroke->bristles ) { continue; }
-            saved.push_back({stroke, stroke->bristles, *stroke->bristles});
+            saved.push_back({stroke, stroke->bristles, *stroke->bristles, stroke->mask, stroke->flags});
             if ( !sample || sample->num_points < stroke->num_points ) { sample = stroke; }
         }
     }
@@ -303,7 +307,11 @@ profile_bristle_costs(Milton* milton)
                 (double)calls.buffers / frames, calls.bytes / (frames * 1024.0 * 1024),
                 (double)calls.draws / frames, calls.indices / (frames * 1000000.0), (double)calls.reads / frames);
     };
-    {
+    // A fallback leaves the direct image bound. Never compare it against itself.
+    bool profile_tiles = !grouped;
+    if ( grouped ) {
+        fprintf(stdout, "Skipping tile comparisons because visible layer groups require direct replay.\n");
+    } else {
         std::vector<u8> direct((size_t)width * height * 4), tiled(direct.size());
         r->replay_valid = false;
         clip(ClipFlags_JUST_CLIP);
@@ -312,24 +320,37 @@ profile_bristle_costs(Milton* milton)
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, direct.data());
         clip(ClipFlags_TILE_SCENE);
-        bool result = gpu_render_tile_cache(r, 0, 0, width, height);
-        glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
-        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
-        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, tiled.data());
-        int worst = 0;
-        size_t different = 0;
-        for ( size_t i = 0; i < direct.size(); ++i ) {
-            int delta = abs((int)direct[i] - (int)tiled[i]);
-            worst = max(worst, delta);
-            different += delta > 2;
+        profile_tiles = gpu_render_tile_cache(r, 0, 0, width, height);
+        if ( !profile_tiles ) {
+            const i64 step = tile_grid_scale(view->scale) * CANVAS_TILE_SIZE;
+            Rect area = raster_to_canvas_bounding_rect(view, 0, 0, width, height, view->scale);
+            i64 columns = tile_floor(area.right, step) - tile_floor(area.left, step) + 1;
+            i64 rows = tile_floor(area.bottom, step) - tile_floor(area.top, step) + 1;
+            fprintf(stdout, "Skipping tile comparisons after direct fallback for %lld x %lld tiles.\n",
+                    (long long)columns, (long long)rows);
+        } else {
+            glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+            glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, tiled.data());
+            int worst = 0;
+            size_t different = 0;
+            for ( size_t i = 0; i < direct.size(); ++i ) {
+                int delta = abs((int)direct[i] - (int)tiled[i]);
+                worst = max(worst, delta);
+                different += delta > 2;
+            }
+            fprintf(stdout, "Static tiled vs direct: %d LSB, %zu differing channels\n", worst, different);
         }
-        fprintf(stdout, "Static tiled vs direct: rendered %d, %d LSB, %zu differing channels\n", result, worst, different);
         gpu_clear_tile_cache(r);
     }
-    for ( int variant = 0; variant < 5; ++variant ) {
+    for ( int variant = 0; variant < 7; ++variant ) {
         gpu_free_strokes(r, milton->canvas);
-        const int counts[] = {64, 16, 4, 1, 64};
+        const int counts[] = {64, 16, 4, 1, 64, 64, 64};
+        const char* label = variant == 4 ? "round" : variant == 5 ? "unmasked" :
+                            variant == 6 ? "without preserve opacity" : "ellipse";
         for ( Saved& item : saved ) {
+            item.stroke->mask = variant == 5 ? nullptr : item.mask;
+            item.stroke->flags = variant == 6 ? item.flags & ~StrokeFlag_PRESERVE_OPACITY : item.flags;
             item.temporary = *item.map;
             item.temporary.count = min(item.temporary.count, counts[variant]);
             if ( variant == 4 ) {
@@ -348,7 +369,7 @@ profile_bristle_costs(Milton* milton)
         render();
         glFinish();
         fprintf(stdout, "Replay %d %s tips: cold %.2f ms (cook/submit %.2f, render/drain %.2f)",
-                counts[variant], variant == 4 ? "round" : "ellipse",
+                counts[variant], label,
                 canvas_profile_elapsed(started), cook, canvas_profile_elapsed(started) - cook);
         statistics();
         double elapsed = 0;
@@ -362,11 +383,15 @@ profile_bristle_costs(Milton* milton)
             elapsed += canvas_profile_elapsed(started);
         }
         fprintf(stdout, "Replay %d %s tips: warm uncached avg %.2f ms",
-                counts[variant], variant == 4 ? "round" : "ellipse", elapsed / 3);
+                counts[variant], label, elapsed / 3);
         statistics(3);
     }
     gpu_free_strokes(r, milton->canvas);
-    for ( Saved& item : saved ) { item.stroke->bristles = item.map; }
+    for ( Saved& item : saved ) {
+        item.stroke->bristles = item.map;
+        item.stroke->mask = item.mask;
+        item.stroke->flags = item.flags;
+    }
     clip(ClipFlags_JUST_CLIP);
     render();
     glFinish();
@@ -374,7 +399,7 @@ profile_bristle_costs(Milton* milton)
             sample->num_points, sample->bristles->count, (double)sample->brush.radius / view->scale,
             sample->flags, sample->brush.hardness);
     bool passed = true;
-    for ( int tiled = 0; tiled < 2; ++tiled ) {
+    for ( int tiled = 0; tiled < (profile_tiles ? 2 : 1); ++tiled ) {
         reset_working_stroke(milton);
         gpu_clear_tile_cache(r);
         if ( tiled ) {

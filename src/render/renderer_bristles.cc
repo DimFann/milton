@@ -8,6 +8,8 @@ gpu_append_stroke(RenderBackend* r, CanvasView* view, Stroke* stroke, bool worki
 {
     RenderElement* root = get_render_element(stroke->render_handle);
     const i32 count = stroke->bristles ? root->bristle_count : 1;
+    const Rect bounds = canvas_to_raster_bounding_rect(view, stroke->bounding_rect);
+    const i64 first = r->clip_array.count;
     for ( i32 i = 0; i < count; ++i ) {
         RenderElement element = stroke->bristles ? root->bristle_elements[i] : *root;
         if ( stroke->bristles
@@ -18,9 +20,15 @@ gpu_append_stroke(RenderBackend* r, CanvasView* view, Stroke* stroke, bool worki
             continue;
         }
         element.group_id = stroke->group_id;
-        if ( stroke->bristles ) { element.flags |= RenderElementFlags_BRISTLE; }
+        if ( stroke->bristles ) {
+            if ( r->clip_array.count > first ) {
+                r->clip_array.data[r->clip_array.count - 1].flags |= RenderElementFlags_MORE_TIPS;
+            }
+            element.flags |= RenderElementFlags_BRISTLE;
+            element.mask = root->mask;
+        }
         if ( working ) { element.flags |= RenderElementFlags_WORKING; }
-        element.raster_bounds = canvas_to_raster_bounding_rect(view, stroke->bounding_rect);
+        element.raster_bounds = bounds;
         push(&r->clip_array, element);
     }
 }

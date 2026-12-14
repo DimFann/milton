@@ -244,6 +244,31 @@ test_bristle()
         check(visible_tips(512) == 3, "zooming in restores previously skipped tips");
         check(visible_tips(1024) == 2, "returning to the original zoom restores its cutoff");
         gpu_free_strokes(ws, 1, r);
+        // Compare even and odd runs against resolving every tip back to the layer.
+        ws->flags = StrokeFlag_PRESERVE_OPACITY;
+        ws->brush.color = {0.5f, 0, 0, 0.5f};
+        for ( int tips : {2, 3} ) {
+            ws->brush.radius = tips == 2 ? view->scale : view->scale * 8;
+            ws->bounding_rect = bounding_box_for_stroke(ws);
+            std::vector<u8> grouped, separate(size * size * 4);
+            draw(&grouped);
+            int continued = 0;
+            for ( RenderElement& element : r->clip_array ) {
+                if ( element.flags & RenderElementFlags_MORE_TIPS ) { ++continued; }
+                element.flags &= ~RenderElementFlags_MORE_TIPS;
+            }
+            r->replay_valid = false;
+            gpu_render_canvas(r, 0, 0, size, size, 0);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+            glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, separate.data());
+            check(continued == tips - 1 && grouped == separate && alpha(160, 160) > 0,
+                  "preserve opacity resolves each visible tip in order");
+        }
+        gpu_free_strokes(ws, 1, r);
+        ws->flags = 0;
+        ws->brush.color = {1, 0, 0, 1};
+        ws->brush.radius = view->scale;
+        ws->bounding_rect = bounding_box_for_stroke(ws);
         map.count = 1;
         std::vector<u8> output((size_t)size * size * 4 * 4);
         check(gpu_render_to_buffer(&m, output.data(), 1, 0, 0, size, size, 0)
