@@ -17,9 +17,43 @@ out vec3 v_debug_color;
 #define MAX_DEPTH_VALUE 1048576.0
 
 
+// w is zero for pre-expanded geometry, otherwise it is the tip depth.
+uniform vec4 u_tip;
+uniform float u_tip_padding;
+
+vec4
+tip_endpoint(vec4 point, vec2 low)
+{
+    vec2 offset = u_tip.xy;
+    float angle = point.w + u_tip.z;
+    if (u_dynamic_angle != 0) {
+        vec2 axis = vec2(cos(point.w), sin(point.w));
+        offset = mat2(axis, vec2(-axis.y, axis.x)) * offset;
+    }
+    if (u_size_pressure != 0) { offset *= mix(u_size_min, 1.0, point.z); }
+    offset = sign(offset) * floor(abs(offset) + 0.5);
+    return vec4(point.xy + (low + offset), point.z, angle);
+}
+
 void
 main()
 {
+    if (u_tip.w > 0.0) {
+        vec2 corner = sign(a_position.xy);
+        vec4 low = abs(a_position) - 1.0;
+        v_pointa = tip_endpoint(a_pointa, low.xy);
+        v_pointb = tip_endpoint(a_pointb, low.zw);
+        vec2 delta = v_pointb.xy - v_pointa.xy;
+        vec2 axis = dot(delta, delta) > 0.0 ? normalize(delta) : vec2(1.0, 0.0);
+        float radius = u_radius;
+        if (u_size_pressure != 0) { radius *= mix(u_size_min, 1.0, max(a_pointa.z, a_pointb.z)); }
+        vec2 endpoint = corner.x < 0.0 ? v_pointa.xy : v_pointb.xy;
+        vec2 edge = corner.x * axis + corner.y * vec2(axis.y, -axis.x);
+        gl_Position = vec4(canvas_to_raster_gl(endpoint + edge * (radius + u_tip_padding)),
+                           u_tip.w / MAX_DEPTH_VALUE, 1.0);
+        v_bitmap_phase = 0.0;
+        return;
+    }
     v_pointa = a_pointa;
     v_pointb = a_pointb;
     v_bitmap_phase = a_position.w;

@@ -93,6 +93,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
                     GLuint mask_program = r->stroke_clear_program;
                     gl::use_program(mask_program);
+                    v4f no_tip = {};
+                    glUniform4fv(r->stroke_clear_locations.u_tip, 1, no_tip.d);
                     // Arrays left enabled by stroke programs are shorter than the fans; disable them all.
                     for ( GLuint loc = 0; loc < 8; ++loc ) { glDisableVertexAttribArray(loc); }
                     if ( r->stroke_clear_locations.a_position >= 0 ) {
@@ -114,6 +116,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         }
         gl::use_program(program);
+        glUniform4fv(loc->u_tip, 1, re->tip.d);
+        if ( re->tip.w ) { glUniform1f(loc->u_tip_padding, (f32)re->padding_scale); }
         if ( loc->u_brush_color >= 0 ) { glUniform4fv(loc->u_brush_color, 1, re->color.d); }
         if ( loc->u_radius >= 0 ) { glUniform1f(loc->u_radius, (f32)re->radius); }
         if ( loc->u_use_bitmap >= 0 ) {

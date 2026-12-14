@@ -292,6 +292,55 @@ test_bristle()
         gpu_free_strokes(ws, 1, r);
         *ws = saved_working;
     }
+    {
+        Stroke saved = *ws;
+        v2l points[] = {raster_to_canvas(view, {48, 130}), raster_to_canvas(view, {160, 175}),
+                        raster_to_canvas(view, {259, 151})};
+        float pressures[] = {0.3f, 0.9f, 0.55f};
+        float angles[] = {2.8f, -3.0f, -2.85f};
+        SpeckleMap tips = {3, {{-400, 0, 160, 80, 35}, {200, 400, 120, 60, -45}, {340, -200, 100}}};
+        *ws = {};
+        ws->layer_id = m.canvas->working_layer->id;
+        ws->points = points;
+        ws->pressures = pressures;
+        ws->bristles = &tips;
+        ws->brush = default_brush();
+        ws->brush.radius = 26 * view->scale;
+        ws->brush.color = {0.6f, 0.3f, 0.1f, 0.7f};
+        ws->brush.shape_axis_x = 0.8f;
+        ws->brush.shape_axis_y = 0.6f;
+        ws->brush.shape_aspect = 0.75f;
+        ws->brush.pressure_size = 1;
+        ws->brush.pressure_size_min = 0.2f;
+        for ( int n : {1, 3} ) {
+            ws->num_points = n;
+            ws->angles = n == 3 ? angles : nullptr;
+            ws->flags = n == 3 ? StrokeFlag_PRESERVE_OPACITY | StrokeFlag_PRESSURE_TO_OPACITY : 0;
+            ws->bounding_rect = bounding_box_for_stroke(ws);
+            std::vector<u8> gpu, cpu;
+            draw(&gpu);
+            RenderElement* root = get_render_element(ws->render_handle);
+            RenderElement* children = root->bristle_elements;
+            check(children[0].tip.w && children[2].vbo_stroke == children[0].vbo_stroke
+                  && children[2].tip.w != children[0].tip.w, "tips share master geometry with distinct depths");
+            i32 scale = r->scale;
+            r->scale = 1;
+            check(gpu_stroke_needs_cook(root, r, ws), "deep zoom invalidates compact geometry");
+            r->scale = scale;
+            r->cpu_bristles = true;
+            draw(&cpu);
+            r->cpu_bristles = false;
+            int worst = 0, ink = 0;
+            for ( size_t j = 0; j < gpu.size(); ++j ) {
+                worst = max(worst, abs((int)gpu[j] - cpu[j]));
+                ink += gpu[j] != 0;
+            }
+            fprintf(stdout, "Master geometry (%d points): worst difference %d LSB\n", n, worst);
+            check(ink && !children[0].tip.w && worst <= 2, "vertex expansion matches CPU bristle strands");
+        }
+        gpu_free_strokes(ws, 1, r);
+        *ws = saved;
+    }
     input_path();
     {
         SDL_atomic_t generation = {};

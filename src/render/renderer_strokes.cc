@@ -132,6 +132,12 @@ gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
 {
     if ( stroke->bristles ) {
         if ( !element || element->bristle_count != stroke->bristles->count ) { return true; }
+        if ( element->bristle_count && element->bristle_elements[0].tip.w ) {
+            const RenderElement& first = element->bristle_elements[0];
+            return !first.vbo_stroke || first.padding_scale < r->scale
+                   || first.precision_uncut_max_distance > gpu_master_limit(r)
+                   || stroke->brush.radius > (i64)r->scale * 1024;
+        }
         std::vector<v2l> points;
         std::vector<f32> angles;
         for ( i32 i = 0; i < element->bristle_count; ++i ) {
@@ -285,7 +291,8 @@ struct BristleBatch
 };
 
 static void
-gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt cook_option, BristleBatch* batch)
+gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt cook_option,
+                  BristleBatch* batch, bool compact = false)
 {
 
     RenderElement** p_render_element = reinterpret_cast<RenderElement**>(&stroke->render_handle);
@@ -303,6 +310,29 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             render_element->bristle_count = stroke->bristles->count;
             render_element->bristle_elements = arena_alloc_array(arena, render_element->bristle_count, RenderElement);
             memset(render_element->bristle_elements, 0, render_element->bristle_count * sizeof(RenderElement));
+        }
+        if ( !render_element->bristle_count ) { return; }
+        double extent = 0;
+        const bool use_master = gpu_can_expand_bristles(r, stroke, &extent);
+        RenderElement* first = render_element->bristle_elements;
+        if ( first->vbo_stroke && use_master != (first->tip.w != 0) ) {
+            gpu_free_strokes(stroke, 1, r, false);
+        }
+        if ( use_master ) {
+            Stroke master = *stroke;
+            master.bristles = nullptr;
+            master.mask = nullptr;
+            master.render_handle = reinterpret_cast<RenderHandle>(first);
+            gpu_cook_geometry(arena, r, &master, CookStroke_UPDATE_WORKING_STROKE, nullptr, true);
+            if ( gpu_render_cancelled(r) ) {
+                gpu_free_strokes(stroke, 1, r, false);
+                return;
+            }
+            first->precision_uncut_max_distance = extent;
+            gpu_set_bristle_tips(r, stroke, render_element);
+            gpu_cook_stroke_mask(r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
+            render_element->revision = ++r->stroke_revision;
+            return;
         }
         std::vector<v2l> points(stroke->num_points);
         std::vector<f32> angles(stroke->num_points);
@@ -359,7 +389,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 duplicate.angles = angles;
             }
 
-            gpu_cook_geometry(arena, r, &duplicate, cook_option, batch);
+            gpu_cook_geometry(arena, r, &duplicate, cook_option, batch, compact);
             stroke->render_handle = duplicate.render_handle;
         }
         else if ( npoints > 1 ) {
@@ -416,7 +446,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 f32 angle_a = stroke->angles ? stroke->angles[i] : 0.0f;
                 f32 angle_b = stroke->angles ? stroke->angles[i+1] : 0.0f;
                 ClippedSegment clipped;
-                const bool was_clipped = gpu_clip_segment(r, stroke, i, &clipped);
+                const bool was_clipped = !compact && gpu_clip_segment(r, stroke, i, &clipped);
                 if ( was_clipped ) {
                     point_i = clipped.a;
                     point_j = clipped.b;
@@ -460,7 +490,10 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 float radius_j = size_p_j*brush.radius*reach + pad;
 
                 u16 idx = (u16)bounds_i;
-                if ( source_i == source_j ) {
+                if ( compact ) {
+                    gpu_pack_master_segment(r, source_i, source_j, &point_i, &point_j, bounds + bounds_i);
+                    bounds_i += 4;
+                } else if ( source_i == source_j ) {
                     f32 min_x = min(point_i.x - radius_i, point_j.x - radius_j);
                     f32 min_y = min(point_i.y - radius_i, point_j.y - radius_j);
                     f32 max_x = max(point_i.x + radius_i, point_j.x + radius_j);
@@ -560,6 +593,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
 #endif
             }
             re->attribute_offset = offset * sizeof(v4f);
+            re->borrows_buffers = owner != re;
             re->vbo_stroke = owner->vbo_stroke;
             re->vbo_pointa = owner->vbo_pointa;
             re->vbo_pointb = owner->vbo_pointb;
@@ -660,7 +694,7 @@ gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* r, bool content_chan
             glDeleteBuffers(1, &re->mask.vbo);
             re->mask = {};
         }
-        if ( re && re->vbo_stroke && !re->attribute_offset ) {
+        if ( re && re->vbo_stroke && !re->borrows_buffers ) {
             mlt_assert(re->vbo_pointa != 0);
             mlt_assert(re->vbo_pointb != 0);
             mlt_assert(re->indices != 0);

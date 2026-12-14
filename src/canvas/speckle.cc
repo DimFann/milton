@@ -90,6 +90,23 @@ bristle_point_fits(v2l point, i64 radius)
         && canvas_add_integral_offset(point.y, extent, &limit);
 }
 
+static Brush
+bristle_tip_brush(const Brush& b, const Speckle& tip)
+{
+    Brush brush = b;
+    brush.shape = BrushShape_ROUND;
+    brush.radius = max((i64)1, (i64)round(b.radius * (tip.radius / 1000.0)));
+    brush.tilt_angle = 0;
+    if ( tip.minor && tip.minor != tip.radius ) {
+        const f32 a = tip.radians(), c = cosf(a), s = sinf(a);
+        brush.shape = BrushShape_ELLIPSE;
+        brush.shape_aspect = (f32)tip.minor / tip.radius;
+        brush.shape_axis_x = b.shape_axis_x*c - b.shape_axis_y*s;
+        brush.shape_axis_y = b.shape_axis_x*s + b.shape_axis_y*c;
+    }
+    return brush;
+}
+
 // Only rendering expands a master path; selection, history and persistence keep it intact.
 bool
 bristle_strand(const Stroke& path, const Speckle& tip, v2l* points, f32* angles, Stroke* strand)
@@ -111,15 +128,9 @@ bristle_strand(const Stroke& path, const Speckle& tip, v2l* points, f32* angles,
     strand->points = points;
     strand->angles = nullptr;
     strand->render_handle = 0;
-    strand->brush.shape = BrushShape_ROUND;
-    strand->brush.radius = max((i64)1, (i64)round(b.radius * (tip.radius / 1000.0)));
-    strand->brush.tilt_angle = 0;
-    if ( tip.minor && tip.minor != tip.radius ) {
-        const f32 a = tip.radians(), c = cosf(a), s = sinf(a);
-        strand->brush.shape = BrushShape_ELLIPSE;
-        strand->brush.shape_aspect = (f32)tip.minor / tip.radius;
-        strand->brush.shape_axis_x = b.shape_axis_x*c - b.shape_axis_y*s;
-        strand->brush.shape_axis_y = b.shape_axis_x*s + b.shape_axis_y*c;
+    strand->brush = bristle_tip_brush(b, tip);
+    if ( strand->brush.shape == BrushShape_ELLIPSE ) {
+        const f32 a = tip.radians();
         if ( path.angles ) {
             strand->angles = angles;
             for ( i32 i = 0; i < path.num_points; ++i ) {

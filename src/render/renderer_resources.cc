@@ -64,7 +64,9 @@ struct RenderElement
 {
     RenderElement* bristle_elements;
     i32 bristle_count;
-    size_t attribute_offset; // Byte offset in shared tip buffers. Offset zero owns the buffers.
+    size_t attribute_offset;
+    bool borrows_buffers;
+    v4f tip; // Master-relative offset, ellipse rotation and depth. Zero depth selects CPU geometry.
     GLuint  vbo_stroke;
     GLuint  vbo_pointa;
     GLuint  vbo_pointb;
@@ -115,6 +117,7 @@ struct RenderElement
 struct StrokeShaderLocations
 {
     GLint a_pointa, a_pointb, a_position;
+    GLint u_tip, u_tip_padding;
     GLint u_brush_color, u_radius, u_shape, u_dynamic_angle;
     GLint u_size_pressure, u_size_min, u_shape_axis, u_shape_aspect, u_corner_radius;
     GLint u_use_pressure, u_use_distance, u_master_alpha, u_opacity_min, u_hardness;
@@ -124,6 +127,8 @@ struct StrokeShaderLocations
 static void
 cache_stroke_shader_locations(GLuint program, StrokeShaderLocations* loc)
 {
+    loc->u_tip = glGetUniformLocation(program, "u_tip");
+    loc->u_tip_padding = glGetUniformLocation(program, "u_tip_padding");
     loc->a_pointa = glGetAttribLocation(program, "a_pointa");
     loc->a_pointb = glGetAttribLocation(program, "a_pointb");
     loc->a_position = glGetAttribLocation(program, "a_position");
@@ -294,6 +299,7 @@ struct RenderBackend
     int blur_filter_runs;
     int opacity_stroke_runs;
     bool separate_bristle_fill;
+    bool cpu_bristles;
     bool tile_cache_unlimited;
     int tile_job_limit;
     bool disable_display_transitions;

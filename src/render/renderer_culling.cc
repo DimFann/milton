@@ -62,6 +62,10 @@ gpu_clip_strokes_and_update(Arena* arena,
         return;
     }
     i64 cooked_this_pass = 0;
+    i64 new_master_tips = 0;
+    // Shared paths can upload an entire canvas inside the CPU time budget.
+    // Bound the pending tip draws too, so the worker still publishes early ink.
+    constexpr i64 tips_per_preview = 1024;
 
     if (screen_bounds.left != screen_bounds.right &&
         screen_bounds.top != screen_bounds.bottom) {
@@ -140,14 +144,20 @@ gpu_clip_strokes_and_update(Arena* arena,
                                 }
                                 RenderElement* existing = (RenderElement*)s->render_handle;
                                 b32 needs_cook = gpu_stroke_needs_cook(existing, r, s);
-                                if ( needs_cook && r->cook_deadline != 0 && cooked_this_pass > 0 && perf_counter() > r->cook_deadline ) {
+                                if ( needs_cook && r->cook_deadline && cooked_this_pass > 0
+                                     && (new_master_tips >= tips_per_preview || perf_counter() > r->cook_deadline) ) {
                                     r->cook_pending++;
                                     continue;
                                 }
                                 if ( needs_cook ) { cooked_this_pass++; r->cook_burst_done++; }
                                 gpu_cook_stroke(arena, r, s);
                                 if ( gpu_render_cancelled(r) ) { return; }
+                                i64 start = clip_array->count;
                                 gpu_append_stroke(r, &render_view, s);
+                                if ( needs_cook && s->bristles && clip_array->count > start
+                                     && clip_array->data[start].tip.w ) {
+                                    new_master_tips += clip_array->count - start;
+                                }
                             }
                             else if ( stroke_outside && ( flags & ClipFlags_UPDATE_GPU_DATA ) ) {
                                 if ( gpu_stroke_far_from_view(bounds, screen_bounds) ) {
