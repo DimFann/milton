@@ -116,6 +116,56 @@ main()
         return;
     }
 
+    if (u_bristle != 0) {
+        vec2 center_metric = bristle_metric(canvas_point, a, b, v_pointa.w, v_pointb.w);
+        float metric_scale = bristle_pixel_metric(canvas_point, a, b, v_pointa.w, v_pointb.w, center_metric);
+        float subpixel_aa = max(metric_scale * 0.5, 0.001);
+        float h = clamp((u_hardness - 1.0) / 9.0, 0.0, 1.0);
+        float shape_mean = 1.0;
+        if (u_use_distance != 0) {
+            shape_mean = 0.0;
+            for (int k = 0; k < 8; ++k) {
+                shape_mean += feather((float(k) + 0.5) / 8.0, h) / 8.0;
+            }
+        }
+        vec2 accumulated = vec2(0.0);
+        for (int sy = 0; sy < 2; ++sy) {
+            for (int sx = 0; sx < 2; ++sx) {
+                vec2 offset = (vec2(float(sx), float(sy)) + 0.5) * 0.5 - 0.5;
+                vec2 point = raster_to_canvas_gl(screen_point + offset);
+                vec2 metric = bristle_metric(point, a, b, v_pointa.w, v_pointb.w);
+                float pressure = mix(v_pointa.z, v_pointb.z, metric.y);
+                float radius = u_radius * mix(1.0, mix(u_size_min, 1.0, pressure), float(u_size_pressure));
+                if (u_shape == 3) { radius *= u_shape_aspect; }
+                if (radius <= 0.0) { continue; }
+                float coverage = clamp(0.5 + (radius - metric.x) / subpixel_aa, 0.0, 1.0)
+                                 - clamp(0.5 - (radius + metric.x) / subpixel_aa, 0.0, 1.0);
+                float t_raw = dot(point - a, ab) / max(dot(ab, ab), 1e-20);
+                float cap_pressure = pressure;
+                if (t_raw < 0.0) {
+                    cap_pressure = clamp(mix(v_pointa.z, v_pointb.z, t_raw), 0.0, v_pointa.z);
+                } else if (t_raw > 1.0) {
+                    cap_pressure = clamp(mix(v_pointa.z, v_pointb.z, t_raw), 0.0, v_pointb.z);
+                }
+                float opacity = u_master_alpha * (u_use_pressure != 0
+                    ? mix(u_opacity_min, 1.0, cap_pressure) : 1.0);
+                float profile_distance = min(metric.x, max(0.0, radius - 0.25 * subpixel_aa));
+                float shape = u_use_distance != 0 ? feather(clamp(profile_distance / radius, 0.0, 1.0), h) : 1.0;
+                accumulated += coverage * opacity * vec2(shape, sqrt(shape)) / 4.0;
+            }
+        }
+        float center_pressure = mix(v_pointa.z, v_pointb.z, center_metric.y);
+        float radius = u_radius * mix(1.0, mix(u_size_min, 1.0, center_pressure), float(u_size_pressure));
+        float seg_len = len_ab;
+        if (u_shape == 3) {
+            radius *= u_shape_aspect;
+            seg_len = length(shape_q(ab));
+        }
+        float weight = min(seg_len, radius) / max(2.0 * radius * shape_mean, 0.0001);
+        out_color = vec4(accumulated.y, accumulated.x, 0.0, accumulated.x * weight);
+        return;
+    }
+
     float t_raw = dot((canvas_point - a)/len_ab, ab / len_ab);
     float t = clamp(t_raw, 0.0, 1.0);
 

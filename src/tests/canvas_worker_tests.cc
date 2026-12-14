@@ -752,6 +752,53 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         check(wait(&worker->completed, latest), "drawing view must restore after progressive tests");
         frame();
 
+        {
+            CanvasView original_view = *view;
+            static glDrawElementsProc* original_draw;
+            static CanvasWorker* hooked_worker;
+            static SDL_atomic_t hook_generation, hook_entered, hook_release, hook_draws;
+            original_draw = glDrawElements;
+            hooked_worker = worker;
+            SDL_AtomicSet(&hook_generation, -1);
+            SDL_AtomicSet(&hook_entered, 0);
+            SDL_AtomicSet(&hook_release, 0);
+            SDL_AtomicSet(&hook_draws, 0);
+            glDrawElements = [](GLenum mode, GLsizei count, GLenum type, const void* indices) {
+                if ( (int)SDL_ThreadID() == SDL_AtomicGet(&hooked_worker->render_thread)
+                     && SDL_AtomicGet(&hook_generation) == SDL_AtomicGet(&hooked_worker->entered) ) {
+                    SDL_AtomicAdd(&hook_draws, 1);
+                    SDL_AtomicSet(&hook_entered, 1);
+                    while ( !SDL_AtomicGet(&hook_release) ) { SDL_Delay(1); }
+                }
+                original_draw(mode, count, type, indices);
+            };
+            SDL_AtomicSet(&worker->disable_peripheral, 0);
+            view->pan_center.x += view->scale;
+            gpu_update_canvas(r, milton->canvas, view);
+            frame();
+            int idle_generation = worker->requested_generation;
+            check(wait(&worker->completed, idle_generation), "worker must finish before cancellation test");
+            SDL_AtomicSet(&hook_generation, idle_generation);
+            bool entered_preview = wait(&hook_entered, 1);
+            check(entered_preview, "idle preview must enter the controlled draw");
+            view->pan_center.x += view->scale;
+            gpu_update_canvas(r, milton->canvas, view);
+            frame();
+            latest = worker->requested_generation;
+            SDL_AtomicSet(&worker->disable_peripheral, 1);
+            SDL_AtomicSet(&hook_release, 1);
+            check(wait(&worker->completed, latest), "new work must finish after cancelling idle preview");
+            check(!entered_preview || SDL_AtomicGet(&hook_draws) <= 3,
+                  "obsolete idle preview must stop without replaying the remaining strokes");
+            glDrawElements = original_draw;
+            *view = original_view;
+            gpu_update_canvas(r, milton->canvas, view);
+            frame();
+            latest = worker->requested_generation;
+            check(wait(&worker->completed, latest), "drawing view must restore after preview cancellation");
+            frame();
+        }
+
         Stroke* working = &milton->working_stroke;
         Stroke saved_working = *working;
         i32 saved_stroke_id = milton->canvas->stroke_id_count;
@@ -843,6 +890,126 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             check(wait(&worker->completed, latest), "committed drawing must finish");
             frame();
             compare(false, "committed drawing");
+        }
+        {
+            i64 saved_scale = view->scale;
+            view->scale += view->scale / 8;
+            gpu_update_canvas(r, milton->canvas, view);
+            working->layer_id = drawing_layer->id;
+            working->num_points = 2;
+            working->flags = 0;
+            working->brush = default_brush();
+            working->brush.shape = BrushShape_BRISTLE;
+            working->brush.radius = 24 * view->scale;
+            working->bristles = &DEFAULT_BRISTLES;
+            working->points[0] = raster_to_canvas(view, v2l{240, 240});
+            working->points[1] = raster_to_canvas(view, v2l{280, 280});
+            working->pressures[0] = working->pressures[1] = 1;
+            check(canvas_worker_has_bristles(milton->canvas->root_layer, working),
+                  "visible working bristles must use native replay");
+            drawing_layer->flags &= ~LayerFlags_VISIBLE;
+            check(!canvas_worker_has_bristles(milton->canvas->root_layer, working),
+                  "hidden bristles must not affect the worker route");
+            drawing_layer->flags |= LayerFlags_VISIBLE;
+            for ( int update = 0; update < 2; ++update ) {
+                working->points[1].x += view->scale;
+                working->bounding_rect = bounding_box_for_stroke(working);
+                frame();
+                latest = worker->requested_generation;
+                check(wait(&worker->completed, latest), "bristle worker drawing must complete");
+                if ( update == 1 ) {
+                    check(worker->profile.replay_hits == 1,
+                          "bristle drawing must reuse its completed background");
+                }
+                frame();
+                read(actual);
+                r->replay_valid = false;
+                clip(ClipFlags_JUST_CLIP);
+                gpu_render_canvas(r, 0, 0, r->width, r->height, 1, false);
+                read(expected);
+                int worst = 0;
+                for ( size_t i = 0; i < (size_t)r->width * r->height * 4; ++i ) {
+                    worst = max(worst, abs((int)actual[i] - (int)expected[i]));
+                }
+                check(worst <= 2, "bristle worker output must match native-resolution replay");
+            }
+            Stroke committed = {};
+            copy_stroke(&milton->canvas->arena, view, working, &committed);
+            committed.id = milton->canvas->stroke_id_count++;
+            layer::layer_push_stroke(drawing_layer, committed);
+            reset_working_stroke(milton);
+            check(canvas_worker_has_bristles(milton->canvas->root_layer, working),
+                  "visible committed bristles must use native replay");
+            frame();
+            latest = worker->requested_generation;
+            check(wait(&worker->completed, latest), "committed bristle worker rendering must complete");
+            frame();
+            read(actual);
+            r->replay_valid = false;
+            clip(ClipFlags_JUST_CLIP);
+            gpu_render_canvas(r, 0, 0, r->width, r->height, 1, false);
+            read(expected);
+            int worst = 0;
+            for ( size_t i = 0; i < (size_t)r->width * r->height * 4; ++i ) {
+                worst = max(worst, abs((int)actual[i] - (int)expected[i]));
+            }
+            check(worst <= 2, "committed bristles must retain native-resolution rendering");
+
+            view->scale *= 2;
+            gpu_update_canvas(r, milton->canvas, view);
+            SDL_AtomicSet(&worker->single_tile_batches, 1);
+            SDL_AtomicSet(&worker->hold, 1);
+            frame();
+            int cold = worker->requested_generation;
+            check(wait(&worker->entered, cold), "worker must receive the cold bristle view");
+            SDL_AtomicSet(&worker->hold_after_partial, 1);
+            SDL_AtomicSet(&worker->hold, 0);
+            check(wait(&worker->partial_completed, cold), "cold bristles must publish a progressive frame");
+            canvas_raster_trim(worker, 0);
+            r->tiles->navigation_valid = false;
+            frame();
+            check(worker->preview && !r->tiles->display_ready && r->clip_array.count == 0
+                  && SDL_AtomicGet(&worker->completed) != cold,
+                  "cold bristle progress must display without replaying on the input thread");
+            if ( worker->preview ) {
+                compare_view_texture(worker->preview, worker->preview_view, "progressive bristle preview");
+            }
+            working->layer_id = drawing_layer->id;
+            working->num_points = 2;
+            working->flags = 0;
+            working->brush = committed.brush;
+            working->bristles = &DEFAULT_BRISTLES;
+            working->points[0] = raster_to_canvas(view, v2l{240, 240});
+            working->points[1] = raster_to_canvas(view, v2l{280, 280});
+            working->pressures[0] = working->pressures[1] = 1;
+            working->bounding_rect = bounding_box_for_stroke(working);
+            frame();
+            latest = worker->requested_generation;
+            check(latest != cold && SDL_AtomicGet(&worker->hold),
+                  "new drawing must queue while the progressive replay is paused");
+            SDL_AtomicSet(&worker->single_tile_batches, 0);
+            SDL_AtomicSet(&worker->hold, 0);
+            check(wait(&worker->completed, latest), "cold bristles must converge on the latest drawing");
+            frame();
+            read(actual);
+            r->replay_valid = false;
+            clip(ClipFlags_JUST_CLIP);
+            gpu_render_canvas(r, 0, 0, r->width, r->height, 1, false);
+            read(expected);
+            worst = 0;
+            for ( size_t i = 0; i < (size_t)r->width * r->height * 4; ++i ) {
+                worst = max(worst, abs((int)actual[i] - (int)expected[i]));
+            }
+            check(worst <= 2, "progressive bristles must finish with exact native-resolution pixels");
+            reset_working_stroke(milton);
+            Stroke removed = pop(&drawing_layer->strokes);
+            gpu_free_strokes(&removed, 1, r);
+            view->scale = saved_scale;
+            gpu_update_canvas(r, milton->canvas, view);
+            frame();
+            latest = worker->requested_generation;
+            check(wait(&worker->completed, latest), "worker must restore the non-bristle scene");
+            frame();
         }
         frame();
         read(expected);

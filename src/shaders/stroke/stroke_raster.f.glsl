@@ -19,6 +19,25 @@ main()
     vec2 ab = b - a;
     float len_ab = length(ab);
 
+    float coverage;
+    if (u_bristle != 0) {
+        vec2 center_metric = bristle_metric(canvas_point, a, b, v_pointa.w, v_pointb.w);
+        float metric_scale = bristle_pixel_metric(canvas_point, a, b, v_pointa.w, v_pointb.w, center_metric);
+        float subpixel_aa = max(metric_scale * 0.5, 0.001);
+        coverage = 0.0;
+        for (int sy = 0; sy < 2; ++sy) {
+            for (int sx = 0; sx < 2; ++sx) {
+                vec2 offset = (vec2(float(sx), float(sy)) + 0.5) * 0.5 - 0.5;
+                vec2 point = raster_to_canvas_gl(screen_point + offset);
+                vec2 metric = bristle_metric(point, a, b, v_pointa.w, v_pointb.w);
+                float pressure = mix(v_pointa.z, v_pointb.z, metric.y);
+                float radius = u_radius * mix(1.0, mix(u_size_min, 1.0, pressure), float(u_size_pressure));
+                if (u_shape == 3) { radius *= u_shape_aspect; }
+                coverage += (clamp(0.5 + (radius - metric.x) / subpixel_aa, 0.0, 1.0)
+                             - clamp(0.5 - (radius + metric.x) / subpixel_aa, 0.0, 1.0)) / 4.0;
+            }
+        }
+    } else {
     float dist;
     float aa = float(u_scale);
     if ( u_shape == 1 && u_corner_radius > 0.0 ) {
@@ -37,7 +56,8 @@ main()
         dist = distance(stroke_point, canvas_point) - u_radius * mix(1.0, mix(u_size_min, 1.0, pressure), float(u_size_pressure));
     }
 
-    float coverage = clamp(0.5 - dist / aa, 0.0, 1.0);
+    coverage = clamp(0.5 - dist / aa, 0.0, 1.0);
+    }
     if ( u_aa_rim == 0 ) {
         if ( coverage < 1.0 ) {
             discard;

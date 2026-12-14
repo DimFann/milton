@@ -38,6 +38,7 @@ test_brush_cursor()
         }
     }
     PlatformState platform = {};
+    SDL_Cursor* original_cursor = SDL_GetCursor();
     platform.cursor_brush = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
     check(platform.cursor_brush != NULL, "fallback tip must be available");
     if ( platform.cursor_brush ) {
@@ -51,6 +52,24 @@ test_brush_cursor()
         check(!platform.cursor_brush_outline, "oversized brushes must retain the native tip and canvas footprint");
         platform_update_brush_cursor(&platform, 12, 0, 1, 0);
         check(platform.cursor_brush_outline != NULL, "returning to a normal brush must restore the native outline");
+        Milton milton = {};
+        MiltonSettings settings = {};
+        milton.settings = &settings;
+        milton.platform = &platform;
+        milton.current_mode = MiltonMode::PEN;
+        milton.brushes[BrushEnum_PEN].shape = BrushShape_RECTANGLE;
+        platform_set_drawing_cursor(&milton);
+        check(SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE && SDL_GetCursor() == platform.cursor_brush_outline,
+              "a rectangular brush must show its native outline");
+        milton.brushes[BrushEnum_PEN].shape = BrushShape_BRISTLE;
+        platform_set_drawing_cursor(&milton);
+        check(SDL_ShowCursor(SDL_QUERY) == SDL_DISABLE,
+              "bristle preview must hide the previous native brush outline");
+        milton.brushes[BrushEnum_PEN].shape = BrushShape_RECTANGLE;
+        platform_set_drawing_cursor(&milton);
+        check(SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE && SDL_GetCursor() == platform.cursor_brush_outline,
+              "switching back must restore the native outline");
+        SDL_SetCursor(original_cursor);
         if ( platform.cursor_brush_outline ) { SDL_FreeCursor(platform.cursor_brush_outline); }
         SDL_FreeCursor(platform.cursor_brush);
     }

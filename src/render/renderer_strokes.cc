@@ -132,11 +132,31 @@ gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
 {
     if ( stroke->bristles ) {
         if ( !element || element->bristle_count != stroke->bristles->count ) { return true; }
+        std::vector<v2l> points;
+        std::vector<f32> angles;
         for ( i32 i = 0; i < element->bristle_count; ++i ) {
             RenderElement& child = element->bristle_elements[i];
+            const Speckle& tip = stroke->bristles->tips[i];
+            const i64 radius = max((i64)1, (i64)round(stroke->brush.radius * (tip.radius / 1000.0)));
             if ( !child.vbo_stroke || child.padding_scale < r->scale
-                 || child.precision_tested_extent != r->precision_view_extent
-                 || child.precision_tested_scale != r->scale ) { return true; }
+                 || (child.precision_clip_extent
+                     && (!r->precision_view_extent || child.precision_clip_extent < r->precision_view_extent
+                         || (i64)r->scale * 2 < child.precision_tested_scale
+                         || radius > (i64)r->scale * 1024)) ) { return true; }
+            if ( r->precision_view_extent
+                 && (child.precision_tested_extent != r->precision_view_extent
+                     || child.precision_tested_scale != r->scale)
+                 && child.precision_uncut_max_distance
+                     > 8.0 * ((double)r->precision_view_extent + 2.0 * radius) ) {
+                if ( child.precision_clip_extent ) { return true; }
+                if ( points.empty() ) {
+                    points.resize(stroke->num_points);
+                    angles.resize(stroke->num_points);
+                }
+                Stroke strand = {};
+                if ( !bristle_strand(*stroke, tip, points.data(), angles.data(), &strand)
+                     || gpu_stroke_needs_cook(&child, r, &strand) ) { return true; }
+            }
         }
         return false;
     }
@@ -278,6 +298,10 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
         std::vector<v2l> points(stroke->num_points);
         std::vector<f32> angles(stroke->num_points);
         for ( i32 i = 0; i < render_element->bristle_count; ++i ) {
+            if ( gpu_render_cancelled(r) ) {
+                gpu_free_strokes(stroke, 1, r, false);
+                return;
+            }
             Stroke strand = {};
             if ( !bristle_strand(*stroke, stroke->bristles->tips[i], points.data(), angles.data(), &strand) ) {
                 milton_die_gracefully("Bristle geometry exceeds canvas limits.");

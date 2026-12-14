@@ -111,7 +111,7 @@ struct StrokeShaderLocations
     GLint u_brush_color, u_radius, u_shape, u_dynamic_angle;
     GLint u_size_pressure, u_size_min, u_shape_axis, u_shape_aspect, u_corner_radius;
     GLint u_use_pressure, u_use_distance, u_master_alpha, u_opacity_min, u_hardness;
-    GLint u_from_info, u_aa_rim, u_bitmap_tip, u_bitmap_tip_size, u_bitmap_spacing, u_use_bitmap;
+    GLint u_from_info, u_aa_rim, u_bristle, u_bitmap_tip, u_bitmap_tip_size, u_bitmap_spacing, u_use_bitmap;
 };
 
 static void
@@ -136,6 +136,7 @@ cache_stroke_shader_locations(GLuint program, StrokeShaderLocations* loc)
     loc->u_hardness = glGetUniformLocation(program, "u_hardness");
     loc->u_from_info = glGetUniformLocation(program, "u_from_info");
     loc->u_aa_rim = glGetUniformLocation(program, "u_aa_rim");
+    loc->u_bristle = glGetUniformLocation(program, "u_bristle");
     loc->u_bitmap_tip = glGetUniformLocation(program, "u_bitmap_tip");
     loc->u_bitmap_tip_size = glGetUniformLocation(program, "u_bitmap_tip_size");
     loc->u_bitmap_spacing = glGetUniformLocation(program, "u_bitmap_spacing");
@@ -330,6 +331,12 @@ struct RenderBackend
 #endif
 };
 
+static bool
+gpu_render_cancelled(const RenderBackend* r)
+{
+    return r->cancel_generation && r->request_generation < SDL_AtomicGet(r->cancel_generation);
+}
+
 enum GLVendor
 {
     GLVendor_NVIDIA,
@@ -338,27 +345,28 @@ enum GLVendor
     GLVendor_UNKNOWN,
 };
 
-SDL_atomic_t DEBUG_g_buffers[100000];
+static std::mutex DEBUG_buffer_mutex;
+static std::unordered_set<GLuint> DEBUG_buffers;
 
 static void
 DEBUG_gl_mark_buffer(GLuint buffer)
 {
-    mlt_assert(buffer < 100000);
-    SDL_AtomicSet(&DEBUG_g_buffers[buffer], 1);
+    std::lock_guard<std::mutex> lock(DEBUG_buffer_mutex);
+    DEBUG_buffers.insert(buffer);
 }
 
 static void
 DEBUG_gl_unmark_buffer(GLuint buffer)
 {
-    mlt_assert(buffer < 100000);
-    SDL_AtomicSet(&DEBUG_g_buffers[buffer], 0);
+    std::lock_guard<std::mutex> lock(DEBUG_buffer_mutex);
+    DEBUG_buffers.erase(buffer);
 }
 
 static void
 DEBUG_gl_validate_buffer(GLuint buffer)
 {
-    mlt_assert(buffer < 100000);
-    mlt_assert(SDL_AtomicGet(&DEBUG_g_buffers[buffer]));
+    std::lock_guard<std::mutex> lock(DEBUG_buffer_mutex);
+    mlt_assert(DEBUG_buffers.count(buffer));
 }
 
 static void

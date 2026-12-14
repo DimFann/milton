@@ -1,3 +1,7 @@
+#if defined(TESTING)
+static bool gpu_bristle_cull_subpixel = true;
+#endif
+
 // Append independent GPU tip geometry while retaining one document stroke and render handle.
 static void
 gpu_append_stroke(RenderBackend* r, CanvasView* view, Stroke* stroke, bool working = false)
@@ -6,6 +10,13 @@ gpu_append_stroke(RenderBackend* r, CanvasView* view, Stroke* stroke, bool worki
     const i32 count = stroke->bristles ? root->bristle_count : 1;
     for ( i32 i = 0; i < count; ++i ) {
         RenderElement element = stroke->bristles ? root->bristle_elements[i] : *root;
+        if ( stroke->bristles
+#if defined(TESTING)
+             && gpu_bristle_cull_subpixel
+#endif
+             && 2.0 * element.radius < (double)view->scale ) {
+            continue;
+        }
         element.group_id = stroke->group_id;
         if ( stroke->bristles ) { element.flags |= RenderElementFlags_BRISTLE; }
         if ( working ) { element.flags |= RenderElementFlags_WORKING; }

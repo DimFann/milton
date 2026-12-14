@@ -23,6 +23,7 @@ uniform vec2  u_shape_axis;
 uniform int   u_dynamic_angle;
 uniform float u_shape_aspect;
 uniform float u_corner_radius;
+uniform int   u_bristle;
 
 vec2
 canvas_to_raster_gl(vec2 cp)
@@ -122,6 +123,40 @@ rect_metric(vec2 p, vec2 a, vec2 b, float angle_a, float angle_b)
         if ( candidate.x < best.x ) { best = vec2(candidate.x, t); }
     }
     return best;
+}
+
+vec2
+bristle_metric(vec2 p, vec2 a, vec2 b, float angle_a, float angle_b)
+{
+    if (u_shape == 3) { return rect_metric(p, a, b, angle_a, angle_b); }
+    vec2 ab = b - a;
+    float t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-20), 0.0, 1.0);
+    return vec2(length(p - mix(a, b, t)), t);
+}
+
+float
+bristle_pixel_metric(vec2 p, vec2 a, vec2 b, float angle_a, float angle_b, vec2 metric)
+{
+    if (u_shape != 3) { return float(u_scale); }
+    vec2 axis = u_shape_axis;
+    if (u_dynamic_angle != 0) {
+        float delta = mod(angle_b - angle_a + 1.570796327, 3.141592654) - 1.570796327;
+        float angle = angle_a + delta * metric.y;
+        axis = vec2(cos(angle), sin(angle));
+    }
+    vec2 normal = vec2(-axis.y, axis.x);
+    vec2 offset = p - mix(a, b, metric.y);
+    vec2 local = vec2(dot(offset, axis) * u_shape_aspect, dot(offset, normal));
+    float magnitude = length(local);
+    if (magnitude > max(0.0001, float(u_scale) * 0.0001)) {
+        local /= magnitude;
+    } else {
+        vec2 motion = vec2(dot(b - a, axis) * u_shape_aspect, dot(b - a, normal));
+        float motion_length = length(motion);
+        if (motion_length <= 0.0001) { return float(u_scale); }
+        local = vec2(-motion.y, motion.x) / motion_length;
+    }
+    return max(length(axis * (local.x * u_shape_aspect) + normal * local.y) * float(u_scale), 0.001);
 }
 // A rounded tip is an inset box expanded by a disk. Along a fixed-axis
 // segment, the center, box extents and disk radius are all linear in t.

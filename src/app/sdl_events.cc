@@ -201,6 +201,20 @@ platform_update_brush_cursor(PlatformState* platform, i32 radius, i32 shape, f32
     return platform->cursor_brush_outline && SDL_GetCursor() == platform->cursor_brush_outline
            && SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE;
 }
+
+static void
+platform_set_drawing_cursor(Milton* milton)
+{
+    i32 shape = 0;
+    f32 aspect = 1, angle = 0;
+    if ( get_outline_bitmap(milton) || get_outline_corner_radius(milton) > 0
+         || get_outline_shape(milton, &shape, &aspect, &angle) ) {
+        platform_cursor_hide();
+    } else {
+        PlatformState* platform = milton->platform;
+        cursor_set_and_show(platform->cursor_brush_outline ? platform->cursor_brush_outline : platform->cursor_brush);
+    }
+}
 #endif
 
 static bool

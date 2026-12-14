@@ -7,6 +7,7 @@
 // Parse these headers before Windows or Milton defines min and max macros.
 #include <algorithm>
 #include <deque>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>

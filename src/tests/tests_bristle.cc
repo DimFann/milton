@@ -6,6 +6,11 @@ test_bristle()
         if ( !result ) { fprintf(stderr, "Bristle FAILED: %s\n", message); }
         passed &= result;
     };
+    for ( GLuint id : {100000u, ~(GLuint)0} ) {
+        DEBUG_gl_mark_buffer(id);
+        DEBUG_gl_validate_buffer(id);
+        DEBUG_gl_unmark_buffer(id);
+    }
     SpeckleMap circles = {}, imported = {};
     check(speckle_map_load(TO_PATH_STR("patterns/four-circles.spkl"), &circles)
           && speckle_map_equal(circles, DEFAULT_BRISTLES), "SPKL 1 circles");
@@ -19,6 +24,39 @@ test_bristle()
     check(!speckle_map_valid(invalid), "invalid ellipse rejected");
     invalid.tips[0] = {950, 0, 100, 50, 0};
     check(!speckle_map_valid(invalid), "tips must fit inside the master radius");
+
+    {
+        SpeckleMap map = {1, {{0, 0, 500, 250, 0}}};
+        v2l points[] = {{-10000, 0}, {10000, 0}};
+        f32 pressures[] = {1, 1};
+        Stroke stroke = {};
+        stroke.brush = default_brush();
+        stroke.brush.radius = 10;
+        stroke.bristles = &map;
+        stroke.num_points = 2;
+        stroke.points = points;
+        stroke.pressures = pressures;
+        RenderBackend backend = {};
+        backend.scale = 100;
+        backend.precision_view_extent = 100;
+        RenderElement child = {};
+        child.vbo_stroke = 1;
+        child.padding_scale = 128;
+        child.precision_tested_extent = 200;
+        child.precision_tested_scale = 100;
+        RenderElement root = {};
+        root.bristle_elements = &child;
+        root.bristle_count = 1;
+        check(!gpu_stroke_needs_cook(&root, &backend, &stroke),
+              "view-extent changes alone must not recook nearby bristles");
+        child.precision_uncut_max_distance = 10000;
+        check(gpu_stroke_needs_cook(&root, &backend, &stroke),
+              "a newly required precision clip must recook bristles");
+        child.precision_uncut_max_distance = 0;
+        child.precision_clip_extent = 50;
+        check(gpu_stroke_needs_cook(&root, &backend, &stroke),
+              "expanding beyond a previously clipped extent must recook bristles");
+    }
 
     BrushLibrary library;
     library.bristles = imported;
@@ -122,8 +160,152 @@ test_bristle()
         input.flags = flags | MiltonInputFlags_IMGUI_GRABBED_INPUT;
         milton_update_and_render(&m, &input);
     };
-    check(gpu_start_canvas_worker(r, window), "start canvas worker");
+    {
+        Stroke saved_working = *ws;
+        v2l points[2] = {};
+        f32 pressures[] = {1, 1};
+        SpeckleMap map = {1, {{0, 0, 1000, 0, 0}}};
+        *ws = {};
+        ws->layer_id = m.canvas->working_layer->id;
+        ws->points = points;
+        ws->pressures = pressures;
+        ws->num_points = 2;
+        ws->bristles = &map;
+        ws->brush = default_brush();
+        ws->brush.color = {1, 0, 0, 1};
+        ws->brush.alpha = 1;
+        ws->brush.hardness = 10;
+        ws->brush.pressure_size = 0;
+        ws->brush.shape_axis_x = 1;
+        ws->brush.shape_axis_y = 0;
+        const int flags[] = {0, StrokeFlag_PRESSURE_TO_OPACITY, StrokeFlag_DISTANCE_TO_OPACITY,
+                             StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY,
+                             StrokeFlag_PRESERVE_OPACITY | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY};
+        f32 angles[] = {0, 0};
+        gpu_bristle_cull_subpixel = false;
+        for ( int diagonal = 0; diagonal < 2; ++diagonal ) {
+            for ( int ellipse = 0; ellipse < 2; ++ellipse ) {
+                map.tips[0].minor = ellipse ? 250 : 0;
+                map.tips[0].angle = ellipse && diagonal ? 45 : 0;
+                ws->angles = ellipse && diagonal ? angles : nullptr;
+                ws->brush.radius = ellipse ? view->scale / 2 : view->scale / 8;
+                for ( int flag : flags ) {
+                    ws->flags = flag;
+                    for ( int phase = 0; phase < 4; ++phase ) {
+                        points[0] = raster_to_canvas(view, {80, diagonal ? 80 : 160});
+                        points[1] = raster_to_canvas(view, {240, diagonal ? 240 : 160});
+                        points[0].y += phase * view->scale / 4;
+                        points[1].y += phase * view->scale / 4;
+                        ws->bounding_rect = bounding_box_for_stroke(ws);
+                        draw();
+                        int sum = alpha(160, 159) + alpha(160, 160) + alpha(160, 161);
+                        if ( sum < (diagonal ? 55 : 45) || sum > (diagonal ? 125 : 82) ) {
+                            fprintf(stderr, "Bristle antialias coverage: diagonal %d ellipse %d flags %d phase %d sum %d\n",
+                                    diagonal, ellipse, flag, phase, sum);
+                            check(false, "quarter-pixel tips must retain fractional coverage at every pixel phase");
+                        }
+                    }
+                }
+            }
+        }
+        gpu_bristle_cull_subpixel = true;
+        gpu_free_strokes(ws, 1, r);
+        *ws = saved_working;
+    }
+    {
+        Stroke saved_working = *ws;
+        v2l points[] = {raster_to_canvas(view, {80, 160}), raster_to_canvas(view, {240, 160})};
+        f32 pressures[] = {1, 1};
+        SpeckleMap map = {3, {{0, 0, 499, 0, 0}, {0, 0, 500, 250, 45}, {0, 0, 501, 0, 0}}};
+        *ws = {};
+        ws->layer_id = m.canvas->working_layer->id;
+        ws->points = points;
+        ws->pressures = pressures;
+        ws->num_points = 2;
+        ws->bristles = &map;
+        ws->brush = default_brush();
+        ws->brush.radius = view->scale;
+        ws->brush.color = {1, 0, 0, 1};
+        ws->brush.alpha = 1;
+        ws->brush.shape_axis_x = 1;
+        ws->brush.shape_axis_y = 0;
+        ws->bounding_rect = bounding_box_for_stroke(ws);
+        auto visible_tips = [&](i64 scale) {
+            gpu_clip_strokes_and_update(&m.root_arena, r, view, scale, m.canvas->root_layer, ws,
+                                        0, 0, size, size);
+            int count = 0;
+            for ( const RenderElement& element : r->clip_array ) {
+                if ( element.flags & RenderElementFlags_BRISTLE ) { ++count; }
+            }
+            return count;
+        };
+        check(visible_tips(1024) == 2, "subpixel tips are skipped but one-pixel tips remain visible");
+        check(visible_tips(2048) == 0, "zooming out skips newly subpixel tips");
+        check(visible_tips(512) == 3, "zooming in restores previously skipped tips");
+        check(visible_tips(1024) == 2, "returning to the original zoom restores its cutoff");
+        gpu_free_strokes(ws, 1, r);
+        map.count = 1;
+        std::vector<u8> output((size_t)size * size * 4 * 4);
+        check(gpu_render_to_buffer(&m, output.data(), 1, 0, 0, size, size, 0)
+              && output[4 * (160 * size + 160) + 3] == 0,
+              "export omits a tip smaller than one output pixel");
+        check(gpu_render_to_buffer(&m, output.data(), 2, 0, 0, size, size, 0)
+              && output[4 * (320 * size * 2 + 320) + 3] > 0,
+              "higher-resolution export restores the same tip");
+        gpu_free_strokes(ws, 1, r);
+        *ws = saved_working;
+    }
     input_path();
+    {
+        SDL_atomic_t generation = {};
+        SDL_AtomicSet(&generation, 1);
+        r->cancel_generation = &generation;
+        r->request_generation = 1;
+        static glBufferDataProc* original_buffer_data;
+        static SDL_atomic_t* cancel;
+        static int uploads;
+        original_buffer_data = glBufferData;
+        cancel = &generation;
+        uploads = 0;
+        glBufferData = [](GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
+            original_buffer_data(target, size, data, usage);
+            if ( ++uploads == 4 ) { SDL_AtomicSet(cancel, 2); }
+        };
+        gpu_cook_stroke(&m.root_arena, r, ws, CookStroke_UPDATE_WORKING_STROKE);
+        glBufferData = original_buffer_data;
+        RenderElement* element = get_render_element(ws->render_handle);
+        check(gpu_render_cancelled(r) && element && gpu_stroke_needs_cook(element, r, ws),
+              "cancelled bristle cooking must discard incomplete geometry");
+        r->request_generation = 2;
+        std::vector<u8> before, after;
+        draw(&before);
+        static glDrawElementsProc* original_draw;
+        static int draws;
+        original_draw = glDrawElements;
+        draws = 0;
+        glDrawElements = [](GLenum mode, GLsizei count, GLenum type, const void* indices) {
+            original_draw(mode, count, type, indices);
+            if ( ++draws == 1 ) { SDL_AtomicSet(cancel, 3); }
+        };
+        gpu_render_canvas(r, 0, 0, size, size, 0);
+        glDrawElements = original_draw;
+        check(gpu_render_cancelled(r) && draws < ws->bristles->count * 2,
+              "cancelled replay must stop before drawing every bristle tip");
+        r->request_generation = 3;
+        draw(&after);
+        check(before == after, "rendering after cancellation must preserve bristle pixels");
+        r->cancel_generation = NULL;
+    }
+    check(gpu_start_canvas_worker(r, window), "start canvas worker");
+    if ( r->canvas_worker ) {
+        SDL_AtomicSet(&r->canvas_worker->hold, 1);
+        gpu_clip_strokes_and_update(&m.root_arena, r, view, view->scale, m.canvas->root_layer, ws,
+                                    0, 0, size, size, ClipFlags_TILE_SCENE);
+        canvas_worker_render(r);
+        check(r->clip_array.count == 0 && !r->tiles->capture_ready,
+              "a cold bristle view must not replay on the input thread while the worker is blocked");
+        SDL_AtomicSet(&r->canvas_worker->hold, 0);
+    }
     check(ws->bristles && ws->bristles != &library.bristles, "pen-down freezes the map");
     const SpeckleMap* frozen = ws->bristles;
     library.bristles = imported;
@@ -141,6 +323,22 @@ test_bristle()
     check(layer->strokes.count == 1 && m.canvas->history.count == 1, "one master stroke and history entry");
     draw(&committed);
     check(live == committed, "committing keeps exactly the same pixels");
+    {
+        Stroke* stroke = get(&layer->strokes, 0);
+        RenderElement* element = get_render_element(stroke->render_handle);
+        i64 threshold = 2 * element->bristle_elements[1].radius;
+        auto committed_tips = [&](i64 scale) {
+            gpu_clip_strokes_and_update(&m.root_arena, r, view, scale, m.canvas->root_layer, ws,
+                                        0, 0, size, size);
+            int count = 0;
+            for ( const RenderElement& item : r->clip_array ) {
+                if ( item.flags & RenderElementFlags_BRISTLE ) { ++count; }
+            }
+            return count;
+        };
+        check(committed_tips(threshold + 1) == 3 && committed_tips(threshold) == 4,
+              "committed strokes apply the same one-pixel cutoff");
+    }
     draw();
     check(r->replay_cache_hit, "committed strand geometry reuses the replay cache");
     frame(MiltonInputFlags_UNDO);
@@ -333,6 +531,7 @@ test_bristle()
           && ws->pressures[0] < ws->pressures[1], "the master retains per-sample pressure and tilt");
     draw();
     reset_working_stroke(&m);
+    CanvasView group_view = *view;
     view->pan_center = {INT64_MAX - 100, 0};
     MiltonInput edge = {};
     edge.input_count = 1;
@@ -343,9 +542,50 @@ test_bristle()
           "a brush footprint beyond the coordinate limit cancels before rendering");
     check(glGetError() == GL_NO_ERROR, "OpenGL state");
     gpu_stop_canvas_worker(r);
+    {
+        *view = group_view;
+        gpu_update_canvas(r, m.canvas, view);
+        std::vector<u8> before, after;
+        draw(&before);
+        DArray<RenderElement> saved_clip = r->clip_array;
+        r->clip_array = {};
+        RenderElement begin = {}, resume = {};
+        begin.flags = RenderElementFlags_GROUP_BEGIN;
+        resume.flags = RenderElementFlags_GROUP_RESUME;
+        push(&r->clip_array, begin);
+        push(&r->clip_array, begin);
+        for ( i64 i = 0; i < saved_clip.count; ++i ) { push(&r->clip_array, saved_clip[i]); }
+        push(&r->clip_array, resume);
+        push(&r->clip_array, resume);
+        GLuint canvas_texture = r->canvas_texture, eraser_texture = r->eraser_texture;
+        SDL_atomic_t generation = {};
+        SDL_AtomicSet(&generation, 1);
+        r->cancel_generation = &generation;
+        r->request_generation = 1;
+        static glDrawElementsProc* original_draw;
+        static SDL_atomic_t* cancel;
+        static int draws;
+        original_draw = glDrawElements;
+        cancel = &generation;
+        draws = 0;
+        glDrawElements = [](GLenum mode, GLsizei count, GLenum type, const void* indices) {
+            original_draw(mode, count, type, indices);
+            if ( ++draws == 1 ) { SDL_AtomicSet(cancel, 2); }
+        };
+        gpu_render_canvas(r, 0, 0, size, size, 0);
+        glDrawElements = original_draw;
+        release(&r->clip_array);
+        r->clip_array = saved_clip;
+        check(gpu_render_cancelled(r) && draws > 0 && draws <= 3,
+              "cancelled grouped replay must stop without drawing subsequent strokes");
+        check(r->canvas_texture == canvas_texture && r->eraser_texture == eraser_texture,
+              "cancelled grouped replay must restore nested group textures");
+        r->cancel_generation = NULL;
+        draw(&after);
+        check(before == after, "replay after grouped cancellation must preserve pixels");
+    }
     gpu_free_strokes(r, m.canvas);
     gpu_free_strokes(ws, 1, r);
-    gpu_release_data(r);
     canvas_worker_release_renderer(r);
     platform_delete_file_at_config(TO_PATH_STR("master_bristle_test.mlt"), DeleteErrorTolerance_OK_NOT_EXIST);
     release(&m.canvas->speckle_maps);

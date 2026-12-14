@@ -9,6 +9,7 @@
 #include "tests_tile_navigation.cc"
 #include "tests_tile_merge.cc"
 #include "tests_tile_cache.cc"
+#include "bristle_profile_tests.cc"
 #include "canvas_profile_tests.cc"
 #include "tests_input.cc"
 #include "tests_precision.cc"

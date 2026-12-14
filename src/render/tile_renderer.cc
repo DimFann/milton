@@ -800,6 +800,8 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
         w->width = w->height = 0;
         w->allocated_width = w->allocated_height = 0;
         w->cook_deadline = 0;
+        // Tile requests handle cancellation at tile boundaries; the copied generation becomes stale.
+        w->cancel_generation = NULL;
         glGenFramebuffersEXT(1, &cache->fbo);
         glGenBuffers(1, &cache->quad);
     }

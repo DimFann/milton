@@ -104,6 +104,7 @@ gpu_clip_strokes_and_update(Arena* arena,
 
                 if ( !bucket_outside ) {
                     for ( i64 i = 0; i < count; ++i ) {
+                        if ( gpu_render_cancelled(r) ) { return; }
                         Stroke* s = &bucket->data[i];
 
                         if ( s != NULL ) {
@@ -145,6 +146,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                                 }
                                 if ( needs_cook ) { cooked_this_pass++; r->cook_burst_done++; }
                                 gpu_cook_stroke(arena, r, s);
+                                if ( gpu_render_cancelled(r) ) { return; }
                                 gpu_append_stroke(r, &render_view, s);
                             }
                             else if ( stroke_outside && ( flags & ClipFlags_UPDATE_GPU_DATA ) ) {
@@ -191,6 +193,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                         }
                     } else {
                         gpu_cook_stroke(arena, r, working_stroke, CookStroke_UPDATE_WORKING_STROKE);
+                        if ( gpu_render_cancelled(r) ) { return; }
                         gpu_append_stroke(r, &render_view, working_stroke, true);
                     }
                     if ( (flags & ClipFlags_TILE_SCENE) || element.flags ) {

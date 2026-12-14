@@ -124,6 +124,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             }
         }
         if ( loc->u_shape >= 0 ) { glUniform1i(loc->u_shape, re->shape); }
+        if ( loc->u_bristle >= 0 ) { glUniform1i(loc->u_bristle, (re->flags & RenderElementFlags_BRISTLE) != 0); }
         if ( loc->u_dynamic_angle >= 0 ) { glUniform1i(loc->u_dynamic_angle, re->dynamic_angle); }
         if ( loc->u_size_pressure >= 0 ) { glUniform1i(loc->u_size_pressure, re->pressure_size); }
         if ( loc->u_size_min >= 0 ) { glUniform1f(loc->u_size_min, re->pressure_size_min); }
@@ -335,7 +336,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     // The prefix cache stores paint and backdrop, not the exact child composite.
     bool exact_group_end = cache_end < clip_array->count
                            && (clip_array->data[cache_end].flags & RenderElementFlags_GROUP_COMPOSITE);
-    bool cacheable = !exact_group_end && !r->tile_internal && cache_has_expensive_strokes && !navigation_preview && !r->cook_pending && view_x == 0 && view_y == 0
+    bool cacheable = !exact_group_end && !r->tile_internal && cache_has_expensive_strokes && !navigation_preview && view_x == 0 && view_y == 0
                      && view_width == r->width && view_height == r->height;
     auto cache_element = [](const RenderElement& element) {
         u64 effects = 0;
@@ -425,6 +426,15 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     i64 group_depth = 0;
     GLuint completed_group_canvas = 0;
     for ( i64 i = render_start; i < (i64)clip_array->count; i++ ) {
+        if ( gpu_render_cancelled(r) ) {
+            while ( group_depth > 0 ) {
+                GroupRenderTextures& group = r->group_textures[--group_depth];
+                r->canvas_texture = group.saved_canvas;
+                r->eraser_texture = group.saved_eraser;
+            }
+            r->replay_valid = false;
+            break;
+        }
         if ( cacheable && !cache_complete && i == cache_end ) { save_cache(); }
         RenderElement* re = &clip_array->data[i];
 
@@ -681,7 +691,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         }
     }
     mlt_assert(group_depth == 0);
-    if ( cacheable && !cache_complete && cache_end == clip_array->count ) { save_cache(); }
+    if ( !gpu_render_cancelled(r) && cacheable && !cache_complete && cache_end == clip_array->count ) { save_cache(); }
     POP_GRAPHICS_GROUP();  // render elements
     glViewport(0, 0, r->width, r->height);
     glScissor(0, 0, r->width, r->height);

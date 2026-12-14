@@ -4,6 +4,21 @@ canvas_worker_has_result(RenderBackend* r)
            || SDL_AtomicGet(&r->canvas_worker->status) < 0;
 }
 
+static bool
+canvas_worker_has_bristles(Layer* layers, const Stroke* working)
+{
+    for ( Layer* layer = layers; layer; layer = layer->next ) {
+        if ( !(layer->flags & LayerFlags_VISIBLE) ) { continue; }
+        if ( working->num_points > 0 && working->layer_id == layer->id && working->bristles ) { return true; }
+        StrokeIterator iterator = {};
+        for ( Stroke* stroke = stroke_iter_init(&layer->strokes, &iterator); stroke;
+              stroke = stroke_iter_next(&iterator) ) {
+            if ( stroke->bristles ) { return true; }
+        }
+    }
+    return false;
+}
+
 static Layer*
 canvas_worker_install(RenderBackend* r, Arena* arena, DArray<CanvasWorkerLayer*>* owned,
                       CanvasSnapshot* scene, Stroke* working, CanvasSnapshotStroke* old_working, u64* revision)
@@ -236,6 +251,8 @@ static bool
 canvas_worker_publish_peripheral(CanvasWorker* worker, RenderBackend* r, Arena* arena, CanvasState* canvas,
                                  CanvasView view, int generation, u64 scene, int slot)
 {
+    r->cancel_generation = &worker->generation;
+    r->request_generation = generation;
     if ( r->vao ) { glBindVertexArray(r->vao); }
     gpu_update_canvas(r, canvas, &view);
     gpu_update_background(r, view.background_color);
@@ -243,7 +260,9 @@ canvas_worker_publish_peripheral(CanvasWorker* worker, RenderBackend* r, Arena* 
     Stroke working = {};
     gpu_clip_strokes_and_update(arena, r, &view, view.scale, canvas->root_layer, &working,
                                 0, 0, r->width, r->height, ClipFlags_NAVIGATION_PREVIEW);
+    if ( gpu_render_cancelled(r) ) { return true; }
     gpu_render_canvas(r, 0, 0, r->width, r->height, 1, true);
+    if ( gpu_render_cancelled(r) ) { return true; }
     GLuint texture = gl::new_color_texture(r->width, r->height, r->color_format);
     glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
@@ -381,21 +400,33 @@ canvas_worker_thread(void* data)
 #endif
             gpu_clip_strokes_and_update(&arena, r, &view, view.scale, canvas.root_layer, &working,
                                         0, 0, r->width, r->height, ClipFlags_TILE_SCENE);
-            bool use_tiles = true;
+            // Tile replay repeats all tips per affected tile and resamples subpixel bristles.
+            bool use_tiles = !canvas_worker_has_bristles(canvas.root_layer, &working);
 #if defined(TESTING)
-            use_tiles = SDL_AtomicGet(&worker->reference_only) == 0;
+            use_tiles = use_tiles && SDL_AtomicGet(&worker->reference_only) == 0;
 #endif
             bool tiled = !preview && use_tiles && gpu_render_tile_cache(r, 0, 0, r->width, r->height);
             if ( !tiled ) {
+                if ( !preview && !use_tiles ) {
+#if defined(TESTING)
+                    gpu_set_cook_budget(r, SDL_AtomicGet(&worker->single_tile_batches) ? 0.0000001f : 0.016f);
+#else
+                    gpu_set_cook_budget(r, 0.016f);
+#endif
+                }
                 gpu_clip_strokes_and_update(&arena, r, &view, view.scale, canvas.root_layer, &working,
                                             0, 0, r->width, r->height,
                                             preview ? ClipFlags_NAVIGATION_PREVIEW : ClipFlags_JUST_CLIP);
+                gpu_set_cook_budget(r, 0);
+                if ( gpu_render_cancelled(r) ) { break; }
                 gpu_render_canvas(r, 0, 0, r->width, r->height, 1, preview);
             }
 #if defined(TESTING)
             profile.render_ms += canvas_profile_elapsed(render_started);
-            profile.builds += r->tile_builds;
-            profile.composites += r->tile_composites;
+            if ( tiled ) {
+                profile.builds += r->tile_builds;
+                profile.composites += r->tile_composites;
+            }
             profile.replay_hits += r->replay_cache_hit != 0;
             profile.blur_runs += r->blur_filter_runs;
             ++profile.batches;
@@ -406,8 +437,8 @@ canvas_worker_thread(void* data)
                 failed = true; break;
             }
             if ( generation < SDL_AtomicGet(&worker->minimum_generation) ) { break; }
-            bool complete = !tiled || !r->tiles->pending;
-            if ( !complete && r->tiles->display_revision == published_revision ) { continue; }
+            bool complete = tiled ? !r->tiles->pending : r->cook_pending == 0;
+            if ( tiled && !complete && r->tiles->display_revision == published_revision ) { continue; }
             if ( tiled ) { published_revision = r->tiles->display_revision; }
 #if defined(TESTING)
             u64 publish_started = SDL_GetPerformanceCounter();
@@ -449,8 +480,8 @@ canvas_worker_thread(void* data)
                 swap(pixels, worker->result_pixels);
                 worker->result_generation = generation;
                 worker->result_view = view;
-                worker->result_preview = preview;
-                worker->result_partial = !complete;
+                worker->result_preview = preview || (!tiled && !complete);
+                worker->result_partial = tiled && !complete;
                 worker->result_scene = scene_revision;
                 SDL_AtomicSet(&worker->result_ready, 1);
 #if defined(TESTING)
@@ -472,6 +503,7 @@ canvas_worker_thread(void* data)
             if ( texture ) { glDeleteTextures(1, &texture); }
             canvas_worker_wake(worker);
             if ( complete ) { break; }
+            if ( SDL_AtomicGet(&worker->generation) != generation ) { break; }
         }
         SDL_AtomicSet(&worker->rendering, 0);
         if ( failed ) { SDL_AtomicSet(&worker->status, -1); canvas_worker_wake(worker); break; }
@@ -768,7 +800,7 @@ canvas_worker_render(RenderBackend* r)
         glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST);
         gpu_fill_with_texture(r);
     } else if ( retain_history_front || camera_preview || cache->navigation_valid
-                || worker->refinement || worker->history.count ) {
+                || worker->preview || worker->refinement || worker->history.count ) {
         glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
         glViewport(0, 0, r->width, r->height);
@@ -790,6 +822,14 @@ canvas_worker_render(RenderBackend* r)
             gpu_draw_view_texture(r, worker->refinement, worker->refinement_view);
             glDisable(GL_BLEND);
         }
+    } else if ( canvas_worker_has_bristles(r->tile_root, r->tile_working) ) {
+        glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+        glViewport(0, 0, r->width, r->height);
+        glScissor(0, 0, r->width, r->height);
+        glClearColor(r->background_color.r, r->background_color.g, r->background_color.b, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        cache->capture_ready = false;
     } else {
         gpu_set_cook_budget(r, 0.002f);
         gpu_clip_strokes_and_update(r->tile_arena, r, &r->tile_view, r->tile_view.scale, r->tile_root,

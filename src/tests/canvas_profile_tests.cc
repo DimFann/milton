@@ -194,7 +194,8 @@ deep_zoom_drawing_round_trip(Milton* milton, SDL_Window* window, PATH_CHAR* file
 
 // Read-only, hidden-window drawing benchmark for a supplied canvas.
 static bool
-test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
+test_profile_canvas(const char* path, bool merge = false, bool migrate = false, bool bristle_breakdown = false,
+                    bool bristle_latency = false, const char* subpixel_output = nullptr)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     PATH_CHAR filename[MAX_PATH] = {};
@@ -212,7 +213,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
     u32 resolution = MLT_RESOLUTION_LEGACY;
     CanvasView saved = {};
     bool valid = file && fread(header, sizeof(header), 1, file) == 1
-                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_ROUNDED_RECT
+                 && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_SPECKLE_MAPS
                  && (header[1] < MLT_VERSION_WIDE_BRUSH
                      || (fread(&resolution, sizeof(resolution), 1, file) == 1
                          && (resolution == MLT_RESOLUTION_LEGACY || resolution == MLT_RESOLUTION_DEEP)))
@@ -269,8 +270,9 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
     gpu_update_brush_outline(r, -100, -100, -1);
     r->tile_cache_unlimited = true;
     r->disable_display_transitions = true;
-    i64 strokes = 0, points = 0, blur = 0, bitmaps = 0;
+    i64 strokes = 0, points = 0, blur = 0, bitmaps = 0, bristles = 0, tips = 0, strand_points = 0;
     const Stroke* bitmap_sample = nullptr;
+    const Stroke* bristle_sample = nullptr;
     for ( Layer* layer = milton.canvas->root_layer; layer; layer = layer->next ) {
         StrokeIterator iterator = {};
         for ( Stroke* s = stroke_iter_init(&layer->strokes, &iterator); s; s = stroke_iter_next(&iterator) ) {
@@ -280,11 +282,40 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
                 ++bitmaps;
                 if ( layer == milton.canvas->working_layer && !(s->flags & StrokeFlag_ERASER) ) { bitmap_sample = s; }
             }
+            if ( s->bristles ) {
+                ++bristles;
+                tips += s->bristles->count;
+                strand_points += (i64)s->num_points * s->bristles->count;
+                if ( !bristle_sample || (layer == milton.canvas->working_layer
+                     && s->num_points > bristle_sample->num_points) ) { bristle_sample = s; }
+            }
         }
     }
     fprintf(stdout, "Canvas profile: %dx%d scale %lld angle %.3f; %lld strokes, %lld samples, %lld blur, %lld bitmap; GPU %s\n",
             width, height, (long long)view->scale, view->angle, (long long)strokes, (long long)points,
             (long long)blur, (long long)bitmaps, (const char*)glGetString(GL_RENDERER));
+    fprintf(stdout, "Bristles: %lld masters, %lld rendered tips, %lld expanded samples\n",
+            (long long)bristles, (long long)tips, (long long)strand_points);
+    if ( subpixel_output ) {
+        passed &= profile_bristle_subpixel(&milton, subpixel_output);
+        gpu_free_strokes(r, milton.canvas);
+        gpu_release_data(r);
+        arena_free(&milton.root_arena);
+        SDL_GL_DeleteContext(context);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return passed;
+    }
+    if ( bristle_latency ) {
+        passed &= profile_bristle_latency(&milton, window, bristle_sample);
+        gpu_free_strokes(r, milton.canvas);
+        gpu_release_data(r);
+        arena_free(&milton.root_arena);
+        SDL_GL_DeleteContext(context);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return passed;
+    }
     auto clip = [&](ClipFlags flags) {
         gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, milton.canvas->root_layer,
                                     &milton.working_stroke, 0, 0, width, height, flags);
@@ -301,8 +332,8 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
         if ( !done ) { fprintf(stderr, "Canvas profiling worker timed out or failed\n"); }
         return done;
     };
-    const u32 flags[] = {0, StrokeFlag_ERASER, StrokeFlag_BLUR, 0};
-    const char* tools[] = {"pen", "eraser", "blur", "bitmap pen"};
+    const u32 flags[] = {0, StrokeFlag_ERASER, StrokeFlag_BLUR, 0, 0};
+    const char* tools[] = {"pen", "eraser", "blur", "bitmap pen", "bristle pen"};
     const char* modes[] = {"direct", "tiles", "worker"};
     size_t pixel_bytes = (size_t)width * height * 4;
     u8* actual = (u8*)calloc(max(pixel_bytes, (size_t)512 * 512 * 4), 1);
@@ -316,11 +347,15 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
     r->replay_valid = false;
     u64 cold_started = SDL_GetPerformanceCounter();
     clip(ClipFlags_JUST_CLIP);
+    const double cold_cook_ms = canvas_profile_elapsed(cold_started);
     gpu_render_canvas(r, 0, 0, width, height, 1, false);
     glFinish();
     double cold_replay_ms = canvas_profile_elapsed(cold_started);
     fprintf(stdout, "GPU-complete cold replay: %.2f ms; blur_filter_runs %d\n",
             cold_replay_ms, r->blur_filter_runs);
+    fprintf(stdout, "Cold replay: clip/cook submission %.2f ms, render/drain %.2f ms, %lld render elements\n",
+            cold_cook_ms, cold_replay_ms - cold_cook_ms, (long long)r->clip_array.count);
+    if ( bristle_breakdown ) { passed &= profile_bristle_costs(&milton); }
     if ( migrate && passed ) {
         CanvasView original_view = *view;
         CanvasView views[3] = {original_view, original_view, original_view};
@@ -438,7 +473,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
         view->working_layer_id = milton.canvas->working_layer->id;
         gpu_update_canvas(r, milton.canvas, view);
     }
-    for ( int mode = 0; !migrate && passed && mode < 3; ++mode ) {
+    for ( int mode = 0; !migrate && !bristle_breakdown && passed && mode < 3; ++mode ) {
         gpu_clear_tile_cache(r);
         reset_working_stroke(&milton);
         if ( mode == 2 ) {
@@ -448,7 +483,9 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
         }
         for ( int tool = 0; passed && tool < array_count(flags); ++tool ) {
             const bool bitmap = tool == 3;
+            const bool bristle = tool == 4;
             if ( bitmap && !bitmap_sample ) { continue; }
+            if ( bristle && !bristle_sample ) { continue; }
             reset_working_stroke(&milton);
             double elapsed = 0, maximum = 0, submit = 0;
             CanvasWorkerProfile totals = {};
@@ -466,11 +503,24 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
                     working->brush.shape_axis_x = bitmap_sample->brush.shape_axis_x;
                     working->brush.shape_axis_y = bitmap_sample->brush.shape_axis_y;
                 }
-                working->flags = flags[tool];
+                if ( bristle ) {
+                    working->brush = bristle_sample->brush;
+                    working->bristles = bristle_sample->bristles;
+                }
+                working->flags = bristle ? bristle_sample->flags : flags[tool];
                 working->num_points = 2 + frame;
+                if ( bristle ) { working->num_points = min(bristle_sample->num_points, 2 + frame * 32); }
                 for ( int i = 0; i < working->num_points; ++i ) {
                     working->points[i] = raster_to_canvas(view, v2l{width * 53 / 100 + i * 3, height * 40 / 100 + i * 2});
                     working->pressures[i] = 0.8f;
+                    if ( bristle ) {
+                        working->points[i] = bristle_sample->points[i];
+                        working->pressures[i] = bristle_sample->pressures[i];
+                        if ( bristle_sample->angles ) {
+                            working->angles = milton.working_angles;
+                            working->angles[i] = bristle_sample->angles[i];
+                        }
+                    }
                 }
                 working->bounding_rect = bounding_box_for_stroke(working);
                 u64 started = SDL_GetPerformanceCounter();
@@ -520,10 +570,15 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false)
                 r->canvas_worker = NULL;
                 r->tiles = NULL;
                 r->replay_valid = false;
-                clip(ClipFlags_TILE_SCENE);
-                if ( !gpu_render_tile_cache(r, 0, 0, width, height) ) {
+                if ( canvas_worker_has_bristles(milton.canvas->root_layer, &milton.working_stroke) ) {
                     clip(ClipFlags_JUST_CLIP);
                     gpu_render_canvas(r, 0, 0, width, height, 1, false);
+                } else {
+                    clip(ClipFlags_TILE_SCENE);
+                    if ( !gpu_render_tile_cache(r, 0, 0, width, height) ) {
+                        clip(ClipFlags_JUST_CLIP);
+                        gpu_render_canvas(r, 0, 0, width, height, 1, false);
+                    }
                 }
                 read(reference);
                 gpu_clear_tile_cache(r);
