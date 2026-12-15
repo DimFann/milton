@@ -689,6 +689,14 @@ test_bristle()
     check(gpu_render_to_buffer(&m, exported.data(), 1, 0, 0, size, size, 0), "export embedded bristles");
     check(exported[4 * (93 * size + 270) + 3] > 240 && exported[4 * (75 * size + 288) + 3] == 0,
           "export retains ellipse geometry");
+    gpu_update_hud_picker(r, &m.gui->picker);
+    gpu_render_hud_picker(r);
+    gpu_update_hud_picker(r, nullptr);
+    check(glIsEnabled(GL_SCISSOR_TEST), "HUD picker restores canvas clipping");
+    std::vector<u8> after_picker(exported.size());
+    check(gpu_render_image_to_buffer(&m, after_picker.data(), rect_from_xywh(0, 0, size, size),
+                                     {size, size}, 0, nullptr) && after_picker == exported,
+          "image export after using the HUD picker preserves bristle pixels");
     optimize_request(&m);
     g_opt.scope = OptScope_LAYER;
     g_opt.min_pct = 5;

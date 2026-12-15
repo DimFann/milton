@@ -15,6 +15,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     i32 y = r->height - (view_y+view_height);
     i32 w = view_width;
     i32 h = view_height;
+    // Brush composites rely on the scissor to exclude stale scratch pixels.
+    glEnable(GL_SCISSOR_TEST);
     glScissor(x, y, w, h);
 
     glClearDepth(0.0f);

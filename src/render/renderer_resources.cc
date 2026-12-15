@@ -652,6 +652,7 @@ gpu_render_hud_picker(RenderBackend* r)
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);  // The shader outputs premultiplied alpha.
     gpu_draw_picker_quad(r->hud_picker_program, r->vbo_hud_picker, r->vbo_hud_picker_norm);
     glDisable(GL_BLEND);
+    glEnable(GL_SCISSOR_TEST);
     gl::use_program(0);
     POP_GRAPHICS_GROUP();
 }
