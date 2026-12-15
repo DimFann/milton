@@ -18,10 +18,15 @@ vec4 quantize(vec4 color)
     return floor(clamp(color, 0.0, 1.0) * u_levels + 0.5) * (1.0 / u_levels);
 }
 
-vec4 preserve(vec4 dst, vec4 src)
+vec4 preserve(vec4 dst, vec4 src, float limit)
 {
     vec4 over = src + dst * (1.0 - src.a);
-    return over.a > 0.0 ? over * (max(dst.a, src.a) / over.a) : vec4(0.0);
+    float strongest = max(dst.a, src.a);
+    // Source-over estimates the union of independent tip footprints.
+    // Recover only part of the difference because nearby strands overlap.
+    // A zero limit keeps the original max-alpha rule exactly.
+    float opacity = strongest + 0.625 * max(0.0, min(over.a, limit) - strongest);
+    return over.a > 0.0 ? over * (opacity / over.a) : vec4(0.0);
 }
 
 void main()
@@ -41,7 +46,7 @@ void main()
             out_color = vec4(dst.rgb * (alpha / dst.a), alpha);
         }
     } else if (u_pass == 3) {
-        out_color = preserve(texture(u_canvas, uv), texture(u_mask, uv));
+        out_color = preserve(texture(u_canvas, uv), texture(u_mask, uv), 0.0);
     } else if (u_pass == 5) {
         // One accumulator per tip. Reproduce the normalized texture writes
         // between successive blends, including the original stroke fill.
@@ -58,7 +63,8 @@ void main()
 #endif
             vec4 info = texture(u_mask, pos / u_screen_size);
             float alpha = max(info.g, min(info.a, info.r));
-            dst = preserve(dst, quantize(u_preserve_color * alpha));
+            vec4 src = quantize(u_preserve_color * alpha);
+            dst = preserve(dst, src, info.b * u_preserve_color.a);
             if (i + 1 < u_tip_count) { dst = quantize(dst); }
         }
         out_color = dst;

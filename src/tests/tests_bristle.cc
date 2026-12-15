@@ -289,7 +289,13 @@ test_bristle()
             for ( size_t j = 0; j < separate.size(); ++j ) {
                 worst_delta = max(worst_delta, abs((int)grouped[j] - separate[j]));
             }
-            check(worst_delta <= 1, "bristle composite agrees with the separate opacity fill within one level");
+            if ( tips == 3 ) {
+                check(worst_delta <= 1, "resolved tips match the separate opacity fill within one level");
+            } else {
+                size_t center = 4 * ((size - 1 - 160) * size + 160) + 3;
+                check(grouped[center] > separate[center] && grouped[center] <= 128,
+                      "fine tips recover coverage without exceeding half-opacity paint");
+            }
         }
         gpu_free_strokes(ws, 1, r);
         // Two full batches and a single trailing tip. The left cap extends
@@ -332,6 +338,24 @@ test_bristle()
         ws->mask = nullptr;
         points[0] = raster_to_canvas(view, {80, 160});
         points[1] = raster_to_canvas(view, {240, 160});
+        // A dense bundle of quarter-pixel strands should approach the
+        // pressure ceiling without accumulating opaque paint.
+        SpeckleMap dense = {};
+        dense.count = MAX_BRISTLES;
+        for ( int i = 0; i < dense.count; ++i ) {
+            dense.tips[i] = {0, (i % 8) * 250 - 875, 125, 0, 0};
+        }
+        ws->bristles = &dense;
+        ws->flags = StrokeFlag_PRESERVE_OPACITY | StrokeFlag_PRESSURE_TO_OPACITY;
+        ws->brush.pressure_opacity_min = 0;
+        pressures[0] = pressures[1] = 0.5f;
+        ws->bounding_rect = bounding_box_for_stroke(ws);
+        draw();
+        check(alpha(160, 160) >= 55 && alpha(160, 160) <= 65,
+              "dense subpixel coverage respects both pressure and brush opacity");
+        gpu_free_strokes(ws, 1, r);
+        pressures[0] = pressures[1] = 1;
+        ws->bristles = &map;
         ws->flags = 0;
         ws->brush.color = {1, 0, 0, 1};
         ws->brush.radius = view->scale;

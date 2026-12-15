@@ -174,7 +174,14 @@ main()
             seg_len = length(shape_q(ab));
         }
         float weight = min(seg_len, radius) / max(2.0 * radius * shape_mean, 0.0001);
-        out_color = vec4(accumulated.y, accumulated.x, 0.0, accumulated.x * weight);
+        // Preserve Opacity normally keeps the strongest tip. For fine tips
+        // covering different parts of one pixel, store a pressure-limited
+        // coverage ceiling in the unused blue channel of the max blend.
+        float limit = u_use_pressure != 0 ? mix(u_opacity_min, 1.0, center_pressure) : 1.0;
+        // Fade out between half a pixel and one and a half pixels.
+        limit *= clamp(1.5 - 2.0 * radius / metric_scale, 0.0, 1.0);
+        if (accumulated.x == 0.0) { limit = 0.0; }
+        out_color = vec4(accumulated.y, accumulated.x, limit, accumulated.x * weight);
         return;
     }
 
