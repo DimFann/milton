@@ -76,9 +76,13 @@ platform_init(PlatformState* platform, SDL_SysWMinfo* sysinfo)
             // Our prefs weren't right. Let's maximize.
 
             SetWindowPos(hwnd, HWND_TOP, 20, 20, win_rect.right - 20, win_rect.bottom - 20, SWP_SHOWWINDOW);
-            platform->width = win_rect.right - 20;
-            platform->height = win_rect.bottom - 20;
             ShowWindow(hwnd, SW_MAXIMIZE);
+            // Load the saved camera and preview at the final client size.
+            // SDL delivers the queued resize events only after milton_init.
+            if ( GetClientRect(hwnd, &win_rect) && win_rect.right > 0 && win_rect.bottom > 0 ) {
+                platform->width = win_rect.right;
+                platform->height = win_rect.bottom;
+            }
         }
     }
     // Load EasyTab

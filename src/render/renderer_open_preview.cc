@@ -114,7 +114,19 @@ gpu_begin_open_preview(RenderBackend* r, const CanvasView& view, v2i saved_size,
     p.texture = open_preview_texture(size.w, size.h, pixels);
     p.view = view;
     p.saved_size = saved_size;
-    p.started_fade = p.visible = false;
+    p.started_fade = p.visible = p.presented = false;
+}
+
+void
+gpu_open_preview_presented(RenderBackend* r)
+{
+    auto& p = r->opening;
+    if ( p.texture && p.visible && !p.presented ) {
+        // The first swap can spend hundreds of milliseconds initializing
+        // the window and shaders. Measure the minimum from visible time.
+        if ( r->minimum_open_animation && !p.started_fade ) { p.started = SDL_GetTicks(); }
+        p.presented = true;
+    }
 }
 
 // Overlay only the presentation framebuffer. The live canvas, sampling,

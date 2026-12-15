@@ -139,6 +139,7 @@ bool gpu_open_preview_active(RenderBackend* r);
 bool gpu_preview_source(Milton* milton, const u8** pixels);
 void gpu_begin_open_preview(RenderBackend* r, const CanvasView& view, v2i saved_size, v2i size, const u8* pixels);
 void gpu_cancel_open_preview(RenderBackend* r);
+void gpu_open_preview_presented(RenderBackend* r);
 bool gpu_get_last_rendered_canvas(RenderBackend* renderer, const u8** pixels, CanvasView* view);
 bool gpu_render_to_buffer(Milton* milton, u8* buffer, i32 scale, i32 x, i32 y, i32 w, i32 h, f32 background_alpha);
 bool gpu_render_image_to_buffer(Milton* milton, u8* buffer, Rect bounds, v2i resolution,

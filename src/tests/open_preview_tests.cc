@@ -120,7 +120,15 @@ profile_open_preview(Milton* m, SDL_Window* window, const char* output)
     milton_update_and_render(m, &reopen);
     glFinish();
     double first = canvas_profile_elapsed(start);
-    ok &= gpu_open_preview_active(r);
+    ok &= gpu_open_preview_active(r) && r->opening.visible;
+    // Simulate slow startup work between drawing and presenting the first frame.
+    r->opening.started -= 700;
+    gpu_open_preview_presented(r);
+    ok &= r->opening.presented && SDL_GetTicks() - r->opening.started < 600;
+    u32 presented = r->opening.started;
+    frame();
+    gpu_open_preview_presented(r);
+    ok &= r->opening.started == presented && !r->opening.started_fade;
     ok &= settle();
     double live = canvas_profile_elapsed(start);
     if ( SDL_GetTicks() - r->opening.started < 600 ) {

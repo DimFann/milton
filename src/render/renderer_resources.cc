@@ -353,7 +353,7 @@ struct RenderBackend
         CanvasView view;
         v2i saved_size;
         u32 started, completed;
-        bool started_fade, visible;
+        bool started_fade, visible, presented;
     } opening;
 
     v3f background_color;

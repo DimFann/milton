@@ -803,6 +803,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
             if ( want != applied_vsync ) { SDL_GL_SetSwapInterval(want); applied_vsync = want; }
         }
         SDL_GL_SwapWindow(window);
+        gpu_open_preview_presented(milton->renderer);
 
         platform_event_tick();
 
