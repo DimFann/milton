@@ -95,6 +95,7 @@ profile_open_preview(Milton* m, SDL_Window* window, const char* output)
     ok &= !memcmp(&saved, view, sizeof(saved)) && gpu_open_preview_active(r)
           && !r->opening.started_fade && gpu_tile_cache_pending(r);
     ok &= capture("start");
+    m->settings->minimum_open_animation = 0;
     r->opening.started = SDL_GetTicks() - 125;
     frame();
     ok &= capture("loading");
@@ -111,6 +112,7 @@ profile_open_preview(Milton* m, SDL_Window* window, const char* output)
 
     // Exercise the interactive Open path at normal speed, without
     // delaying the worker or writing screenshots during replay.
+    m->settings->minimum_open_animation = 1;
     MiltonInput reopen = {};
     reopen.mode_to_set = MiltonMode::MODE_COUNT;
     reopen.flags = MiltonInputFlags_OPEN_FILE | MiltonInputFlags_IMGUI_GRABBED_INPUT;
@@ -121,13 +123,17 @@ profile_open_preview(Milton* m, SDL_Window* window, const char* output)
     ok &= gpu_open_preview_active(r);
     ok &= settle();
     double live = canvas_profile_elapsed(start);
+    if ( SDL_GetTicks() - r->opening.started < 600 ) {
+        ok &= gpu_open_preview_active(r) && !r->opening.started_fade;
+    }
     while ( gpu_open_preview_active(r) && canvas_profile_elapsed(start) < 10000 ) {
         frame();
         SDL_Delay(1);
     }
     fprintf(stdout, "Open: preview %.2f ms, live %.2f ms, fade done %.2f ms\n",
             first, live, canvas_profile_elapsed(start));
-    ok &= !gpu_open_preview_active(r) && !memcmp(view, &saved, sizeof(saved));
+    ok &= !gpu_open_preview_active(r) && !memcmp(view, &saved, sizeof(saved))
+          && canvas_profile_elapsed(start) >= 800;
     milton_flush_save(m);
 
     view->screen_size = {saved.screen_size.w - 101, saved.screen_size.h - 57};

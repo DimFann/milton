@@ -618,12 +618,16 @@ test_preserve_opacity_settings()
     settings_init(&loaded);
     passed = passed && round_trip(saved, 1, &loaded, true)
              && loaded.navigation_cache_mb == 512
+             && loaded.stroke_buffer_mb == 128 && loaded.minimum_open_animation
              && loaded.bindings.bindings[Action_MODE_BLUR].bound_key == 'g'
              && fill.bound_key == 'f' && fill.modifiers == Modifier_SHIFT
              && preserve.bound_key == 'p' && loaded.preserve_opacity == 1;
     saved.navigation_cache_mb = 1536;
+    saved.stroke_buffer_mb = 256;
+    saved.minimum_open_animation = 0;
     saved.fill_opacity = 0.4f;
     passed = passed && round_trip(saved, 0, &loaded) && loaded.navigation_cache_mb == 1536
+             && loaded.stroke_buffer_mb == 256 && !loaded.minimum_open_animation
              && loaded.fill_opacity == 0.4f;
     {
         FILE* gradient_file = tmpfile();

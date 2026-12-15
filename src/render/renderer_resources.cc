@@ -156,6 +156,23 @@ cache_stroke_shader_locations(GLuint program, StrokeShaderLocations* loc)
     loc->u_use_bitmap = glGetUniformLocation(program, "u_use_bitmap");
 }
 
+struct StrokePatch
+{
+    GLuint texture;
+    int x, y, w, h;
+    i64 before, after;
+    u64 bytes;
+};
+
+struct StrokeBuffer
+{
+    static constexpr int capacity = 64;
+    StrokePatch patches[capacity];
+    int count;
+    u64 bytes;
+    GLuint read_fbo;
+};
+
 struct ReplayCacheElement
 {
     u64 revision;
@@ -326,6 +343,9 @@ struct RenderBackend
     i32 allocated_width;
     i32 allocated_height;
     u64 navigation_cache_budget;
+    u64 stroke_budget;
+    StrokeBuffer stroke_buffer;
+    bool minimum_open_animation;
     u8* sampling_pixels;
     CanvasView sampling_view;
     struct {
@@ -451,6 +471,8 @@ RenderBackend*
 gpu_allocate_render_backend(Arena* arena)
 {
     RenderBackend* p = arena_alloc_elem(arena, RenderBackend);
+    p->stroke_budget = 128ULL * 1024 * 1024;
+    p->minimum_open_animation = true;
     p->navigation_cache_budget = 512ULL * 1024 * 1024;
     return p;
 }

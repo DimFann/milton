@@ -327,6 +327,8 @@ struct MiltonSettings
     u8    blur_spectral_mixing;
     i32   brush_preview_size; // 0 hides stamps, BRUSH_PREVIEW_FIT follows the controls, otherwise UI pixels.
     u8    blur_smoothing_unbound_migrated;
+    i32   stroke_buffer_mb;
+    u8    minimum_open_animation;
 };
 #pragma pack(pop)
 

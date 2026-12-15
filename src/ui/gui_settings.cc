@@ -262,6 +262,18 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
                                       "Higher values retain more visited canvas regions.");
                 }
             }
+            int buffer_mb = clamp(settings->stroke_buffer_mb, 16, 512);
+            if ( ImGui::SliderInt("Stroke buffer", &buffer_mb, 16, 512, "%d MiB") ) {
+                settings->stroke_buffer_mb = buffer_mb;
+            }
+            if ( ImGui::IsItemHovered() ) {
+                ImGui::SetTooltip("Uses VRAM on demand to speed up undo for up to 64 recent strokes in this view.\n"
+                                  "Larger strokes use more space. This does not limit undo history.");
+            }
+            bool minimum_animation = settings->minimum_open_animation != 0;
+            if ( ImGui::Checkbox("Play opening animation for at least 600 ms", &minimum_animation) ) {
+                settings->minimum_open_animation = minimum_animation;
+            }
             bool high_precision = settings->high_precision_canvas != 0;
             if ( ImGui::Checkbox("Reduce blur banding (restart required)", &high_precision) ) {
                 settings->high_precision_canvas = high_precision ? 1 : 0;

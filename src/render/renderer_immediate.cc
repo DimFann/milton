@@ -32,6 +32,11 @@ gpu_release_data(RenderBackend* r)
     GLuint textures[] = {r->replay_layer_texture, r->replay_canvas_texture};
     glDeleteTextures(array_count(textures), textures);
     r->replay_layer_texture = r->replay_canvas_texture = 0;
+    stroke_buffer_trim(&r->stroke_buffer, 0);
+    if ( r->stroke_buffer.read_fbo ) {
+        glDeleteFramebuffersEXT(1, &r->stroke_buffer.read_fbo);
+        r->stroke_buffer.read_fbo = 0;
+    }
     r->replay_valid = false;
 }
 

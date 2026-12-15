@@ -430,10 +430,11 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     auto cache_effect = [](const LayerEffect& effect) {
         return ReplayCacheEffect{effect.type, effect.enabled, effect.blur.original_scale, effect.blur.kernel_size};
     };
-    bool cache_matches = cacheable && r->replay_valid && r->replay_elements.count <= cache_end
+    const i64 common = min(r->replay_elements.count, cache_end);
+    bool cache_matches = cacheable && r->replay_valid
                          && r->replay_background_alpha == background_alpha;
     i64 effect_index = 0;
-    for ( i64 i = 0; cache_matches && i < r->replay_elements.count; ++i ) {
+    for ( i64 i = 0; cache_matches && i < common; ++i ) {
         const RenderElement& element = clip_array->data[i];
         ReplayCacheElement key = cache_element(element);
         cache_matches = memcmp(&key, &r->replay_elements.data[i], sizeof(key)) == 0;
@@ -447,6 +448,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         }
     }
     cache_matches = cache_matches && effect_index == r->replay_effects.count;
+    cache_matches = cache_matches && stroke_buffer_rewind(r, cache_end);
     bool cache_complete = cache_matches && r->replay_elements.count == cache_end;
     auto copy_texture = [&](GLuint source, GLuint target) {
         glActiveTexture(GL_TEXTURE2);
@@ -503,6 +505,14 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 #endif
     }
 
+    StrokePatch plan[StrokeBuffer::capacity];
+    int planned = 0;
+    if ( cacheable && !cache_complete && r->background_context ) {
+        planned = stroke_buffer_plan(r, render_start, cache_end, plan);
+        if ( !cache_matches || !planned || plan[planned - 1].before != render_start ) {
+            stroke_buffer_trim(&r->stroke_buffer, 0);
+        }
+    }
     PUSH_GRAPHICS_GROUP("render elements");
     i64 group_depth = 0;
     GLuint completed_group_canvas = 0;
@@ -513,10 +523,11 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                 r->canvas_texture = group.saved_canvas;
                 r->eraser_texture = group.saved_eraser;
             }
-            r->replay_valid = false;
+            if ( !cache_complete ) { r->replay_valid = false; }
             break;
         }
         if ( cacheable && !cache_complete && i == cache_end ) { save_cache(); }
+        if ( planned && plan[planned - 1].before == i ) { stroke_buffer_capture(r, plan[--planned]); }
         RenderElement* re = &clip_array->data[i];
 
         if ( re->flags & RenderElementFlags_GROUP_BEGIN ) {
@@ -911,12 +922,14 @@ gpu_can_update_history_tiles(RenderBackend* r, CanvasState* canvas, const Canvas
 {
     if ( !r->tiles || !r->tiles->display_valid || r->tiles->display_fading
          || r->tiles->display_paused || r->preview_background ) { return false; }
-    for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
-        if ( (layer->flags & LayerFlags_VISIBLE) && layer->groups ) { return false; }
-    }
+    // The worker keeps the last published frame visible and already routes
+    // grouped layers through native replay. No navigation debounce is needed.
     if ( CanvasWorker* worker = r->canvas_worker ) {
         return worker->front && (r->tiles->display_ready || worker->requested_local_history)
                && memcmp(&view, &worker->front_view, sizeof(view)) == 0;
+    }
+    for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
+        if ( (layer->flags & LayerFlags_VISIBLE) && layer->groups ) { return false; }
     }
     return r->tiles->display_ready && !r->tiles->display_preview
            && memcmp(&view, &r->tiles->display_view, sizeof(view)) == 0;

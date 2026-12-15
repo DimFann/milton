@@ -790,6 +790,7 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
         w->opacity_stroke_texture = 0;
         w->replay_layer_texture = w->replay_canvas_texture = 0;
         w->fbo = w->tile_paint_texture = w->tile_underlay_texture = 0;
+        w->stroke_buffer = {};
         w->replay_valid = false;
         w->clip_array = {};
         w->replay_elements = {}; w->replay_effects = {};

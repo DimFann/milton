@@ -134,13 +134,18 @@ gpu_draw_open_preview(RenderBackend* r, u32 now)
     if ( !p.visible ) { p.started = now; p.visible = true; }
     bool ready = r->canvas_worker ? r->tiles && r->tiles->display_ready
                                   : !r->cook_pending && (!r->tiles || !r->tiles->pending);
-    if ( ready && !p.started_fade ) { p.completed = now; p.started_fade = true; }
+    const u32 elapsed = now - p.started;
+    const u32 minimum = r->minimum_open_animation ? 600 : 0;
+    if ( ready && elapsed >= minimum && !p.started_fade ) { p.completed = now; p.started_fade = true; }
     f32 fade = p.started_fade ? (now - p.completed) / 200.0f : 0;
     if ( fade >= 1 ) { gpu_cancel_open_preview(r); return; }
-    // Ease toward the end while replay is pending. Complete the tail as
-    // soon as a finished frame arrives, even on a very fast open.
-    f32 progress = 1.0f - 1.0f / (1.0f + (now - p.started) / 100.0f);
-    progress += (1.0f - progress) * min(1.0f, fade * 3);
+    // Pace the fill across the minimum duration. Reserve the final stretch
+    // for slower replays whose completion time isn't known in advance.
+    f32 progress = minimum ? 0.95f * min(1.0f, elapsed / (f32)minimum) : 0;
+    if ( elapsed >= minimum ) {
+        progress = 1 - (1 - progress) / (1 + (elapsed - minimum) / 100.0f);
+    }
+    progress += (1 - progress) * min(1.0f, fade * 3);
     gl::use_program(p.program);
     glUniform2f(glGetUniformLocation(p.program, "u_screen"), (f32)r->width, (f32)r->height);
     glUniform2f(glGetUniformLocation(p.program, "u_saved"), (f32)p.saved_size.w, (f32)p.saved_size.h);

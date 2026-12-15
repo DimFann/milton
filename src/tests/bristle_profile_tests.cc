@@ -125,6 +125,64 @@ profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample
                 && (u32)(SDL_GetTicks() - start) < 15000 ) { SDL_Delay(1); }
         return SDL_AtomicGet(&worker->completed) == generation;
     };
+    if ( const char* history = getenv("MILTON_PROFILE_UNDO") ) {
+        milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
+        auto settle = [&]() {
+            u32 start = SDL_GetTicks();
+            do {
+                update(nullptr, 0, 0);
+                if ( worker->requested && worker->front && r->tiles->display_ready
+                     && worker->front_generation == worker->requested_generation ) { return true; }
+                SDL_Delay(1);
+            } while ( SDL_GetTicks() - start < 10000 );
+            return false;
+        };
+        const int n = 8;
+        size_t bytes = canvas_raster_bytes(*view);
+        std::vector<std::vector<u8>> refs;
+        auto change = [&](int flags, const char* label, int i) {
+            u64 start = SDL_GetPerformanceCounter();
+            double ui = update(nullptr, 0, flags);
+            if ( !settle() ) { return false; }
+            double elapsed = canvas_profile_elapsed(start);
+            CanvasWorkerProfile profile = worker->profile;
+            bool same = flags != MiltonInputFlags_UNDO || !memcmp(refs[i].data(), r->sampling_pixels, bytes);
+            fprintf(stdout, "%s %d ui %.2f total %.2f render %.2f pub %.2f hits %d local %d same %d\n",
+                    label, i, ui, elapsed, profile.render_ms, profile.publish_ms, profile.replay_hits,
+                    (int)worker->requested_local_history, same);
+            return same;
+        };
+        bool ok = settle();
+        for ( int i = 0; ok && i < n; ++i ) {
+            refs.emplace_back(r->sampling_pixels, r->sampling_pixels + bytes);
+            int x = 180 + (i % 4) * 500, y = 190 + (i / 4) * 500;
+            if ( !strcmp(history, "mixed") ) {
+                milton->brushes[BrushEnum_PEN].shape = i % 2 ? BrushShape_ROUND : BrushShape_BRISTLE;
+                x = r->width / 2 + 12 * i;
+                y = r->height / 2 + 5 * i;
+                if ( !i ) { x = 4; y = 6; }
+                if ( i == n - 1 ) { x = r->width - 100; y = r->height - 50; }
+            }
+            v2l pts[] = {{x,y}, {x+40,y+70}, {x+110,y+90}, {x+220,y+20}};
+            platform.is_pointer_down = true;
+            update(pts, 4, 0);
+            ok = settle() && milton->working_stroke.num_points;
+            platform.is_pointer_down = false;
+            ok = ok && change(MiltonInputFlags_END_STROKE, "commit", i);
+        }
+        for ( int i = n-1; ok && i >= 0; --i ) { ok = change(MiltonInputFlags_UNDO, "undo", i); }
+        for ( int i = 0; ok && i < n; ++i ) { ok = change(MiltonInputFlags_REDO, "redo", i); }
+        if ( ok ) {
+            SDL_AtomicSet(&worker->hold, 1);
+            for ( int i = 1; i < n; ++i ) { update(nullptr, 0, MiltonInputFlags_UNDO); }
+            SDL_AtomicSet(&worker->hold, 0);
+            ok = change(MiltonInputFlags_UNDO, "burst", 0);
+        }
+        gpu_stop_canvas_worker(r);
+        milton->platform = nullptr;
+        milton->brush_library = previous_library;
+        return ok;
+    }
     auto wait_for_idle_preview = [&]() {
         u32 start = SDL_GetTicks();
         while ( SDL_AtomicGet(&worker->rendering) && (u32)(SDL_GetTicks() - start) < 5000 ) { SDL_Delay(1); }

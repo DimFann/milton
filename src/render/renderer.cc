@@ -7,6 +7,7 @@
 #include "renderer_bristles.cc"
 #include "renderer_culling.cc"
 #include "renderer_spectral_blur.cc"
+#include "renderer_stroke_buffer.cc"
 #include "renderer_frame.cc"
 #include "renderer_export.cc"
 #include "renderer_immediate.cc"

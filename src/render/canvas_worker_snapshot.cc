@@ -87,6 +87,7 @@ struct CanvasWorker
     int pending_generation;
     bool pending_preview;
     u64 pending_scene;
+    u64 pending_stroke_budget;
     GLuint result;
     u8* result_pixels;
     u8* spare_pixels;
@@ -193,6 +194,13 @@ canvas_raster_retain(RenderBackend* r, GLuint* texture, const CanvasView& view, 
         worker->history_bytes += bytes;
     }
     *texture = 0;
+}
+
+void
+gpu_set_replay_options(RenderBackend* r, u64 stroke_bytes, bool minimum_animation)
+{
+    r->stroke_budget = stroke_bytes;
+    r->minimum_open_animation = minimum_animation;
 }
 
 void

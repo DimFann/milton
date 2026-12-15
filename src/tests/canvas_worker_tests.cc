@@ -955,6 +955,40 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             }
             check(worst <= 2, "committed bristles must retain native-resolution rendering");
 
+            // A single worker snapshot can contain several commits or undos.
+            // Compare the rewind to the independent full replay above.
+            u64 saved_budget = r->stroke_budget;
+            for ( int attempt = 0; attempt < 2; ++attempt ) {
+                for ( int i = 0; i < 2; ++i ) {
+                    Stroke extra = {};
+                    copy_stroke(&milton->canvas->arena, view, &committed, &extra);
+                    extra.id = milton->canvas->stroke_id_count++;
+                    for ( int j = 0; j < extra.num_points; ++j ) { extra.points[j].x += (i+1) * 32 * view->scale; }
+                    extra.bounding_rect = bounding_box_for_stroke(&extra);
+                    layer::layer_push_stroke(drawing_layer, extra);
+                }
+                frame();
+                check(wait(&worker->completed, worker->requested_generation), "multiple commits must finish");
+                frame();
+                if ( attempt ) { r->stroke_budget = 1; }
+                for ( int i = 0; i < 2; ++i ) {
+                    Stroke extra = pop(&drawing_layer->strokes);
+                    gpu_free_strokes(&extra, 1, r);
+                }
+                frame();
+                check(wait(&worker->completed, worker->requested_generation), "multiple undos must finish");
+                check(worker->profile.replay_hits == (attempt ? 0 : 1),
+                      "multiple undos should reuse replay unless the buffer was evicted");
+                frame();
+                read(actual);
+                worst = 0;
+                for ( size_t i = 0; i < (size_t)r->width * r->height * 4; ++i ) {
+                    worst = max(worst, abs((int)actual[i] - (int)expected[i]));
+                }
+                check(worst <= 2, "multiple undos must match full replay");
+            }
+            r->stroke_budget = saved_budget;
+
             view->scale *= 2;
             gpu_update_canvas(r, milton->canvas, view);
             SDL_AtomicSet(&worker->single_tile_batches, 1);

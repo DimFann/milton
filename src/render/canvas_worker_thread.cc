@@ -343,6 +343,7 @@ canvas_worker_thread(void* data)
         int generation = worker->pending_generation;
         bool preview = worker->pending_preview;
         u64 scene_revision = worker->pending_scene;
+        r->stroke_budget = worker->pending_stroke_budget;
         SDL_AtomicSet(&worker->rendering, scene != NULL);
         worker->pending = NULL;
         SDL_UnlockMutex(worker->mutex);
@@ -375,7 +376,9 @@ canvas_worker_thread(void* data)
         active = scene;
         if ( r->width != view.screen_size.w || r->height != view.screen_size.h ) { gpu_resize(r, &view); }
         gpu_update_background(r, view.background_color);
-        if ( !view_installed || memcmp(&installed_view, &view, sizeof(view)) != 0 ) {
+        bool new_view = !view_installed || memcmp(&installed_view, &view, sizeof(view)) != 0;
+        stroke_buffer_trim(&r->stroke_buffer, new_view ? 0 : r->stroke_budget);
+        if ( new_view ) {
             gpu_update_canvas(r, &canvas, &view);
             installed_view = view;
             view_installed = true;
@@ -730,6 +733,7 @@ canvas_worker_render(RenderBackend* r)
             worker->pending_generation = worker->requested_generation;
             worker->pending_preview = camera_preview;
             worker->pending_scene = worker->scene_revision;
+            worker->pending_stroke_budget = r->stroke_budget;
             SDL_CondSignal(worker->condition);
             SDL_UnlockMutex(worker->mutex);
             canvas_snapshot_release(obsolete);

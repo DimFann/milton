@@ -1111,6 +1111,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( milton->render_settings.navigation_preview ) {
         milton->platform->force_next_frame = true;
     }
+    gpu_set_replay_options(milton->renderer, (u64)clamp(milton->settings->stroke_buffer_mb, 16, 512) * 1024 * 1024,
+                           milton->settings->minimum_open_animation != 0);
     gpu_set_navigation_cache_budget(milton->renderer,
                                     (u64)clamp(milton->settings->navigation_cache_mb, 64, 2048) * 1024 * 1024);
     gpu_render(milton->renderer, view_x, view_y, view_width, view_height);
