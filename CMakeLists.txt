@@ -12,7 +12,7 @@ add_executable(shadergen
 
 set(SDL2DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL2-2.0.8)
 
-FILE (GLOB_RECURSE ShaderSources src/shaders/*.glsl third_party/*.glsl icons/*.png patterns/*.png resources/milton_icon_stroke.png)
+FILE (GLOB_RECURSE ShaderSources src/shaders/*.glsl third_party/*.glsl icons/*.png patterns/*.png patterns/*.spkl resources/milton_icon_stroke.png)
 
 add_executable(Milton WIN32 MACOSX_BUNDLE
   src/unity.cc

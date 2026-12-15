@@ -3,6 +3,7 @@
 #include "gui_widgets.cc"
 #include "gui_perspective.cc"
 #include "gui_brush_previews.cc"
+#include "gui_spkl.cc"
 #include "gui_flight_path.cc"
 #include "gui_layers_bindings.cc"
 #include "gui_tools.cc"

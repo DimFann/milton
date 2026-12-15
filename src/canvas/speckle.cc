@@ -18,16 +18,12 @@ speckle_map_equal(const SpeckleMap& a, const SpeckleMap& b)
     return a.count == b.count && memcmp(a.tips, b.tips, a.count * sizeof(Speckle)) == 0;
 }
 
-bool
-speckle_map_load(const PATH_CHAR* path, SpeckleMap* map)
+static bool
+speckle_map_parse(const u8* source, size_t bytes, SpeckleMap* map)
 {
-    FILE* file = platform_fopen(path, TO_PATH_STR("rb"));
-    if ( !file ) { return false; }
     char data[8193] = {};
-    const size_t bytes = fread(data, 1, sizeof(data), file);
-    const bool ok = !ferror(file) && bytes < sizeof(data) && !memchr(data, 0, bytes);
-    fclose(file);
-    if ( !ok ) { return false; }
+    if ( bytes >= sizeof(data) || memchr(source, 0, bytes) ) { return false; }
+    memcpy(data, source, bytes);
     char* cursor = data;
     auto token = [&]() {
         cursor += strspn(cursor, " \t\r\n");
@@ -60,6 +56,18 @@ speckle_map_load(const PATH_CHAR* path, SpeckleMap* map)
     if ( !speckle_map_valid(parsed) ) { return false; }
     *map = parsed;
     return true;
+}
+
+bool
+speckle_map_load(const PATH_CHAR* path, SpeckleMap* map)
+{
+    FILE* file = platform_fopen(path, TO_PATH_STR("rb"));
+    if ( !file ) { return false; }
+    u8 data[8193];
+    const size_t bytes = fread(data, 1, sizeof(data), file);
+    const bool ok = !ferror(file) && speckle_map_parse(data, bytes, map);
+    fclose(file);
+    return ok;
 }
 
 const SpeckleMap*

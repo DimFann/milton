@@ -154,6 +154,7 @@ test_preset_preview()
     io.MouseDown[0] = false;
     frame();
     check(milton.settings->brush_preview_size == 0, "preset header slider updates the shared size");
+    check(test_spkl_picker(window, &milton), "SPKL controls and library");
     EasyTab = previous;
     arena_free(&milton.canvas->arena);
     arena_free(&milton.root_arena);

@@ -4,10 +4,42 @@
 static u32 g_brush_pattern_serial;
 
 static constexpr u32 BRUSH_LIBRARY_MAGIC = 0x4c52424d; // MBRL
-static constexpr u32 BRUSH_LIBRARY_VERSION = 6;
+static constexpr u32 BRUSH_LIBRARY_VERSION = 7;
 static constexpr size_t BRUSH_PATTERN_MAX_BYTES = 64 * 1024 * 1024;
 static constexpr size_t BRUSH_PATTERN_MAX_COUNT = 1024;
 static_assert(sizeof(BrushPreset) == 84, "Legacy preset layout changed");
+
+static constexpr size_t MAX_USER_SPKLS = 4096;
+
+const std::vector<NamedSpeckleMap>&
+app_speckle_maps()
+{
+    static const auto defaults = [] {
+        std::vector<NamedSpeckleMap> maps;
+        auto add = [&](const char* name, const u8* data, size_t size) {
+            NamedSpeckleMap entry = {};
+            snprintf(entry.name, sizeof(entry.name), "%s", name);
+            if ( speckle_map_parse(data, size, &entry.map) ) { maps.push_back(entry); }
+        };
+        add("bristle.spkl", g_pattern_bristle_spkl, sizeof(g_pattern_bristle_spkl));
+        add("four-circles.spkl", g_pattern_four_circles_spkl, sizeof(g_pattern_four_circles_spkl));
+        return maps;
+    }();
+    return defaults;
+}
+
+int
+brush_library_add_map(BrushLibrary* library, const NamedSpeckleMap& entry)
+{
+    if ( !speckle_map_valid(entry.map) ) { return -1; }
+    auto& maps = library->user_maps;
+    for ( size_t i = 0; i < maps.size(); ++i ) {
+        if ( speckle_map_equal(maps[i].map, entry.map) ) { return (int)i; }
+    }
+    if ( maps.size() >= MAX_USER_SPKLS ) { return -1; }
+    maps.push_back(entry);
+    return (int)maps.size() - 1;
+}
 
 static bool
 brush_library_read_presets(FILE* file, std::vector<NamedBrushPreset>* presets)
@@ -113,6 +145,31 @@ brush_library_read(FILE* file, BrushLibrary* library, u32* version = nullptr)
             if ( !read_overlap(preset.bristle_overlap) ) { return false; }
         }
     }
+    if ( header[1] >= 7 ) {
+        u32 n = 0;
+        if ( fread(&n, sizeof(n), 1, file) != 1 || n > MAX_USER_SPKLS ) { return false; }
+        library->user_maps.resize(n);
+        for ( auto& entry : library->user_maps ) {
+            if ( fread(entry.name, sizeof(entry.name), 1, file) != 1
+                 || !read_speckle_map(file, &entry.map) ) { return false; }
+            entry.name[sizeof(entry.name) - 1] = 0;
+        }
+    } else if ( header[1] >= 5 ) {
+        // Older versions retained the active map and presets, without filenames.
+        auto recover = [&](const SpeckleMap& map, const char* name) {
+            for ( const auto& item : app_speckle_maps() ) {
+                if ( speckle_map_equal(map, item.map) ) { return; }
+            }
+            NamedSpeckleMap entry = {};
+            entry.map = map;
+            snprintf(entry.name, sizeof(entry.name), "%s", *name ? name : "Imported SPKL");
+            brush_library_add_map(library, entry);
+        };
+        for ( const auto& preset : library->presets ) {
+            if ( preset.shape == BrushShape_BRISTLE ) { recover(preset.bristles, preset.name); }
+        }
+        recover(library->bristles, "Imported SPKL");
+    }
     if ( version ) { *version = header[1]; }
     return fgetc(file) == EOF && !ferror(file);
 }
@@ -126,7 +183,8 @@ brush_library_write(FILE* file, const BrushLibrary& library)
     for ( const NamedBrushPreset& preset : library.presets ) { has_bristles |= preset.shape == BrushShape_BRISTLE; }
     bool has_overlap = library.bristle_overlap;
     for ( const NamedBrushPreset& preset : library.presets ) { has_overlap |= preset.bristle_overlap; }
-    const u32 format = has_overlap ? BRUSH_LIBRARY_VERSION : has_bristles ? 5u : has_rounding ? 4u : 3u;
+    const u32 format = (has_overlap || has_bristles || !library.user_maps.empty())
+                         ? BRUSH_LIBRARY_VERSION : has_rounding ? 4u : 3u;
     const u32 header[] = {BRUSH_LIBRARY_MAGIC, format, sizeof(BrushPreset),
                           (u32)library.presets.size()};
     const u32 count = (u32)library.patterns.size();
@@ -168,6 +226,15 @@ brush_library_write(FILE* file, const BrushLibrary& library)
         if ( fputc(library.bristle_overlap, file) == EOF ) { return false; }
         for ( const NamedBrushPreset& preset : library.presets ) {
             if ( fputc(preset.bristle_overlap, file) == EOF ) { return false; }
+        }
+    }
+    if ( format >= 7 ) {
+        if ( library.user_maps.size() > MAX_USER_SPKLS ) { return false; }
+        const u32 n = (u32)library.user_maps.size();
+        if ( fwrite(&n, sizeof(n), 1, file) != 1 ) { return false; }
+        for ( const auto& entry : library.user_maps ) {
+            if ( fwrite(entry.name, sizeof(entry.name), 1, file) != 1
+                 || !write_speckle_map(file, entry.map) ) { return false; }
         }
     }
     return true;
@@ -365,6 +432,31 @@ brush_library_remove_pattern(BrushLibrary* library, i32 pattern)
     return false;
 }
 
+static void
+brush_asset_name(const PATH_CHAR* path, char (&output)[128])
+{
+    const PATH_CHAR* basename = path;
+    for (const PATH_CHAR* c = path; *c; ++c) {
+        if ( *c == '/' || *c == '\\' ) { basename = c + 1; }
+    }
+#if defined(_WIN32)
+    char* name = SDL_iconv_string("UTF-8", "UTF-16LE", (const char*)basename,
+                                  (wcslen(basename) + 1) * sizeof(PATH_CHAR));
+    snprintf(output, sizeof(output), "%s", name ? name : "Pattern");
+    SDL_free(name);
+#else
+    snprintf(output, sizeof(output), "%s", basename);
+#endif
+}
+
+bool
+brush_library_import_map(const PATH_CHAR* path, NamedSpeckleMap* entry)
+{
+    if ( !speckle_map_load(path, &entry->map) ) { return false; }
+    brush_asset_name(path, entry->name);
+    return true;
+}
+
 bool
 brush_pattern_load_png(const PATH_CHAR* path, BrushPattern* pattern)
 {
@@ -379,17 +471,6 @@ brush_pattern_load_png(const PATH_CHAR* path, BrushPattern* pattern)
     const bool read = fread(png.data(), 1, png.size(), file) == png.size();
     fclose(file);
     if ( !read || !brush_pattern_decode_png(png.data(), (int)png.size(), pattern) ) { return false; }
-    const PATH_CHAR* basename = path;
-    for (const PATH_CHAR* c = path; *c; ++c) {
-        if ( *c == '/' || *c == '\\' ) { basename = c + 1; }
-    }
-#if defined(_WIN32)
-    char* name = SDL_iconv_string("UTF-8", "UTF-16LE", (const char*)basename,
-                                  (wcslen(basename) + 1) * sizeof(PATH_CHAR));
-    snprintf(pattern->name, sizeof(pattern->name), "%s", name ? name : "Pattern");
-    SDL_free(name);
-#else
-    snprintf(pattern->name, sizeof(pattern->name), "%s", basename);
-#endif
+    brush_asset_name(path, pattern->name);
     return true;
 }

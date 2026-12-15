@@ -970,21 +970,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 if ( ImGui::IsItemHovered() ) {
                     ImGui::SetTooltip("Let bristles build up opacity within a stroke. Preserve opacity overrides this option.");
                 }
-                ImGui::Text("%d bristles", library.bristles.count);
-                if ( ImGui::Button("Import SPKL...") ) {
-                    PATH_CHAR* path = platform_open_dialog(FileKind_SPECKLE_MAP);
-                    if ( path ) {
-                        SpeckleMap map = {};
-                        if ( !speckle_map_load(path, &map) ) {
-                            platform_dialog("Invalid SPKL map. Use 1-64 circles or ellipses inside the brush radius.", "Bristle brush");
-                        } else {
-                            const SpeckleMap previous = library.bristles;
-                            library.bristles = map;
-                            if ( !gui_save_brush_library(library) ) { library.bristles = previous; }
-                        }
-                        mlt_free(path, "Strings");
-                    }
-                }
+                gui_spkl_controls(milton, library, s);
             }
             if ( bristle || (!bitmap_selected && shape_brush->shape == BrushShape_RECTANGLE) ) {
                 f32 aspect_percent = shape_brush->shape_aspect * 100.0f;

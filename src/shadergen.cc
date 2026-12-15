@@ -189,16 +189,16 @@ output_shader(FILE* of, const char* fname, const char* fname_prelude = NULL)
     fprintf(of, ";\n");
 }
 
-// Embeds a PNG as a byte array.
+// Embed app assets so the picker works independently of the working directory.
 static bool
-output_png(FILE* of, const char* directory, const char* prefix, const char* name)
+output_asset(FILE* of, const char* directory, const char* prefix, const char* name, const char* extension = "png")
 {
     char fname[256];
-    snprintf(fname, sizeof(fname), "%s/%s.png", directory, name);
+    snprintf(fname, sizeof(fname), "%s/%s.%s", directory, name, extension);
     FILE* fd = fopen(fname, "rb");
     if ( !fd ) {
         int error = errno;
-        fprintf(stderr, "Could not open PNG %s\n", fname);
+        fprintf(stderr, "Could not open asset %s\n", fname);
         handle_errno(error);
         return false;
     }
@@ -207,11 +207,14 @@ output_png(FILE* of, const char* directory, const char* prefix, const char* name
     size_t read = data ? fread(data, 1, sz, fd) : 0;
     fclose(fd);
     if ( read != sz ) {
-        fprintf(stderr, "Could not read PNG %s\n", fname);
+        fprintf(stderr, "Could not read asset %s\n", fname);
         free(data);
         return false;
     }
-    fprintf(of, "static const unsigned char g_%s_%s_png[] = {", prefix, name);
+    char symbol[256];
+    snprintf(symbol, sizeof(symbol), "g_%s_%s_%s", prefix, name, extension);
+    for ( char* c = symbol; *c; ++c ) { if ( *c == '-' ) { *c = '_'; } }
+    fprintf(of, "static const unsigned char %s[] = {", symbol);
     for ( size_t i = 0; i < sz; ++i ) {
         fprintf(of, "%s%u,", (i % 24 == 0) ? "\n" : "", data[i]);
     }
@@ -238,11 +241,13 @@ output_icons()
         return false;
     }
     bool ok = true;
-    ok = output_png(of, "resources", "icon", "milton_icon_stroke") && ok;
-    for ( const char* name : names ) { ok = output_png(of, "icons", "icon", name) && ok; }
+    ok = output_asset(of, "resources", "icon", "milton_icon_stroke") && ok;
+    for ( const char* name : names ) { ok = output_asset(of, "icons", "icon", name) && ok; }
+    ok = output_asset(of, "patterns", "pattern", "bristle", "spkl") && ok;
+    ok = output_asset(of, "patterns", "pattern", "four-circles", "spkl") && ok;
     const char* patterns[] = {"block", "bristle", "soft"};
     for ( const char* name : patterns ) {
-        ok = output_png(of, "patterns", "pattern", name) && ok;
+        ok = output_asset(of, "patterns", "pattern", name) && ok;
     }
     if ( fclose(of) != 0 ) { ok = false; }
     return ok;
