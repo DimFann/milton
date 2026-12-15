@@ -258,6 +258,10 @@ milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
 void
 milton_reset_canvas(Milton* milton)
 {
+    milton_flush_save(milton);
+    free(milton->save_frame.pixels);
+    milton->save_frame = {};
+    gpu_cancel_open_preview(milton->renderer);
     if ( milton->flight_video ) { milton_flight_video_cancel(milton); }
     CanvasState* canvas = milton->canvas;
 
@@ -307,8 +311,8 @@ milton_reset_canvas(Milton* milton)
 void
 milton_reset_canvas_and_set_default(Milton* milton)
 {
-    milton->flags &= ~MiltonStateFlags_AUTOSAVE_BLOCKED;
     milton_reset_canvas(milton);
+    milton->flags &= ~MiltonStateFlags_AUTOSAVE_BLOCKED;
 
     // New Root
     milton_new_layer(milton);
@@ -420,6 +424,7 @@ trigger_async_save(Milton* milton)
 {
     SDL_LockMutex(milton->save_mutex);
     {
+        milton_prepare_save(milton);
         milton->save_flag = SaveEnum_SAVE_REQUESTED;
     }
     SDL_UnlockMutex(milton->save_mutex);
@@ -454,7 +459,9 @@ milton_save_thread(void* state_)
         bool do_save = false;
         SDL_LockMutex(milton->save_mutex);
 
-        SDL_CondWait(milton->save_cond, milton->save_mutex); // Wait for a frame tick.
+        if ( milton->save_flag != SaveEnum_KILL ) {
+            SDL_CondWait(milton->save_cond, milton->save_mutex);
+        }
 
         if ( milton->save_flag == SaveEnum_KILL ) {
             running = false;
@@ -472,12 +479,13 @@ milton_save_thread(void* state_)
             }
             wait_begin_us = perf_counter();
         }
-        SDL_UnlockMutex(milton->save_mutex);
 
+        // Keep the request, destination and temporary file together until
+        // the atomic replacement finishes, including during Ctrl+S and quit.
         if ( do_save ) {
             // Wait. Either one frame, or the time to stay below bandwidth.
             u64 begin_us = perf_counter();
-            u64 bytes_written = milton_save(milton);
+            u64 bytes_written = milton_write_canvas(milton);
             u64 duration_us = perf_counter() - begin_us;
 
             // Sleep, if necessary.
@@ -491,6 +499,7 @@ milton_save_thread(void* state_)
                 wait_begin_us = perf_counter();
             }
         }
+        SDL_UnlockMutex(milton->save_mutex);
     }
     return 0;
 }

@@ -112,13 +112,43 @@ end_data_tracking()
     return g_bytes_written;
 }
 
+static void
+milton_flush_save(Milton* milton)
+{
+#if MILTON_SAVE_ASYNC
+    if ( !milton->save_mutex ) { return; }
+    SDL_LockMutex(milton->save_mutex);
+    if ( milton->save_flag == SaveEnum_SAVE_REQUESTED ) {
+        milton->save_flag = SaveEnum_WAITING;
+        if ( !(milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED) ) { milton_write_canvas(milton); }
+    }
+    SDL_UnlockMutex(milton->save_mutex);
+#endif
+}
+
 u64
 milton_save(Milton* milton)
+{
+#if MILTON_SAVE_ASYNC
+    if ( milton->save_mutex ) { SDL_LockMutex(milton->save_mutex); }
+    if ( milton->save_flag == SaveEnum_SAVE_REQUESTED ) { milton->save_flag = SaveEnum_WAITING; }
+#endif
+    milton_prepare_save(milton);
+    u64 bytes = milton_write_canvas(milton);
+#if MILTON_SAVE_ASYNC
+    if ( milton->save_mutex ) { SDL_UnlockMutex(milton->save_mutex); }
+#endif
+    return bytes;
+}
+
+static u64
+milton_write_canvas(Milton* milton)
 {
     begin_data_tracking();
     // Declaring variables here to silence compiler warnings about GOTO jumping declarations.
     i32 history_count = 0;
     u32 milton_binary_version = 0;
+    milton->flags &= ~MiltonStateFlags_MOVE_FILE_FAILED;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
 
     if ( milton->persist->mlt_binary_version > MLT_VERSION_SPECKLE_MAPS
@@ -139,9 +169,6 @@ milton_save(Milton* milton)
     b32 could_write_milton_state = false;
 
     if ( fd ) {
-#if MILTON_SAVE_ASYNC
-        if ( milton->save_mutex ) { SDL_LockMutex(milton->save_mutex); }
-#endif
         u32 milton_magic = MILTON_MAGIC_NUMBER;
 
         if ( write_data(&milton_magic, sizeof(u32), 1, fd) ) {
@@ -166,12 +193,12 @@ milton_save(Milton* milton)
             }
             i32 num_layers = layer::number_of_layers(milton->canvas->root_layer);
 
-            mlt_assert(sizeof(CanvasView) == milton->view->size);
+            mlt_assert(sizeof(CanvasView) == milton->save_frame.view.size);
 
             if ( write_data(&milton_binary_version, sizeof(u32), 1, fd) &&
                  (milton_binary_version < MLT_VERSION_WIDE_BRUSH
                   || write_data(&milton->persist->coordinate_resolution, sizeof(u32), 1, fd)) &&
-                 write_data(milton->view, sizeof(CanvasView), 1, fd) &&
+                 write_data(&milton->save_frame.view, sizeof(CanvasView), 1, fd) &&
                  write_data(&num_layers, sizeof(i32), 1, fd) &&
                  write_data(&milton->canvas->layer_guid, sizeof(i32), 1, fd) ) {
 
@@ -483,9 +510,9 @@ milton_save(Milton* milton)
             }
         }
 
-#if MILTON_SAVE_ASYNC
-        if ( milton->save_mutex ) { SDL_UnlockMutex(milton->save_mutex); }
-#endif
+        if ( could_write_milton_state ) {
+            could_write_milton_state = write_preview_footer(milton->save_frame, fd);
+        }
         int file_error = ferror(fd);
         if ( file_error == 0 ) {
             int close_ret = fclose(fd);

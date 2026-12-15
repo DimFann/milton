@@ -1,6 +1,10 @@
 void
 gpu_release_data(RenderBackend* r)
 {
+    gpu_cancel_open_preview(r);
+    if ( r->opening.icon ) { glDeleteTextures(1, &r->opening.icon); }
+    if ( r->opening.program ) { glDeleteProgram(r->opening.program); }
+    r->opening = {};
     glDeleteTextures(array_count(r->spectral_blur_textures), r->spectral_blur_textures);
     for ( GLuint& texture : r->spectral_blur_textures ) { texture = 0; }
     r->spectral_blur_size = {};

@@ -801,6 +801,7 @@ gpu_get_last_rendered_canvas(RenderBackend* r, const u8** pixels, CanvasView* vi
 
 #include "tile_renderer.cc"
 #include "canvas_worker.cc"
+#include "renderer_open_preview.cc"
 
 void
 gpu_queue_liquefy_preview(RenderBackend* r, v2f center, v2f delta, f32 radius)
@@ -1003,6 +1004,8 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
     }
     POP_GRAPHICS_GROUP();
+
+    gpu_draw_open_preview(r, SDL_GetTicks());
 
     // Render outlines after doing AA.
 

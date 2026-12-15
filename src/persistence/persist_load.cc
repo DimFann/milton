@@ -158,6 +158,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
     ColorButton* btn = NULL;
     MiltonGui* gui = NULL;
     auto saved_size = milton->view->screen_size;
+    v2i file_size = saved_size;
 
     milton_log("Loading file %s\n", milton->persist->mlt_file_path);
     // Reset the canvas.
@@ -257,7 +258,16 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             milton->view->angle = 0.0f;
         }
 
-        // The screen size might hurt us.
+        // Keep the canvas point at the center even across window sizes.
+        file_size = milton->view->screen_size;
+        if ( file_size.w > 0 && file_size.h > 0 && saved_size.w > 0 && saved_size.h > 0 ) {
+            v2i& anchor = milton->view->zoom_center;
+            i64 x = (i64)anchor.x + saved_size.w/2 - file_size.w/2;
+            i64 y = (i64)anchor.y + saved_size.h/2 - file_size.h/2;
+            if ( x >= INT32_MIN && x <= INT32_MAX && y >= INT32_MIN && y <= INT32_MAX ) {
+                anchor = {(i32)x, (i32)y};
+            }
+        }
         milton->view->screen_size = saved_size;
 
         // The process of loading changes state. working_layer_id changes when creating layers.
@@ -1070,6 +1080,10 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     }
                 }
                 canvas->perspective_mode_states[canvas->perspective.mode] = canvas->perspective;
+              } else if ( footer_magic == PREVIEW_FOOTER_MAGIC ) {
+                // Last, optional cache. A partial preview cannot invalidate the painting.
+                read_preview_footer(&milton->save_frame, fd);
+                break;
               } else {
                 milton_log("Ignoring unknown file footer 0x%08x.\n", footer_magic);
                 break;
@@ -1123,6 +1137,14 @@ END:
                 upgrade_loaded_legacy_resolution(milton, confirm_upgrade);
             }
 
+            SaveFrame& frame = milton->save_frame;
+            if ( frame.pixels && file_size.w > 0 && file_size.h > 0 ) {
+                frame.view = *milton->view;
+                gpu_begin_open_preview(milton->renderer, frame.view, file_size, frame.size, frame.pixels);
+                frame.view.screen_size = file_size;
+            }
+            milton->render_settings.have_previous_view = false;
+            milton->render_settings.navigation_preview = false;
             // Update GPU
             milton->flags |= MiltonStateFlags_JUST_SAVED;
         }

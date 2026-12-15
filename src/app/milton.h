@@ -412,8 +412,17 @@ struct TransformMode
 
 struct BrushLibrary;
 
+struct SaveFrame
+{
+    CanvasView view;
+    v2i size;
+    u8* pixels;
+    bool pending;
+};
+
 struct Milton
 {
+    SaveFrame save_frame;
     BrushLibrary* brush_library;
     u32 flags;  // See MiltonStateFlags
 

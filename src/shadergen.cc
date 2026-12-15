@@ -238,6 +238,7 @@ output_icons()
         return false;
     }
     bool ok = true;
+    ok = output_png(of, "resources", "icon", "milton_icon_stroke") && ok;
     for ( const char* name : names ) { ok = output_png(of, "icons", "icon", name) && ok; }
     const char* patterns[] = {"block", "bristle", "soft"};
     for ( const char* name : patterns ) {
@@ -274,6 +275,7 @@ main(int argc, char** argv)
         output_shader(outfd, "src/shaders/effects/texture_fill.f.glsl");
         output_shader(outfd, "src/shaders/ui/quad.v.glsl");
         output_shader(outfd, "src/shaders/ui/quad.f.glsl");
+        output_shader(outfd, "src/shaders/effects/open_preview.f.glsl");
         output_shader(outfd, "src/shaders/effects/postproc.f.glsl", "third_party/Fxaa3_11.f.glsl");
         output_shader(outfd, "src/shaders/effects/blur.f.glsl");
         output_shader(outfd, "src/shaders/effects/blur_brush.f.glsl");

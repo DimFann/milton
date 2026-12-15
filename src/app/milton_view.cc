@@ -30,10 +30,15 @@ milton_set_zoom_at_screen_center(Milton* milton)
     return milton_set_zoom_at_point(milton, milton->view->screen_size / 2);
 }
 
+static void milton_flush_save(Milton* milton);
+static void milton_prepare_save(Milton* milton);
+static u64 milton_write_canvas(Milton* milton);
+
 void
 milton_set_canvas_file_(Milton* milton, PATH_CHAR* fname, b32 is_default)
 {
     milton_log("Set milton file: %s\n", fname);
+    milton_flush_save(milton);
     if ( is_default ) {
         milton->flags |= MiltonStateFlags_DEFAULT_CANVAS;
     } else {

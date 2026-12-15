@@ -213,6 +213,7 @@ gpu_clear_tile_cache(RenderBackend* r)
 bool
 gpu_tile_cache_pending(RenderBackend* r)
 {
+    if ( gpu_open_preview_active(r) ) { return true; }
     if ( r->preview_background ) { return false; }
     if ( r->liquefy_preview_valid && (r->flags & RenderBackendFlags_LIQUEFY_DRAG) ) { return false; }
     if ( r->canvas_worker ) {

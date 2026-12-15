@@ -234,14 +234,17 @@ win32_print_error(int err)
 b32
 platform_move_file(PATH_CHAR* src, PATH_CHAR* dest)
 {
-    b32 ok = MoveFileExW(src, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
-    //b32 ok = MoveFileExA(src, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH);
-    if (!ok) {
-        int err = (int)GetLastError();
-        win32_print_error(err);
-
+    // A reader without FILE_SHARE_DELETE can briefly block replacement.
+    // Retry the same completed file, keeping the old one intact on failure.
+    for ( DWORD delay = 2; ; delay *= 2 ) {
+        if ( MoveFileExW(src, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) ) { return true; }
+        DWORD err = GetLastError();
+        if ( delay > 64 || (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) ) {
+            win32_print_error(err);
+            return false;
+        }
+        Sleep(delay);
     }
-    return ok;
 }
 
 void

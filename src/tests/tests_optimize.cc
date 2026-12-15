@@ -815,6 +815,9 @@ main(int argc, char** argv)
     if ( argc == 3 && strcmp(argv[1], "--migration-canvas") == 0 ) {
         return test_profile_canvas(argv[2], false, true) ? 0 : 1;
     }
+    if ( argc == 4 && strcmp(argv[1], "--profile-open-preview") == 0 ) {
+        return test_profile_canvas(argv[2], false, false, false, false, nullptr, 0, false, argv[3]) ? 0 : 1;
+    }
     if ( argc == 3 && strcmp(argv[1], "--profile-canvas") == 0 ) {
         return test_profile_canvas(argv[2]) ? 0 : 1;
     }

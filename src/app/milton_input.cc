@@ -892,9 +892,14 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( should_save ) {
         if ( skip_write ) {
             // Autosave is paused. Do not touch the file.
-        } else if ( !(milton->flags & MiltonStateFlags_RUNNING) ) {
-            // Always save synchronously when exiting.
+        } else if ( (input->flags & MiltonInputFlags_SAVE_FILE)
+                    || !(milton->flags & MiltonStateFlags_RUNNING) ) {
+            // Explicit saves and exit must not depend on another frame tick.
             milton_save(milton);
+            if ( (milton->flags & MiltonStateFlags_RUNNING)
+                 && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED) ) {
+                platform_dialog("Could not replace the canvas file. Close any other program using it and retry, or use Save As.", "Save failed");
+            }
         } else {
 #if MILTON_SAVE_ASYNC
             trigger_async_save(milton);
@@ -902,12 +907,11 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             milton_save(milton);
 #endif
         }
-        // We're about to close and the last save failed and the drawing changed.
+        // A failed exit save can lose a camera change even at the same stroke count.
         if (    !skip_write
              && !(milton->flags & MiltonStateFlags_RUNNING)
              && (milton->flags & MiltonStateFlags_LAST_SAVE_FAILED)
-             && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED)
-             && milton->persist->last_save_stroke_count != layer::count_strokes(milton->canvas->root_layer) ) {
+             && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED) ) {
             // TODO: Stop using MoveFileEx?
             //  Why does MoveFileEx fail? Ask someone who knows this stuff.
             // Wait a moment and try again. If this fails, prompt to save somewhere else.
@@ -954,12 +958,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             debug_memory_dump_allocations();
         }
     }
-
-#if MILTON_SAVE_ASYNC
-    SDL_LockMutex(milton->save_mutex);
-    SDL_CondSignal(milton->save_cond);
-    SDL_UnlockMutex(milton->save_mutex);
-#endif
 
     gpu_update_hud_picker(milton->renderer, milton->gui->hud_visible ? &milton->gui->hud : NULL);
 
@@ -1116,6 +1114,20 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     gpu_set_navigation_cache_budget(milton->renderer,
                                     (u64)clamp(milton->settings->navigation_cache_mb, 64, 2048) * 1024 * 1024);
     gpu_render(milton->renderer, view_x, view_y, view_width, view_height);
+#if MILTON_SAVE_ASYNC
+    // A save can precede the worker's first complete image of the new scene.
+    // Refresh only that same view, never a subsequent pan or a paused edit.
+    const u8* ready_pixels = nullptr;
+    if ( milton->save_frame.pending && (milton->flags & MiltonStateFlags_RUNNING)
+         && !(milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED)
+         && !memcmp(&milton->save_frame.view, milton->view, sizeof(CanvasView))
+         && gpu_preview_source(milton, &ready_pixels) ) {
+        trigger_async_save(milton);
+    }
+    SDL_LockMutex(milton->save_mutex);
+    SDL_CondSignal(milton->save_cond);
+    SDL_UnlockMutex(milton->save_mutex);
+#endif
     milton->flight_path->preview_frame_pending = false;
     if ( gpu_tile_cache_pending(milton->renderer)
          || (milton->flight_path->render_during_playback && gpu_canvas_rendering(milton->renderer)) ) {

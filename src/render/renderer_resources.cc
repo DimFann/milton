@@ -327,6 +327,13 @@ struct RenderBackend
     u64 navigation_cache_budget;
     u8* sampling_pixels;
     CanvasView sampling_view;
+    struct {
+        GLuint texture, icon, program;
+        CanvasView view;
+        v2i saved_size;
+        u32 started, completed;
+        bool started_fade, visible;
+    } opening;
 
     v3f background_color;
     v3f preview_background_from, preview_background_to;
