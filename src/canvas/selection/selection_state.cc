@@ -187,6 +187,12 @@ selection_lasso_armed(Milton* milton)
     return milton->selection && milton->selection->armed;
 }
 
+static bool
+selection_tracing_lasso(Milton* milton)
+{
+    return selection_lasso_armed(milton) && milton->selection->state == SelState_LASSO;
+}
+
 StrokeMask*
 selection_region(Milton* milton)
 {

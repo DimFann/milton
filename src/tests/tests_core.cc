@@ -182,6 +182,42 @@ test_windows_ink()
     passed = passed && (input.flags & MiltonInputFlags_CLICKUP) && !platform.is_pointer_down;
     SDL_SetModState(KMOD_NONE);
 
+    // A synthetic mouse release during a stationary pen hold must not
+    // complete the lasso. Resume motion, then lift the pen for real.
+    Selection lasso = {};
+    milton.selection = &lasso;
+    lasso.armed = true;
+    lasso.state = SelState_LASSO;
+    test_ink_message(hwnd, WM_POINTERDOWN, 176, 1, false);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && (input.flags & MiltonInputFlags_PRIMARY_PRESS);
+    button.type = SDL_MOUSEBUTTONUP;
+    passed = passed && SDL_PushEvent(&button) == 1;
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && platform.is_pointer_down && !(input.flags & MiltonInputFlags_PRIMARY_RELEASE);
+    test_ink_message(hwnd, WM_POINTERUPDATE, 177, 1, false);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && platform.is_pointer_down && platform.num_point_results == 1;
+    test_ink_message(hwnd, WM_POINTERUP, 178, 1, true);
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && !platform.is_pointer_down && (input.flags & MiltonInputFlags_PRIMARY_RELEASE);
+    tablet.PenInProximity = EASYTAB_FALSE;
+    button.type = SDL_MOUSEBUTTONDOWN;
+    passed = passed && SDL_PushEvent(&button) == 1;
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && platform.is_pointer_down && (input.flags & MiltonInputFlags_PRIMARY_PRESS);
+    button.type = SDL_MOUSEBUTTONUP;
+    button.button.button = SDL_BUTTON_RIGHT;
+    passed = passed && SDL_PushEvent(&button) == 1;
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && platform.is_pointer_down && !(input.flags & MiltonInputFlags_PRIMARY_RELEASE);
+    button.button.button = SDL_BUTTON_LEFT;
+    passed = passed && SDL_PushEvent(&alias) == 1 && SDL_PushEvent(&button) == 1;
+    input = sdl_event_loop(&milton, &platform);
+    passed = passed && !platform.is_pointer_down && (input.flags & MiltonInputFlags_PRIMARY_RELEASE)
+             && platform.num_point_results == 1 && input.points[0] == v2l{120, 130};
+    milton.selection = nullptr;
+
     test_ink_message(hwnd, WM_POINTERDOWN, 180, 1, false);
     input = sdl_event_loop(&milton, &platform);
     int captured_flags = input.flags;

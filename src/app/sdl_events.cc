@@ -762,6 +762,13 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     if ( event.button.button == SDL_BUTTON_MIDDLE ) {
                         platform->is_middle_button_down = false;
                     }
+                    // Pen holds can generate mouse button aliases. Only the
+                    // tablet's contact transition should finish that lasso.
+                    if ( (selection_tracing_lasso(milton) && event.button.button != SDL_BUTTON_LEFT)
+                         || (selection_lasso_armed(milton) && EasyTab && EasyTab->PenInProximity
+                             && (EasyTab->Buttons & EasyTab_Buttons_Pen_Touch)) ) {
+                        break;
+                    }
                     if ( ImGui::GetIO().WantCaptureMouse ) {
                         // NOTE(ameen): button-click events that cause UI changes have 1 frame delay to update.
                         platform->force_next_frame = true;
@@ -843,6 +850,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                 switch ( event.window.event ) {
                     // Just handle every event that changes the window size.
                 case SDL_WINDOWEVENT_MOVED:
+                    if ( selection_tracing_lasso(milton) ) { break; }
                     platform->num_point_results = 0;
                     platform->num_pressure_results = 0;
                     platform->is_pointer_down = false;
@@ -879,6 +887,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     platform->force_next_frame = true;
                     break;
                 case SDL_WINDOWEVENT_FOCUS_LOST:
+                    milton_input.flags |= MiltonInputFlags_FOCUS_LOST;
                     if ( platform->is_pointer_down || platform->imgui_pointer_captured ) {
                         milton_input.flags |= MiltonInputFlags_END_STROKE | MiltonInputFlags_CLICKUP;
                     }
@@ -928,7 +937,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
         }
         platform->is_pointer_down = false;
 
-        if ( (!ink_stroke_ended && milton->current_mode != MiltonMode::MEMBRANE)
+        if ( (!ink_stroke_ended && milton->current_mode != MiltonMode::MEMBRANE && !selection_tracing_lasso(milton))
              || platform->imgui_pointer_captured ) {
             platform->num_point_results = 0;
         }

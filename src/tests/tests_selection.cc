@@ -309,7 +309,7 @@ test_selection_input_coordinates()
         v2l polygon[] = {{-outward * 15, -3}, {outward, -3}, {outward, 3}, {-outward * 15, 3}};
         tick(true, &polygon[0], 1);
         for ( int i = 1; i < 4; ++i ) { tick(true, &polygon[i], 1); }
-        tick(false, NULL, 0, MiltonInputFlags_END_STROKE);
+        tick(false, NULL, 0, MiltonInputFlags_END_STROKE | MiltonInputFlags_PRIMARY_RELEASE);
         check(!selection.active && selection.n == 0 && selection.region && selection.armed
               && selection.state == SelState_IDLE && canvas.history.count == history + 1,
               "a fresh lasso defines a selection area after rejected input");
@@ -965,7 +965,7 @@ test_selection_mask_region()
             SDL_SetModState(mods);
             v2l corners[] = {a, {b.x, a.y}, b, {a.x, b.y}};
             for ( int i = 0; i < 4; ++i ) { tick(true, &corners[i]); }
-            tick(false, NULL, MiltonInputFlags_END_STROKE);
+            tick(false, NULL, MiltonInputFlags_END_STROKE | MiltonInputFlags_PRIMARY_RELEASE);
             SDL_SetModState(KMOD_NONE);
         };
         auto canvas_at = [&](i64 x, i64 y) {
@@ -981,6 +981,27 @@ test_selection_mask_region()
         selection_command(&milton, SelCmd_ARM_LASSO);
         tick(false, NULL);
         check(selection.armed, "the lasso hotkey only activates the lasso");
+        {
+            i64 history = canvas.history.count;
+            v2l corners[] = {{10, 10}, {30, 10}, {30, 30}, {10, 30}};
+            for ( int i = 0; i < 3; ++i ) { tick(true, &corners[i]); }
+            for ( int i = 0; i < 120; ++i ) { tick(true, NULL); }
+            tick(false, NULL, MiltonInputFlags_IMGUI_GRABBED_INPUT);
+            tick(false, NULL, MiltonInputFlags_END_STROKE | MiltonInputFlags_CLICKUP);
+            check(selection_tracing_lasso(&milton) && selection.lasso.count == 3
+                  && !selection.region && canvas.history.count == history,
+                  "pausing and non-primary releases keep the outline pending");
+            tick(true, &corners[3]);
+            tick(false, NULL, MiltonInputFlags_PRIMARY_RELEASE);
+            check(!selection_tracing_lasso(&milton) && raster_contains(13, 26)
+                  && canvas.history.count == history + 1, "only lift commits the continued lasso");
+            StrokeMask* previous = selection.region;
+            for ( int i = 0; i < 3; ++i ) { tick(true, &corners[i]); }
+            tick(false, NULL, MiltonInputFlags_FOCUS_LOST | MiltonInputFlags_END_STROKE);
+            check(selection.armed && !selection_tracing_lasso(&milton) && selection.region == previous
+                  && canvas.history.count == history + 1, "losing focus discards the pending path");
+            selection_undo_op(&milton);
+        }
         drag(v2l{10, 10}, v2l{30, 30}, KMOD_NONE);
         check(selection.armed && raster_contains(20, 20) && !raster_contains(35, 35),
               "the lasso stays armed after an outline");
@@ -1082,7 +1103,7 @@ test_selection_mask_region()
             }
             check(selection.state == SelState_LASSO && selection.lasso.count > 3 && max_dev < raw_span * 3 / 4,
                   "lasso points are smoothed like brush strokes");
-            tick(false, NULL, MiltonInputFlags_END_STROKE);
+            tick(false, NULL, MiltonInputFlags_END_STROKE | MiltonInputFlags_PRIMARY_RELEASE);
 
             settings.position_smoothing = 1.0f;
             v2l raw_start = {100, 100}, raw_next = {104, 106};
@@ -1091,7 +1112,7 @@ test_selection_mask_region()
             check(selection.state == SelState_LASSO && selection.lasso.count == 2
                   && selection.lasso.data[1] == canvas_at(raw_next.x, raw_next.y),
                   "zero position smoothing records raw lasso points");
-            tick(false, NULL, MiltonInputFlags_END_STROKE);
+            tick(false, NULL, MiltonInputFlags_END_STROKE | MiltonInputFlags_PRIMARY_RELEASE);
             milton.flags = saved_flags;
             settings.position_smoothing = saved_smoothing;
         }

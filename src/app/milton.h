@@ -557,6 +557,7 @@ enum MiltonInputFlags
     MiltonInputFlags_CLICKUP             = 1 << 12,
     MiltonInputFlags_PRIMARY_PRESS       = 1 << 13,
     MiltonInputFlags_PRIMARY_RELEASE     = 1 << 14,
+    MiltonInputFlags_FOCUS_LOST          = 1 << 15,
 };
 
 struct MiltonInput

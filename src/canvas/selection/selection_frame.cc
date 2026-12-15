@@ -151,7 +151,8 @@ selection_tick(Milton* milton, MiltonInput const* input)
                 }
                 s->state = SelState_XFORM_DRAG;
             }
-            else if ( pressed && !blocked && (s->armed || s->active) ) {
+            else if ( pressed && !blocked && (s->armed || s->active)
+                      && !(s->armed && platform->is_middle_button_down) ) {
                 v2l c;
                 if ( !sel_input_coordinates_valid(milton, input, cur, false, &c)
                      || (!s->armed
@@ -224,8 +225,12 @@ selection_tick(Milton* milton, MiltonInput const* input)
                 }
             }
             if ( rejected ) { break; }
-            if ( released ) {
-                sel_set_region_from_lasso(milton, s->lasso_op);
+            // A quiet frame, UI capture or another button ending a stroke
+            // does not lift the pen or release the primary mouse button.
+            if ( input->flags & (MiltonInputFlags_PRIMARY_RELEASE | MiltonInputFlags_FOCUS_LOST) ) {
+                if ( input->flags & MiltonInputFlags_PRIMARY_RELEASE ) {
+                    sel_set_region_from_lasso(milton, s->lasso_op);
+                }
                 reset(&s->lasso);
                 s->state = SelState_IDLE;
             }

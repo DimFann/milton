@@ -607,7 +607,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
         const ImVec2 mouse = ImGui::GetMousePos();
         const bool picker_input = ImGui::IsMousePosValid(&mouse)
                                   && gui_picker_pointer_passthrough(milton->gui, {(i32)mouse.x, (i32)mouse.y});
-        suppress_imgui_pointer_input(&platform, ImGui::GetIO().WantCaptureMouse && !picker_input, &input_flags);
+        // A lasso that began on the canvas owns its contact through lift.
+        suppress_imgui_pointer_input(&platform, ImGui::GetIO().WantCaptureMouse && !picker_input
+                                     && !selection_tracing_lasso(milton), &input_flags);
 
 #if defined(_WIN32)
         {
