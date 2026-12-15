@@ -37,6 +37,7 @@ struct BrushPattern
 struct NamedBrushPreset : BrushPreset
 {
     SpeckleMap bristles = DEFAULT_BRISTLES;
+    bool bristle_overlap = false;
     i32 bitmap_pattern = 0;
     f32 bitmap_spacing = BITMAP_SPACING_DEFAULT;
     f32 corner_radius = 0.0f;
@@ -45,6 +46,7 @@ struct NamedBrushPreset : BrushPreset
 struct BrushLibrary
 {
     SpeckleMap bristles = DEFAULT_BRISTLES;
+    bool bristle_overlap = false;
     std::vector<NamedBrushPreset> presets;
     // Indexed by pen and eraser. Zero means Round/Rectangle, -1 means Bitmap without a pattern.
     // Positive values are one-based indices into patterns.

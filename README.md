@@ -25,7 +25,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Better precision for stroke placement.
 * Allow for deeper zoom, start canvas zoom further out for more in/out by default.
 * Variable hardness for brush and eraser + other brush options & tilt support.
-* Round, rectangular and bristle brushes. Bristle brushes import SPKL maps with up to 64 circles or ellipses and stay one selectable stroke; their maps are embedded in saved canvases. Tips whose maximum diameter is under one output pixel are omitted when rendering, and return when zoomed in. Use Corner Radius to round rectangle corners. Enable experimental bitmap brushes in Settings to import and paint with PNG tips. Tight stamp spacing is set at the drawing zoom.
+* Round, rectangular and bristle brushes. Bristle brushes embed SPKL maps of up to 64 circles or ellipses in each selectable stroke. By default, opacity builds up only between strokes. Enable Bristle Overlap in a preset for buildup within a stroke too. Preserve opacity overrides both modes. Use Corner Radius to round rectangle corners. Enable experimental bitmap brushes in Settings to import and paint with PNG tips. Tight stamp spacing is set at the drawing zoom.
 * Blur brush (F), with optional **Spectral mixing** for pigment-like color blends.
 * Liquefy (Q) pushes strokes on the active layer, including fills and clipping boundaries. Enable All visible layers in Tool Options to push across layers. Resize its circular brush with the usual shortcuts, adjust Strength in Tool Options, or turn off Fast preview to render the edited strokes live.
 * Selection:

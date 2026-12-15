@@ -371,6 +371,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         b32 in_progress = ws->num_points > 0;
         const i64 bitmap_draw_scale = in_progress ? ws->brush.bitmap_draw_scale : milton->view->scale;
         ws->brush = milton_get_brush(milton);
+        if ( !in_progress ) { ws->flags &= ~StrokeFlag_BRISTLE_ISOLATED; }
         if ( !in_progress && milton->settings->enable_bitmap_brushes
              && milton->brush_library && !(ws->flags & StrokeFlag_CUT) ) {
             int kind = milton_get_brush_enum(milton);
@@ -406,6 +407,9 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                     map.tips[i].y = -map.tips[i].y;
                     map.tips[i].angle = -map.tips[i].angle;
                 }
+            }
+            if ( !milton->brush_library || !milton->brush_library->bristle_overlap ) {
+                ws->flags |= StrokeFlag_BRISTLE_ISOLATED;
             }
             ws->bristles = canvas_speckle_map(milton->canvas, map);
             if ( !ws->bristles ) {

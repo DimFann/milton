@@ -267,8 +267,11 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     // All visible tips in a master cover the same scissor. Alternate destinations
     // within that rectangle, restoring the layer before any cache or layer boundary.
     bool preserve_in_scratch = false;
+    int isolated_source = -1;
     auto apply_preserve_opacity = [&](RenderElement* re, GLuint target, bool resolve_in_composite, BristleDrawBatch& batch) {
-        if ( !r->blur_brush_textures[0] ) {
+        bool isolated = (re->flags & RenderElementFlags_BRISTLE_ISOLATED) != 0;
+        bool last = !(re->flags & RenderElementFlags_MORE_TIPS);
+        if ( (!isolated || !last) && !r->blur_brush_textures[0] ) {
             for ( GLuint& texture : r->blur_brush_textures ) {
                 texture = gl::new_color_texture(r->width, r->height, r->color_format);
             }
@@ -288,20 +291,36 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(texture_target, resolve_in_composite ? r->stroke_info_texture : r->opacity_stroke_texture);
         glActiveTexture(GL_TEXTURE0);
+        // Isolated bristles use the same per-tip resolve, starting transparent.
+        // Only intermediate batches need scratch space. The last batch blends
+        // the whole stroke over the layer once, even for a single-batch stroke.
         GLuint scratch = r->blur_brush_textures[0];
-        glBindTexture(texture_target, preserve_in_scratch ? scratch : target);
-        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
-                                  preserve_in_scratch ? target : scratch, 0);
+        GLuint source = preserve_in_scratch ? scratch : target;
+        GLuint destination = preserve_in_scratch ? target : scratch;
+        int pass = resolve_in_composite ? 5 : 3;
+        if ( isolated ) {
+            source = isolated_source < 0 ? 0 : r->blur_brush_textures[isolated_source];
+            if ( isolated_source < 0 ) { pass = 6; }
+            isolated_source = last ? -1 : (isolated_source == 0 ? 1 : 0);
+            destination = last ? target : r->blur_brush_textures[isolated_source];
+            if ( last ) {
+                glEnable(GL_BLEND);
+                glBlendEquation(GL_FUNC_ADD);
+                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            }
+        }
+        glBindTexture(texture_target, source);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, destination, 0);
         if ( batch.count ) { glUniform4fv(r->composite_grid, 1, batch.grid.d); }
-        glUniform1i(r->blur_pass_location, resolve_in_composite ? 5 : 3);
+        glUniform1i(r->blur_pass_location, pass);
         if ( resolve_in_composite ) { glUniform1i(r->composite_count, max(batch.count, 1)); }
         if ( resolve_in_composite ) { glUniform4fv(r->preserve_color_location, 1, re->color.d); }
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(texture_target, 0);
         glActiveTexture(GL_TEXTURE0);
-        preserve_in_scratch = !preserve_in_scratch;
-        if ( preserve_in_scratch && !(re->flags & RenderElementFlags_MORE_TIPS) ) {
+        if ( !isolated ) { preserve_in_scratch = !preserve_in_scratch; }
+        if ( preserve_in_scratch && last ) {
             glBindTexture(texture_target, scratch);
             glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, target, 0);
             gpu_fill_with_texture(r);
@@ -310,7 +329,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         if ( masked ) { glDisable(GL_STENCIL_TEST); }
         glScissor(x, y, w, h);
         // No other stroke consumes depth until this master ends.
-        if ( !(re->flags & RenderElementFlags_MORE_TIPS) ) { glClear(GL_DEPTH_BUFFER_BIT); }
+        if ( last ) { glClear(GL_DEPTH_BUFFER_BIT); }
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);
@@ -661,7 +680,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             }
             if ( re->count > 0 ) {
                 if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH
-                                  | RenderElementFlags_PRESERVE_OPACITY) ) {
+                                  | RenderElementFlags_PRESERVE_OPACITY | RenderElementFlags_BRISTLE_ISOLATED) ) {
                     if ( re->flags & (RenderElementFlags_BLUR | RenderElementFlags_OPACITY_SMOOTH) ) {
                         render_opacity_stroke(re, re->master_alpha, {1,1,1,1}, false);
                         apply_blur(re, layer_texture,
@@ -669,7 +688,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     } else {
                         bool resolve_in_composite = (re->flags & RenderElementFlags_BRISTLE) != 0;
 #if defined(TESTING)
-                        resolve_in_composite &= !r->separate_bristle_fill;
+                        resolve_in_composite &= !r->separate_bristle_fill || (re->flags & RenderElementFlags_BRISTLE_ISOLATED);
 #endif
                         i64 end = i < cache_end ? cache_end : clip_array->count;
                         BristleDrawBatch batch = render_opacity_stroke(re, 1.0f, re->color, resolve_in_composite,

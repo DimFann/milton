@@ -560,6 +560,7 @@ gui_presets_section(Milton* milton)
         p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
         p->bitmap_spacing = library.bitmap_spacing[kind];
         p->bristles = library.bristles;
+        p->bristle_overlap = p->shape == BrushShape_BRISTLE && library.bristle_overlap;
     }
     if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("New preset from the current settings"); }
     ImGui::SameLine();
@@ -625,19 +626,24 @@ gui_presets_section(Milton* milton)
                 const i32 previous_pattern = pattern;
                 const f32 previous_spacing = spacing;
                 const SpeckleMap previous_map = library.bristles;
-                if ( p->shape == BrushShape_BRISTLE ) { library.bristles = p->bristles; }
+                const bool previous_overlap = library.bristle_overlap;
+                if ( p->shape == BrushShape_BRISTLE ) {
+                    library.bristles = p->bristles;
+                    library.bristle_overlap = p->bristle_overlap;
+                }
                 if ( bitmap_enabled ) {
                     pattern = p->bitmap_pattern;
                     spacing = p->bitmap_spacing;
                 }
                 if ( (pattern == previous_pattern && spacing == previous_spacing
-                      && speckle_map_equal(previous_map, library.bristles)) || gui_save_brush_library(library) ) {
+                      && previous_overlap == library.bristle_overlap && speckle_map_equal(previous_map, library.bristles)) || gui_save_brush_library(library) ) {
                     preset_apply(milton, p, p->corner_radius);
                     milton->gui->flags |= (i32)MiltonGuiFlags_SHOWING_PREVIEW;
                 } else {
                     pattern = previous_pattern;
                     spacing = previous_spacing;
                     library.bristles = previous_map;
+                    library.bristle_overlap = previous_overlap;
                 }
             }
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Use %s", p->name); }
@@ -659,6 +665,7 @@ gui_presets_section(Milton* milton)
             p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
             p->bitmap_spacing = library.bitmap_spacing[kind];
             p->bristles = library.bristles;
+            p->bristle_overlap = p->shape == BrushShape_BRISTLE && library.bristle_overlap;
         }
         if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current settings to this preset"); }
         ImGui::SameLine();
@@ -957,6 +964,12 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                     ImGui::SetTooltip("Stamp spacing relative to the full-pressure brush diameter. At 1%, spacing follows the view at about one pixel or less.");
                 }
             } else if ( bristle ) {
+                if ( ImGui::Checkbox("Bristle Overlap", &library.bristle_overlap) ) {
+                    if ( !gui_save_brush_library(library) ) { library.bristle_overlap = !library.bristle_overlap; }
+                }
+                if ( ImGui::IsItemHovered() ) {
+                    ImGui::SetTooltip("Let bristles build up opacity within a stroke. Preserve opacity overrides this option.");
+                }
                 ImGui::Text("%d bristles", library.bristles.count);
                 if ( ImGui::Button("Import SPKL...") ) {
                     PATH_CHAR* path = platform_open_dialog(FileKind_SPECKLE_MAP);

@@ -64,6 +64,10 @@ gpu_append_stroke(RenderBackend* r, CanvasView* view, Stroke* stroke, bool worki
                 r->clip_array.data[r->clip_array.count - 1].flags |= RenderElementFlags_MORE_TIPS;
             }
             element.flags |= RenderElementFlags_BRISTLE;
+            if ( (stroke->flags & StrokeFlag_BRISTLE_ISOLATED)
+                 && !(stroke->flags & (StrokeFlag_PRESERVE_OPACITY | StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH)) ) {
+                element.flags |= RenderElementFlags_BRISTLE_ISOLATED;
+            }
             element.mask = root->mask;
         }
         if ( working ) { element.flags |= RenderElementFlags_WORKING; }

@@ -77,6 +77,16 @@ test_bristle()
     check(brush_library_read(file, &restored) && restored.presets.size() == 1
           && speckle_map_equal(restored.bristles, imported)
           && speckle_map_equal(restored.presets[0].bristles, circles), "active map and preset independently persist");
+    check(restored.presets.size() == 1 && !restored.bristle_overlap && !restored.presets[0].bristle_overlap, "older libraries default to isolated strokes");
+    fclose(file);
+    preset.bristle_overlap = true;
+    file = tmpfile();
+    if ( !file ) { return false; }
+    check(brush_library_write(file, library), "write overlap preset");
+    rewind(file);
+    BrushLibrary overlap;
+    check(brush_library_read(file, &overlap) && !overlap.bristle_overlap && overlap.presets.size() == 1
+          && overlap.presets[0].bristle_overlap, "overlap preset and active setting are independent");
     fclose(file);
     library.bristles = circles;
     PATH_CHAR invalid_path[MAX_PATH] = TO_PATH_STR("invalid_bristle_test.spkl");
@@ -320,6 +330,12 @@ test_bristle()
         draw(&individual);
         r->batch_program = program;
         check(r->opacity_stroke_runs == 33 && batched == individual, "masked batches match single tip fallback");
+        ws->flags = StrokeFlag_BRISTLE_ISOLATED;
+        r->batch_capacity = 16;
+        draw(&individual);
+        r->batch_capacity = capacity;
+        check(batched == individual, "isolated masked stroke matches preserve on an empty layer across three batches");
+        ws->flags = StrokeFlag_PRESERVE_OPACITY;
         gpu_free_strokes(ws, 1, r);
         points[1] = raster_to_canvas(view, {30, 160});
         ws->brush.radius = view->scale;
@@ -420,7 +436,52 @@ test_bristle()
         gpu_free_strokes(ws, 1, r);
         *ws = saved;
     }
+    {
+        Stroke saved = *ws;
+        Layer* layer = m.canvas->working_layer;
+        v2l crossing[] = {raster_to_canvas(view, {80, 160}), raster_to_canvas(view, {240, 160}),
+                          raster_to_canvas(view, {160, 80}), raster_to_canvas(view, {160, 240})};
+        float pressure[] = {1, 1, 1, 1};
+        SpeckleMap tips = {2, {{0, -500, 200}, {0, 500, 200}}};
+        *ws = {};
+        ws->points = crossing;
+        ws->pressures = pressure;
+        ws->layer_id = layer->id;
+        ws->num_points = 4;
+        ws->bristles = &tips;
+        ws->brush = default_brush();
+        ws->brush.radius = 12 * view->scale;
+        ws->brush.shape_aspect = 1;
+        ws->brush.shape_axis_x = 1;
+        ws->brush.shape_axis_y = 0;
+        ws->brush.alpha = 0.5f;
+        ws->brush.color = {0.5f, 0, 0, 0.5f};
+        ws->bounding_rect = bounding_box_for_stroke(ws);
+        auto half = [&](int value) { return abs(value - 128) <= 2; };
+        auto built_up = [&](int value) { return abs(value - 192) <= 2; };
+        draw();
+        check(half(alpha(110, 154)) && built_up(alpha(160, 154)), "overlap on retains tip buildup at a self-crossing");
+        ws->flags = StrokeFlag_BRISTLE_ISOLATED;
+        draw();
+        check(half(alpha(110, 154)) && half(alpha(160, 154)), "self-crossing stays at brush opacity");
+        Stroke earlier = *ws;
+        earlier.render_handle = 0;
+        earlier.num_points = 2;
+        push(&layer->strokes, earlier);
+        list_refresh_bounds(layer);
+        draw();
+        check(built_up(alpha(160, 154)), "separate isolated strokes still build up");
+        ws->flags |= StrokeFlag_PRESERVE_OPACITY;
+        draw();
+        check(half(alpha(160, 154)), "preserve opacity takes precedence across strokes");
+        gpu_free_strokes(get(&layer->strokes, 0), 1, r);
+        pop(&layer->strokes);
+        list_refresh_bounds(layer);
+        gpu_free_strokes(ws, 1, r);
+        *ws = saved;
+    }
     input_path();
+    check(ws->flags & StrokeFlag_BRISTLE_ISOLATED, "new bristle strokes default to isolated opacity");
     {
         SDL_atomic_t generation = {};
         SDL_AtomicSet(&generation, 1);
@@ -452,9 +513,13 @@ test_bristle()
             original_draw(mode, count, type, indices);
             if ( ++draws == 1 ) { SDL_AtomicSet(cancel, 3); }
         };
+        // Force single draws so the hook can interrupt between tips.
+        GLuint batch_program = r->batch_program;
+        r->batch_program = 0;
         gpu_render_canvas(r, 0, 0, size, size, 0);
+        r->batch_program = batch_program;
         glDrawElements = original_draw;
-        check(gpu_render_cancelled(r) && draws < ws->bristles->count * 2,
+        check(gpu_render_cancelled(r) && draws == 1,
               "cancelled replay must stop before drawing every bristle tip");
         r->request_generation = 3;
         draw(&after);
@@ -565,7 +630,10 @@ test_bristle()
     push(&m.canvas->history, HistoryElement{HistoryElement_STROKE_ADD, layer->id});
 
     library.bristles = {1, {{0, 0, 400, 100, 90}}};
+    library.bristle_overlap = true;
     input_path();
+    check(!(ws->flags & StrokeFlag_BRISTLE_ISOLATED), "overlap on selects the original tip renderer");
+    library.bristle_overlap = false;
     draw();
     frame(MiltonInputFlags_END_STROKE);
     check(layer->strokes.count == 2, "ellipse layout is also one stroke");
@@ -608,6 +676,9 @@ test_bristle()
     layer = m.canvas->working_layer;
     check(m.persist->mlt_binary_version == MLT_VERSION_SPECKLE_MAPS && layer->strokes.count == 3
           && m.canvas->speckle_maps.count == 3, "version 19 reload keeps master strokes and distinct maps");
+    check((get(&layer->strokes, 0)->flags & StrokeFlag_BRISTLE_ISOLATED)
+          && !(get(&layer->strokes, 1)->flags & StrokeFlag_BRISTLE_ISOLATED)
+          && (get(&layer->strokes, 2)->flags & StrokeFlag_BRISTLE_ISOLATED), "reload preserves each overlap choice");
     check(get(&layer->strokes, 0)->bristles && speckle_map_equal(*get(&layer->strokes, 0)->bristles, circles)
           && get(&layer->strokes, 1)->bristles && get(&layer->strokes, 1)->bristles->tips[0].minor == 100,
           "reloaded maps do not depend on the user library or source SPKL file");

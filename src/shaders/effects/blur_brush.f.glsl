@@ -47,10 +47,10 @@ void main()
         }
     } else if (u_pass == 3) {
         out_color = preserve(texture(u_canvas, uv), texture(u_mask, uv), 0.0);
-    } else if (u_pass == 5) {
+    } else if (u_pass == 5 || u_pass == 6) {
         // One accumulator per tip. Reproduce the normalized texture writes
         // between successive blends, including the original stroke fill.
-        vec4 dst = texture(u_canvas, uv);
+        vec4 dst = u_pass == 6 ? vec4(0.0) : texture(u_canvas, uv);
         for (int i = 0; i < u_tip_count; ++i) {
             vec2 pos = gl_FragCoord.xy;
 #ifdef TIP_BATCH

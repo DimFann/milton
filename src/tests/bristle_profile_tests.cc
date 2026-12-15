@@ -498,14 +498,18 @@ profile_bristle_costs(Milton* milton)
         }
         gpu_clear_tile_cache(r);
     }
-    for ( int variant = 0; variant < 7; ++variant ) {
+    for ( int variant = 0; variant < 8; ++variant ) {
         gpu_free_strokes(r, milton->canvas);
-        const int counts[] = {64, 16, 4, 1, 64, 64, 64};
+        const int counts[] = {64, 16, 4, 1, 64, 64, 64, 64};
         const char* label = variant == 4 ? "round" : variant == 5 ? "unmasked" :
-                            variant == 6 ? "without preserve opacity" : "ellipse";
+                            variant == 6 ? "overlap on" : variant == 7 ? "isolated" : "ellipse";
         for ( Saved& item : saved ) {
             item.stroke->mask = variant == 5 ? nullptr : item.mask;
-            item.stroke->flags = variant == 6 ? item.flags & ~StrokeFlag_PRESERVE_OPACITY : item.flags;
+            item.stroke->flags = item.flags;
+            if ( variant >= 6 ) {
+                item.stroke->flags &= ~(StrokeFlag_PRESERVE_OPACITY | StrokeFlag_BRISTLE_ISOLATED);
+                if ( variant == 7 ) { item.stroke->flags |= StrokeFlag_BRISTLE_ISOLATED; }
+            }
             item.temporary = *item.map;
             item.temporary.count = min(item.temporary.count, counts[variant]);
             if ( variant == 4 ) {
@@ -562,12 +566,16 @@ profile_bristle_costs(Milton* milton)
             passed &= gpu_render_tile_cache(r, 0, 0, width, height);
             glFinish();
         }
-        for ( int count : {16, 64, 256, sample->num_points} ) {
+        auto profile_working = [&](int count, int mode) {
             reset_working_stroke(milton);
             working->layer_id = milton->canvas->working_layer->id;
             working->brush = sample->brush;
             working->bristles = sample->bristles;
             working->flags = sample->flags;
+            if ( mode ) {
+                working->flags &= ~(StrokeFlag_PRESERVE_OPACITY | StrokeFlag_BRISTLE_ISOLATED);
+                if ( mode == 2 ) { working->flags |= StrokeFlag_BRISTLE_ISOLATED; }
+            }
             working->points = sample->points;
             working->pressures = sample->pressures;
             working->angles = sample->angles;
@@ -589,10 +597,18 @@ profile_bristle_costs(Milton* milton)
                 hits += r->tile_hits;
                 replays += r->replay_cache_hit;
             }
-            fprintf(stdout, "%s working %d points: avg %.2f ms, builds %.1f hits %.1f replay hits %.1f",
-                    tiled ? "Tiles" : "Direct", working->num_points, elapsed / 3,
-                    builds / 3.0, hits / 3.0, replays / 3.0);
+            fprintf(stdout, "%s %s working %d points: avg %.2f ms, builds %.1f hits %.1f replay hits %.1f",
+                    tiled ? "Tiles" : "Direct", mode == 0 ? "saved" : mode == 1 ? "overlap" : "isolated",
+                    working->num_points, elapsed / 3, builds / 3.0, hits / 3.0, replays / 3.0);
             statistics(3);
+        };
+        for ( int count : {16, 64, 256, sample->num_points} ) {
+            profile_working(count, 0);
+            // The canvas worker bypasses tiles for bristles.
+            if ( !tiled ) {
+                profile_working(count, 1);
+                profile_working(count, 2);
+            }
         }
     }
     reset_working_stroke(milton);
