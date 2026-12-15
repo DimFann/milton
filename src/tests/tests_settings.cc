@@ -441,7 +441,7 @@ test_preserve_opacity_settings()
 
     // missing: how many of the previously newest press actions (PRESERVE_OPACITY, BLUR, FILL)
     // the file predates. Positive counts also omit the contextual blur toggle, Membrane and Liquefy.
-    // A count of -1 omits Membrane and Liquefy. A count of -2 omits only Liquefy.
+    // -1 starts at Membrane, -2 at Liquefy and -3 omits only Invert selection.
     // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
     auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded,
                          bool pre_nav = false, bool pre_precision = false, bool pre_bitmap = false) {
@@ -449,14 +449,15 @@ test_preserve_opacity_settings()
         if ( !file ) { return false; }
         bool ok = false;
         if ( missing ) {
-            const int binding_missing = missing == -2 ? 1 : missing == -1 ? 2 : missing + 3;
+            const int binding_missing = missing + 4;
             MiltonSettings fixture = source;
             for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
                 fixture.bindings.bindings[i].action = (BindableAction)(i - binding_missing);
             }
             const int first = Action_COUNT - binding_missing;
             const size_t offset = offsetof(MiltonSettings, bindings) + first * sizeof(Binding);
-            const size_t end = missing == -2 ? offsetof(MiltonSettings, liquefy_fast_preview)
+            const size_t end = missing == -3 ? sizeof(source)
+                               : missing == -2 ? offsetof(MiltonSettings, liquefy_fast_preview)
                                : missing == -1 ? offsetof(MiltonSettings, high_precision_canvas)
                                : missing == 1 ? (pre_nav ? offsetof(MiltonSettings, navigation_cache_mb)
                                                        : offsetof(MiltonSettings, fill_opacity))
@@ -496,6 +497,17 @@ test_preserve_opacity_settings()
                   && pre_liquefy.show_tile_boundaries == 0 && pre_liquefy.rotate_alt_key == 'r'
                   && pre_liquefy.tilt_smoothing_percent == 100
                   && !pre_liquefy.custom_background_color;
+    MiltonSettings old = saved;
+    old.stroke_buffer_mb = 192;
+    old.minimum_open_animation = 0;
+    const Binding& invert = loaded.bindings.bindings[Action_SELECT_INVERT];
+    passed = passed && round_trip(old, -3, &loaded) && invert.action == Action_SELECT_INVERT
+             && invert.bound_key == 'i' && invert.modifiers == Modifier_CTRL
+             && loaded.stroke_buffer_mb == 192 && !loaded.minimum_open_animation
+             && loaded.bindings.bindings[ActionRelease_PEEK_OUT].action == ActionRelease_PEEK_OUT;
+    binding(&old.bindings, Modifier_CTRL, 'i', Action_MODE_ERASER);
+    passed = passed && round_trip(old, -3, &loaded) && invert.bound_key == Binding::UNBOUND
+             && loaded.bindings.bindings[Action_MODE_ERASER].bound_key == 'i';
     MiltonSettings legacy_color = saved;
     legacy_color.background_color = {0.2f, 0.3f, 0.4f};
     passed = passed && round_trip(legacy_color, -2, &pre_liquefy)
@@ -634,7 +646,7 @@ test_preserve_opacity_settings()
         MiltonSettings gradient_loaded = {};
         settings_init(&gradient_loaded);
         MiltonSettings gradient_fixture = saved;
-        constexpr int binding_missing = 3;
+        constexpr int binding_missing = 4;
         for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
             gradient_fixture.bindings.bindings[i].action =
                 (BindableAction)(i - binding_missing);

@@ -36,7 +36,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
     * D to delete the strokes inside it
     * Ctrl+T (or Ctrl+drag) to transform the strokes inside it
     * Shift+F (or the Fill tool's button) fills it with the current color at the chosen opacity, without changing tools.
-    * Ctrl+D to clear the selection.
+    * Ctrl+I to invert the selection within the current view, Ctrl+D to clear it.
     * Extremely large spans may be rejected with a precision warning.
 * Common art program shortcuts:
     * Hold W or R and drag to rotate. Both keys can be rebound.

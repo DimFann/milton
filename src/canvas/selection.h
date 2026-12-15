@@ -19,6 +19,7 @@ enum SelectionCommand
     SelCmd_ARM_LASSO,       // Activate drawing a new selection area
     SelCmd_DELETE,
     SelCmd_DESELECT,
+    SelCmd_INVERT,
     SelCmd_TRANSFORM,       // Free-transform the strokes in the area, or apply the transform
     SelCmd_COMMIT,          // Enter: apply the free transform
     SelCmd_CANCEL,          // Esc: revert the free transform

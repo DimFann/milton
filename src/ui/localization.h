@@ -157,6 +157,7 @@ enum Texts
     TXT_Action_TOGGLE_BLUR_OPACITY_SMOOTHING,
     TXT_Action_MODE_MEMBRANE,
     TXT_Action_MODE_LIQUEFY,
+    TXT_Action_SELECT_INVERT,
     TXT_Count,
 };
 

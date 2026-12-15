@@ -1035,6 +1035,38 @@ test_selection_mask_region()
                   "redo replays the area edits");
         }
         {
+            CanvasView original = view;
+            view.screen_size = {100, 80};
+            view.scale = 4096;
+            view.pan_center = {1LL << 55, -(1LL << 55)};
+            view.angle = 0.47f;
+            view.flipped = true;
+            MiltonInput key = {};
+            binding_dispatch_action(Action_SELECT_INVERT, &key, &milton, {});
+            check(selection.pending == SelCmd_NONE, "invert without a selection does nothing");
+            drag({-10, 10}, {40, 60}, KMOD_NONE);
+            drag({10, 20}, {30, 40}, KMOD_LALT);
+            StrokeMask* initial = selection.region;
+            binding_dispatch_action(Action_SELECT_INVERT, &key, &milton, {});
+            tick(false, NULL);
+            check(selection.armed && raster_contains(90, 70) && raster_contains(20, 30)
+                  && !raster_contains(35, 50) && !raster_contains(-5, 20) && !raster_contains(102, 40),
+                  "invert clips to a rotated, mirrored view and selects holes");
+            StrokeMask* inverse = selection.region;
+            check(selection_undo_op(&milton) && selection.region == initial
+                  && selection_redo_op(&milton) && selection.region == inverse,
+                  "invert is one undoable region edit");
+            selection_command(&milton, SelCmd_INVERT);
+            tick(false, NULL);
+            check(raster_contains(35, 50) && !raster_contains(20, 30) && !raster_contains(90, 70)
+                  && !raster_contains(-5, 20), "inverting twice keeps only the original visible area");
+            drag({0, 0}, {100, 80}, KMOD_NONE);
+            selection_command(&milton, SelCmd_INVERT);
+            tick(false, NULL);
+            check(!selection.region, "inverting the entire view clears the selection");
+            view = original;
+        }
+        {
             // Lasso outlines use the brush position filter, so pointer jitter is damped.
             u32 saved_flags = milton.flags;
             f32 saved_smoothing = settings.position_smoothing;

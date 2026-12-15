@@ -60,15 +60,18 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     u16 struct_size = 0;
     if ( fread(&struct_size, sizeof(struct_size), 1, fd) != 1 ) { return false; }
 
-    // The Liquefy action sits where older files wrote the action sentinel.
+    // New press actions occupy the old sentinel and release slots.
     const long start = ftell(fd);
     constexpr long liquefy_slot = offsetof(MiltonSettings, bindings) + Action_MODE_LIQUEFY * sizeof(Binding);
-    Binding liquefy_entry = {};
-    if ( start < 0 || struct_size < liquefy_slot + sizeof(Binding)
+    Binding liquefy_entry = {}, invert_entry = {};
+    if ( start < 0 || struct_size < liquefy_slot + 2 * sizeof(Binding)
          || fseek(fd, liquefy_slot, SEEK_CUR) != 0 || fread(&liquefy_entry, sizeof(liquefy_entry), 1, fd) != 1
+         || fread(&invert_entry, sizeof(invert_entry), 1, fd) != 1
          || fseek(fd, start, SEEK_SET) != 0 ) { return false; }
     const bool pre_liquefy = liquefy_entry.action != Action_MODE_LIQUEFY || liquefy_entry.on_release;
-    const size_t comparable_size = struct_size + (pre_liquefy ? sizeof(Binding) : 0);
+    const bool pre_invert = pre_liquefy || invert_entry.action != Action_SELECT_INVERT || invert_entry.on_release;
+    const int trailing_missing = (int)pre_liquefy + (int)pre_invert;
+    const size_t comparable_size = struct_size + trailing_missing * sizeof(Binding);
 
     // Express the cutoffs in the file layouts before the trailing press actions were added.
     constexpr size_t pre_fill_max_size = offsetof(MiltonSettings, fill_opacity) - 2 * sizeof(Binding);
@@ -91,7 +94,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
              || fseek(fd, start, SEEK_SET) != 0 ) { return false; }
         if ( entry.action != Action_MODE_MEMBRANE ) { ++missing; }
     }
-    if ( pre_liquefy ) { ++missing; }
+    missing += trailing_missing;
     const BindableAction first_new = (BindableAction)(Action_COUNT - missing);
     const size_t new_binding_offset = offsetof(MiltonSettings, bindings) + first_new * sizeof(Binding);
     if ( struct_size < bindings_end - missing * sizeof(Binding) ) { return false; }
@@ -136,7 +139,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
                 loaded.bindings.bindings[action] = {};  // Assigned below.
                 continue;
             }
-            i8 key = action == Action_MODE_LIQUEFY ? 'q' : 'f';
+            i8 key = action == Action_SELECT_INVERT ? 'i' : action == Action_MODE_LIQUEFY ? 'q' : 'f';
             if ( action == Action_MODE_FILL ) {
                 // Fill always gets Shift+F; an older action on that chord loses it.
                 for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
@@ -148,8 +151,8 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
                 binding(&loaded.bindings, Modifier_SHIFT, key, Action_MODE_FILL);
                 continue;
             }
-            ModifierFlags mods = Modifier_NONE;
-            bool in_use = loaded.rotate_key == key;
+            ModifierFlags mods = action == Action_SELECT_INVERT ? Modifier_CTRL : Modifier_NONE;
+            bool in_use = mods == Modifier_NONE && loaded.rotate_key == key;
             for ( int i = Action_FIRST; i < action; ++i ) {
                 const Binding& existing = loaded.bindings.bindings[i];
                 in_use |= existing.bound_key == key && existing.modifiers == mods;

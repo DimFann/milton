@@ -84,6 +84,7 @@ set_default_bindings(MiltonBindings* bs)
     binding(bs, Modifier_NONE, 's', Action_SELECT_LASSO);
     binding(bs, Modifier_NONE, 'd', Action_SELECT_DELETE);
     binding(bs, Modifier_CTRL, 'd', Action_SELECT_NONE);
+    binding(bs, Modifier_CTRL, 'i', Action_SELECT_INVERT);
     binding(bs, Modifier_CTRL, 't', Action_SELECT_TRANSFORM);
     binding(bs, Modifier_NONE, '\r', Action_SELECT_COMMIT);
     binding(bs, Modifier_NONE, Binding::F1, Action_HELP);
@@ -334,6 +335,9 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
         } break;
         case Action_SELECT_DELETE: {
             selection_command(milton, SelCmd_DELETE);
+        } break;
+        case Action_SELECT_INVERT: {
+            if ( selection_region(milton) ) { selection_command(milton, SelCmd_INVERT); }
         } break;
         case Action_SELECT_NONE: {
             selection_command(milton, SelCmd_DESELECT);

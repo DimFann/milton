@@ -752,6 +752,21 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             ImGui::PopStyleVar(3);
             return window_height;
         }
+        if ( membrane || selection_lasso_armed(milton) ) {
+            const bool selected = selection_region(milton) != NULL;
+            if ( !selected ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
+            if ( ImGui::Button("Invert", ImVec2(ImGui::GetContentRegionAvailWidth(), 0)) && selected ) {
+                selection_command(milton, SelCmd_INVERT);
+            }
+            if ( !selected ) { ImGui::PopStyleVar(); }
+            if ( ImGui::IsItemHovered() ) {
+                char key[64] = {};
+                const Binding* invert = &milton->settings->bindings.bindings[Action_SELECT_INVERT];
+                if ( invert->bound_key ) { hotkey_label(invert, key, sizeof(key)); }
+                ImGui::SetTooltip("%s%s%s", selected ? "Invert selection within the current view" : "Needs an active selection",
+                                  key[0] ? "  " : "", key);
+            }
+        }
         if ( membrane ) {
             const f32 gap = ImGui::GetStyle().ItemSpacing.x;
             const f32 width = floorf((ImGui::GetContentRegionAvail().x - gap)*0.5f);

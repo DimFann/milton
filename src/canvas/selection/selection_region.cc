@@ -204,7 +204,11 @@ sel_bool_try(const SelEdgeKey* ea, i64 na, const SelEdgeKey* eb, i64 nb, v2l o, 
             push(&contours, p);
             while ( cur != start ) {
                 if ( !point_of(cur, &p) ) { result = -1; break; }
-                if ( !(contours.data[contours.count - 1] == p) ) { push(&contours, p); }
+                // Coincident edges can become a zero-width out-and-back path
+                // after rounding, notably when subtracting the viewport itself.
+                if ( contours.count - first >= 2 && contours.data[contours.count - 2] == p ) {
+                    --contours.count;
+                } else if ( !(contours.data[contours.count - 1] == p) ) { push(&contours, p); }
                 i32 next = -1;
                 while ( fill[cur] < offsets[cur + 1] ) {
                     i32 e = adjacency[fill[cur]++];
@@ -216,6 +220,15 @@ sel_bool_try(const SelEdgeKey* ea, i64 na, const SelEdgeKey* eb, i64 nb, v2l o, 
             }
             if ( result <= 0 ) { break; }
             while ( contours.count - first > 1 && contours.data[contours.count - 1] == contours.data[first] ) { --contours.count; }
+            i64 begin = first;
+            while ( contours.count - begin >= 3 && contours.data[begin + 1] == contours.data[contours.count - 1] ) {
+                ++begin;
+                --contours.count;
+            }
+            if ( begin != first ) {
+                memmove(contours.data + first, contours.data + begin, (contours.count - begin) * sizeof(v2l));
+                contours.count -= begin - first;
+            }
             if ( contours.count - first < 3 ) { contours.count = first; continue; }
             push(&starts, first);
         }
@@ -269,6 +282,37 @@ sel_region_combine(const v2l* area, i64 na, const v2l* lasso, i64 nl, b32 subtra
     release(&eb);
     if ( result <= 0 ) { reset(out); }
     return result > 0;
+}
+
+// Subtract in canvas coordinates so the boundary stays fixed when the user
+// pans, zooms, flips or rotates the view after inverting.
+static void
+sel_invert_region(Milton* milton)
+{
+    Selection* s = milton->selection;
+    StrokeMask* before = s->region;
+    CanvasView* view = milton->view;
+    v2i size = view->screen_size;
+    if ( !before || size.w <= 0 || size.h <= 0 ) { return; }
+    v2l corners[] = {{0, 0}, {size.w, 0}, {size.w, size.h}, {0, size.h}};
+    for ( v2l& p : corners ) {
+        if ( !try_raster_to_canvas_with_scale(view, p, view->scale, &p) ) {
+            selection_warn_navigation_coordinate_limit(milton);
+            return;
+        }
+    }
+    DArray<v2l> result = {};
+    if ( sel_region_combine(corners, 4, before->points, before->count, true, &result) ) {
+        StrokeMask* mask = result.count >= 3 ? stroke_mask_create(result.data, (i32)result.count) : NULL;
+        if ( mask ) { push(&milton->canvas->masks, mask); }
+        s->region = s->region_orig = mask;
+        sel_push_region_op(milton, before);
+        s->dirty = true;
+    } else {
+        s->toast_n = -2;
+        s->toast_until = SDL_GetTicks() + 3000;
+    }
+    release(&result);
 }
 
 // Updates the marching-ants area from the finished lasso: replace it, or add or remove the outlined area.

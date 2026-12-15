@@ -29,6 +29,13 @@ selection_tick(Milton* milton, MiltonInput const* input)
             if ( !s->active ) { sel_pick_from_region(milton); }
             if ( s->active ) { sel_do_delete(milton); }
         } break;
+        case SelCmd_INVERT: {
+            if ( s->region ) {
+                membrane_cancel(s);
+                selection_prepare_history(milton);
+                sel_invert_region(milton);
+            }
+        } break;
         case SelCmd_DESELECT: {
             // Clearing the area keeps the lasso tool active.
             sel_deselect(milton);

@@ -167,6 +167,7 @@ init_localization()
         EN(TXT_Action_TOGGLE_BLUR_OPACITY_SMOOTHING, "Toggle Blur opacity smoothing");
         EN(TXT_Action_MODE_MEMBRANE, "Membrane");
         EN(TXT_Action_MODE_LIQUEFY, "Liquefy");
+        EN(TXT_Action_SELECT_INVERT, "Invert selection");
     #if MILTON_ENABLE_PROFILING
         EN(TXT_Action_TOGGLE_DEBUG_WINDOW, "Toggle debug window");
     #endif
