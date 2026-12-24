@@ -202,6 +202,7 @@ struct RenderBackend
 {
     bool portable_canvas;
     bool portable_precision;
+    bool portable_pending;
     PortableCanvas* portable;
     CanvasWorker* canvas_worker;
     bool background_context;

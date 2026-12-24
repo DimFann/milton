@@ -41,8 +41,74 @@ static bool test_vulkan_tiles()
     if (!mark->prepare()) return false;
     dense->strokes.push_back(mark);
     mlt::Snapshot snapshot{dense,0,dense};
-    return offscreen.compute.export_pixels(actual.data(),snapshot,view,0xff0000ff,64,64)
-        && actual[4*(64*12+12)+2]==255 && actual[0]==255;
+    if (!offscreen.compute.export_pixels(actual.data(),snapshot,view,0xff0000ff,64,64)
+        || actual[4*(64*12+12)+2]!=255 || actual[0]!=255) return false;
+
+    // More than 60K dabs share one pixel at overview scale. Exercise the
+    // three possible coverage maxima of a rotated, pressure-sensitive tip.
+    auto overview = std::make_shared<mlt::Scene>();
+    for (int j=0;j<32;++j) {
+        auto tip = std::make_shared<mlt::Stroke>();
+        tip->brush.tip = mlt::Tip::rectangle;
+        tip->brush.aspect = 0.8f;
+        tip->brush.rgba = 0x00ff0020;
+        tip->brush.minimum_opacity = 0;
+        for (int i=0;i<2100;++i)
+            tip->samples.push_back({{view.center.x+i,j},float(i%97)/96.f,float(i%31)*0.1f});
+        if (!tip->prepare()) return false;
+        overview->strokes.push_back(tip);
+    }
+    view.units_per_pixel = i64(VIEW_SCALE_LIMIT)*MLT_RESOLUTION_DEEP;
+    view.anchor = {32,32};
+    snapshot = {overview,0,overview};
+    mlt::Frame cpu;
+    if (!offscreen.compute.export_pixels(actual.data(),snapshot,view,0xff0000ff,64,64)
+        || !mlt::render(snapshot,view,64,64,cpu)) return false;
+    portable_composite(cpu,expected.data(),{1,0,0},1,{0,0,64,64});
+    for (int i=0;i<64*64*4;++i)
+        if (abs(int(actual[i])-int(expected[i]))>2) return false;
+    return true;
+}
+
+// A white half-plane blurred across its edge should have about 16%
+// coverage one standard deviation outside, independent of zoom.
+static bool test_vulkan_blur_scale()
+{
+    auto scene = std::make_shared<mlt::Scene>();
+    auto fill = std::make_shared<mlt::Stroke>();
+    fill->brush.mode=mlt::PaintMode::fill;
+    fill->brush.rgba=0xffffffff;
+    fill->samples.push_back({{0,0}});
+    // Cross multiple lasso blocks, including a partial last block and
+    // the closing edge. The center row lies at an edge endpoint.
+    mlt::Mask half;
+    half.points.push_back({-4096,-4096});
+    for (int y=-4096;y<=4096;y+=128) half.points.push_back({0,y});
+    half.points.push_back({-4096,4096});
+    fill->masks.push_back(std::move(half));
+    auto blur = std::make_shared<mlt::Stroke>();
+    blur->brush.mode=mlt::PaintMode::blur;
+    blur->brush.radius=384;
+    blur->samples.push_back({{0,0}});
+    if (!fill->prepare() || !blur->prepare()) return false;
+    scene->strokes = {fill,blur};
+    PortableCanvas offscreen;
+    if (!offscreen.init_compute(false)) return false;
+    constexpr int w=256,h=32;
+    std::vector<u8> data(w*h*4);
+    mlt::Viewport view{};
+    view.anchor={w/2,h/2};
+    for (int scale : {1,2,4,8,16}) {
+        view.units_per_pixel=scale;
+        if (!offscreen.compute.export_pixels(data.data(),{scene,0,scene},view,255,w,h)) return false;
+        int i=4*(w*h/2+w/2+64/scale);
+        int response=(data[i]+data[i-4])/2;
+        if (abs(response-40)>3) {
+            fprintf(stderr,"Blur response %d at scale %d\n",response,scale);
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool test_portable_effects(Milton* m,int size)
@@ -74,10 +140,27 @@ static bool test_portable_effects(Milton* m,int size)
     m->render_settings.navigation_preview = true;
     VK_CHECK(render() && !v.projections.empty() && !sample() && pixel(28,y,1));
     m->render_settings.navigation_preview = false;
-    VK_CHECK(render() && v.projections.empty() && state.navigation.bytes && pixel(28,y,1));
+    auto settle = [&](i64 scale) {
+        auto deadline = SDL_GetTicks()+10000;
+        do {
+            SDL_Delay(1);
+            if (!render_portable_canvas(m,scale)) return false;
+        } while (gpu_canvas_rendering(r) && SDL_GetTicks()<deadline);
+        return !gpu_canvas_rendering(r) && state.gpu && v.projections.empty() && sample();
+    };
+    VK_CHECK(gpu_canvas_rendering(r) && gpu_tile_cache_pending(r));
+    VK_CHECK(settle(1) && state.navigation.bytes && pixel(28,y,1));
     m->view->pan_center.x = 0;
     VK_CHECK(render() && state.navigation.hits==1 && sample() && sampled[(y*size+40)*4+1]>240);
     VK_CHECK(pixel(40,y,1));
+
+    // Interrupt an in-flight redraw with a jump to maximum zoom-out.
+    // The old result must not become the sampled view.
+    const i64 far_scale = i64(VIEW_SCALE_LIMIT)*MLT_RESOLUTION_DEEP;
+    VK_CHECK(render_portable_canvas(m,2) && r->portable_pending && !sample());
+    VK_CHECK(render_portable_canvas(m,far_scale) && !sample() && !v.projections.empty());
+    VK_CHECK(settle(far_scale) && view.scale==far_scale);
+    VK_CHECK(settle(1) && view.scale==1 && pixel(40,y,1));
 
     auto& strokes = m->canvas->working_layer->strokes;
     Stroke extra = *get(&strokes,0);
@@ -162,7 +245,7 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
     auto& v = vulkan_presenter;
     ok = ok && !display.context && !display.drawable && !SDL_GL_GetCurrentContext();
     if (ok) ImGui::GetIO().IniFilename = nullptr;
-    if (ok) ok = test_vulkan_tiles();
+    if (ok) ok = test_vulkan_tiles() && test_vulkan_blur_scale();
     for (int size : {128,192}) {
         if (!ok) break;
         ok = SDL_SetWindowSize(window,size,size) && SDL_SyncWindow(window) && v.resize(size,size);

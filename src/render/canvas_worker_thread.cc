@@ -668,6 +668,7 @@ gpu_start_canvas_worker(RenderBackend* r, SDL_Window* window)
 bool
 gpu_canvas_rendering(RenderBackend* r)
 {
+    if (r->portable_pending) return true;
     if ( r->canvas_worker ) {
         CanvasWorker* worker = r->canvas_worker;
         SDL_LockMutex(worker->mutex);

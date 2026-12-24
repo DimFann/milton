@@ -109,8 +109,10 @@ The custom callback replaces built-in compositing and owns any effect logic.
   the composed pixels and render exports from a separate snapshot.
 - [x] Replay the initial Vulkan snapshot on a worker while presenting the
   blurred saved preview. Join on cancellation and publish on the window thread.
-- [ ] Move command preparation for subsequent edits and navigation off the
-  event thread. Profile dense masks, long filters and video on different GPUs.
+- [x] Prepare navigation frames on a worker. Cancel superseded views,
+  reproject completed textures and publish only matching snapshots.
+- [ ] Move live edit preparation off the event thread. Profile dense
+  masks, long filters and video on different GPUs.
   Preserve the 64-megapixel frame limit and 256-pixel halo in comparisons.
 - [ ] Replace the separate editable model and close the remaining fidelity
   gaps in brush spacing, pressure, smoothing and blur.
@@ -127,7 +129,8 @@ The custom callback replaces built-in compositing and owns any effect logic.
 | Round, rounded rectangle, bristle, eraser | Shared sampling, Vulkan coverage and blending. Bristle buildup and spacing can differ from OpenGL. |
 | Layer and group opacity, preserve opacity | Vulkan compute through eight levels including the top layer. |
 | Stroke masks and selection fills | Test even-odd polygon coverage per pixel. Intersect chained masks, including inverted regions. |
-| Normal blur, opacity smoothing and layer blur | Pause stroke replay for horizontal and vertical compute passes. Apply coverage before resuming in paint order. |
+| Brush blur and opacity smoothing | Use Gaussian weights with the OpenGL brush sigma (one sixth of the projected radius). Only bins under the brush and its sampling margin pause for filtering. |
+| Layer blur | Use separable box weights with fractional outer taps. |
 | Spectral blur | Encode seven pigment bands once per source pixel using the CPU model's tables. Filter and decode on the GPU. |
 | Eyedropper, membrane and save preview | Read the completed GPU image on demand or reuse the CPU pixels. |
 | Image and video export | Render an independent snapshot offscreen. For fractional crops, resample the integer zoom on the GPU before readback. Final lasso clipping and file encoding remain on the CPU. |
@@ -140,12 +143,16 @@ The custom callback replaces built-in compositing and owns any effect logic.
 Use `--vulkan-only` on the test executable to exercise the editor without
 starting OpenGL. The `--vulkan` test also checks switching back to OpenGL.
 
-Unchanged views reuse the output texture. For compatible edits, rebuild
-only tiles intersecting the changed strokes plus filter margins. Filtered
-tiles share a scratch buffer of at most 121 MiB. Choose tile size from the
-required layer and filter storage. Subdivide crowded 32-pixel cells down to
-8 pixels, then split tiles if necessary. Use the CPU rasterizer's
-256-pixel maximum margin. Long filter chains share its approximation.
+Unchanged views reuse the output texture. Walk visible layers in reverse
+to find the pixels each filter needs, then replay the clipped strokes in
+paint order. Up to three threads prepare independent tiles. Submission
+shares a scratch buffer of at most 121 MiB and limits background rendering
+to two outstanding tiles. Dense areas can use 8-pixel cells. Bound the
+inner loop per stroke so unrelated overlapping strokes can share a cell.
+
+Vulkan and CPU rendering share filter weights and a 256-pixel sampling
+margin. Very large kernels and long filter chains are approximated at that
+limit. OpenGL uses cascaded filters, so the results can differ slightly.
 
 CPU fallback covers unavailable GPU resources, deeper layer trees, masks
 over 16,384 vertices or far outside local precision, and tiles exceeding

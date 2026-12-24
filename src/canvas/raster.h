@@ -67,7 +67,7 @@ inline int padding(const Scene& scene, const Viewport& view)
         for (const auto& s : scene.strokes) if (s->layer == layer.id &&
             (s->brush.mode == PaintMode::blur || s->brush.mode == PaintMode::spectral_blur
              || s->brush.mode == PaintMode::smooth_opacity)) {
-            size += composite::kernel(s->brush.radius,view);
+            size += composite::kernel(s->brush.radius,view,true);
             // Bound the halo for long chains of blur strokes. Dependencies
             // further than 256 pixels outside this tile are approximated.
             if (size >= 256) return 256;
@@ -121,8 +121,13 @@ inline bool tile(Frame& frame, int left, int top, int width, int height, int pad
             used = true;
         }
         if (!used) { buffer.clear(); continue; }
-        if (layer.blur) composite::blur(buffer,w,h,composite::kernel(layer.blur,view),false);
-        for (auto radius : layer.extra_blurs) composite::blur(buffer,w,h,composite::kernel(radius,view),false);
+        auto soften = [&](std::int64_t radius) {
+            auto taps = composite::weights(radius,view,false);
+            composite::blur(buffer,w,h,int(taps.size())-1,false,nullptr,1,false,
+                            taps.front()==taps.back() ? nullptr : taps.data());
+        };
+        if (layer.blur) soften(layer.blur);
+        for (auto radius : layer.extra_blurs) soften(radius);
         auto& parent = layer.depth ? levels[layer.depth-1] : dst;
         if (parent.empty()) parent.resize(dst.size());
         for (int i=0; i<w*h; ++i) parent[i].over(buffer[i], layer.opacity);

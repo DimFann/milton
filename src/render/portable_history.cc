@@ -80,7 +80,7 @@ struct PortableHistory {
         const auto& old = frame.view;
         auto& v = vulkan_presenter;
         double ratio = double(old.units_per_pixel)/view.units_per_pixel;
-        if (!texture || ratio<0.125 || ratio>8) return false;
+        if (!texture || ratio>4096) return false;
         double dx = mlt::distance_axis(old.center.x,view.center.x)/view.units_per_pixel;
         double dy = mlt::distance_axis(old.center.y,view.center.y)/view.units_per_pixel;
         double c = cos(view.rotation), s = sin(view.rotation);

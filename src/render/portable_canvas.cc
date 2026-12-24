@@ -21,32 +21,36 @@ struct PortableCanvas {
     mlt::ComputeFinish finish;
     mlt::ComputeCanvas compute;
 
-    bool init_compute(bool precision,bool scaling = false) {
-        auto& v = vulkan_presenter;
-        if ((precision || scaling) && !finish.init(v.device(),g_compute_finish_spv,sizeof(g_compute_finish_spv)))
+    bool init_compute(bool precision,bool scaling = false,SDL_GPUDevice* device = nullptr) {
+        if (!device) device = vulkan_presenter.device();
+        if ((precision || scaling) && !finish.init(device,g_compute_finish_spv,sizeof(g_compute_finish_spv)))
             return false;
         return precision
-            ? compute.init(v.renderer,g_compute_canvas16_spv,sizeof(g_compute_canvas16_spv),&finish)
-            : compute.init(v.renderer,g_compute_canvas_spv,sizeof(g_compute_canvas_spv));
+            ? compute.init_device(device,g_compute_canvas16_spv,sizeof(g_compute_canvas16_spv),&finish)
+            : compute.init_device(device,g_compute_canvas_spv,sizeof(g_compute_canvas_spv));
     }
     // The worker owns compute until joined. Its snapshot contains no MLT
     // arena pointers and it never touches the presenter's SDL textures.
     struct Replay {
         SDL_Thread* thread = nullptr;
         std::atomic_bool stop{false}, done{false};
-        mlt::ComputeCanvas* compute = nullptr;
-        mlt::Frame frame;
+        PortableCanvas* owner = nullptr;
+        SDL_GPUDevice* device = nullptr;
+        mlt::Frame request, frame;
+        bool navigation = false;
         v3f bg{};
         bool precision = false, gpu = false, success = false;
 
         static int SDLCALL run(void* context) {
             auto& job = *static_cast<Replay*>(context);
+            job.frame = job.request;
             auto& f = job.frame;
             auto scene = f.source;
             auto view = f.view;
             int w = f.width, h = f.height;
             auto bg = job.bg;
-            job.gpu = job.compute && job.compute->prepare(scene,view,
+            job.gpu = job.device && job.owner->init_compute(job.precision,false,job.device)
+                && job.owner->compute.prepare(scene,view,
                 framework_rgba(bg.r,bg.g,bg.b,1),w,h,&job.stop);
             if (!job.gpu) f = {};
             job.success = job.gpu || mlt::render(scene,view,w,h,f,&job.stop,128,job.precision);
@@ -65,6 +69,26 @@ struct PortableCanvas {
         ~Replay() { join(); }
     };
     std::unique_ptr<Replay> replay;
+
+    bool start(RenderBackend* r,const mlt::Snapshot& scene,const mlt::Viewport& view,
+               int w,int h,v3f bg,bool navigating) {
+        auto job = std::make_unique<Replay>();
+        job->request = {w,h,{},scene,view};
+        job->bg = bg;
+        job->precision = r->portable_precision;
+        job->navigation = navigating;
+        job->owner = this;
+        job->device = vulkan_presenter.device();
+        job->thread = SDL_CreateThread(Replay::run,"Canvas replay",job.get());
+        if (!job->thread) return false;
+        replay = std::move(job);
+        r->portable_pending = true;
+        r->tile_root = nullptr;
+        // The worker may overwrite its scratch output. Sampling a restored
+        // camera must use the last published texture until the next publish.
+        restored_gpu = gpu;
+        return true;
+    }
     PortableHistory navigation, history;
     bool stable = false;
     bool restored_gpu = false;
@@ -163,6 +187,7 @@ static void portable_invalidate(RenderBackend* r)
         vulkan_presenter.projections.clear();
         gpu_clear_liquefy_preview(r);
     }
+    r->portable_pending = false;
     delete r->portable;
     r->portable = nullptr;
 }
@@ -243,9 +268,10 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     // Present the saved image before potentially expensive first-frame replay.
     if (presenter.opening && !r->opening.presented) return true;
 
-    if (state.replay) {
+    if (state.replay && !state.replay->navigation) {
         if (!presenter.opening) state.replay.reset();
         else if (!state.replay->done.load()) return true;
+        r->portable_pending = false;
     }
     auto& frame = state.frame;
     if (frame.width!=w || frame.height!=h) {
@@ -254,7 +280,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     }
     state.navigation.trim(r->navigation_cache_budget);
     state.history.trim(r->stroke_budget);
-    if ((r->flags & RenderBackendFlags_LIQUEFY_DRAG) && !r->preview_background
+    if (!state.replay && (r->flags & RenderBackendFlags_LIQUEFY_DRAG) && !r->preview_background
         && !(r->flags & (RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_SELECTION_TRANSFORMING))
         && frame.same_view(view,w,h) && state.background==bg && state.warp(r)) {
         r->tile_root = nullptr;
@@ -286,17 +312,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
                 gpu_cancel_open_preview(r);
             }
         } else {
-            auto job = std::make_unique<PortableCanvas::Replay>();
-            job->frame = {w,h,{},scene,view};
-            job->bg = bg;
-            job->precision = r->portable_precision;
-            if (state.init_compute(job->precision)) job->compute = &state.compute;
-            job->thread = SDL_CreateThread(PortableCanvas::Replay::run,"Canvas replay",job.get());
-            if (job->thread) {
-                state.replay = std::move(job);
-                r->tile_root = nullptr;
-                return true;
-            }
+            if (state.start(r,scene,view,w,h,bg,false)) return true;
         }
         r->opening.replay_pending = false;
     }
@@ -314,19 +330,42 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     const bool stable = !m->working_stroke.num_points && !r->preview_background && !state.incomplete;
     const bool navigating = !resized && !frame.same_view(view,w,h) && state.stable
         && state.background==bg && scene.scene==frame.source.scene;
-    if (navigating && stable && m->render_settings.navigation_preview && !presenter.opening) {
+    auto project = [&]() {
+        // Keep drawing the old camera while a newer snapshot is prepared.
+        // The presentation texture is independent of the worker's storage.
         for (const auto& image : state.navigation.images)
             if (image->background==bg && PortableHistory::same_scene(image->frame,scene))
                 PortableHistory::project(image->frame,image->texture,view);
         PortableHistory::project(frame,presenter.current(),view);
-        if (!presenter.projections.empty()) {
-            r->tile_root = nullptr;
+        r->tile_root = nullptr;
+    };
+    std::unique_ptr<PortableCanvas::Replay> completed;
+    bool retry_sync = false;
+    if (state.replay) {
+        auto& task = *state.replay;
+        bool current = task.request.matches(scene,view,w,h) && task.bg==bg;
+        if (!current) task.stop.store(true);
+        if (!task.done.load() && stable && !resized && scene.scene==frame.source.scene && state.background==bg) {
+            project();
             return true;
+        }
+        bool cancelled=task.stop.load();
+        task.join();
+        r->portable_pending = false;
+        if (current && task.success) completed = std::move(state.replay);
+        else {
+            retry_sync = current && !cancelled;
+            state.replay.reset();
         }
     }
     if (full || changed) {
         auto cached = stable ? state.navigation.take(scene,view,bg,w,h) : nullptr;
         if (stable && !cached) cached = state.history.take(scene,view,bg,w,h);
+        if (navigating && stable && !cached && !completed && !retry_sync && !presenter.opening
+            && state.start(r,scene,view,w,h,bg,true)) {
+            project();
+            return true;
+        }
         if (state.stable && !resized && !r->preview_background && state.background==bg) {
             auto& cache = navigating ? state.navigation : state.history;
             if (cache.store(frame,state.gpu,state.background,
@@ -339,6 +378,15 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             state.gpu = state.sample_pending = state.restored_gpu = cached->gpu;
             std::swap(cached->texture,state.gpu ? presenter.computed : presenter.canvas);
             if (!state.gpu) portable_composite(frame,r->sampling_pixels,bg,1,{0,0,w,h});
+        } else if (completed) {
+            frame = std::move(completed->frame);
+            state.gpu = state.sample_pending = completed->gpu;
+            if (state.gpu) {
+                if (!state.compute.publish(presenter.compute_target())) return false;
+            } else {
+                portable_composite(frame,r->sampling_pixels,bg,1,{0,0,w,h});
+                if (!SDL_UpdateTexture(presenter.canvas,nullptr,r->sampling_pixels,w*4)) return false;
+            }
         } else if (state.init_compute(r->portable_precision)
             && state.compute.draw(presenter.compute_target(),scene,view,framework_rgba(bg.r,bg.g,bg.b,1))) {
             frame = {w,h,{},scene,view};

@@ -27,15 +27,35 @@ struct Pixel {
 
 namespace composite {
 
-inline int kernel(std::int64_t radius, const Viewport& view)
+// Match the editor's brush sigma of one sixth of the tip radius.
+// Layer effects retain box weights, including fractional edge taps.
+inline int kernel(std::int64_t radius, const Viewport& view, bool brush = false)
 {
-    return int(std::fmin(32., std::fmax(1., double(radius)/view.units_per_pixel)));
+    double pixels = double(radius)/view.units_per_pixel;
+    if (brush && pixels<0.9) return 0; // adjacent Gaussian weight below 1e-9
+    return int(std::ceil(std::fmin(256.,pixels*(brush ? 0.5 : 1.))));
 }
 
-// Separable sliding box filter. Store premultiplied RGB or pigment absorption
+inline std::vector<float> weights(std::int64_t radius,const Viewport& view,bool brush)
+{
+    const int n = kernel(radius,view,brush);
+    const double pixels = double(radius)/view.units_per_pixel;
+    std::vector<float> taps(n+1,1.f);
+    double total = 1;
+    for (int i=1;i<=n;++i) {
+        double t = i/pixels;
+        taps[i] = float(brush ? std::exp(-18*t*t) : std::fmin(1.,pixels-i+1));
+        total += 2*taps[i];
+    }
+    for (auto& value : taps) value = float(value/total);
+    return taps;
+}
+
+// Separable filter. Store premultiplied RGB or pigment absorption
 // while filtering so transparent pixels contribute no color.
 inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spectral,
-                 const std::vector<float>* mask = nullptr, float opacity = 1, bool smooth_opacity = false)
+                 const std::vector<float>* mask = nullptr, float opacity = 1, bool smooth_opacity = false,
+                 const float* weights = nullptr)
 {
     using pigment::Spectrum;
     auto encode = [spectral](const Pixel& p) {
@@ -47,7 +67,28 @@ inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spec
     };
     std::vector<Spectrum> horizontal(pixels.size());
     const float step = 1.f/(2*radius+1);
+    std::vector<Spectrum> row;
+    int left=w,right=0,top=h,bottom=0;
+    if (weights && mask) {
+        for (int i=0;i<w*h;++i) if ((*mask)[i]>0) {
+            int x=i%w, y=i/w;
+            if (x<left) left=x;
+            if (x>=right) right=x+1;
+            if (y<top) top=y;
+            if (y>=bottom) bottom=y+1;
+        }
+    } else { left=top=0; right=w; bottom=h; }
+    if (weights) row.resize(w);
     for (int y=0; y<h; ++y) {
+        if (weights) {
+            if (y<top-radius || y>=bottom+radius) continue;
+            for (int x=left>radius ? left-radius : 0;x<w && x<right+radius;++x)
+                row[x] = encode(pixels[y*w+x]);
+            for (int x=left;x<right;++x)
+                for (int j=-radius;j<=radius;++j)
+                    if (x+j>=0 && x+j<w) accumulate(horizontal[y*w+x],row[x+j],weights[std::abs(j)]);
+            continue;
+        }
         Spectrum sum;
         for (int x=-radius; x<w; ++x) {
             if (x+radius < w) accumulate(sum, encode(pixels[y*w+x+radius]), step);
@@ -55,11 +96,18 @@ inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spec
             if (x>=0) horizontal[y*w+x] = sum;
         }
     }
-    for (int x=0; x<w; ++x) {
+    for (int x=left; x<right; ++x) {
         Spectrum sum;
         for (int y=-radius; y<h; ++y) {
-            if (y+radius < h) accumulate(sum, horizontal[(y+radius)*w+x], step);
-            if (y>radius) accumulate(sum, horizontal[(y-radius-1)*w+x], -step);
+            if (weights) {
+                if (y<0 || (mask && !(*mask)[y*w+x])) continue;
+                sum = {};
+                for (int j=-radius;j<=radius;++j)
+                    if (y+j>=0 && y+j<h) accumulate(sum,horizontal[(y+j)*w+x],weights[std::abs(j)]);
+            } else {
+                if (y+radius < h) accumulate(sum, horizontal[(y+radius)*w+x], step);
+                if (y>radius) accumulate(sum, horizontal[(y-radius-1)*w+x], -step);
+            }
             if (y<0) continue;
             int index = y*w+x;
             float a = mask ? (*mask)[index]*opacity : 1.f;
@@ -112,8 +160,8 @@ inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
         const float margin = d.radius*1.5f+1;
         const int left = int(std::fmin(float(w),std::fmax(0.f,d.x-margin)));
         const int top = int(std::fmin(float(h),std::fmax(0.f,d.y-margin)));
-        const int right = int(std::fmax(0.f,std::fmin(float(w),d.x+margin)));
-        const int bottom = int(std::fmax(0.f,std::fmin(float(h),d.y+margin)));
+        const int right = int(std::fmax(0.f,std::fmin(float(w),std::ceil(d.x+margin))));
+        const int bottom = int(std::fmax(0.f,std::fmin(float(h),std::ceil(d.y+margin))));
         for (int y=top; y<bottom; ++y) for (int x=left; x<right; ++x) {
             float& m = mask[y*w+x];
             m = std::fmax(m, coverage(d,brush,x-d.x,y-d.y));
@@ -138,8 +186,12 @@ inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
         else if (mode == PaintMode::erase) layer[i].alpha *= 1-a*ink.alpha;
         else if (!soften) layer[i].over(ink,a,brush.preserve_opacity);
     }
-    if (any && soften) blur(layer,w,h,kernel(brush.radius,view),mode == PaintMode::spectral_blur,
-                            &mask,ink.alpha,mode == PaintMode::smooth_opacity);
+    if (any && soften) {
+        auto taps = weights(brush.radius,view,true);
+        if (taps.size()>1 || mode==PaintMode::smooth_opacity)
+            blur(layer,w,h,int(taps.size())-1,mode==PaintMode::spectral_blur,
+                 &mask,ink.alpha,mode==PaintMode::smooth_opacity,taps.data());
+    }
     return true;
 }
 
