@@ -25,13 +25,22 @@ controller uses it. Pass pressure in [0, 1] and the tip angle in radians.
 Cancel capture on focus loss. Clear the render target before calling
 `SDLCanvas::draw` and present it afterwards.
 
-The example supports OpenGL and Vulkan through SDL. Milton defaults to
-OpenGL. Enable **Vulkan UI and presentation** in Settings and restart to
-try the experimental hybrid path. It uses OpenGL for canvas effects and
-copies the result to Vulkan each frame. Set `MILTON_RENDERER=opengl` to
-override this setting. **File → Export experimental MLTA copy** creates a
-separate drawing for the example. Keep the MLT original. See the [roadmap](TODO.md) for current tool
-coverage and the [MLTA draft](milton_file_format.md) for stroke storage.
+Keep one `SDLCanvas` per view to reuse its texture. Call `release()` or
+destroy the canvas before destroying its SDL renderer. Both the example
+and Milton support OpenGL and Vulkan.
+
+## Choosing a graphics backend
+
+In **Settings → Rendering → Graphics backend**, choose OpenGL (the default)
+or Vulkan, click **OK** and restart Milton. Settings shows the active
+backend. If Vulkan initialization fails, Milton uses OpenGL for the session
+and keeps your preference. Set `MILTON_RENDERER=opengl` or
+`MILTON_RENDERER=vulkan` to override the saved choice at launch.
+
+Vulkan draws the editor UI and presents the frame. The editor still uses
+OpenGL for canvas rendering and copies the result to Vulkan each frame.
+Both options open and save the same MLT files. See the [roadmap](TODO.md)
+for current framework coverage.
 
 # Fork Info
 This fork adds some quality of life features I've been wanting for years, as well as some rendering & functionality improvements.

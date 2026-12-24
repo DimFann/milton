@@ -239,6 +239,16 @@ test_deep_zoom_documents()
           && loaded->brush.radius == 10 * MILTON_DEFAULT_SCALE * deep
           && milton_max_scale(&restored) == (i64)VIEW_SCALE_LIMIT * MLT_RESOLUTION_DEEP,
           "legacy drawing must upgrade to deep coordinates");
+    EditorScene scene{};
+    check(editor_scene(restored.canvas,*restored.view,scene) && scene.document.size() == 1
+          && scene.document.stroke(0).samples.size() == 2
+          && scene.document.stroke(0).samples[1].point.x == 500*deep
+          && scene.document.stroke(0).masks.size() == 2
+          && scene.document.stroke(0).masks[0].inverted
+          && !scene.document.stroke(0).masks[1].inverted
+          && scene.document.stroke(0).masks[1].points[0].x == -60*deep
+          && scene.view.units_per_pixel == restored.view->scale,
+          "framework must read the loaded MLT scene with its mask and deep coordinates");
     check(restored.canvas->bookmarks.count == 1
           && strcmp(restored.canvas->bookmarks[0].name, "Legacy spot") == 0
           && restored.canvas->bookmarks[0].center == v2l{30 * deep, -40 * deep}

@@ -52,8 +52,42 @@ static bool test_sdl3_pen_events()
     return ok;
 }
 
+static bool test_backend_settings()
+{
+    using Backend = mlt::GraphicsBackend;
+    PATH_CHAR dir[MAX_PATH]{}, file[MAX_PATH]{};
+    if (!platform_create_temp_directory(TO_PATH_STR("renderer"),dir,MAX_PATH)) return false;
+    int length = PATH_SNPRINTF(file,MAX_PATH,TO_PATH_STR("%s/vulkan.txt"),dir);
+    bool ok = length > 0 && length < MAX_PATH && !read_startup_flag(file)
+        && write_startup_flag(file,true) && read_startup_flag(file)
+        && write_startup_flag(file,false) && !read_startup_flag(file);
+    if (length > 0 && length < MAX_PATH) persist_remove_file(file);
+    platform_remove_temp_directory(dir);
+    if (!ok) return false;
+
+    auto state = BackendSettings::startup(Backend::OpenGL,nullptr);
+    if (state.fallback() || state.needs_restart() || state.overridden) return false;
+    state.pending = Backend::Vulkan;
+    if (!state.needs_restart() || state.apply([](Backend){ return false; })
+        || state.saved != Backend::OpenGL || state.active != Backend::OpenGL) return false;
+    state.cancel();
+    if (state.needs_restart() || state.pending != Backend::OpenGL) return false;
+    state.pending = Backend::Vulkan;
+    Backend disk = Backend::OpenGL;
+    if (!state.apply([&](Backend b){ disk = b; return true; })
+        || !state.needs_restart() || state.active != Backend::OpenGL) return false;
+    auto next = BackendSettings::startup(disk,"unknown");
+    if (next.active != Backend::Vulkan || next.needs_restart() || next.overridden) return false;
+    next.active = Backend::OpenGL;
+    if (!next.fallback() || next.saved != Backend::Vulkan || next.needs_restart()) return false;
+    auto forced = BackendSettings::startup(disk,"OpenGL");
+    return forced.overridden && forced.active == Backend::OpenGL && forced.saved == Backend::Vulkan
+        && !forced.fallback() && !forced.needs_restart();
+}
+
 static bool test_framework()
 {
+    if (!test_backend_settings()) return false;
     static_assert(Binding::F1 == -2 && Binding::F12 == -13);
     for (int i=0; i<12; ++i) if (mlt::shortcut_key(SDLK_F1+i) != -2-i) return false;
     for (int i=0; i<9; ++i) if (mlt::shortcut_key(SDLK_KP_1+i) != '1'+i) return false;

@@ -5,15 +5,11 @@ static bool test_vulkan_presenter()
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_CORE);
-    auto* window = SDL_CreateWindow("Presenter",128,128,SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
+    EditorPresentation display;
+    bool ok = display.try_open(mlt::GraphicsBackend::Vulkan,128,128,SDL_WINDOW_HIDDEN) == TXT_Count;
+    auto* window = display.window;
     auto& v = vulkan_presenter;
-    bool ok = v.open(window,128,128);
-    auto context = ok ? SDL_GL_CreateContext(v.drawable) : nullptr;
-    ok = context && gl::load();
-    ImGui::CreateContext();
-    ImGui::GetIO().IniFilename = nullptr;
-    bool initialized = ok && ImGui_ImplSDLRenderer3_Init(v.renderer);
-    ok = initialized;
+    if (ok) ImGui::GetIO().IniFilename = nullptr;
     for (int size : {128,192}) {
         if (!ok) break;
         ok = SDL_SetWindowSize(window,size,size) && SDL_SyncWindow(window) && v.resize(size,size);
@@ -59,11 +55,12 @@ static bool test_vulkan_presenter()
         if (ok) ok = SDL_RenderPresent(v.renderer);
     }
     if (!ok) std::fprintf(stderr,"Vulkan presentation check failed: %s\n",SDL_GetError());
-    if (initialized) ImGui_ImplSDLRenderer3_Shutdown();
-    ImGui::DestroyContext();
-    if (context) SDL_GL_DestroyContext(context);
-    v.close();
-    if (window) SDL_DestroyWindow(window);
+    display.close();
+    if (ok) {
+        ok = display.try_open(mlt::GraphicsBackend::OpenGL,128,128,SDL_WINDOW_HIDDEN) == TXT_Count
+            && !display.vulkan && !v.renderer && !v.drawable && v.icons.empty();
+        display.close();
+    }
     SDL_Quit();
     return ok;
 }

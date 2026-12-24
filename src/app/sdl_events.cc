@@ -906,5 +906,3 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
     milton_input.shift_down = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
     return milton_input;
 }
-
-static void

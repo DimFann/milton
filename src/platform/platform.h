@@ -169,7 +169,6 @@ enum FileKind
 {
     FileKind_IMAGE,
     FileKind_MILTON_CANVAS,
-    FileKind_MLTA,
     FileKind_VIDEO_AVI,
     FileKind_VIDEO_MP4,
     FileKind_VIDEO_WEBM,

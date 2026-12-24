@@ -143,11 +143,6 @@ linux_set_GTK_filter(GtkFileChooser* chooser, GtkFileFilter* filter, FileKind ki
             gtk_file_filter_add_pattern(filter, "*.[sS][pP][kK][lL]");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
-    case FileKind_MLTA: {
-            gtk_file_filter_set_name(filter, loc(TXT_filter_mlta));
-            gtk_file_filter_add_pattern(filter, "*.mlta");
-            gtk_file_chooser_add_filter(chooser, filter);
-        } break;
     case FileKind_MILTON_CANVAS: {
             gtk_file_filter_set_name(filter, loc(TXT_filter_mlt));
             gtk_file_filter_add_pattern(filter, "*.[mM][lL][tT]");
@@ -388,8 +383,7 @@ platform_save_dialog(FileKind kind)
     gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
     gtk_file_chooser_set_current_folder(chooser, getenv("HOME"));
     gtk_file_chooser_set_current_name(
-        chooser, kind == FileKind_MLTA ? "untitled.mlta"
-               : kind == FileKind_IMAGE ? "untitled.jpg"
+        chooser, kind == FileKind_IMAGE ? "untitled.jpg"
                : kind == FileKind_VIDEO_AVI ? "flight_path.avi"
                : kind == FileKind_VIDEO_MP4 ? "flight_path.mp4"
                : kind == FileKind_VIDEO_WEBM ? "flight_path.webm" : "untitled.mlt");

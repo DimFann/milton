@@ -1,3 +1,4 @@
+#include "integration/sdl3/backend.h"
 #include "integration/sdl3/canvas.h"
 #include "tools/edit.h"
 #include "persistence/mlta.h"
@@ -66,17 +67,31 @@ static bool run(SDL_Window* window, SDL_Renderer* renderer, bool smoke, const ch
                       && (y == 150 ? r == 255 : r < 80);
                 if (!ok) std::fprintf(stderr,"Pass %d row %d red %u\n",pass,y,unsigned(r));
             }
-            if (pass == 2) {
+            if (pass >= 2) {
                 Uint8 r,g,b,a;
                 ok &= SDL_ReadSurfacePixel(surface,50,200,&r,&g,&b,&a) && r==255;
                 if (!ok) std::fprintf(stderr,"Eraser red %u\n",unsigned(r));
                 ok &= SDL_ReadSurfacePixel(surface,100,200,&r,&g,&b,&a) && r<80;
                 if (!ok) std::fprintf(stderr,"Fill red %u\n",unsigned(r));
+                if (pass >= 3) {
+                    ok &= SDL_ReadSurfacePixel(surface,320,320,&r,&g,&b,&a) && (pass==5 ? r==255 : r<80);
+                    ok &= canvas.uploaded_pixels() == (pass==4 ? 0u : 128u*128u);
+                }
             }
             if (!ok) std::fprintf(stderr,"Readback failed on pass %d\n",pass);
             SDL_DestroySurface(surface);
             if (!ok || !SDL_RenderPresent(renderer)) return false;
-            if (++pass == 3) return true;
+            if (++pass == 6) return true;
+            if (pass == 3) {
+                tools.brush.mode = mlt::PaintMode::paint;
+                if (!tools.press(mouse,{320,320}) || !tools.release(mouse)) return false;
+                continue;
+            }
+            if (pass == 4) continue;
+            if (pass == 5) {
+                if (!doc.undo()) return false;
+                continue;
+            }
             if (pass == 1) canvas.custom = cross_tip;
             else {
                 canvas.custom = nullptr;
@@ -114,6 +129,7 @@ static bool run(SDL_Window* window, SDL_Renderer* renderer, bool smoke, const ch
             }
             switch (e.type) {
                 case SDL_EVENT_QUIT: return true;
+                case SDL_EVENT_RENDER_DEVICE_RESET: canvas.release(); break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST: tools.cancel(); pan = false; pen = {}; break;
                 case SDL_EVENT_KEY_DOWN:
                     if (e.key.key == SDLK_ESCAPE) tools.cancel();
@@ -167,20 +183,20 @@ int main(int argc, char** argv)
 {
     const bool vk = argc > 1 && !std::strcmp(argv[1], "vulkan");
     const bool smoke = argc > 2 && !std::strcmp(argv[2], "--smoke");
-    if (vk) SDL_SetHint(SDL_HINT_GPU_DRIVER, "vulkan");
+    const auto backend = vk ? mlt::GraphicsBackend::Vulkan : mlt::GraphicsBackend::OpenGL;
     if (!SDL_Init(SDL_INIT_VIDEO)) return 1;
-    auto flags = (vk ? SDL_WINDOW_VULKAN : SDL_WINDOW_OPENGL) | SDL_WINDOW_RESIZABLE;
+    auto flags = mlt::window_flags(backend) | SDL_WINDOW_RESIZABLE;
     SDL_Window* window = SDL_CreateWindow("Canvas", 960, 640, flags | (smoke ? SDL_WINDOW_HIDDEN : 0));
-    SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, vk ? "gpu" : "opengl") : nullptr;
+    // Smoke-test embedding in a host that already owns the Vulkan device.
+    SDL_GPUDevice* device = window && vk && smoke
+        ? SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV,false,"vulkan") : nullptr;
+    SDL_Renderer* renderer = window && (!vk || !smoke || device)
+        ? mlt::create_renderer(window,backend,device) : nullptr;
     bool ok = renderer != nullptr;
-    if (ok && vk) {
-        auto device = static_cast<SDL_GPUDevice*>(SDL_GetPointerProperty(
-            SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, nullptr));
-        ok = device && !std::strcmp(SDL_GetGPUDeviceDriver(device), "vulkan");
-    }
     ok = ok && run(window, renderer, smoke, !smoke && argc>2 ? argv[2] : nullptr);
     std::printf("%s: %s\n", vk ? "Vulkan" : "OpenGL", ok ? "OK" : SDL_GetError());
     SDL_DestroyRenderer(renderer);
+    if (device) SDL_DestroyGPUDevice(device);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return ok ? 0 : 1;

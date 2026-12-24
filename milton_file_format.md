@@ -152,17 +152,17 @@ Versions 15 and 16 use the saved view scale as the drawing scale because the
 original stroke zoom was never recorded.
 
 
-## MLTA framework draft, version 2
+## Archived MLTA framework draft, version 2
 
-Milton saves MLT by default. **File → Export experimental MLTA copy** writes
-a separate framework document without changing the current file, undo history
-or autosave destination. Bitmap tips, merged groups and multiple active
-effects on one layer prevent export. Rendered results can differ for soft
-tips, translucent strokes, bristle overlap and blur. Use MLT for the original.
+Milton opens and saves MLT. The experimental MLTA export command has
+been retired. This section documents copies made with earlier builds.
+The example codec reads versions 1 and 2 and writes version 2. To view
+an existing copy, run `minimal_canvas opengl drawing.mlta` or
+`minimal_canvas vulkan drawing.mlta`.
 
-The framework writes version 2 and reads versions 1 and 2. To view a copy,
-run `minimal_canvas opengl drawing.mlta` or `minimal_canvas vulkan drawing.mlta`.
-The main application's Open command still reads MLT.
+The draft excludes bitmap tips, merged groups and multiple active effects
+on one layer. Soft tips, translucent strokes, bristle overlap and blur can
+render differently in the example. Keep the original MLT file.
 
 ### Encoding
 

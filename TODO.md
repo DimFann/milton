@@ -8,7 +8,7 @@ document, viewport, tool and MLTA interfaces.
 Build `minimal_canvas` and `tablet_inspector` with CMake. Run
 `minimal_canvas opengl` or `minimal_canvas vulkan`. Add `--smoke` after
 the backend name for a hidden draw, undo, redo and pixel readback test.
-Load an exported drawing with `minimal_canvas vulkan drawing.mlta`.
+Load a previous MLTA copy with `minimal_canvas vulkan drawing.mlta`.
 In the interactive example, B selects freehand, L line, R rectangle and
 S lasso. Shift+F fills the last lasso. Keys 1–4 choose round, rectangle,
 bristle and speckle. E erases, X cuts, F blurs and G applies spectral blur.
@@ -20,22 +20,25 @@ to undo and Ctrl+Shift+Z to redo. Changes in the example are in memory.
 
 Milton uses the shared checked viewport transforms, brush dynamics, speckle
 assets, membrane operations, key mapping and SDL3 pen adapter. Its editor
-still owns the full MLT document. The export adapter creates an independent
-framework drawing without changing the saved path. See
-[MLTA version 2](milton_file_format.md) for the supported subset.
+still owns the full MLT document. The in-memory adapter in
+`src/canvas/editor_scene.cc` transfers supported scenes to the framework.
+The example can open earlier [MLTA drafts](milton_file_format.md).
 
-Milton's default path is OpenGL. Select Vulkan in Settings and restart or
-set `MILTON_RENDERER=vulkan`. SDL GPU renders ImGui and presents the frame.
-The existing canvas worker still uses OpenGL. Each frame incurs an RGBA
-readback and upload. If the Vulkan device fails to open, startup falls
-back to OpenGL. `MILTON_RENDERER=opengl` forces the default path.
+See [backend selection](README.md#choosing-a-graphics-backend) for startup
+and fallback behavior. Create a window with `mlt::window_flags(backend)`
+and use `mlt::create_renderer(window, backend)`. Vulkan hosts can pass
+their own `SDL_GPUDevice*` as the third argument. Destroy the renderer
+before destroying the device or window.
 
 The standalone client uses the host's SDL renderer. Opaque tips use geometry.
 For layers and effects, `mlt::render` produces straight RGBA pixels on the
 CPU and `SDLCanvas::present` uploads to the current render target. Pass a
 snapshot to a worker, use its optional atomic cancellation flag and compare
 `Document::current` and `Frame::matches` on the host thread before publishing.
-Keep one frame per viewport to reuse unchanged tiles. The CPU renderer caps
+Keep one frame per viewport to reuse unchanged tiles. For synchronous
+drawing, `SDLCanvas::draw` retains the composited texture and uploads
+the bounding rectangle of changed tiles. Call `release()` on renderer
+reset and before destroying the renderer. The CPU renderer caps
 blur radius at 32 pixels and the cumulative tile halo at 256 pixels.
 Very long blur chains can approximate contributions beyond this margin.
 The custom callback replaces built-in compositing and owns any effect logic.
@@ -51,7 +54,7 @@ The custom callback replaces built-in compositing and owns any effect logic.
   against `5714f40`. The five explicitly unbound entries are the menu
   toggle, rectangle, grid, blur opacity smoothing and the modifier-only
   brush size gesture. The default paired actions are peek, brush sizing
-  and drag zoom. Keep custom shortcuts in settings independently of MLTA.
+  and drag zoom. Keep custom shortcuts in settings independently of documents.
 - [ ] Exercise international layouts and tablet gestures on hardware.
   Replay Shift+Alt picking, Ctrl+Alt scrubbing, alternate rotation keys
   and transforms across focus changes and remapping.
@@ -100,10 +103,11 @@ The custom callback replaces built-in compositing and owns any effect logic.
   fallback. Run both standalone renderers with resize and pixel checks.
 - [ ] Replace the application's separate editable model and migrate the
   remaining OpenGL-only effects to remove the hybrid readback.
-- [ ] Develop OpenGL and Vulkan together. Select the backend before window
-  creation. Let clients supply their context or device and render target.
-  Keep OpenGL available on systems without Vulkan. Test both with a minimal
-  SDL3 client drawing the same stroke, resizing and shutting down cleanly.
+- [x] Select OpenGL or Vulkan before window creation, persist the preference
+  on OK and show the active backend, restart and override state in Settings.
+- [x] Accept a host renderer and optional Vulkan device. Verify resize,
+  partial uploads, unchanged frames, undo and teardown on both backends.
+
 - [ ] Share scene traversal, tile invalidation and paint operations. Keep
   shaders, resource lifetime, synchronization and presentation backend-specific.
   Test worker cancellation, stale frame rejection and GPU completion on both.
@@ -124,11 +128,10 @@ The custom callback replaces built-in compositing and owns any effect logic.
 - [ ] Register reusable painting, primitive, selection, navigation, transform,
   liquefy, membrane, sampling and perspective tools. Route Milton shortcuts
   through the same actions and rerun the baseline input checks.
-- [x] Specify and test versioned MLTA chunks for framework strokes, unknown
-  extensions and malformed data. See `milton_file_format.md`.
-- [x] Add MLTA layers, masks, brush effects, embedded speckle maps, layer
-  blur and saved view metadata. Test app export and framework reload.
-- [ ] Extend to merged layer groups and stacked effects. Defer legacy conversion.
+- [x] Keep MLT for editor documents. Test the in-memory adapter with deep
+  coordinates and chained masks after loading MLT. Retire the MLTA export
+  command and freeze the draft codec for existing example files.
+
 - [x] Verify standalone examples, targeted tests and normal Milton builds on
   Windows and Linux via WSL. Preserve unity fragment ownership during extraction.
 

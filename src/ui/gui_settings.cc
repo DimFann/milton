@@ -1,22 +1,23 @@
-static bool startup_preference(const PATH_CHAR* name, bool save, bool enabled)
+static void gui_backend_settings(BackendSettings& backend)
 {
-    PATH_CHAR path[MAX_PATH] = {};
-    PATH_STRNCPY(path,name,MAX_PATH);
-    platform_fname_at_config(path, MAX_PATH);
-    FILE* file = platform_fopen(path, save ? TO_PATH_STR("wb") : TO_PATH_STR("rb"));
-    if (!file) return false;
-    const bool value = save ? fputc(enabled ? '1' : '0', file) != EOF : fgetc(file) == '1';
-    return fclose(file) == 0 && value;
-}
-
-static bool tablet_preference(bool save, bool legacy = false)
-{
-    return startup_preference(TO_PATH_STR("tablet-provider.txt"),save,legacy);
-}
-
-static bool renderer_preference(bool save, bool enabled = false)
-{
-    return startup_preference(TO_PATH_STR("vulkan.txt"),save,enabled);
+    using Backend = mlt::GraphicsBackend;
+    ImGui::TextUnformatted(loc(TXT_backend_label));
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##graphics_backend",mlt::backend_name(backend.pending))) {
+        for (auto choice : {Backend::OpenGL,Backend::Vulkan}) {
+            bool selected = backend.pending == choice;
+            if (ImGui::Selectable(mlt::backend_name(choice),selected)) backend.pending = choice;
+            if (selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::TextDisabled(loc(TXT_backend_active),mlt::backend_name(backend.active));
+    if (backend.overridden)
+        ImGui::TextWrapped(loc(TXT_backend_override),mlt::backend_name(backend.requested));
+    if (backend.fallback()) ImGui::TextWrapped("%s",loc(TXT_backend_fallback));
+    if (backend.needs_restart()) ImGui::TextWrapped("%s",loc(TXT_backend_restart));
+    if (backend.pending == Backend::Vulkan) ImGui::TextWrapped("%s",loc(TXT_vulkan_info));
+    ImGui::Spacing();
 }
 
 static void
@@ -73,13 +74,16 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
     ImGui::SetNextWindowSize(ImVec2(ui_scale*480, ui_scale*540), ImGuiCond_FirstUseEver);
     if ( ImGui::Begin(loc_window(TXT_settings)) ) {
         if ( ImGui::Button(loc(TXT_ok)) ) {
+            if (!gui->backend.apply(save_backend_preference)) {
+                platform_dialog(loc(TXT_backend_save_error),loc(TXT_settings));
+                ImGui::End();
+                return;
+            }
             if ( settings->light_theme != gui->original_settings->light_theme
                  && !settings->custom_background_color && !milton->canvas->background_color_set ) {
                 milton_set_background_color(milton, milton_default_background_color(settings));
                 input->flags |= MiltonInputFlags_FULL_REFRESH;
             }
-            if (gui->prefer_vulkan != gui->pending_vulkan && renderer_preference(true,gui->pending_vulkan))
-                gui->prefer_vulkan = gui->pending_vulkan;
             if (gui->prefer_legacy_tablet != gui->pending_legacy_tablet &&
                 tablet_preference(true, gui->pending_legacy_tablet))
                 gui->prefer_legacy_tablet = gui->pending_legacy_tablet;
@@ -89,7 +93,7 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
         ImGui::SameLine();
         if ( ImGui::Button(loc(TXT_cancel)) ) {
             *settings = *gui->original_settings;
-            gui->pending_vulkan = gui->prefer_vulkan;
+            gui->backend.cancel();
             gui->pending_legacy_tablet = gui->prefer_legacy_tablet;
             milton->flight_video->ffmpeg_verified = false;
             milton->flight_video->ffmpeg_version[0] = 0;
@@ -265,8 +269,7 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
         }
         if ( ImGui::CollapsingHeader(loc(TXT_ui_rendering)) ) {
             {
-                ImGui::Checkbox(loc(TXT_vulkan), &gui->pending_vulkan);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",loc(TXT_vulkan_info));
+                gui_backend_settings(gui->backend);
                 bool vs = settings->vsync_off == 0;
                 if ( ImGui::Checkbox(loc(TXT_ui_vsync), &vs) ) { settings->vsync_off = vs ? 0 : 1; }
                 if ( !vs && settings->max_fps == 0 ) { ImGui::TextDisabled("%s", loc(TXT_ui_vsync_off_the_refresh_rate_cap_still)); }

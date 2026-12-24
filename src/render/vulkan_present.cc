@@ -12,13 +12,8 @@ struct VulkanPresenter {
     bool open(SDL_Window* window, int w, int h)
     {
         if (!window) return false;
-        SDL_SetHint(SDL_HINT_GPU_DRIVER,"vulkan");
-        renderer = SDL_CreateRenderer(window,"gpu");
+        renderer = mlt::create_renderer(window,mlt::GraphicsBackend::Vulkan);
         if (!renderer) return false;
-        auto* device = static_cast<SDL_GPUDevice*>(SDL_GetPointerProperty(
-            SDL_GetRendererProperties(renderer),SDL_PROP_RENDERER_GPU_DEVICE_POINTER,nullptr));
-        if (!device || strcmp(SDL_GetGPUDeviceDriver(device),"vulkan"))
-            return SDL_SetError("Vulkan device unavailable");
         drawable = SDL_CreateWindow("Milton canvas",w,h,SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
         return drawable != nullptr;
     }

@@ -94,15 +94,6 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                         }
                     }
                 }
-                if (ImGui::MenuItem(loc(TXT_export_mlta))) {
-                    mlt::mlta::Bytes bytes;
-                    if (!framework_export(canvas,*milton->view,bytes)) {
-                        platform_dialog(loc(TXT_mlta_unsupported),loc(TXT_ui_info));
-                    } else if (auto* path = platform_save_dialog(FileKind_MLTA)) {
-                        if (!framework_save(path,bytes)) platform_dialog(loc(TXT_mlta_failed),loc(TXT_ui_info));
-                        mlt_free(path,"Strings");
-                    }
-                }
                 if ( ImGui::MenuItem(loc(TXT_export_to_image_DOTS)) ) {
                     milton_enter_mode(milton, MiltonMode::EXPORTING);
                     gui->exporter.use_selection = false;

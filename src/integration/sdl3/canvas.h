@@ -10,8 +10,17 @@ class SDLCanvas {
 public:
     using Paint = bool (*)(SDL_Renderer*, const Viewport&, const Stroke&);
     Paint custom = nullptr;
-    // One cache per view. Use separate SDLCanvas instances for concurrent draws.
-    mutable Frame cache;
+    // One instance per view. Release before destroying the renderer, or when
+    // SDL reports a device reset. The next draw will rebuild the texture.
+    void release()
+    {
+        texture.reset();
+        owner = nullptr;
+        cache = {};
+        uploaded = 0;
+    }
+
+    std::size_t uploaded_pixels() const { return uploaded; }
 
     bool present(SDL_Renderer* renderer, const Frame& frame) const
     {
@@ -29,6 +38,7 @@ public:
 
     bool draw(SDL_Renderer* renderer, const Viewport& viewport, const Document& doc) const
     {
+        uploaded = 0;
         int width, height;
         if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) return false;
         auto scene = doc.snapshot();
@@ -40,7 +50,7 @@ public:
                 || b.minimum_opacity < 1 || b.corner > 0 || (b.rgba & 255) != 255;
         }
         if (!custom && composite) {
-            return render(scene,viewport,width,height,cache) && present(renderer,cache);
+            return draw_composite(renderer,scene,viewport,width,height);
         }
         return scene.visit([&](const Stroke& stroke) {
             if (custom) return custom(renderer, viewport, stroke);
@@ -54,7 +64,45 @@ public:
     }
 
 private:
-    static bool dab(SDL_Renderer* renderer, Brush brush, SDL_FColor color,
+    struct DestroyTexture {
+        void operator()(SDL_Texture* value) const { SDL_DestroyTexture(value); }
+    };
+    mutable std::unique_ptr<SDL_Texture,DestroyTexture> texture;
+    mutable SDL_Renderer* owner = nullptr;
+    mutable Frame cache;
+    mutable std::size_t uploaded = 0;
+
+    bool draw_composite(SDL_Renderer* renderer, const Snapshot& snapshot, const Viewport& view,
+                        int width, int height) const
+    {
+        bool changed = !cache.matches(snapshot,view,width,height);
+        if (changed && !render(snapshot,view,width,height,cache)) return false;
+        SDL_Rect area{};
+        if (!texture || owner != renderer || texture->w != width || texture->h != height) {
+            texture.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+                                            width,height));
+            if (!texture || !SDL_SetTextureBlendMode(texture.get(),SDL_BLENDMODE_BLEND)) {
+                texture.reset();
+                return false;
+            }
+            owner = renderer;
+            area = {0,0,width,height};
+        } else if (changed && cache.rendered_tiles) {
+            const auto& u = cache.update;
+            area = {u.left,u.top,u.right-u.left,u.bottom-u.top};
+        }
+        if (area.w && area.h) {
+            const auto* data = cache.pixels.data()+4*(std::size_t(area.y)*width+area.x);
+            if (!SDL_UpdateTexture(texture.get(),&area,data,width*4)) {
+                texture.reset();
+                return false;
+            }
+            uploaded = std::size_t(area.w)*area.h;
+        }
+        return SDL_RenderTexture(renderer,texture.get(),nullptr,nullptr);
+    }
+
+    static bool dab(SDL_Renderer* renderer, const Brush& brush, SDL_FColor color,
                     const Dab& d)
     {
         const float c = std::cos(d.angle), s = std::sin(d.angle);

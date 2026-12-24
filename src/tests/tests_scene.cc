@@ -2,7 +2,7 @@
 #include "tools/edit.h"
 #include "persistence/mlta.h"
 
-static bool test_framework_export()
+static bool test_editor_scene()
 {
     auto layer = std::make_unique<Layer>();
     layer->alpha = 1;
@@ -24,22 +24,21 @@ static bool test_framework_export()
     view.scale = 123;
     view.pan_center = {123,456};
     view.zoom_center = {10,20};
-    mlt::mlta::Bytes bytes;
-    mlt::Document doc;
-    mlt::mlta::Presentation meta;
-    if (!framework_export(&canvas,view,bytes) || !mlt::mlta::decode(bytes,doc,&meta)) return false;
+    EditorScene meta{};
+    auto& doc = meta.document;
+    if (!editor_scene(&canvas,view,meta)) return false;
     if (doc.size() != 1 || doc.stroke(0).brush.rgba != 0x80ff0080 || !doc.stroke(0).brush.bristles
         || !speckle_map_equal(DEFAULT_BRISTLES,*doc.stroke(0).brush.bristles)
         || meta.view.units_per_pixel != 123 || meta.view.center.y != 456 || meta.view.anchor.x != 10)
         return false;
     stroke.group_id = 1;
-    return !framework_export(&canvas,view,bytes);
+    return !editor_scene(&canvas,view,meta) && doc.size() == 1;
 }
 
 static bool test_scene()
 {
 #define SCENE_CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "Scene check failed at %d\n", __LINE__); return false; } } while (0)
-    SCENE_CHECK(test_framework_export());
+    SCENE_CHECK(test_editor_scene());
     mlt::Document doc;
     mlt::Viewport view;
     view.units_per_pixel = 1;

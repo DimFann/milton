@@ -1,4 +1,4 @@
-#include "persistence/mlta.h"
+#include "canvas/document.h"
 
 static std::uint32_t framework_rgba(float r, float g, float b, float a)
 {
@@ -51,8 +51,15 @@ static bool framework_stroke(mlt::Document& doc, const Stroke& s)
     return doc.commit();
 }
 
-// Export a separate document. Never change the application's active file or autosave target.
-static bool framework_export(const CanvasState* canvas, const CanvasView& view, mlt::mlta::Bytes& bytes)
+// Copy a supported editor scene without a file conversion. Build into a
+// temporary so an unsupported feature never leaves a partial drawing.
+struct EditorScene {
+    mlt::Document document;
+    mlt::Viewport view;
+    std::uint32_t background;
+};
+
+static bool editor_scene(const CanvasState* canvas, const CanvasView& view, EditorScene& out)
 {
     mlt::Document doc;
     std::uint32_t id = 0, active = 0;
@@ -71,26 +78,7 @@ static bool framework_export(const CanvasState* canvas, const CanvasView& view, 
         doc.clear_history();
     }
     const auto bg = view.background_color;
-    mlt::mlta::Presentation presentation{canvas_viewport(view,view.scale),framework_rgba(bg.r,bg.g,bg.b,1)};
-    return doc.select_layer(active) && mlt::mlta::encode(doc,bytes,&presentation);
-}
-
-static bool framework_save(PATH_CHAR* path, const mlt::mlta::Bytes& bytes)
-{
-    std::basic_string<PATH_CHAR> temp(path);
-    auto suffix = TO_PATH_STR(".mlta");
-    if (temp.size() < 5 || temp.compare(temp.size()-5,5,suffix)) return false;
-    temp += TO_PATH_STR(".tmp");
-    if (temp.size() >= MAX_PATH) return false;
-    FILE* stream = platform_fopen(temp.c_str(),TO_PATH_STR("wbx"));
-    if (!stream) return false;
-    bool ok = fwrite(bytes.data(),1,bytes.size(),stream) == bytes.size();
-    ok = fclose(stream) == 0 && ok;
-    if (ok && platform_move_file(temp.data(),path)) return true;
-#if defined(_WIN32)
-    _wremove(temp.c_str());
-#else
-    remove(temp.c_str());
-#endif
-    return false;
+    if (!doc.select_layer(active)) return false;
+    out = {std::move(doc),canvas_viewport(view,view.scale),framework_rgba(bg.r,bg.g,bg.b,1)};
+    return true;
 }

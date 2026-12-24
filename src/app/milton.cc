@@ -7,3 +7,4 @@
 #include "milton_flight_path.cc"
 #include "milton_transforms.cc"
 #include "milton_input.cc"
+#include "canvas/editor_scene.cc"

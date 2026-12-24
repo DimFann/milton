@@ -12,6 +12,8 @@ struct Frame {
     Snapshot source{};
     Viewport view{};
     std::size_t rendered_tiles = 0;
+    // Union of changed tiles in pixel coordinates, relative to the previous frame.
+    struct Update { int left, top, right, bottom; } update{};
 
     bool same_view(const Viewport& v, int w, int h) const
     {
@@ -81,6 +83,14 @@ inline bool tile(Frame& frame, int left, int top, int width, int height, int pad
         else region.extend(p);
     }
     if (dirty && !region.overlaps(*dirty)) return true;
+    auto& bounds = frame.update;
+    if (!frame.rendered_tiles) bounds = {left,top,left+width,top+height};
+    else {
+        if (left < bounds.left) bounds.left = left;
+        if (top < bounds.top) bounds.top = top;
+        if (left+width > bounds.right) bounds.right = left+width;
+        if (top+height > bounds.bottom) bounds.bottom = top+height;
+    }
     ++frame.rendered_tiles;
     std::vector<Pixel> dst(w*h), buffer;
     std::vector<float> mask;
