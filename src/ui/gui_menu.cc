@@ -1,6 +1,10 @@
+// Portions from upstream src/gui.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 void
 gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_settings, b32* reset_gui)
 {
+    localization_bindings(&milton->settings->bindings);
     // Menu ----
     int menu_style_stack = 0;
 
@@ -16,7 +20,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     b32 save_file = false;
                     if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
                         if ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) {
-                            save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), "Save?");
+                            save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), loc(TXT_dialog_save));
                         }
                     }
                     if ( save_file ) {
@@ -27,8 +31,8 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                             milton_save(milton);
                             b32 del = platform_delete_file_at_config(TO_PATH_STR("MiltonPersist.mlt"), DeleteErrorTolerance_OK_NOT_EXIST);
                             if ( del == false ) {
-                                platform_dialog("Could not delete contents. The work will be still be there even though you saved it to a file.",
-                                                "Info");
+                                platform_dialog(loc(TXT_dialog_could_not_delete_contents_the_work_will_be),
+                                                loc(TXT_ui_info));
                             }
                         }
                     }
@@ -45,7 +49,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     if ( ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) ) {
                         b32 save_file = false;
                         if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
-                            save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), "Save?");
+                            save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), loc(TXT_dialog_save));
                         }
                         if ( save_file ) {
                             PATH_CHAR* name = platform_save_dialog(FileKind_MILTON_CANVAS);
@@ -56,8 +60,8 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                                 b32 del = platform_delete_file_at_config(TO_PATH_STR("MiltonPersist.mlt"),
                                                                          DeleteErrorTolerance_OK_NOT_EXIST);
                                 if ( del == false ) {
-                                    platform_dialog("Could not delete default canvas. Contents will be still there when you create a new canvas.",
-                                                    "Info");
+                                    platform_dialog(loc(TXT_could_not_delete_default_canvas),
+                                                    loc(TXT_ui_info));
                                 }
                             }
                         }
@@ -68,7 +72,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                         input->flags |= MiltonInputFlags_OPEN_FILE;
                     }
                 }
-                if ( ImGui::MenuItem("Save Milton Canvas", "Ctrl+S") ) {
+                if ( ImGui::MenuItem(loc(TXT_ui_save_milton_canvas)) ) {
                     if ( !(milton->flags & MiltonStateFlags_DEFAULT_CANVAS) ) {
                         input->flags |= MiltonInputFlags_SAVE_FILE;
                     } else {
@@ -86,7 +90,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                                                                  DeleteErrorTolerance_OK_NOT_EXIST);
                         if ( del == false ) {
                             platform_dialog(loc(TXT_could_not_delete_default_canvas),
-                                            "Info");
+                                            loc(TXT_ui_info));
                         }
                     }
                 }
@@ -94,7 +98,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     milton_enter_mode(milton, MiltonMode::EXPORTING);
                     gui->exporter.use_selection = false;
                 }
-                if ( ImGui::MenuItem("Export Selected Area...", NULL, false,
+                if ( ImGui::MenuItem(loc(TXT_ui_export_selected_area), NULL, false,
                                      selection_export_region(milton) != NULL) ) {
                     milton_enter_mode(milton, MiltonMode::EXPORTING);
                     gui->exporter.use_selection = true;
@@ -117,7 +121,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     input->flags |= MiltonInputFlags_REDO;
                 }
                 ImGui::Separator();
-                if ( ImGui::MenuItem("Optimize...") ) {
+                if ( ImGui::MenuItem(loc(TXT_ui_optimize)) ) {
                     optimize_request(milton);
                 }
                 ImGui::EndMenu();
@@ -126,7 +130,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
             if ( ImGui::BeginMenu(loc(TXT_canvas), /*enabled=*/true) ) {
                 if ( ImGui::BeginMenu(loc(TXT_set_background_color)) ) {
                     gui_background_picker(milton, BackgroundPickerSource_MENU);
-                    ImGui::TextDisabled("Preview is approximate until released.");
+                    ImGui::TextDisabled("%s", loc(TXT_ui_preview_is_approximate_until_released));
                     ImGui::EndMenu();
                 }
                 if ( ImGui::MenuItem(loc(TXT_zoom_in)) ) {
@@ -138,11 +142,11 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                 ImGui::EndMenu();
             }
             if ( ImGui::BeginMenu(loc(TXT_tools)) ) {
-                if ( ImGui::MenuItem("Hotkeys...") ) {
+                if ( ImGui::MenuItem(loc(TXT_ui_hotkeys_detail)) ) {
                     gui->show_hotkeys = true;
                     milton_set_gui_visibility(milton, true);
                 }
-                if ( ImGui::MenuItem("Tablet Input Settings...") ) {
+                if ( ImGui::MenuItem(loc(TXT_ui_tablet_input_settings)) ) {
                     if ( !show_settings ) { *gui->original_settings = *milton->settings; }
                     show_settings = true;
                     gui->focus_tablet_settings = true;
@@ -175,8 +179,10 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     f32 opacities[] = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f };
                     for ( i32 i = 0; i < array_count(opacities); ++i ) {
                         char entry[128] = {};
-                        snprintf(entry, array_count(entry), "%s %d%% - [%d]",
-                                 loc(TXT_set_opacity_to), (int)(100 * opacities[i]), i == 9 ? 0 : i+1);
+                        char key[64];
+                        hotkey_label(&milton->settings->bindings.bindings[Action_SET_BRUSH_ALPHA_10 + i], key, sizeof(key));
+                        snprintf(entry, array_count(entry), "%s %d%% - [%s]",
+                                 loc(TXT_set_opacity_to), (int)(100 * opacities[i]), key);
                         if ( ImGui::MenuItem(entry) ) {
                             milton_set_brush_alpha(milton, opacities[i]);
                         }
@@ -219,21 +225,28 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     *reset_gui = true;
                 }
 
-                if ( ImGui::MenuItem("Flight Path", NULL, milton->gui->show_flight_path) ) {
+                if ( ImGui::MenuItem(loc(TXT_ui_flight_path), NULL, milton->gui->show_flight_path) ) {
                     milton->gui->show_flight_path = !milton->gui->show_flight_path;
                     milton_set_gui_visibility(milton, true);
                 }
 
-                if ( ImGui::MenuItem("Perspective", NULL, milton->gui->show_perspective) ) {
+                if ( ImGui::MenuItem(loc(TXT_ui_perspective), NULL, milton->gui->show_perspective) ) {
                     milton->gui->show_perspective = !milton->gui->show_perspective;
                     milton_set_gui_visibility(milton, true);
                 }
 
 #if MILTON_ENABLE_PROFILING
-                if ( ImGui::MenuItem("Toggle Debug Data [BACKQUOTE]") ) {
+                if ( ImGui::MenuItem(loc(TXT_ui_toggle_debug_data_backquote)) ) {
                     milton->viz_window_visible = !milton->viz_window_visible;
                 }
 #endif
+                ImGui::EndMenu();
+            }
+            if ( ImGui::BeginMenu(loc(TXT_ui_language)) ) {
+                if (ImGui::MenuItem("English", NULL, current_language() == Language::English))
+                    set_language(Language::English);
+                if (ImGui::MenuItem("Español", NULL, current_language() == Language::Spanish))
+                    set_language(Language::Spanish);
                 ImGui::EndMenu();
             }
             if ( ImGui::BeginMenu(loc(TXT_help)) ) {
@@ -244,9 +257,9 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                 if ( ImGui::MenuItem(loc(TXT_milton_version)) ) {
                     char buffer[1024];
                     snprintf(buffer, array_count(buffer),
-                             "Milton version %d.%d.%d",
+                             loc(TXT_ui_milton_version_d_d_d),
                              MILTON_MAJOR_VERSION, MILTON_MINOR_VERSION, MILTON_MICRO_VERSION);
-                    platform_dialog(buffer, "Milton Version");
+                    platform_dialog(buffer, loc(TXT_milton_version));
                 }
                 if (  ImGui::MenuItem(loc(TXT_website))  ) {
                     platform_open_link("http://miltonpaint.com");
@@ -262,7 +275,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
             WallTime lst = milton->persist->last_save_time;
 
             // TODO: Translate!
-            snprintf(msg, 1024, "\t%s -- Last saved: %.2d:%.2d:%.2d\t\tZoom level %.6f%s",
+            snprintf(msg, 1024, loc(TXT_ui_t_s_last_saved_2d_2d_2d),
                      (milton->flags & MiltonStateFlags_DEFAULT_CANVAS) ? loc(TXT_OPENBRACKET_default_canvas_CLOSE_BRACKET):
                      file_name,
                      lst.hours, lst.minutes, lst.seconds,
@@ -271,7 +284,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                      // our calculations in other places, we don't do the
                      // divide.
                      milton_zoom_level(milton, milton->view->scale),
-                     milton_coordinate_resolution(milton) == MLT_RESOLUTION_DEEP ? "" : " (legacy zoom)");
+                     milton_coordinate_resolution(milton) == MLT_RESOLUTION_DEEP ? "" : loc(TXT_ui_legacy_zoom));
 
             if ( ImGui::BeginMenu(msg, /*bool enabled = */false) ) {
                 ImGui::EndMenu();
@@ -294,27 +307,27 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                 if ( gui_small_icon_button("reset_rotation", GuiIcon_RESET_ROTATION, "R") ) {
                     milton_reset_rotation(milton);
                 }
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset Rotation"); }
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_reset_rotation)); }
                 if ( gui_small_icon_button("reset_zoom", GuiIcon_RESET_ZOOM, "Z") ) {
                     milton_reset_zoom(milton);
                 }
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset Zoom"); }
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_reset_zoom)); }
                 if ( gui_small_icon_button("home", GuiIcon_HOME, "H") ) {
                     milton_go_home(milton);
                 }
                 if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Canvas origin, default zoom level and no rotation.");
+                    ImGui::SetTooltip("%s", loc(TXT_ui_canvas_origin_default_zoom_level_and_no));
                 }
                 if ( gui_small_icon_button("nearest", GuiIcon_NEAREST, "N") ) {
                     milton_center_on_nearest_stroke(milton);
                 }
                 if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Centre on the nearest stroke in a visible layer, keeping the zoom.");
+                    ImGui::SetTooltip("%s", loc(TXT_ui_centre_on_the_nearest_stroke_in_a));
                 }
                 if ( gui_small_icon_button("flip", GuiIcon_FLIP, "F") ) {
                     milton_flip_canvas_horizontal(milton);
                 }
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Flip horizontally"); }
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_flip_horizontally)); }
             }
             ImGui::EndMainMenuBar();
         }

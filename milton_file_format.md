@@ -150,3 +150,33 @@ and blends back to diameter-based spacing by 3%. It raises the interval for
 tips wider than roughly 4,096 pixels at the drawing scale to bound dab sampling.
 Versions 15 and 16 use the saved view scale as the drawing scale because the
 original stroke zoom was never recorded.
+
+
+## MLTA framework draft, version 1
+
+`src/persistence/mlta.h` serializes committed strokes from `mlt::Document`.
+Milton continues to load and save MLT. MLTA has no legacy reader.
+
+All numeric fields are little-endian. The eight-byte header is ASCII
+`MLTA` followed by the 32-bit version number 1. Each chunk starts with a
+four-byte ASCII tag and an unsigned 32-bit payload length in bytes.
+There is no padding. Unknown chunks are skipped, and incomplete chunks
+invalidate the whole load. An empty document has only a header.
+
+Each `STRK` chunk adds one stroke in drawing order. Its payload is 32 bytes
+of metadata followed by 24 bytes for each sample.
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | u32 | Tip, 0 round, 1 rectangle, 2 bristle |
+| 4 | i64 | Positive radius in canvas units |
+| 12 | u32 | Packed color, most significant byte red, then green, blue, alpha |
+| 16 | f32 | Minimum size fraction in [0, 1] |
+| 20 | f32 | Aspect ratio in (0, 1] |
+| 24 | u32 | Pressure changes size, 0 or 1 |
+| 28 | u32 | Nonzero sample count |
+
+Each sample stores two signed 64-bit canvas coordinates, one IEEE 754
+binary32 pressure in [0, 1] and a finite binary32 tilt angle in radians.
+The decoder accepts up to 1,048,576 strokes and 8,388,608 total samples.
+Transient previews, undo history, viewports and GPU state are excluded.

@@ -1,3 +1,6 @@
+// Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 // Each backend owns a bounded cache of bitmap tip textures.
 static void
 gpu_release_bitmap_textures(RenderBackend* r)

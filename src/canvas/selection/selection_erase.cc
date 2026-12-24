@@ -104,7 +104,7 @@ sel_cleanup_layer(Milton* milton, Layer* l)
 {
     if ( !l || l->strokes.count < 2 ) { sel_toast(milton, 0); return; }
     if ( layer_has_replay_dependencies(l) ) {
-        platform_dialog("Cleanup could change the appearance of Blur strokes or isolated merged groups on this layer.", "Cannot clean up layer");
+        platform_dialog(loc(TXT_dialog_cleanup_could_change_the_appearance_of_blur_strokes), loc(TXT_dialog_cannot_clean_up_layer));
         return;
     }
     i64 count = l->strokes.count;
@@ -240,12 +240,12 @@ layer_merge_down(Milton* milton)
     Layer* up = milton->canvas->working_layer;
     Layer* dn = up ? up->prev : NULL;
     if ( !dn || !(up->flags & LayerFlags_VISIBLE) || !(dn->flags & LayerFlags_VISIBLE) ) {
-        platform_dialog("Merge Down requires two visible layers.", "Cannot merge layers");
+        platform_dialog(loc(TXT_dialog_merge_down_requires_two_visible_layers), loc(TXT_dialog_cannot_merge_layers));
         return false;
     }
     if ( max(layer::group_depth(up->groups), layer::group_depth(dn->groups)) >= MAX_LAYER_GROUP_DEPTH
          || layer::group_count(up->groups) + layer::group_count(dn->groups) + 2 > MAX_LAYER_GROUP_COUNT ) {
-        platform_dialog("This merge would exceed the isolated group nesting or count limit.", "Cannot merge layers");
+        platform_dialog(loc(TXT_dialog_this_merge_would_exceed_the_isolated_group_nesting), loc(TXT_dialog_cannot_merge_layers));
         return false;
     }
     selection_finish(milton);

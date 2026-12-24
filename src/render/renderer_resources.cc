@@ -213,7 +213,7 @@ struct RenderBackend
     u32 bitmap_texture_next;
     CanvasWorker* canvas_worker;
     bool background_context;
-    SDL_atomic_t* cancel_generation;
+    SDL_AtomicInt* cancel_generation;
     int request_generation;
     CanvasTileCache* tiles;
     Arena* tile_arena;
@@ -382,7 +382,7 @@ struct RenderBackend
 static bool
 gpu_render_cancelled(const RenderBackend* r)
 {
-    return r->cancel_generation && r->request_generation < SDL_AtomicGet(r->cancel_generation);
+    return r->cancel_generation && r->request_generation < SDL_GetAtomicInt(r->cancel_generation);
 }
 
 enum GLVendor

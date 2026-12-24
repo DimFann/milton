@@ -10,6 +10,7 @@
 #include "system_includes.h"
 #include "utils.h"
 #include "vector.h"
+#include "input/sdl3_pen.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -96,6 +97,10 @@ struct PlatformState
     LayoutType keyboard_layout;
 
     SDL_Window* window;
+    mlt::SDL3Pen pen;
+    mlt::TabletFrame tablet;
+    bool legacy_tablet;
+    Uint32 legacy_event;
 
     PlatformSpecific* specific;
 
@@ -119,7 +124,7 @@ typedef struct TabletState_s TabletState;
 
 int milton_main(bool is_fullscreen, char* file_to_open);
 
-void    platform_init(PlatformState* platform, SDL_SysWMinfo* sysinfo);
+void    platform_init(PlatformState* platform, SDL_Window* window);
 void    platform_deinit(PlatformState* platform);
 
 void    platform_setup_cursor(Arena* arena, PlatformState* platform);
@@ -132,7 +137,7 @@ void    platform_cursor_set_position(PlatformState* platform, v2i pos);
 // Get cursor position in client-rect space, whether or not it is within the client rect.
 v2i     platform_cursor_get_position(PlatformState* platform);
 
-EasyTabResult platform_handle_sysevent(PlatformState* platform, SDL_SysWMEvent* sysevent);
+EasyTabResult platform_handle_sysevent(PlatformState* platform, const SDL_Event& native_event);
 #if defined(_WIN32)
 bool          platform_is_ink_event(const SDL_Event& event);
 EasyTabResult platform_handle_ink_event(const SDL_Event& event, v2i* position);

@@ -1,3 +1,6 @@
+// Portions from upstream src/gui.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 gui_pressure_curve_editor(MiltonSettings* s, f32 ui_scale)
 {
     if ( s->pressure_curve_count < 2 || s->pressure_curve_count > PRESSURE_CURVE_MAX ) {
@@ -87,8 +90,8 @@ gui_pressure_curve_editor(MiltonSettings* s, f32 ui_scale)
         float r = ui_scale * 4.0f;
         dl->AddRectFilled(ImVec2(sp.x - r, sp.y - r), ImVec2(sp.x + r, sp.y + r), IM_COL32(130, 130, 255, 255));
     }
-    ImGui::TextWrapped("X: input pressure, Y: output pressure. Click to add a point, drag to move, right-click a point to remove.");
-    if ( ImGui::Button("Reset curve") ) { pressure_curve_reset(s); }
+    ImGui::TextWrapped("%s", loc(TXT_ui_x_input_pressure_y_output_pressure_click));
+    if ( ImGui::Button(loc(TXT_ui_reset_curve)) ) { pressure_curve_reset(s); }
 }
 
 static void
@@ -144,7 +147,7 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s*4, s*4));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
-    if ( ImGui::Begin("Tools", NULL, flags) ) {
+    if ( ImGui::Begin(loc_window(TXT_tools), NULL, flags) ) {
         ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
         const ImVec2 grip_pos = ImGui::GetCursorScreenPos();
         ImGui::InvisibleButton("##move_toolbar", ImVec2(s*kToolButtonSize, s*10));
@@ -157,7 +160,7 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
         }
         if ( held || hovered ) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-            if ( hovered && !held ) { ImGui::SetTooltip("Drag to an edge or just inside the docked panes"); }
+            if ( hovered && !held ) { ImGui::SetTooltip("%s", loc(TXT_ui_drag_to_an_edge_or_just_inside)); }
         }
         ImDrawList* draw = ImGui::GetWindowDrawList();
         const f32 center = grip_pos.x + s*kToolButtonSize*0.5f;
@@ -173,10 +176,10 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
             { TXT_switch_to_eraser,              Action_MODE_ERASER,              MiltonMode::ERASER,              "Eraser", GuiIcon_ERASE },
             { TXT_Action_MODE_BLUR,              Action_MODE_BLUR,                MiltonMode::BLUR,                "Blur",   GuiIcon_BLUR  },
             { TXT_Action_MODE_LIQUEFY,           Action_MODE_LIQUEFY,             MiltonMode::LIQUEFY,             "Liquefy", GuiIcon_LIQUEFY },
-            { TXT_switch_to_primitive_line,      Action_MODE_PRIMITIVE_LINE,      MiltonMode::PRIMITIVE_LINE,      "Line",   GuiIcon_LINE  },
-            { TXT_switch_to_primitive_rectangle, Action_MODE_PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_RECTANGLE, "Rect",   GuiIcon_RECT  },
-            { TXT_switch_to_primitive_grid,      Action_MODE_PRIMITIVE_GRID,      MiltonMode::PRIMITIVE_GRID,      "Grid",   GuiIcon_GRID  },
-            { TXT_Action_MODE_FILL,              Action_MODE_FILL,                MiltonMode::FILL,                "Fill",   GuiIcon_FILL  },
+            { TXT_switch_to_primitive_line,      Action_MODE_PRIMITIVE_LINE,      MiltonMode::PRIMITIVE_LINE,      loc(TXT_ui_line),   GuiIcon_LINE  },
+            { TXT_switch_to_primitive_rectangle, Action_MODE_PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_RECTANGLE, loc(TXT_ui_rect),   GuiIcon_RECT  },
+            { TXT_switch_to_primitive_grid,      Action_MODE_PRIMITIVE_GRID,      MiltonMode::PRIMITIVE_GRID,      loc(TXT_switch_to_primitive_grid),   GuiIcon_GRID  },
+            { TXT_Action_MODE_FILL,              Action_MODE_FILL,                MiltonMode::FILL,                loc(TXT_ui_fill),   GuiIcon_FILL  },
             { TXT_Action_MODE_MEMBRANE,          Action_MODE_MEMBRANE,            MiltonMode::MEMBRANE,          "Membrane", GuiIcon_MEMBRANE },
         };
         const ImVec2 button(s*kToolButtonSize, s*kToolButtonSize);
@@ -203,26 +206,25 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
             if ( armed ) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_ButtonActive]);
             }
-            if ( gui_icon_button("Lasso", GuiIcon_LASSO, "Lasso", button, tool_icon) ) {
+            if ( gui_icon_button(loc(TXT_ui_lasso), GuiIcon_LASSO, loc(TXT_ui_lasso), button, tool_icon) ) {
                 selection_command(milton, SelCmd_ARM_LASSO);
             }
             if ( armed ) { ImGui::PopStyleColor(); }
             if ( ImGui::IsItemHovered() ) {
                 char key[64];
                 hotkey_label(&milton->settings->bindings.bindings[Action_SELECT_LASSO], key, sizeof(key));
-                ImGui::SetTooltip("Select an area [%s]; Shift+drag adds to it, Alt+drag removes from it. "
-                                  "Drawing is clipped to it, Ctrl+T or Ctrl+drag transforms its strokes", key);
+                ImGui::SetTooltip(loc(TXT_ui_select_an_area_s_shift_drag_adds), key);
             }
         }
 
         // Optimize pinned to the bottom of the panel.
         {
             ImGui::SetCursorPosY(ImGui::GetWindowHeight() - button.y - ImGui::GetStyle().WindowPadding.y);
-            if ( gui_icon_button("Optimize", GuiIcon_WRENCH, "Optimize", button, tool_icon) ) {
+            if ( gui_icon_button(loc(TXT_ui_optimize_label), GuiIcon_WRENCH, loc(TXT_ui_optimize_label), button, tool_icon) ) {
                 optimize_request(milton);
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Optimize the view, selected layer or canvas (clears undo history)");
+                ImGui::SetTooltip("%s", loc(TXT_ui_optimize_the_view_selected_layer_or_canvas));
             }
         }
     }
@@ -386,7 +388,7 @@ static bool
 gui_save_brush_library(const BrushLibrary& library)
 {
     if ( brush_library_save(library) ) { return true; }
-    platform_dialog("Could not save the brush library. The previous file was kept.", "Brush library");
+    platform_dialog(loc(TXT_dialog_could_not_save_the_brush_library_the_previous), loc(TXT_dialog_brush_library));
     return false;
 }
 
@@ -442,7 +444,7 @@ gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
     static std::vector<GLuint> thumbnails;
 
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Patterns");
+    ImGui::TextUnformatted(loc(TXT_ui_patterns));
     ImGui::SameLine();
     if ( gui_small_icon_button("import_pattern", GuiIcon_ADD, "+") ) {
         if ( PATH_CHAR* path = platform_open_dialog(FileKind_BRUSH_PATTERN) ) {
@@ -450,15 +452,15 @@ gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
             const bool imported = brush_pattern_load_png(path, &pattern);
             mlt_free(path, "Strings");
             if ( !imported ) {
-                platform_dialog("Select a readable PNG with dimensions up to 2048 x 2048.", "Brush library");
+                platform_dialog(loc(TXT_dialog_select_a_readable_png_with_dimensions_up_to), loc(TXT_dialog_brush_library));
             } else if ( !brush_library_add_pattern(&library, std::move(pattern)) ) {
-                platform_dialog("The brush pattern library is full.", "Brush library");
+                platform_dialog(loc(TXT_dialog_the_brush_pattern_library_is_full), loc(TXT_dialog_brush_library));
             } else if ( !gui_select_bitmap_pattern(library, selection, (i32)library.patterns.size()) ) {
                 library.patterns.pop_back();
             }
         }
     }
-    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Import a PNG pattern"); }
+    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_import_a_png_pattern)); }
 
     thumbnails.resize(library.patterns.size());
     if ( selection > 0 ) {
@@ -469,14 +471,14 @@ gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
                 glDeleteTextures(1, &thumbnails[index]);
                 thumbnails.erase(thumbnails.begin() + index);
             } else {
-                platform_dialog("Could not delete the pattern. The previous file was kept.", "Brush library");
+                platform_dialog(loc(TXT_dialog_could_not_delete_the_pattern_the_previous_file), loc(TXT_dialog_brush_library));
             }
         }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete selected pattern from the library"); }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_delete_selected_pattern_from_the_library)); }
     }
 
     if ( library.patterns.empty() ) {
-        ImGui::TextUnformatted("No patterns");
+        ImGui::TextUnformatted(loc(TXT_ui_no_patterns));
         return;
     }
 
@@ -486,12 +488,13 @@ gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
     const float cell_size = image_size + 2 * padding;
     const float row_height = cell_size + style.ItemSpacing.y;
     const float column_width = cell_size + style.ItemSpacing.x;
-    const float available_width = ImGui::GetContentRegionAvailWidth() - style.ScrollbarSize - 2 * style.WindowPadding.x;
+    const float available_width = ImGui::GetContentRegionAvail().x - style.ScrollbarSize - 2 * style.WindowPadding.x;
     const int columns = max(1, (int)((available_width + style.ItemSpacing.x) / column_width));
     const int rows = ((int)library.patterns.size() + columns - 1) / columns;
     const float grid_height = min(rows, 2) * row_height - style.ItemSpacing.y + 2 * style.WindowPadding.y;
     if ( ImGui::BeginChild("pattern_grid", ImVec2(0, grid_height), true, ImGuiWindowFlags_AlwaysVerticalScrollbar) ) {
-        ImGuiListClipper clipper(rows, row_height);
+        ImGuiListClipper clipper;
+        clipper.Begin(rows, row_height);
         while ( clipper.Step() ) {
             for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
                 const int end = min((int)library.patterns.size(), (row + 1) * columns);
@@ -507,10 +510,12 @@ gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
                         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
                     }
                     const auto image = (ImTextureID)(intptr_t)thumbnail;
-                    if ( ImGui::ImageButton(image, ImVec2(image_size, image_size), ImVec2(0, 0), ImVec2(1, 1),
-                                            padding, ImVec4(0.12f, 0.12f, 0.12f, 1.0f)) ) {
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2((float)padding, (float)padding));
+                    if ( ImGui::ImageButton("##pattern", image, ImVec2(image_size, image_size), ImVec2(0, 0), ImVec2(1, 1),
+                                            ImVec4(0.12f, 0.12f, 0.12f, 1.0f)) ) {
                         gui_select_bitmap_pattern(library, selection, i + 1);
                     }
+                    ImGui::PopStyleVar();
                     if ( selected ) { ImGui::PopStyleColor(); }
                     if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", pattern.name); }
                     ImGui::PopID();
@@ -528,7 +533,7 @@ gui_presets_section(Milton* milton)
     if ( kind != BrushEnum_PEN && kind != BrushEnum_ERASER ) { return; }
     BrushLibrary& library = milton->brush_library ? *milton->brush_library : user_brush_library();
     if ( !library.writable ) {
-        ImGui::TextWrapped("Brush library could not be opened.");
+        ImGui::TextWrapped("%s", loc(TXT_ui_brush_library_could_not_be_opened));
         return;
     }
     const bool bitmap_enabled = milton->settings->enable_bitmap_brushes != 0;
@@ -546,7 +551,7 @@ gui_presets_section(Milton* milton)
 
     ImGui::Separator();
     ImGui::AlignTextToFramePadding();
-    ImGui::Text("Presets");
+    ImGui::Text("%s", loc(TXT_ui_presets));
     ImGui::SameLine();
     if ( gui_small_icon_button("add_preset", GuiIcon_ADD, "+") && presets.size() < MAX_BRUSH_PRESETS ) {
         begin_edit();
@@ -562,9 +567,9 @@ gui_presets_section(Milton* milton)
         p->bristles = library.bristles;
         p->bristle_overlap = p->shape == BrushShape_BRISTLE && library.bristle_overlap;
     }
-    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("New preset from the current settings"); }
+    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_new_preset_from_the_current_settings)); }
     ImGui::SameLine();
-    ImGui::PushItemWidth(ImGui::GetContentRegionAvailWidth());
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
     gui_brush_preview_slider(milton->settings, true);
     ImGui::PopItemWidth();
 
@@ -582,7 +587,7 @@ gui_presets_section(Milton* milton)
         ImGui::PushID(i);
         const bool preview = side > 0 && !p->bitmap_pattern;
         const ImVec2 origin = ImGui::GetCursorScreenPos();
-        const f32 available = ImGui::GetContentRegionAvailWidth();
+        const f32 available = ImGui::GetContentRegionAvail().x;
         const ImVec2 end = origin + ImVec2(available, max(side, controls_height) + 2 * pad);
         bool use_stamp = false;
         f32 w = max(available - buttons_w, small_w);
@@ -604,7 +609,7 @@ gui_presets_section(Milton* milton)
             else if ( !ImGui::IsItemActive() ) { done = true; }
             if ( done ) {
                 begin_edit();
-                snprintf(p->name, sizeof(p->name), "%s", rename_buffer[0] ? rename_buffer : "Preset");
+                snprintf(p->name, sizeof(p->name), "%s", rename_buffer[0] ? rename_buffer : loc(TXT_ui_preset));
                 rename_idx = -1;
             }
         }
@@ -646,7 +651,7 @@ gui_presets_section(Milton* milton)
                     library.bristle_overlap = previous_overlap;
                 }
             }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Use %s", p->name); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip(loc(TXT_ui_use_s), p->name); }
         }
         ImGui::SameLine();
         if ( gui_small_icon_button("rename", GuiIcon_RENAME, "r") ) {
@@ -654,7 +659,7 @@ gui_presets_section(Milton* milton)
             rename_idx = i;
             rename_grace = 2;
         }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_rename)); }
         if ( preview ) {
             ImGui::SetCursorScreenPos(end - ImVec2(2 * (small_w + pad), small_w + pad));
         } else { ImGui::SameLine(); }
@@ -667,10 +672,10 @@ gui_presets_section(Milton* milton)
             p->bristles = library.bristles;
             p->bristle_overlap = p->shape == BrushShape_BRISTLE && library.bristle_overlap;
         }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current settings to this preset"); }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_save_the_current_settings_to_this_preset)); }
         ImGui::SameLine();
         if ( gui_small_icon_button("delete", GuiIcon_TRASH, "-") ) { to_remove = i; }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete"); }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_delete)); }
         if ( preview ) {
             ImGui::PopStyleVar();
             ImGui::SetCursorScreenPos(origin);
@@ -704,20 +709,20 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(s*6, s*3));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(s*4, s*2));
 
-    const char* title = "Brush Options";
+    const char* title = loc(TXT_brush_options);
     switch ( milton->current_mode ) {
-        case MiltonMode::PEN:                 title = "Tool Options (Brush)";  break;
-        case MiltonMode::ERASER:              title = "Tool Options (Eraser)"; break;
-        case MiltonMode::LIQUEFY:             title = "Tool Options (Liquefy)"; break;
-        case MiltonMode::BLUR:                title = "Tool Options (Blur)";   break;
-        case MiltonMode::PRIMITIVE_LINE:      title = "Tool Options (Line)";   break;
-        case MiltonMode::PRIMITIVE_RECTANGLE: title = "Tool Options (Rect)";   break;
-        case MiltonMode::PRIMITIVE_GRID:      title = "Tool Options (Grid)";   break;
-        case MiltonMode::FILL:                title = "Tool Options (Fill)";   break;
-        case MiltonMode::MEMBRANE:          title = "Tool Options (Membrane)"; break;
+        case MiltonMode::PEN:                 title = loc(TXT_ui_tool_options_brush);  break;
+        case MiltonMode::ERASER:              title = loc(TXT_ui_tool_options_eraser); break;
+        case MiltonMode::LIQUEFY:             title = loc(TXT_ui_tool_options_liquefy); break;
+        case MiltonMode::BLUR:                title = loc(TXT_ui_tool_options_blur);   break;
+        case MiltonMode::PRIMITIVE_LINE:      title = loc(TXT_ui_tool_options_line);   break;
+        case MiltonMode::PRIMITIVE_RECTANGLE: title = loc(TXT_ui_tool_options_rect);   break;
+        case MiltonMode::PRIMITIVE_GRID:      title = loc(TXT_ui_tool_options_grid);   break;
+        case MiltonMode::FILL:                title = loc(TXT_ui_tool_options_fill);   break;
+        case MiltonMode::MEMBRANE:          title = loc(TXT_ui_tool_options_membrane); break;
         default: break;
     }
-    if ( selection_lasso_armed(milton) ) { title = "Tool Options (Lasso)"; }
+    if ( selection_lasso_armed(milton) ) { title = loc(TXT_ui_tool_options_lasso); }
     char title_id[64];
     snprintf(title_id, sizeof(title_id), "%s###brush_options", title);
 
@@ -733,19 +738,19 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             if ( ImGui::SliderInt(loc(TXT_brush_size), &radius, 1, MILTON_MAX_BRUSH_SIZE) ) {
                 milton_set_brush_size(milton, radius);
             }
-            ImGui::SliderInt("Strength", &milton->liquefy_strength, 0, 100, "%d%%");
+            ImGui::SliderInt(loc(TXT_ui_strength), &milton->liquefy_strength, 0, 100, "%d%%");
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Push strength at the center, fading smoothly to zero at the edge.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_push_strength_at_the_center_fading_smoothly));
             }
-            ImGui::Checkbox("All visible layers", &milton->liquefy_all_layers);
+            ImGui::Checkbox(loc(TXT_ui_all_visible_layers), &milton->liquefy_all_layers);
             bool fast_preview = milton->settings->liquefy_fast_preview != 0;
-            if ( ImGui::Checkbox("Fast preview", &fast_preview) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_fast_preview), &fast_preview) ) {
                 milton->settings->liquefy_fast_preview = fast_preview;
                 if ( !fast_preview ) { gpu_clear_liquefy_preview(milton->renderer); }
                 milton_settings_save(milton->settings);
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Warp the last completed canvas while dragging. Turn off to render the edited strokes live.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_warp_the_last_completed_canvas_while_dragging));
             }
             ImGui::PopItemWidth();
             ImGui::End();
@@ -755,7 +760,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         if ( membrane || selection_lasso_armed(milton) ) {
             const bool selected = selection_region(milton) != NULL;
             if ( !selected ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
-            if ( ImGui::Button("Invert", ImVec2(ImGui::GetContentRegionAvailWidth(), 0)) && selected ) {
+            if ( ImGui::Button(loc(TXT_ui_invert), ImVec2(ImGui::GetContentRegionAvail().x, 0)) && selected ) {
                 selection_command(milton, SelCmd_INVERT);
             }
             if ( !selected ) { ImGui::PopStyleVar(); }
@@ -763,41 +768,41 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 char key[64] = {};
                 const Binding* invert = &milton->settings->bindings.bindings[Action_SELECT_INVERT];
                 if ( invert->bound_key ) { hotkey_label(invert, key, sizeof(key)); }
-                ImGui::SetTooltip("%s%s%s", selected ? "Invert selection within the current view" : "Needs an active selection",
+                ImGui::SetTooltip("%s%s%s", selected ? loc(TXT_ui_invert_selection_within_the_current_view) : loc(TXT_ui_needs_an_active_selection),
                                   key[0] ? "  " : "", key);
             }
         }
         if ( membrane ) {
             const f32 gap = ImGui::GetStyle().ItemSpacing.x;
             const f32 width = floorf((ImGui::GetContentRegionAvail().x - gap)*0.5f);
-            if ( ImGui::Button("Grow", ImVec2(width, 0)) ) { selection_command(milton, SelCmd_MEMBRANE_GROW); }
+            if ( ImGui::Button(loc(TXT_ui_grow), ImVec2(width, 0)) ) { selection_command(milton, SelCmd_MEMBRANE_GROW); }
             ImGui::SameLine();
-            if ( ImGui::Button("Shrink", ImVec2(width, 0)) ) { selection_command(milton, SelCmd_MEMBRANE_SHRINK); }
+            if ( ImGui::Button(loc(TXT_ui_shrink), ImVec2(width, 0)) ) { selection_command(milton, SelCmd_MEMBRANE_SHRINK); }
             ImGui::PushItemWidth(-FLT_MIN);
-            ImGui::TextUnformatted("Wrap tension");
+            ImGui::TextUnformatted(loc(TXT_ui_wrap_tension));
             ImGui::SliderInt("##membrane_tension", &gui->membrane_tension, 0, 100, "%d%%");
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Higher tension bridges more valleys between strokes when you drag a loop. Zero follows the artwork closely.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_higher_tension_bridges_more_valleys_between_strokes));
             }
-            ImGui::TextUnformatted("Outside pressure");
+            ImGui::TextUnformatted(loc(TXT_ui_outside_pressure));
             ImGui::SliderInt("##membrane_outside_pressure", &gui->membrane_outside_pressure, 0, 100, "%d%%");
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Seal narrow breaks in the ink. Higher settings also round the outer edge after wrapping.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_seal_narrow_breaks_in_the_ink_higher));
             }
-            ImGui::TextUnformatted("Result smoothness");
+            ImGui::TextUnformatted(loc(TXT_ui_result_smoothness));
             ImGui::SliderInt("##membrane_smoothness", &gui->membrane_smoothness, 0, 100, "%d%%");
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Fit a smoother vector outline to the next selection or offset. Zero keeps the exact raster contour.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_fit_a_smoother_vector_outline_to_the));
             }
-            ImGui::TextUnformatted("Click gap");
+            ImGui::TextUnformatted(loc(TXT_ui_click_gap));
             ImGui::SliderInt("##membrane_gap", &gui->membrane_gap, 0, 24, "%d px");
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Close small gaps when clicking an enclosed area. Zero keeps gaps open.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_close_small_gaps_when_clicking_an_enclosed));
             }
-            ImGui::TextUnformatted("Offset");
+            ImGui::TextUnformatted(loc(TXT_ui_offset));
             ImGui::SliderInt("##membrane_step", &gui->membrane_step, 1, 16, "%d px");
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Grow or shrink by this many screen pixels at the current zoom.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_grow_or_shrink_by_this_many_screen));
             }
             ImGui::PopItemWidth();
             ImGui::End();
@@ -806,8 +811,8 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         }
         if ( selection_lasso_armed(milton) ) {
             bool whole = milton->settings->lasso_whole != 0;
-            if ( ImGui::Checkbox("Select whole strokes", &whole) ) { milton->settings->lasso_whole = whole ? 1 : 0; milton_settings_save(milton->settings); }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Transform entire strokes instead of cutting them at the selection boundary"); }
+            if ( ImGui::Checkbox(loc(TXT_ui_select_whole_strokes), &whole) ) { milton->settings->lasso_whole = whole ? 1 : 0; milton_settings_save(milton->settings); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_transform_entire_strokes_instead_of_cutting_them)); }
             ImGui::End();
             ImGui::PopStyleVar(3);
             return window_height;
@@ -817,26 +822,25 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             const Binding* fill_key = &milton->settings->bindings.bindings[Action_MODE_FILL];
             char key[64];
             hotkey_label(fill_key, key, sizeof(key));
-            ImGui::Text("Hotkey: %s", fill_key->bound_key == Binding::UNBOUND ? "Unbound" : key);
+            ImGui::Text(loc(TXT_ui_hotkey_s), fill_key->bound_key == Binding::UNBOUND ? loc(TXT_ui_unbound) : key);
             if ( !has_selection ) {
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
-                ImGui::TextWrapped("Fill can only be used when there is an active selection. "
-                                   "Select an area with the Lasso first.");
+                ImGui::TextWrapped("%s", loc(TXT_ui_fill_can_only_be_used_when_there));
                 ImGui::PopStyleColor();
             }
             if ( !has_selection ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
-            if ( gui_icon_button("fill_selection", GuiIcon_FILL, "Fill", ImVec2(ImGui::GetContentRegionAvailWidth(), s*24), s*20)
+            if ( gui_icon_button("fill_selection", GuiIcon_FILL, loc(TXT_ui_fill), ImVec2(ImGui::GetContentRegionAvail().x, s*24), s*20)
                  && has_selection ) {
                 selection_command(milton, SelCmd_FILL);
             }
             if ( !has_selection ) { ImGui::PopStyleVar(); }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip(has_selection ? "Fill the selection with the current colour"
-                                                : "Needs an active selection");
+                ImGui::SetTooltip("%s", has_selection ? loc(TXT_ui_fill_the_selection_with_the_current_colour)
+                                                : loc(TXT_ui_needs_an_active_selection));
             }
             ImGui::PushItemWidth(s*110);
             float opacity = milton->settings->fill_opacity * 100.0f;
-            if ( ImGui::SliderFloat("Fill opacity", &opacity, 1, 100, "%.0f%%") ) {
+            if ( ImGui::SliderFloat(loc(TXT_ui_fill_opacity), &opacity, 1, 100, "%.0f%%") ) {
                 milton->settings->fill_opacity = min(max(opacity / 100.0f, 0.01f), 1.0f);
             }
             if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(milton->settings); }
@@ -847,8 +851,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 milton_settings_save(milton->settings);
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Fill without exceeding the opacity already on the layer, "
-                                  "unless the fill is more opaque");
+                ImGui::SetTooltip("%s", loc(TXT_ui_fill_without_exceeding_the_opacity_already_on));
             }
             ImGui::End();
             ImGui::PopStyleVar(3);
@@ -863,7 +866,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             const float pen_alpha = milton_get_brush_alpha(milton);
             mlt_assert(pen_alpha >= 0.0f && pen_alpha <= 1.0f);
             float mut_alpha = pen_alpha*100;
-            ImGui::SliderFloat(blur ? "Strength" : loc(TXT_opacity), &mut_alpha, 1, 100, "%.0f%%");
+            ImGui::SliderFloat(blur ? loc(TXT_ui_strength) : loc(TXT_opacity), &mut_alpha, 1, 100, "%.0f%%");
 
             mut_alpha /= 100.0f;
             if (mut_alpha > 1.0f ) mut_alpha = 1.0f;
@@ -881,7 +884,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         }
         if ( blur ) {
             bool opacity_smoothing = milton->settings->blur_opacity_smoothing != 0;
-            if ( ImGui::Checkbox("Opacity smoothing mode", &opacity_smoothing) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_opacity_smoothing_mode), &opacity_smoothing) ) {
                 milton->settings->blur_opacity_smoothing = opacity_smoothing ? 1 : 0;
                 milton_settings_save(milton->settings);
             }
@@ -890,43 +893,42 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 const ImVec4 highlight = milton->settings->light_theme ? ImVec4(0.65f, 0.25f, 0.02f, 1)
                                                                       : ImVec4(1, 0.68f, 0.26f, 1);
                 ImGui::TextColored(highlight, "EXPERIMENTAL");
-                ImGui::TextUnformatted("Moves paint opacity toward the most common opacity nearby.\n"
-                                       "Fully transparent and fully opaque samples have less influence.");
+                ImGui::TextUnformatted(loc(TXT_ui_moves_paint_opacity_toward_the_most_common));
                 ImGui::EndTooltip();
             }
             if ( !opacity_smoothing ) {
                 bool spectral = milton->settings->blur_spectral_mixing != 0;
-                if ( ImGui::Checkbox("Spectral mixing", &spectral) ) {
+                if ( ImGui::Checkbox(loc(TXT_ui_spectral_mixing), &spectral) ) {
                     milton->settings->blur_spectral_mixing = spectral;
                     milton_settings_save(milton->settings);
                 }
                 if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Mix nearby colors like pigments. Blue and yellow can blend into green.");
+                    ImGui::SetTooltip("%s", loc(TXT_ui_mix_nearby_colors_like_pigments_blue_and));
                 }
             }
             Brush* brush = &milton->brushes[BrushEnum_BLUR];
             bool size_pressure = brush->pressure_size != 0;
-            if ( ImGui::Checkbox("Size from pressure", &size_pressure) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_size_from_pressure), &size_pressure) ) {
                 brush->pressure_size = size_pressure;
             }
             if ( size_pressure ) {
                 float minimum = brush->pressure_size_min * 100.0f;
-                if ( ImGui::SliderFloat("Min size", &minimum, 0, 100, "%.0f%%") ) {
+                if ( ImGui::SliderFloat(loc(TXT_ui_min_size), &minimum, 0, 100, "%.0f%%") ) {
                     brush->pressure_size_min = minimum / 100.0f;
                 }
             }
-            ImGui::Checkbox("Strength from pressure", &milton->blur_pressure_opacity);
+            ImGui::Checkbox(loc(TXT_ui_strength_from_pressure), &milton->blur_pressure_opacity);
             bool continuous = milton->settings->blur_continuous != 0;
-            if ( ImGui::Checkbox("Continuous", &continuous) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_continuous), &continuous) ) {
                 milton->settings->blur_continuous = continuous ? 1 : 0;
                 milton_settings_save(milton->settings);
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Keep applying the current blur mode where the tip is held still.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_keep_applying_the_current_blur_mode_where));
             }
             if ( continuous ) {
                 float rate = clamp(milton->settings->blur_continuous_rate, 1.0f, 30.0f);
-                if ( ImGui::SliderFloat("Rate", &rate, 1.0f, 30.0f, "%.0f / s") ) {
+                if ( ImGui::SliderFloat(loc(TXT_ui_rate), &rate, 1.0f, 30.0f, "%.0f / s") ) {
                     milton->settings->blur_continuous_rate = clamp(rate, 1.0f, 30.0f);
                 }
                 if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(milton->settings); }
@@ -936,12 +938,12 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         if ( milton->current_mode == MiltonMode::PEN || milton->current_mode == MiltonMode::ERASER ) {
             Brush* shape_brush = &milton->brushes[milton_get_brush_enum(milton)];
             bool size_pressure = shape_brush->pressure_size != 0;
-            if ( ImGui::Checkbox("Size from pressure", &size_pressure) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_size_from_pressure), &size_pressure) ) {
                 shape_brush->pressure_size = size_pressure ? 1 : 0;
             }
             if ( size_pressure ) {
                 f32 min_percent = shape_brush->pressure_size_min * 100.0f;
-                if ( ImGui::SliderFloat("Min size", &min_percent, 0.0f, 100.0f, "%.0f%%") ) {
+                if ( ImGui::SliderFloat(loc(TXT_ui_min_size), &min_percent, 0.0f, 100.0f, "%.0f%%") ) {
                     shape_brush->pressure_size_min = clamp(min_percent, 0.0f, 100.0f) / 100.0f;
                 }
             }
@@ -952,11 +954,11 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             constexpr int bitmap_type = BrushShape_COUNT;
             int shape = bitmap_enabled && pattern ? bitmap_type : shape_brush->shape;
             const bool pen = brush_kind == BrushEnum_PEN;
-            const char* shapes[] = {"Round", "Rectangle", "Bristle", "Bitmap"};
-            const char* eraser_shapes[] = {"Round", "Rectangle", "Bitmap"};
+            const char* shapes[] = {loc(TXT_ui_round), loc(TXT_switch_to_primitive_rectangle), loc(TXT_ui_bristle), loc(TXT_ui_bitmap)};
+            const char* eraser_shapes[] = {loc(TXT_ui_round), loc(TXT_switch_to_primitive_rectangle), loc(TXT_ui_bitmap)};
             if ( !pen && shape == bitmap_type ) { shape = 2; }
             const int shape_count = (pen ? 3 : 2) + (bitmap_enabled ? 1 : 0);
-            if ( ImGui::Combo("Brush type", &shape, pen ? shapes : eraser_shapes, shape_count) ) {
+            if ( ImGui::Combo(loc(TXT_ui_brush_type), &shape, pen ? shapes : eraser_shapes, shape_count) ) {
                 if ( !pen && shape == 2 ) { shape = bitmap_type; }
                 const i32 next_pattern = shape == bitmap_type ? (library.patterns.empty() ? -1 : 1) : 0;
                 if ( !bitmap_enabled || gui_select_bitmap_pattern(library, pattern, next_pattern) ) {
@@ -968,49 +970,49 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             if ( bitmap_selected ) {
                 ImGui::Separator();
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.68f, 0.26f, 1.0f));
-                ImGui::TextWrapped("EXPERIMENTAL BITMAP BRUSH");
-                ImGui::TextWrapped("Very expensive to render.");
+                ImGui::TextWrapped("%s", loc(TXT_ui_experimental_bitmap_brush));
+                ImGui::TextWrapped("%s", loc(TXT_ui_very_expensive_to_render));
                 ImGui::PopStyleColor();
                 ImGui::Separator();
                 f32& spacing = library.bitmap_spacing[brush_kind];
-                ImGui::SliderFloat("Spacing", &spacing, BITMAP_SPACING_MIN, BITMAP_SPACING_MAX, "%.2f%%");
+                ImGui::SliderFloat(loc(TXT_ui_spacing), &spacing, BITMAP_SPACING_MIN, BITMAP_SPACING_MAX, "%.2f%%");
                 if ( ImGui::IsItemDeactivatedAfterEdit() ) { gui_save_brush_library(library); }
                 if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Stamp spacing relative to the full-pressure brush diameter. At 1%, spacing follows the view at about one pixel or less.");
+                    ImGui::SetTooltip("%s", loc(TXT_ui_stamp_spacing_relative_to_the_full_pressure));
                 }
             } else if ( bristle ) {
-                if ( ImGui::Checkbox("Bristle Overlap", &library.bristle_overlap) ) {
+                if ( ImGui::Checkbox(loc(TXT_ui_bristle_overlap), &library.bristle_overlap) ) {
                     if ( !gui_save_brush_library(library) ) { library.bristle_overlap = !library.bristle_overlap; }
                 }
                 if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Let bristles build up opacity within a stroke. Preserve opacity overrides this option.");
+                    ImGui::SetTooltip("%s", loc(TXT_ui_let_bristles_build_up_opacity_within_a));
                 }
                 gui_spkl_controls(milton, library, s);
             }
             if ( bristle || (!bitmap_selected && shape_brush->shape == BrushShape_RECTANGLE) ) {
                 f32 aspect_percent = shape_brush->shape_aspect * 100.0f;
-                if ( ImGui::SliderFloat("Aspect", &aspect_percent, 5.0f, 100.0f, "%.0f%%") ) {
+                if ( ImGui::SliderFloat(loc(TXT_ui_aspect), &aspect_percent, 5.0f, 100.0f, "%.0f%%") ) {
                     shape_brush->shape_aspect = clamp(aspect_percent, 5.0f, 100.0f) / 100.0f;
                 }
                 shape_brush->shape_aspect = clamp(shape_brush->shape_aspect, 0.05f, 1.0f);
                 if ( !bristle ) {
                     f32 corner_percent = shape_brush->corner_radius * 100.0f;
-                    if ( ImGui::SliderFloat("Corner Radius", &corner_percent, 0.0f, 100.0f, "%.0f%%") ) {
+                    if ( ImGui::SliderFloat(loc(TXT_ui_corner_radius), &corner_percent, 0.0f, 100.0f, "%.0f%%") ) {
                         shape_brush->corner_radius = corner_percent / 100.0f;
                         gui->flags |= MiltonGuiFlags_SHOWING_PREVIEW;
                     }
                     if ( ImGui::IsItemHovered() ) {
-                        ImGui::SetTooltip("Rounds the four corners. 0%% keeps a sharp rectangle.");
+                        ImGui::SetTooltip("%s", loc(TXT_ui_rounds_the_four_corners_0_keeps_a));
                     }
                 }
             }
             if ( bitmap_selected || bristle || shape_brush->shape == BrushShape_RECTANGLE ) {
                 bool tilt = shape_brush->tilt_angle != 0;
-                if ( ImGui::Checkbox("Tilt rotates tip", &tilt) ) {
+                if ( ImGui::Checkbox(loc(TXT_ui_tilt_rotates_tip), &tilt) ) {
                     shape_brush->tilt_angle = tilt ? 1 : 0;
                 }
                 const f32 max_angle = bristle ? 360.0f : 180.0f;
-                ImGui::SliderFloat(tilt ? "Angle offset" : "Angle", &shape_brush->shape_angle, 0.0f, max_angle, "%.0f deg");
+                ImGui::SliderFloat(tilt ? loc(TXT_ui_angle_offset) : loc(TXT_ui_angle), &shape_brush->shape_angle, 0.0f, max_angle, "%.0f deg");
                 shape_brush->shape_angle = clamp(shape_brush->shape_angle, 0.0f, max_angle);
             }
             if ( bitmap_selected ) { gui_brush_patterns(library, pattern, s); }
@@ -1064,7 +1066,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                     milton_settings_save(milton->settings);
                 }
                 if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Overlaps don't build up past the more opaque paint on this layer.");
+                    ImGui::SetTooltip("%s", loc(TXT_ui_overlaps_don_t_build_up_past_the));
                 }
             }
             }
@@ -1072,12 +1074,12 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
 
         if ( milton->working_stroke.flags & StrokeFlag_ERASER ) {
             bool cut = milton->settings->eraser_cut != 0;
-            if ( ImGui::Checkbox("Cut strokes", &cut) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_cut_strokes), &cut) ) {
                 milton->settings->eraser_cut = cut ? 1 : 0;
                 milton_settings_save(milton->settings);
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Splits strokes along the eraser path instead of erasing pixels.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_splits_strokes_along_the_eraser_path_instead));
             }
             if ( !cut ) {
                 ImGui::Checkbox(loc(TXT_opacity_pressure), &milton->eraser_pressure_opacity);

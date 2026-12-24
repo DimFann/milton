@@ -1,5 +1,4 @@
 #undef main // SDL does things we don't want
-#define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui_internal.h"
 
 #if defined(_WIN32)
@@ -56,7 +55,7 @@ test_ink_message(HWND hwnd, UINT message, int first_x, UINT32 count, bool releas
 static bool
 test_windows_ink()
 {
-    if ( SDL_Init(SDL_INIT_EVENTS) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_EVENTS) ) {
         fprintf(stderr, "Could not initialize SDL event queue: %s\n", SDL_GetError());
         return false;
     }
@@ -117,7 +116,7 @@ test_windows_ink()
     milton.current_mode = MiltonMode::EYEDROPPER;
     test_ink_message(hwnd, WM_POINTERUPDATE, 90, 3, false);
     SDL_Event alias = {};
-    alias.type = SDL_MOUSEMOTION;
+    alias.type = SDL_EVENT_MOUSE_MOTION;
     alias.motion.windowID = platform.window_id;
     alias.motion.x = 4; alias.motion.y = 5;
     passed = passed && SDL_PushEvent(&alias) == 1;
@@ -135,13 +134,13 @@ test_windows_ink()
 
     milton.current_mode = MiltonMode::PEN;
     SDL_Event space = {};
-    space.type = SDL_KEYDOWN;
-    space.key.keysym.sym = SDLK_SPACE;
-    space.key.keysym.scancode = SDL_SCANCODE_SPACE;
+    space.type = SDL_EVENT_KEY_DOWN;
+    space.key.key = SDLK_SPACE;
+    space.key.scancode = SDL_SCANCODE_SPACE;
     passed = passed && SDL_PushEvent(&space) == 1;
     test_ink_message(hwnd, WM_POINTERDOWN, 150, 1, false);
     test_ink_message(hwnd, WM_POINTERUPDATE, 151, 2, false);
-    space.type = SDL_KEYUP;
+    space.type = SDL_EVENT_KEY_UP;
     passed = passed && SDL_PushEvent(&space) == 1;
     test_ink_message(hwnd, WM_POINTERUP, 153, 2, true);
     input = sdl_event_loop(&milton, &platform);
@@ -149,7 +148,7 @@ test_windows_ink()
              && (input.flags & MiltonInputFlags_TRANSFORM_INPUT)
              && (input.flags & MiltonInputFlags_END_STROKE);
 
-    SDL_SetModState(KMOD_LALT);
+    SDL_SetModState(SDL_KMOD_LALT);
     test_ink_message(hwnd, WM_POINTERDOWN, 170, 1, false);
     input = sdl_event_loop(&milton, &platform);
     passed = passed && input.mode_to_set == MiltonMode::EYEDROPPER && platform.is_pointer_down;
@@ -168,7 +167,7 @@ test_windows_ink()
              && (input.flags & MiltonInputFlags_CLICKUP) && !platform.is_pointer_down;
     tablet.PenInProximity = EASYTAB_FALSE;
     SDL_Event button = {};
-    button.type = SDL_MOUSEBUTTONDOWN;
+    button.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     button.button.windowID = platform.window_id;
     button.button.button = SDL_BUTTON_LEFT;
     button.button.x = 50;
@@ -176,11 +175,11 @@ test_windows_ink()
     passed = passed && SDL_PushEvent(&button) == 1;
     input = sdl_event_loop(&milton, &platform);
     passed = passed && input.mode_to_set == MiltonMode::EYEDROPPER && platform.is_pointer_down;
-    button.type = SDL_MOUSEBUTTONUP;
+    button.type = SDL_EVENT_MOUSE_BUTTON_UP;
     passed = passed && SDL_PushEvent(&button) == 1;
     input = sdl_event_loop(&milton, &platform);
     passed = passed && (input.flags & MiltonInputFlags_CLICKUP) && !platform.is_pointer_down;
-    SDL_SetModState(KMOD_NONE);
+    SDL_SetModState(SDL_KMOD_NONE);
 
     // A synthetic mouse release during a stationary pen hold must not
     // complete the lasso. Resume motion, then lift the pen for real.
@@ -191,7 +190,7 @@ test_windows_ink()
     test_ink_message(hwnd, WM_POINTERDOWN, 176, 1, false);
     input = sdl_event_loop(&milton, &platform);
     passed = passed && (input.flags & MiltonInputFlags_PRIMARY_PRESS);
-    button.type = SDL_MOUSEBUTTONUP;
+    button.type = SDL_EVENT_MOUSE_BUTTON_UP;
     passed = passed && SDL_PushEvent(&button) == 1;
     input = sdl_event_loop(&milton, &platform);
     passed = passed && platform.is_pointer_down && !(input.flags & MiltonInputFlags_PRIMARY_RELEASE);
@@ -202,11 +201,11 @@ test_windows_ink()
     input = sdl_event_loop(&milton, &platform);
     passed = passed && !platform.is_pointer_down && (input.flags & MiltonInputFlags_PRIMARY_RELEASE);
     tablet.PenInProximity = EASYTAB_FALSE;
-    button.type = SDL_MOUSEBUTTONDOWN;
+    button.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     passed = passed && SDL_PushEvent(&button) == 1;
     input = sdl_event_loop(&milton, &platform);
     passed = passed && platform.is_pointer_down && (input.flags & MiltonInputFlags_PRIMARY_PRESS);
-    button.type = SDL_MOUSEBUTTONUP;
+    button.type = SDL_EVENT_MOUSE_BUTTON_UP;
     button.button.button = SDL_BUTTON_RIGHT;
     passed = passed && SDL_PushEvent(&button) == 1;
     input = sdl_event_loop(&milton, &platform);
@@ -245,20 +244,19 @@ test_windows_ink()
     platform.is_space_down = platform.is_middle_button_down = platform.is_right_button_down = true;
     platform.is_panning = true;
     ImGui::GetIO().MouseDown[0] = true;
-    ImGui::GetIO().KeysDown[SDL_SCANCODE_SPACE] = true;
+    ImGui::GetKeyData(ImGuiKey_Space)->Down = true;
     ImGui::GetIO().KeyCtrl = true;
     SDL_Event focus = {};
-    focus.type = SDL_WINDOWEVENT;
     focus.window.windowID = platform.window_id;
-    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    focus.type = SDL_EVENT_WINDOW_FOCUS_LOST;
     passed = passed && SDL_PushEvent(&focus) == 1;
     input = sdl_event_loop(&milton, &platform);
     passed = passed && !platform.imgui_pointer_captured && !platform.is_pointer_down
              && !platform.is_space_down && !platform.is_middle_button_down && !platform.is_right_button_down
              && !platform.is_panning && !tablet.PenInProximity && !tablet.Buttons
-             && !ImGui::GetIO().MouseDown[0] && !ImGui::GetIO().KeysDown[SDL_SCANCODE_SPACE]
+             && !ImGui::GetIO().MouseDown[0] && !ImGui::IsKeyDown(ImGuiKey_Space)
              && !ImGui::GetIO().KeyCtrl && (input.flags & MiltonInputFlags_END_STROKE);
-    focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    focus.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
     passed = passed && SDL_PushEvent(&focus) == 1;
     test_ink_message(hwnd, WM_POINTERDOWN, 210, 1, false);
     input = sdl_event_loop(&milton, &platform);
@@ -801,12 +799,12 @@ test_flight_path()
     milton_flight_path_clear_selection(&milton);
     --canvas.flight_path.count;
     path.playhead = 2.0;
-    const bool initialized_cursor_video = SDL_InitSubSystem(SDL_INIT_VIDEO) == 0;
+    const bool initialized_cursor_video = SDL_InitSubSystem(SDL_INIT_VIDEO);
     check(initialized_cursor_video, "initializes SDL for native cursor verification");
     SDL_Cursor* arrow = initialized_cursor_video
-                        ? SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW) : NULL;
+                        ? SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT) : NULL;
     platform.cursor_sizeall = initialized_cursor_video
-                           ? SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_SIZEALL) : NULL;
+                           ? SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_MOVE) : NULL;
     check(arrow && platform.cursor_sizeall, "creates native arrow and move cursors");
     if ( arrow ) { SDL_SetCursor(arrow); }
     auto overlay_frame = [&](ImVec2 pointer, bool down) {
@@ -825,7 +823,7 @@ test_flight_path()
     overlay_frame(ImVec2(500, 300), false);
     check(ImGui::GetMouseCursor() == ImGuiMouseCursor_ResizeAll
           && platform.cursor_sizeall && SDL_GetCursor() == platform.cursor_sizeall
-          && SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE,
+          && SDL_CursorVisible(),
           "hovering a draggable center immediately shows the native move cursor");
     ImGuiWindow* overlay = ImGui::FindWindowByName("##flight_path_overlay");
     bool visible_handles = false;
@@ -889,8 +887,8 @@ test_flight_path()
           "hidden path controls do not request the move cursor");
     ImGui::DestroyContext();
     if ( arrow ) { SDL_SetCursor(arrow); }
-    if ( platform.cursor_sizeall ) { SDL_FreeCursor(platform.cursor_sizeall); }
-    if ( arrow ) { SDL_FreeCursor(arrow); }
+    if ( platform.cursor_sizeall ) { SDL_DestroyCursor(platform.cursor_sizeall); }
+    if ( arrow ) { SDL_DestroyCursor(arrow); }
     if ( initialized_cursor_video ) { SDL_QuitSubSystem(SDL_INIT_VIDEO); }
 
     release(&canvas.flight_path);

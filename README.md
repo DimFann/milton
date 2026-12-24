@@ -4,6 +4,31 @@ Milton is a vector-based drawing & painting application designed to feel like ra
 The application enables deep zoom in and out, and virtually infinite canvas space.
 
 
+## Embedding the experimental canvas
+
+The [minimal SDL3 client](examples/minimal_canvas.cc) owns its window, renderer
+and event loop. To use the same code from another CMake project with Milton
+checked out under `milton`, add the following after defining your app target.
+
+```cmake
+find_package(SDL3 CONFIG REQUIRED)
+add_subdirectory(milton/src/framework)
+target_link_libraries(my_app PRIVATE mlt::sdl3)
+```
+
+Use `mlt::canvas` for CPU-only code. Include `tools/controller.h` for input
+capture and drawing, `brushes/sampler.h` for custom tips, and
+`integration/sdl3/canvas.h` for rendering. A document stores committed strokes
+and the active preview. Each view has an independent center, pixel anchor
+and scale in canvas units per pixel. Keep the selected tool alive while the
+controller uses it. Pass pressure in [0, 1] and the tip angle in radians.
+Cancel capture on focus loss. Clear the render target before calling
+`SDLCanvas::draw` and present it afterwards.
+
+The example supports OpenGL and Vulkan through SDL. The application still
+uses its tiled OpenGL renderer. See the [roadmap](TODO.md) for current tool
+coverage and the [MLTA draft](milton_file_format.md) for stroke storage.
+
 # Fork Info
 This fork adds some quality of life features I've been wanting for years, as well as some rendering & functionality improvements.
 
@@ -38,6 +63,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
     * Shift+F (or the Fill tool's button) fills it with the current color at the chosen opacity, without changing tools.
     * Ctrl+I to invert the selection within the current view, Ctrl+D to clear it.
     * Extremely large spans may be rejected with a precision warning.
+* Choose English or Spanish from the **Language** menu.
 * Common art program shortcuts:
     * Hold W or R and drag to rotate. Both keys can be rebound.
     * Hold Ctrl+Space and drag to zoom.
@@ -52,15 +78,15 @@ This fork adds some quality of life features I've been wanting for years, as wel
 
 
 ### Current Limitations
-* Untested with Wacom/Huion/XP-Pen manufacturer-provided drivers, only tested with OpenTabletDriver using Windows Ink.
+* Tablet input defaults to SDL3. To try the previous driver path, select **Settings → Tablet Input → Legacy tablet input** and restart. Physical tablet support still needs validation.
 * Builds and runs on linux, have not validated all features & tablet functions.
 * No MacOS support, I have no way to validate this.
 
 ### Building - Windows
 
-Install Visual Studio or Visual Studio Build Tools with the **Desktop development with C++** workload, including MSVC and a Windows SDK. SDL2, Dear ImGui, and the other third-party dependencies are bundled in this repository.
+Install Visual Studio or Visual Studio Build Tools with the **Desktop development with C++** workload, including MSVC and a Windows SDK. Install CMake 3.20+ and Python 3.9+ on PATH. SDL3, Dear ImGui, and the other third-party dependencies are bundled in this repository.
 
-Save your work and close Milton first; the application build terminates this repository's running `build\milton.exe`. From the repository root, run:
+Close Milton before rebuilding. From the repository root, run:
 
 ```bat
 .\build.bat
@@ -74,16 +100,16 @@ On Debian or Ubuntu, install the compiler, CMake, and the development libraries 
 
 ```sh
 sudo apt update
-sudo apt install build-essential cmake pkg-config libgtk2.0-dev libx11-dev libxi-dev libgl1-mesa-dev
+sudo apt install build-essential cmake python3 pkg-config libxcursor-dev libxrandr-dev libxtst-dev libxfixes-dev libxext-dev libwayland-dev libxkbcommon-dev libgtk2.0-dev libx11-dev libxi-dev libgl1-mesa-dev
 ```
 
-SDL2 and Dear ImGui are bundled. From the repository root, build with:
+SDL3 and Dear ImGui are bundled. From the repository root, build with:
 
 ```sh
 ./build-lin.sh
 ```
 
-The script builds the bundled SDL2 library and then builds Milton with CMake. The executable is written to `build/Milton`.
+The script verifies the bundled sources, builds the SDL3 library and then builds Milton with CMake. The executable is written to `build/Milton`.
 
 ### Notes from DimFann
 * The changes made are just what work for how I draw. If you have suggestions DM me on Twitter, but the goal of this fork will mostly be to minimize friction with my workflow.

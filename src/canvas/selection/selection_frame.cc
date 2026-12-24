@@ -124,7 +124,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
     // Ctrl+drag on an area starts a Ctrl+T transform and drags its gizmo right away.
     SDL_Keymod press_mods = SDL_GetModState();
     b32 ctrl_transform = !s->xform_mode && !s->active && s->region
-                         && (press_mods & KMOD_CTRL) && !(press_mods & KMOD_ALT);
+                         && (press_mods & SDL_KMOD_CTRL) && !(press_mods & SDL_KMOD_ALT);
 
     b32 rejected = false;
     switch ( s->state ) {
@@ -165,8 +165,8 @@ selection_tick(Milton* milton, MiltonInput const* input)
                 if ( s->armed ) {
                     // Shift adds to the area and Alt removes from it; a plain drag replaces it.
                     SDL_Keymod mods = SDL_GetModState();
-                    s->lasso_op = (mods & KMOD_SHIFT) ? SelLasso_ADD
-                                  : (mods & KMOD_ALT) ? SelLasso_SUBTRACT : SelLasso_REPLACE;
+                    s->lasso_op = (mods & SDL_KMOD_SHIFT) ? SelLasso_ADD
+                                  : (mods & SDL_KMOD_ALT) ? SelLasso_SUBTRACT : SelLasso_REPLACE;
                     reset(&s->lasso);
                     push(&s->lasso, c);
                     s->last_lasso_raster = v2f{(f32)cur.x, (f32)cur.y};
@@ -506,7 +506,7 @@ selection_draw_overlay(Milton* milton)
     Selection* s = milton->selection;
     CanvasView* view = milton->view;
     f32 ui = milton->gui->scale;
-    ImDrawList* dl = ImGui::GetOverlayDrawList();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
 
     const ImU32 dark = IM_COL32(0, 0, 0, 220);
     const ImU32 light = IM_COL32(255, 255, 255, 230);
@@ -698,7 +698,7 @@ selection_draw_overlay(Milton* milton)
                  || point.y < -hs || point.y > view->screen_size.y + hs ) { continue; }
             ImVec2 c = {(f32)point.x, (f32)point.y};
             dl->AddRectFilled(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), light);
-            dl->AddRect(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), dark, 0.0f, ImDrawCornerFlags_All, ui * 1.5f);
+            dl->AddRect(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), dark, 0.0f, ImDrawFlags_RoundCornersAll, ui * 1.5f);
         }
     }
     sel_overlay_set_limited(milton, overlay_limited);

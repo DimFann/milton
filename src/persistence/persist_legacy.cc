@@ -538,7 +538,7 @@ milton_unset_last_canvas_fname()
 {
     b32 del = platform_delete_file_at_config(TO_PATH_STR("saved_path"), DeleteErrorTolerance_OK_NOT_EXIST);
     if ( del == false ) {
-        platform_dialog("The default canvas could not be set to open the next time you run Milton. Please contact the developers.", "Important");
+        platform_dialog(loc(TXT_dialog_the_default_canvas_could_not_be_set_to), loc(TXT_dialog_important));
     }
 }
 
@@ -921,9 +921,8 @@ open_in_legacy_resolution(b32 interactive, char const* reason)
     if ( interactive ) {
         char msg[1024];
         snprintf(msg, sizeof(msg),
-                 "%s\n\nThe drawing will open in legacy zoom mode. It keeps its previous zoom limit "
-                 "and file format, and its artwork is unchanged.", reason);
-        platform_dialog(msg, "Legacy zoom");
+                 loc(TXT_legacy_reason), reason);
+        platform_dialog(msg, loc(TXT_dialog_legacy_zoom));
     }
 }
 
@@ -932,31 +931,27 @@ static void
 upgrade_loaded_legacy_resolution(Milton* milton, b32 interactive)
 {
     if ( interactive
-         && !platform_dialog_yesno("This drawing uses Milton's previous coordinate resolution.\n\n"
-                                   "Upgrade it to allow zooming 256x closer? A backup copy of the original "
-                                   "file is saved next to it first. Older versions of Milton won't be able "
-                                   "to open the upgraded drawing.\n\n"
-                                   "Choose No to keep it in legacy zoom mode.",
-                                   "Deep zoom upgrade") ) {
+         && !platform_dialog_yesno(loc(TXT_deep_upgrade),
+                                   loc(TXT_deep_title)) ) {
         milton_log("Deep zoom upgrade declined; using legacy zoom mode.\n");
         return;
     }
     LegacyResolutionResult check = rescale_loaded_legacy_canvas(milton->canvas, milton->view,
                                                                 milton->brushes, BrushEnum_COUNT, false);
     if ( check != LegacyResolution_OK ) {
-        open_in_legacy_resolution(interactive, "This drawing has coordinates or sizes too large to upgrade for deep zoom.");
+        open_in_legacy_resolution(interactive, loc(TXT_deep_large));
         return;
     }
     PATH_CHAR backup[MAX_PATH] = {};
     if ( !backup_legacy_resolution_file(milton->persist->mlt_file_path, backup) ) {
-        open_in_legacy_resolution(interactive, "A backup of the original drawing could not be saved, so it was not upgraded for deep zoom.");
+        open_in_legacy_resolution(interactive, loc(TXT_deep_backup));
         return;
     }
     LegacyResolutionResult result = rescale_loaded_legacy_canvas(milton->canvas, milton->view,
                                                                  milton->brushes, BrushEnum_COUNT);
     mlt_assert(result == LegacyResolution_OK);
     if ( result != LegacyResolution_OK ) {
-        open_in_legacy_resolution(interactive, "The drawing could not be upgraded for deep zoom.");
+        open_in_legacy_resolution(interactive, loc(TXT_deep_failed));
         return;
     }
     milton->persist->coordinate_resolution = MLT_RESOLUTION_DEEP;

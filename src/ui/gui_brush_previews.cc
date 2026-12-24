@@ -122,6 +122,6 @@ gui_preset_preview(int index, const NamedBrushPreset& p, f32 side)
                        ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1),
                        ImGui::GetColorU32(ImGuiCol_Text, clamp(p.alpha, 0.0f, 1.0f)));
     draw->AddRect(pos, end, ImGui::GetColorU32(ImGuiCol_Text, hovered ? 1.0f : 0.5f));
-    if ( hovered ) { ImGui::SetTooltip("Use %s", p.name); }
+    if ( hovered ) { ImGui::SetTooltip(loc(TXT_ui_use_s), p.name); }
     return pressed;
 }

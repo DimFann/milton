@@ -85,7 +85,7 @@ profile_open_preview(Milton* m, SDL_Window* window, const char* output)
     fprintf(stdout, "Ctrl+S including frame %.2f ms, preview %dx%d\n", canvas_profile_elapsed(start),
             m->save_frame.size.w, m->save_frame.size.h);
     if ( (m->flags & MiltonStateFlags_LAST_SAVE_FAILED) || !m->save_frame.pixels ) { return false; }
-    SDL_AtomicSet(&r->canvas_worker->hold, 1);
+    SDL_SetAtomicInt(&r->canvas_worker->hold, 1);
     view->pan_center = {};
     start = SDL_GetPerformanceCounter();
     milton_load(m, false, false);
@@ -99,7 +99,7 @@ profile_open_preview(Milton* m, SDL_Window* window, const char* output)
     r->opening.started = SDL_GetTicks() - 125;
     frame();
     ok &= capture("loading");
-    SDL_AtomicSet(&r->canvas_worker->hold, 0);
+    SDL_SetAtomicInt(&r->canvas_worker->hold, 0);
     ok &= settle();
     ok &= r->opening.started_fade && r->sampling_pixels
           && !memcmp(reference.data(), r->sampling_pixels, reference.size());

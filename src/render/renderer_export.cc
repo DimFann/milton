@@ -1,3 +1,6 @@
+// Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 static void
 gpu_read_export_view(Milton* milton, u8* buffer, const CanvasView& export_view, f32 background_alpha)
 {

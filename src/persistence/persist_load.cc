@@ -1,3 +1,6 @@
+// Portions from upstream src/persist.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 static bool
 read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
 {
@@ -184,7 +187,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 
         if (ok) {
             if ( milton_binary_version < MILTON_MINOR_VERSION ) {
-                if ( !confirm_upgrade || platform_dialog_yesno ("This file will be updated to the new version of Milton. Older versions won't be able to open it. Is this OK?", "File format change") ) {
+                if ( !confirm_upgrade || platform_dialog_yesno (loc(TXT_upgrade_confirm), loc(TXT_upgrade_title)) ) {
                     milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
                     milton_log("Updating this file to latest mlt version.\n");
                 } else {
@@ -198,7 +201,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         }
 
         if ( milton_binary_version > MLT_VERSION_SPECKLE_MAPS ) {
-            platform_dialog("This file was created with a newer version of Milton.", "Could not open.");
+            platform_dialog(loc(TXT_dialog_this_file_was_created_with_a_newer_version), loc(TXT_dialog_could_not_open));
 
             // Stop loading, but exit without prompting.
             ok = false;
@@ -211,7 +214,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             READ(&resolution, sizeof(resolution), 1, fd);
             if ( resolution != MLT_RESOLUTION_LEGACY && resolution != MLT_RESOLUTION_DEEP ) {
                 milton_log("Unsupported canvas coordinate resolution %u.\n", resolution);
-                platform_dialog("This canvas uses an unsupported coordinate resolution.", "Could not open.");
+                platform_dialog(loc(TXT_dialog_this_canvas_uses_an_unsupported_coordinate_resolution), loc(TXT_dialog_could_not_open));
                 ok = false;
                 handled = true;
                 goto END;
@@ -274,7 +277,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         saved_working_layer_id = milton->view->working_layer_id;
 
         if ( milton_magic != MILTON_MAGIC_NUMBER ) {
-            platform_dialog("MLT file could not be loaded. Magic number mismatch.", "Problem");
+            platform_dialog(loc(TXT_dialog_mlt_file_could_not_be_loaded_magic_number), loc(TXT_dialog_problem));
             milton_unset_last_canvas_fname();
             ok = false;
             goto END;
@@ -1115,7 +1118,7 @@ END:
         // Finished loading
         if ( !ok ) {
             if ( !handled ) {
-                platform_dialog("Tried to load a corrupt Milton file or there was an error reading from disk.", "Error");
+                platform_dialog(loc(TXT_dialog_tried_to_load_a_corrupt_milton_file_or), loc(TXT_error));
             }
             milton_reset_canvas_and_set_default(milton);
         } else {

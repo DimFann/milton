@@ -827,15 +827,15 @@ test_settings_startup_persistence()
 static bool
 test_vram_stats()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Cannot initialize VRAM test video: %s\n", SDL_GetError());
         return false;
     }
-    SDL_Window* window = SDL_CreateWindow("VRAM stats test", 0, 0, 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("VRAM stats test", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize VRAM test OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -857,7 +857,7 @@ test_vram_stats()
     fprintf(passed ? stdout : stderr, "VRAM system %.0f / %.0f MB, Milton %.0f MB: %s\n",
             stats.vram_system_used_mb, stats.vram_total_mb, stats.vram_used_mb, passed ? "passed" : "FAILED");
     glDeleteTextures(1, &texture);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return passed;

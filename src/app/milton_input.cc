@@ -1,3 +1,6 @@
+// Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 canvas_view_changed(const RenderSettings* settings, const CanvasView& view, i64 scale)
 {
     const CanvasView& previous = settings->previous_view;
@@ -795,7 +798,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( selection_cursor(milton) != 0 ) {
         brush_outline_should_draw = false;
     }
-    if ( (SDL_GetModState() & KMOD_ALT) && current_mode_is_for_drawing(milton) && !selection_lasso_armed(milton)
+    if ( (SDL_GetModState() & SDL_KMOD_ALT) && current_mode_is_for_drawing(milton) && !selection_lasso_armed(milton)
          && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE && !milton->platform->is_right_button_down ) {
         brush_outline_should_draw = false;  // Alt primes the eyedropper
     }
@@ -830,7 +833,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     const ImVec2 b = ImVec2((f32)cursor.x, (f32)cursor.y);
                     const ImVec2 mid = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
                     const f32 thickness = max(1.0f, milton->gui->scale);
-                    ImDrawList* dl = ImGui::GetOverlayDrawList();
+                    ImDrawList* dl = ImGui::GetForegroundDrawList();
                     dl->AddCircle(mid, 0.5f * sqrtf(dx*dx + dy*dy), IM_COL32(0, 0, 0, 150), 64, thickness + 2);
                     dl->AddCircle(mid, 0.5f * sqrtf(dx*dx + dy*dy), IM_COL32(255, 255, 255, 230), 64, thickness);
                     dl->AddLine(a, b, IM_COL32(255, 255, 255, 140), thickness);
@@ -871,7 +874,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
     if ( (milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED) ) {
         if ( !(milton->flags & MiltonStateFlags_RUNNING) ) {
-            if ( platform_dialog_yesno("You have unsaved changes from an irreversible operation (autosave was paused). Save now?", "Save?") ) {
+            if ( platform_dialog_yesno(loc(TXT_unsaved_operation), loc(TXT_dialog_save)) ) {
                 milton->flags &= ~MiltonStateFlags_AUTOSAVE_BLOCKED;
             }
         }
@@ -898,7 +901,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             milton_save(milton);
             if ( (milton->flags & MiltonStateFlags_RUNNING)
                  && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED) ) {
-                platform_dialog("Could not replace the canvas file. Close any other program using it and retry, or use Save As.", "Save failed");
+                platform_dialog(loc(TXT_dialog_could_not_replace_the_canvas_file_close_any), loc(TXT_dialog_save_failed));
             }
         } else {
 #if MILTON_SAVE_ASYNC
@@ -922,9 +925,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                  && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED) ) {
                 char msg[1024];
                 WallTime lst = milton->persist->last_save_time;
-                snprintf(msg, 1024, "Milton failed to save this canvas. The last successful save was at %.2d:%.2d:%.2d. Try saving to another file?",
+                snprintf(msg, 1024, loc(TXT_save_last),
                          lst.hours, lst.minutes, lst.seconds);
-                b32 another = platform_dialog_yesno(msg, "Try another file?");
+                b32 another = platform_dialog_yesno(msg, loc(TXT_dialog_try_another_file));
                 if ( another ) {
                     // NOTE(possible refactor): There is similar code. Guipp.cpp save_milton_canvas
                     PATH_CHAR* name = platform_save_dialog(FileKind_MILTON_CANVAS);
@@ -933,14 +936,13 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                         milton_set_canvas_file(milton, name);
                         milton_save(milton);
                         if ( (milton->flags & MiltonStateFlags_LAST_SAVE_FAILED) ) {
-                            platform_dialog("Still can't save. Please contact us for help. miltonpaint.com", "Info");
+                            platform_dialog(loc(TXT_dialog_still_can_t_save_please_contact_us_for), loc(TXT_ui_info));
                         } else {
-                            platform_dialog("Success.", "Info");
+                            platform_dialog(loc(TXT_dialog_success), loc(TXT_ui_info));
                         }
                         b32 del = platform_delete_file_at_config(TO_PATH_STR("MiltonPersist.mlt"), DeleteErrorTolerance_OK_NOT_EXIST);
                         if ( del == false ) {
-                            platform_dialog("Could not delete default canvas."
-                                            " Contents will be still there when you create a new canvas.", "Info");
+                            platform_dialog(loc(TXT_could_not_delete_default_canvas), loc(TXT_ui_info));
                         }
                     }
                 }
@@ -1127,7 +1129,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         trigger_async_save(milton);
     }
     SDL_LockMutex(milton->save_mutex);
-    SDL_CondSignal(milton->save_cond);
+    SDL_SignalCondition(milton->save_cond);
     SDL_UnlockMutex(milton->save_mutex);
 #endif
     milton->flight_path->preview_frame_pending = false;
@@ -1139,7 +1141,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     ARENA_VALIDATE(&milton->root_arena);
 }
 
-static SDL_atomic_t g_stroke_mask_serial;
+static SDL_AtomicInt g_stroke_mask_serial;
 
 StrokeMask*
 stroke_mask_create(const v2l* points, i32 count)
@@ -1149,7 +1151,7 @@ stroke_mask_create(const v2l* points, i32 count)
     v2l* copy = (v2l*)calloc((size_t)count, sizeof(v2l));
     if ( !mask || !copy ) { milton_die_gracefully("Cannot allocate selection mask."); }
     memcpy(copy, points, (size_t)count * sizeof(v2l));
-    mask->serial = (u64)SDL_AtomicAdd(&g_stroke_mask_serial, 1) + 1;
+    mask->serial = (u64)SDL_AddAtomicInt(&g_stroke_mask_serial, 1) + 1;
     mask->shape = mask->serial;
     mask->depth = 1;
     mask->count = count;

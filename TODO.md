@@ -1,3 +1,129 @@
+# SDL3 framework roadmap
+
+The host owns its SDL3 window, event loop and presentation. To embed the
+framework, provide SDL3::SDL3, add `src/framework` with CMake's
+`add_subdirectory` and link `mlt::sdl3`. Use `mlt::canvas` for the CPU-only
+document, viewport, tool and MLTA interfaces.
+
+Build `minimal_canvas` and `tablet_inspector` with CMake. Run
+`minimal_canvas opengl` or `minimal_canvas vulkan`. Add `--smoke` after
+the backend name for a hidden draw, undo, redo and pixel readback test.
+In the interactive example, B selects freehand, L selects line and 1–3
+choose round, rectangle and bristle tips. C toggles a custom cross-shaped
+renderer for all strokes using the CPU-only `mlt::sample_stroke` callback. Use the wheel to zoom, middle
+drag to pan, Ctrl+Z to undo and Ctrl+Shift+Z to redo.
+
+Milton uses the shared checked viewport transforms, brush dynamics and SDL3
+pen adapter. Its full document, tiled OpenGL rendering, bitmap support and
+MLT persistence still use the application implementations.
+
+## 0. Baseline and migration checks
+
+- [ ] Use local commit `5714f40` as the behavior reference. Record representative
+  strokes, deep zoom views, tile navigation, selection edits and export images.
+- [ ] Inventory default and custom bindings, unbound actions, menu shortcuts
+  and hard-coded gestures before porting events. Save settings fixtures.
+  Replay the same input sequences and compare actions after each migration.
+  Cover keyboard layouts, keypad and function keys, queued modifiers, repeats,
+  Space navigation, Shift+Alt picker and Ctrl+Alt mouse and pen scrubbing.
+- [ ] Check press and release pairs for peek, brush sizing, zoom and transforms.
+  Test focus loss, ImGui capture, text entry and rebinding. Verify that custom
+  bindings survive restart and settings migration independently of MLTA.
+
+## 1. SDL3 and input
+
+- [x] Lock SDL 3.4.22 (`4efb4a0d95e8187a77f2574d197e6843e483c5bf`)
+  and Dear ImGui 1.93.1 (`1ddd7ee13d12cf2663ca175141e38398fab39711`).
+  Provide an upstream update script. Verify source manifests in local builds
+  and CI, rejecting added, changed or missing files. Keep adapters outside
+  pinned sources. Edit the URL and commit in `dependencies.lock.json` for
+  an upgrade, then run `python tools/dependencies.py --update SDL3` or
+  `python tools/dependencies.py --update imgui` and review the new digest.
+- [x] Port startup, windows, events, DPI, ImGui integration, builds and release
+  packaging. Run the shortcut checks before retiring SDL2.
+- [x] Normalize native SDL3 pen events first. Adapt EasyTab, Wintab and Windows
+  Ink as a selectable fallback. Suppress pen-generated mouse aliases.
+- [ ] Compare pressure, tilt, eraser, packet history
+  and latency in the tablet inspector on physical devices.
+
+## 1a. Live localization
+
+- [x] Select English or Spanish in the Language menu and persist the choice.
+  Use `src/ui/messages.inl` for paired entries and `python tools/check_catalog.py`
+  to check format arguments and common ImGui call sites.
+
+- [ ] Consolidate all user-facing text into one keyed catalog per locale.
+  Include menus, tooltips, panels, shortcut help, dialogs, file filters,
+  default labels, errors and formatted messages. Keep framework error codes,
+  widget IDs, action IDs, file keys and user content independent of language.
+- [ ] Complete English and the existing partial Spanish translation. Add a
+  Language submenu listing languages by native name. Save the locale in app
+  settings. Refresh visible text and open dialogs immediately without losing
+  focus, edits or tool state. Rebuild cached hints on locale or binding changes.
+- [ ] Localize all app-controlled native dialog text. Use application-owned
+  dialogs where system controls cannot follow the selected language and the
+  dialog needs full in-app translation.
+- [ ] Check for hard-coded UI literals, missing translations, format argument
+  mismatches, clipped labels and missing glyphs. Test switching both ways
+  with remapped shortcuts, an open dialog and after restart. Fall back to
+  English for unavailable locales or missing keys.
+
+## 2. Canvas and rendering
+
+- [ ] Extract document, layers, masks, history, spatial queries and independent
+  viewports. Give renderers immutable snapshots and revision IDs. Keep GPU
+  handles out of strokes and tool APIs.
+- [ ] Develop OpenGL and Vulkan together. Select the backend before window
+  creation. Let clients supply their context or device and render target.
+  Keep OpenGL available on systems without Vulkan. Test both with a minimal
+  SDL3 client drawing the same stroke, resizing and shutting down cleanly.
+- [ ] Share scene traversal, tile invalidation and paint operations. Keep
+  shaders, resource lifetime, synchronization and presentation backend-specific.
+  Test worker cancellation, stale frame rejection and GPU completion on both.
+- [ ] Compare both backends against baseline scenes for masks, blending,
+  bristles, blur, preview and export. Define image tolerances per effect.
+  Track input latency, frame times and memory use on the same hardware.
+
+## 3. Brushes, tools and documents
+
+- [x] Share stroke sampling between SDL geometry and custom tip renderers.
+- [ ] Finish extracting smoothing, pressure, tilt, round, rectangle, bristle,
+  speckle, erase, cut, blur, spectral blur and selection fill. Exclude bitmap
+  mode. Demonstrate a custom brush on both renderers.
+- [ ] Register reusable painting, primitive, selection, navigation, transform,
+  liquefy, membrane, sampling and perspective tools. Route Milton shortcuts
+  through the same actions and rerun the baseline input checks.
+- [x] Specify and test versioned MLTA chunks for framework strokes, unknown
+  extensions and malformed data. See `milton_file_format.md`.
+- [ ] Extend MLTA to layers, masks, effects, assets and application metadata
+  as those interfaces move into the framework. Defer legacy conversion.
+- [x] Verify standalone examples, targeted tests and normal Milton builds on
+  Windows and Linux via WSL. Preserve unity fragment ownership during extraction.
+
+## 4. Optional acceleration research (deferred)
+
+- [ ] Profile tile reconstruction, spectral blur, bristle generation and
+  selection processing. Compare portable GPU compute with vendor options such
+  as CUDA only for measured bottlenecks. Include transfer and synchronization
+  time. Require equivalent output and a portable fallback without vendor SDKs.
+
+## 5. Final source attribution audit
+
+- [x] Record [initial comparison evidence](SOURCE_AUDIT.md) for the SDL3 migration.
+- [ ] Fetch [original Milton](https://github.com/serge-rgb/milton) master and
+  record its resolved commit at audit time. The planning reference is
+  `768c0351fd7a221ec047fe91c85830f544a76661`. Compare against upstream
+  history as well as the current tree. Follow renames, splits, copied functions
+  and shaders. Use local history to identify headers added during later work.
+- [ ] Prefer independent implementations where practical. Retain Sergio
+  Gonzalez's notices on reused or adapted original work, including portions
+  of mixed files. Preserve other contributors' notices and license terms.
+  Remove unsupported boilerplate where provenance is clear. Do not add
+  personal copyright claims to purely AI-generated code.
+- [ ] Record evidence for each correction and flag uncertain cases for review.
+  A missing upstream filename alone is insufficient evidence for removal.
+  Leave pinned dependencies intact. Verify the final diff and rerun checks.
+
 # Canvas-space tile renderer
 
 Implemented on `feature/canvas-tile-cache`. Original strokes remain authoritative;

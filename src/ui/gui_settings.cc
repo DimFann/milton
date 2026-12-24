@@ -1,3 +1,13 @@
+static bool tablet_preference(bool save, bool legacy = false)
+{
+    PATH_CHAR path[MAX_PATH] = TO_PATH_STR("tablet-provider.txt");
+    platform_fname_at_config(path, MAX_PATH);
+    FILE* file = platform_fopen(path, save ? TO_PATH_STR("wb") : TO_PATH_STR("rb"));
+    if (!file) return false;
+    const bool value = save ? fputc(legacy ? '1' : '0', file) != EOF : fgetc(file) == '1';
+    return fclose(file) == 0 && value;
+}
+
 static void
 gui_smoothing_slider(const char* label, f32* alpha)
 {
@@ -12,19 +22,19 @@ static void
 gui_brush_preview_slider(MiltonSettings* settings, bool compact)
 {
     constexpr int sizes[] = {0, BRUSH_PREVIEW_FIT, 48, 64};
-    const char* labels[] = {"Off", "Fit", "48px", "64px"};
+    const char* labels[] = {loc(TXT_ui_off), loc(TXT_ui_fit), "48px", "64px"};
     int index = 0;
     for (int i = 0; i < array_count(sizes); ++i) {
         if ( settings->brush_preview_size == sizes[i] ) { index = i; }
     }
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const f32 width = ImGui::CalcItemWidth();
-    if ( ImGui::SliderInt(compact ? "##preview_size" : "Brush preview size", &index, 0, 3, "") ) {
+    if ( ImGui::SliderInt(compact ? "##preview_size" : loc(TXT_ui_brush_preview_size), &index, 0, 3, "") ) {
         settings->brush_preview_size = sizes[ImClamp(index, 0, 3)];
     }
     if ( compact ) {
         if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(settings); }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Brush preview size"); }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_brush_preview_size)); }
         ImGui::RenderTextClipped(pos, pos + ImVec2(width, ImGui::GetFrameHeight()),
                                  labels[ImClamp(index, 0, 3)], nullptr, nullptr, ImVec2(0.5f, 0.5f));
         return;
@@ -49,20 +59,24 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
     MiltonGui* gui = milton->gui;
     MiltonSettings* settings = milton->settings;
     const f32 ui_scale = gui->scale;
-    ImGui::SetNextWindowSize(ImVec2(ui_scale*480, ui_scale*540), ImGuiSetCond_FirstUseEver);
-    if ( ImGui::Begin(loc(TXT_settings)) ) {
+    ImGui::SetNextWindowSize(ImVec2(ui_scale*480, ui_scale*540), ImGuiCond_FirstUseEver);
+    if ( ImGui::Begin(loc_window(TXT_settings)) ) {
         if ( ImGui::Button(loc(TXT_ok)) ) {
             if ( settings->light_theme != gui->original_settings->light_theme
                  && !settings->custom_background_color && !milton->canvas->background_color_set ) {
                 milton_set_background_color(milton, milton_default_background_color(settings));
                 input->flags |= MiltonInputFlags_FULL_REFRESH;
             }
+            if (gui->prefer_legacy_tablet != gui->pending_legacy_tablet &&
+                tablet_preference(true, gui->pending_legacy_tablet))
+                gui->prefer_legacy_tablet = gui->pending_legacy_tablet;
             milton_settings_save(settings);
             *opened = false;
         }
         ImGui::SameLine();
         if ( ImGui::Button(loc(TXT_cancel)) ) {
             *settings = *gui->original_settings;
+            gui->pending_legacy_tablet = gui->prefer_legacy_tablet;
             milton->flight_video->ffmpeg_verified = false;
             milton->flight_video->ffmpeg_version[0] = 0;
             *opened = false;
@@ -72,43 +86,43 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
         ImGui::BeginChild("ScrollRegion");
         if ( gui->focus_tablet_settings ) {
             ImGui::SetScrollY(0);
-            ImGui::SetNextTreeNodeOpen(true);
+            ImGui::SetNextItemOpen(true);
             gui->focus_tablet_settings = false;
         }
-        if ( ImGui::CollapsingHeader("Tablet Input", ImGuiTreeNodeFlags_DefaultOpen) ) {
-            gui_smoothing_slider("Pressure smoothing", &settings->pressure_smoothing);
+        if ( ImGui::CollapsingHeader(loc(TXT_ui_tablet_input), ImGuiTreeNodeFlags_DefaultOpen) ) {
+            ImGui::Checkbox(loc(TXT_ui_legacy_tablet_input_restart_required), &gui->pending_legacy_tablet);
+            gui_smoothing_slider(loc(TXT_ui_pressure_smoothing), &settings->pressure_smoothing);
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("0%% skips smoothing. 100%% gives maximum smoothing. The pressure curve and minimum still apply.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_0_skips_smoothing_100_gives_maximum_smoothing));
             }
-            ImGui::SliderFloat("Minimum pressure", &settings->pressure_min, 0.0f, 0.5f, "%.3f");
-            gui_smoothing_slider("Position smoothing", &settings->position_smoothing);
+            ImGui::SliderFloat(loc(TXT_ui_minimum_pressure), &settings->pressure_min, 0.0f, 0.5f, "%.3f");
+            gui_smoothing_slider(loc(TXT_ui_position_smoothing), &settings->position_smoothing);
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Applies when stroke smoothing is enabled. 0%% uses raw positions. 100%% gives maximum smoothing.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_applies_when_stroke_smoothing_is_enabled_0));
             }
             int tilt = settings->tilt_smoothing_percent;
-            if ( ImGui::SliderInt("Tilt smoothing", &tilt, 0, 100, "%d%%") ) {
+            if ( ImGui::SliderInt(loc(TXT_ui_tilt_smoothing), &tilt, 0, 100, "%d%%") ) {
                 settings->tilt_smoothing_percent = (u8)tilt;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("0%% is off. Higher values steady the angle and make turns respond more slowly.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_0_is_off_higher_values_steady_the));
             }
-            ImGui::TextUnformatted("Pressure response curve");
+            ImGui::TextUnformatted(loc(TXT_ui_pressure_response_curve));
             gui_pressure_curve_editor(settings, ui_scale);
-            const char* scrub_items[] = { "Alt + RMB hover scrub", "Ctrl + Alt + LMB / pen tip drag", "Both" };
+            const char* scrub_items[] = { loc(TXT_ui_alt_rmb_hover_scrub), loc(TXT_ui_ctrl_alt_lmb_pen_tip_drag), loc(TXT_ui_both) };
             int scrub = settings->brush_scrub_trigger;
             if ( scrub < 0 || scrub > 2 ) { scrub = 2; }
-            if ( ImGui::Combo("Brush size scrub", &scrub, scrub_items, 3) ) {
+            if ( ImGui::Combo(loc(TXT_ui_brush_size_scrub), &scrub, scrub_items, 3) ) {
                 settings->brush_scrub_trigger = (u8)scrub;
             }
             bool by_distance = settings->brush_resize_by_distance != 0;
-            if ( ImGui::Checkbox("Ctrl + Alt resize by drag distance", &by_distance) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_ctrl_alt_resize_by_drag_distance), &by_distance) ) {
                 settings->brush_resize_by_distance = by_distance ? 1 : 0;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Like Paint Tool SAI: the brush becomes as wide on screen as the distance\n"
-                                  "dragged from where the resize started. Off: drag sideways to grow or shrink.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_like_paint_tool_sai_the_brush_becomes));
             }
-            if ( ImGui::Button("Reset tablet smoothing and pressure") ) {
+            if ( ImGui::Button(loc(TXT_ui_reset_tablet_smoothing_and_pressure)) ) {
                 MiltonSettings defaults = {};
                 settings_init(&defaults);
                 settings->pressure_smoothing = defaults.pressure_smoothing;
@@ -118,49 +132,48 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
                 pressure_curve_reset(settings);
             }
         }
-        if ( ImGui::CollapsingHeader("Appearance") ) {
+        if ( ImGui::CollapsingHeader(loc(TXT_ui_appearance)) ) {
             bool dark = !settings->light_theme;
-            if ( ImGui::Checkbox("Dark mode", &dark) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_dark_mode), &dark) ) {
                 settings->light_theme = dark ? 0 : 1;
             }
             bool rotates = settings->picker_triangle_rotates != 0;
-            if ( ImGui::Checkbox("Rotate color triangle with hue", &rotates) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_rotate_color_triangle_with_hue), &rotates) ) {
                 settings->picker_triangle_rotates = rotates ? 1 : 0;
             }
         }
-        if ( ImGui::CollapsingHeader("Brushes") ) {
+        if ( ImGui::CollapsingHeader(loc(TXT_brushes)) ) {
             gui_brush_preview_slider(settings);
-            ImGui::SliderFloat("Minimum hardness (%)", &settings->hardness_min_percent, 0.0f, 95.0f, "%.0f");
+            ImGui::SliderFloat(loc(TXT_ui_minimum_hardness), &settings->hardness_min_percent, 0.0f, 95.0f, "%.0f");
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("The brush panel hardness slider spans this value (shown as 0%%) to 100%%.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_the_brush_panel_hardness_slider_spans_this));
             }
-            if ( ImGui::Button("Reset minimum hardness") ) {
+            if ( ImGui::Button(loc(TXT_ui_reset_minimum_hardness)) ) {
                 MiltonSettings defaults = {};
                 settings_init(&defaults);
                 settings->hardness_min_percent = defaults.hardness_min_percent;
             }
             bool bitmap_brushes = settings->enable_bitmap_brushes != 0;
-            if ( ImGui::Checkbox("Enable bitmap brushes", &bitmap_brushes) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_enable_bitmap_brushes), &bitmap_brushes) ) {
                 settings->enable_bitmap_brushes = bitmap_brushes;
             }
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.68f, 0.26f, 1.0f));
-            ImGui::TextWrapped("WARNING: Bitmap brushes are experimental, and extremely costly to render, especially at low (1%%) spacing. "
-                               "Enable and use at your own discretion. Support for these may be removed.");
+            ImGui::TextWrapped("%s", loc(TXT_ui_warning_bitmap_brushes_are_experimental_and_extremely));
             ImGui::PopStyleColor();
             bool auto_clean = settings->auto_cleanup_erased != 0;
-            if ( ImGui::Checkbox("Auto-remove fully erased strokes", &auto_clean) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_auto_remove_fully_erased_strokes), &auto_clean) ) {
                 settings->auto_cleanup_erased = auto_clean ? 1 : 0;
             }
-            if ( ImGui::Button("Clean up erased strokes (current layer)") ) {
+            if ( ImGui::Button(loc(TXT_ui_clean_up_erased_strokes_current_layer)) ) {
                 selection_command(milton, SelCmd_CLEANUP);
             }
         }
-        if ( ImGui::CollapsingHeader("Navigation") ) {
-            ImGui::InputFloat("Brush resize speed (Alt+RMB)", &settings->brush_scrub_speed, 0.05f, 0.25f, 2);
-            ImGui::InputFloat("Zoom drag speed (Ctrl+Space+LMB)", &settings->zoom_drag_speed, 0.001f, 0.005f, 4);
+        if ( ImGui::CollapsingHeader(loc(TXT_ui_navigation)) ) {
+            ImGui::InputFloat(loc(TXT_ui_brush_resize_speed_alt_rmb), &settings->brush_scrub_speed, 0.05f, 0.25f, "%.2f");
+            ImGui::InputFloat(loc(TXT_ui_zoom_drag_speed_ctrl_space_lmb), &settings->zoom_drag_speed, 0.001f, 0.005f, "%.4f");
             settings->brush_scrub_speed = clamp(settings->brush_scrub_speed, 0.05f, 5.0f);
             settings->zoom_drag_speed = clamp(settings->zoom_drag_speed, 0.0005f, 0.05f);
-            if ( ImGui::Button("Reset gesture speeds") ) {
+            if ( ImGui::Button(loc(TXT_ui_reset_gesture_speeds)) ) {
                 MiltonSettings defaults = {};
                 settings_init(&defaults);
                 settings->brush_scrub_speed = defaults.brush_scrub_speed;
@@ -174,18 +187,18 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
 
             {
                 float* level = &settings->default_zoom_level;
-                ImGui::InputFloat("Default zoom level", level, 0.1f, 1.0f, 2);
+                ImGui::InputFloat(loc(TXT_ui_default_zoom_level), level, 0.1f, 1.0f, "%.2f");
                 *level = clamp(*level, 0.01f, 60.0f);
                 if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("Zoom level used by new documents and Reset Zoom.");
+                    ImGui::SetTooltip("%s", loc(TXT_ui_zoom_level_used_by_new_documents_and));
                 }
-                if ( ImGui::Button("Set current zoom as default") ) {
+                if ( ImGui::Button(loc(TXT_ui_set_current_zoom_as_default)) ) {
                     *level = clamp((float)milton_zoom_level(milton, milton->view->scale), 0.01f, 60.0f);
                 }
             }
         }
-        if ( ImGui::CollapsingHeader("Canvas Defaults") ) {
-            ImGui::Text(loc(TXT_default_background_color));
+        if ( ImGui::CollapsingHeader(loc(TXT_ui_canvas_defaults)) ) {
+            ImGui::Text("%s", loc(TXT_default_background_color));
 
             v3f background_color = milton_default_background_color(settings);
             if ( ImGui::ColorEdit3(loc(TXT_color), background_color.d) ) {
@@ -198,114 +211,107 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
                 settings->custom_background_color = 1;
             }
         }
-        if ( ImGui::CollapsingHeader("Perspective Guides") ) {
+        if ( ImGui::CollapsingHeader(loc(TXT_ui_perspective_guides)) ) {
             float gradient_opacity =
                 (1.0f - clamp(settings->perspective_gradient_transparency,
                               0.0f, 1.0f)) * 100.0f;
-            if ( ImGui::SliderFloat("Perspective gradient opacity",
+            if ( ImGui::SliderFloat(loc(TXT_ui_perspective_gradient_opacity),
                                     &gradient_opacity, 0.0f, 100.0f, "%.0f%%") ) {
                 settings->perspective_gradient_transparency =
                     1.0f - gradient_opacity / 100.0f;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("0%% is fully transparent; 100%% is fully opaque.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_0_is_fully_transparent_100_is_fully));
             }
             int perspective_sample =
                 clamp(settings->perspective_snap_sample_index, 0, 3);
             const char* perspective_sample_labels[] =
                 {"32 px", "64 px", "128 px", "256 px"};
-            if ( ImGui::SliderInt("Perspective guide sample", &perspective_sample,
+            if ( ImGui::SliderInt(loc(TXT_ui_perspective_guide_sample), &perspective_sample,
                                   0, 3,
                                   perspective_sample_labels[perspective_sample]) ) {
                 settings->perspective_snap_sample_index =
                     perspective_sample;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Distance sampled before selecting a perspective guide.\n"
-                                  "Larger values ignore more starting contact motion.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_distance_sampled_before_selecting_a_perspective_guide));
             }
             float perspective_upward_bias =
                 clamp(settings->perspective_upward_bias, 0.0f, 1.0f)
                 * 100.0f;
-            if ( ImGui::SliderFloat("Perspective upward bias",
+            if ( ImGui::SliderFloat(loc(TXT_ui_perspective_upward_bias),
                                     &perspective_upward_bias,
                                     0.0f, 100.0f, "%.0f%%") ) {
                 settings->perspective_upward_bias =
                     perspective_upward_bias / 100.0f;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("50%% preserves the default tie-break.\n"
-                                  "Higher values favor upward guide rays.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_50_preserves_the_default_tie_break_nhigher));
             }
         }
-        if ( ImGui::CollapsingHeader("Rendering") ) {
+        if ( ImGui::CollapsingHeader(loc(TXT_ui_rendering)) ) {
             {
                 bool vs = settings->vsync_off == 0;
-                if ( ImGui::Checkbox("VSync", &vs) ) { settings->vsync_off = vs ? 0 : 1; }
-                if ( !vs && settings->max_fps == 0 ) { ImGui::TextDisabled("VSync off: the refresh-rate cap still applies."); }
+                if ( ImGui::Checkbox(loc(TXT_ui_vsync), &vs) ) { settings->vsync_off = vs ? 0 : 1; }
+                if ( !vs && settings->max_fps == 0 ) { ImGui::TextDisabled("%s", loc(TXT_ui_vsync_off_the_refresh_rate_cap_still)); }
             }
             {
                 int fps = settings->max_fps;
-                if ( ImGui::SliderInt("Max FPS (0 = refresh rate)", &fps, 0, 240) ) {
+                if ( ImGui::SliderInt(loc(TXT_ui_max_fps_0_refresh_rate), &fps, 0, 240) ) {
                     if ( fps > 0 && fps < 20 ) { fps = 20; }
                     settings->max_fps = (u8)fps;
                 }
             }
             {
                 int mb = clamp(settings->navigation_cache_mb, 64, 2048);
-                if ( ImGui::SliderInt("Navigation cache", &mb, 64, 2048, "%d MiB") ) {
+                if ( ImGui::SliderInt(loc(TXT_ui_navigation_cache), &mb, 64, 2048, "%d MiB") ) {
                     settings->navigation_cache_mb = mb;
                 }
                 if ( ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip("VRAM target for previously rendered navigation previews.\n"
-                                      "Allocated on demand; rendering buffers and tile caches are additional.\n"
-                                      "Higher values retain more visited canvas regions.");
+                    ImGui::SetTooltip("%s", loc(TXT_ui_vram_target_for_previously_rendered_navigation_previews));
                 }
             }
             int buffer_mb = clamp(settings->stroke_buffer_mb, 16, 512);
-            if ( ImGui::SliderInt("Stroke buffer", &buffer_mb, 16, 512, "%d MiB") ) {
+            if ( ImGui::SliderInt(loc(TXT_ui_stroke_buffer), &buffer_mb, 16, 512, "%d MiB") ) {
                 settings->stroke_buffer_mb = buffer_mb;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Uses VRAM on demand to speed up undo for up to 64 recent strokes in this view.\n"
-                                  "Larger strokes use more space. This does not limit undo history.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_uses_vram_on_demand_to_speed_up));
             }
             bool minimum_animation = settings->minimum_open_animation != 0;
-            if ( ImGui::Checkbox("Play opening animation for at least 600 ms", &minimum_animation) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_play_opening_animation_for_at_least_600), &minimum_animation) ) {
                 settings->minimum_open_animation = minimum_animation;
             }
             bool high_precision = settings->high_precision_canvas != 0;
-            if ( ImGui::Checkbox("Reduce blur banding (restart required)", &high_precision) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_reduce_blur_banding_restart_required), &high_precision) ) {
                 settings->high_precision_canvas = high_precision ? 1 : 0;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Keeps more color and opacity precision when rendering the canvas.\n"
-                                  "Defaults to on if at least 4 GiB of dedicated VRAM is detected.\n"
-                                  "Uses more GPU memory and may slow rendering. Save and restart to apply.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_keeps_more_color_and_opacity_precision_when));
             }
         }
-        if ( ImGui::CollapsingHeader("Diagnostics") ) {
+        if ( ImGui::CollapsingHeader(loc(TXT_ui_diagnostics)) ) {
             bool show_stats = settings->show_perf_stats != 0;
-            if ( ImGui::Checkbox("Show performance stats", &show_stats) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_show_performance_stats), &show_stats) ) {
                 settings->show_perf_stats = show_stats ? 1 : 0;
             }
             bool show_tiles = settings->show_tile_boundaries != 0;
-            if ( ImGui::Checkbox("Show tile boundaries (debug)", &show_tiles) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_show_tile_boundaries_debug), &show_tiles) ) {
                 settings->show_tile_boundaries = show_tiles;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Overlay the canvas tile grid at the current zoom.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_overlay_the_canvas_tile_grid_at_the));
             }
         }
-        if ( ImGui::CollapsingHeader("Video Export") ) {
-            ImGui::PushItemWidth(ImGui::GetContentRegionAvailWidth());
-            if ( ImGui::InputText("FFmpeg executable", settings->ffmpeg_path,
+        if ( ImGui::CollapsingHeader(loc(TXT_ui_video_export)) ) {
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
+            if ( ImGui::InputText(loc(TXT_ui_ffmpeg_executable), settings->ffmpeg_path,
                                   sizeof(settings->ffmpeg_path)) ) {
                 milton->flight_video->ffmpeg_verified = false;
                 milton->flight_video->ffmpeg_version[0] = 0;
             }
             ImGui::PopItemWidth();
-            if ( ImGui::Button("Verify FFmpeg") ) {
+            if ( ImGui::Button(loc(TXT_ui_verify_ffmpeg)) ) {
                 milton->flight_video->ffmpeg_verified = platform_ffmpeg_verify(
                     settings->ffmpeg_path,
                     milton->flight_video->ffmpeg_version,
@@ -320,9 +326,9 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
             if ( milton->flight_video->ffmpeg_verified ) {
                 ImGui::TextDisabled("%s", milton->flight_video->ffmpeg_version);
             } else if ( settings->ffmpeg_path[0] ) {
-                ImGui::TextDisabled("Not verified");
+                ImGui::TextDisabled("%s", loc(TXT_ui_not_verified));
             } else {
-                ImGui::TextDisabled("Optional: enables MP4 and WebM export");
+                ImGui::TextDisabled("%s", loc(TXT_ui_optional_enables_mp4_and_webm_export));
             }
         }
         ImGui::EndChild();

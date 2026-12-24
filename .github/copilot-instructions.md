@@ -19,6 +19,11 @@
   public contracts. Avoid expanding central headers merely to share
   implementation details between unity fragments; reuse an existing subsystem
   boundary or add a small dedicated interface instead.
+- Keep SDL3 and Dear ImGui pristine. Never patch either archive or its build
+  copy. Put project adapters in project sources. For upgrades update the
+  upstream URL and commit in `dependencies.lock.json`, run
+  `python tools/dependencies.py --update SDL3` or
+  `python tools/dependencies.py --update imgui`, and review the archive digest.
 - Do not reorganize `third_party/`. Generated files (`src/shaders.gen.h` and
   `src/icons.gen.h`) must be updated through `shadergen`, not edited by hand.
   Add a shader to the matching functional directory and to `shadergen.cc`.

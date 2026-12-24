@@ -1,7 +1,7 @@
 static bool
 test_bitmap_brush()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Cannot initialize bitmap test video: %s\n", SDL_GetError());
         return false;
     }
@@ -11,12 +11,12 @@ test_bitmap_brush()
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int size = 160;
-    SDL_Window* window = SDL_CreateWindow("Bitmap brush test", 0, 0, size, size,
+    SDL_Window* window = SDL_CreateWindow("Bitmap brush test", size, size,
                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize bitmap test OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -35,7 +35,7 @@ test_bitmap_brush()
     RenderBackend* renderer = milton.renderer;
     if ( !gpu_init(renderer, view, nullptr, false) ) {
         fprintf(stderr, "Cannot initialize bitmap test renderer.\n");
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return false;
@@ -359,7 +359,7 @@ test_bitmap_brush()
     arena_free(&milton.canvas->arena);
     arena_free(&milton.root_arena);
     platform_delete_file_at_config(TO_PATH_STR("bitmap_brush_test.mlt"), DeleteErrorTolerance_OK_NOT_EXIST);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     printf("Bitmap brush rendering and persistence: %s\n", passed ? "passed" : "FAILED");

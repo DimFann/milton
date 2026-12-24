@@ -287,7 +287,7 @@ test_blur_banding(Milton* milton, SDL_Window* window)
     bool stable_output = false;
     if ( passed && gpu_start_canvas_worker(precise, window) ) {
         CanvasWorker* worker = precise->canvas_worker;
-        SDL_AtomicSet(&worker->disable_peripheral, 1);
+        SDL_SetAtomicInt(&worker->disable_peripheral, 1);
         u32 started = SDL_GetTicks();
         do {
             gpu_render(precise, 0, 0, size, size);
@@ -323,7 +323,7 @@ test_blur_banding(Milton* milton, SDL_Window* window)
 static bool
 test_blur(bool benchmark = false, bool high_precision = false, bool compare_spectral = false)
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Cannot initialize blur test video: %s\n", SDL_GetError());
         return false;
     }
@@ -333,11 +333,11 @@ test_blur(bool benchmark = false, bool high_precision = false, bool compare_spec
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int size = 320;
-    SDL_Window* window = SDL_CreateWindow("Blur test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Blur test", size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize blur test OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -352,7 +352,7 @@ test_blur(bool benchmark = false, bool high_precision = false, bool compare_spec
     if ( !gpu_init(r, view, high_precision ? NULL : &milton.gui->picker, high_precision)
          || (high_precision && r->color_format != GL_RGBA16) ) {
         fprintf(stderr, "Cannot initialize blur test renderer\n");
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return false;
@@ -366,7 +366,7 @@ test_blur(bool benchmark = false, bool high_precision = false, bool compare_spec
         gpu_free_strokes(r, milton.canvas);
         gpu_release_data(r);
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return passed;
@@ -552,7 +552,7 @@ test_blur(bool benchmark = false, bool high_precision = false, bool compare_spec
         gpu_free_strokes(r, milton.canvas);
         gpu_release_data(r);
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return passed && banding && spectral;
@@ -562,18 +562,18 @@ test_blur(bool benchmark = false, bool high_precision = false, bool compare_spec
 static bool
 test_blur_continuous()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if USE_GL_3_2
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int size = 320;
-    SDL_Window* window = SDL_CreateWindow("Continuous blur test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Continuous blur test", size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize continuous blur test OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -653,7 +653,7 @@ test_blur_continuous()
     gpu_free_strokes(r, milton.canvas);
     canvas_worker_release_renderer(r);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return passed;
@@ -662,18 +662,18 @@ test_blur_continuous()
 static bool
 test_tilt_stroke()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if USE_GL_3_2
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int size = 320;
-    SDL_Window* window = SDL_CreateWindow("Tilt test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Tilt test", size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize tilt test OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -685,7 +685,7 @@ test_tilt_stroke()
     RenderBackend* r = milton.renderer;
     if ( !gpu_init(r, view, &milton.gui->picker) ) {
         fprintf(stderr, "Cannot initialize tilt test renderer\n");
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return false;
@@ -913,7 +913,7 @@ test_tilt_stroke()
     gpu_free_strokes(r, milton.canvas);
     gpu_release_data(r);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return passed;

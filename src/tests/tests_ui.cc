@@ -20,7 +20,7 @@ test_panel_docking()
                            : ImVec2(gui_dock_pane_x(&gui, pane.side, io.DisplaySize.x, 240), 0);
         gui_begin_docked_panel("Color", pos, ImVec2(240, 240), &collapsed, false, &gui);
         ImGui::End();
-        const bool highlighted = ImGui::GetOverlayDrawList()->VtxBuffer.Size > 0;
+        const bool highlighted = ImGui::GetForegroundDrawList()->VtxBuffer.Size > 0;
         ImGui::Render();
         return highlighted;
     };
@@ -248,7 +248,10 @@ test_background_picker_deferred()
         flags = frame(ImVec2(0, 0), false);
         check(!(flags & MiltonInputFlags_FULL_REFRESH), "idle frames must not request another refresh");
         original = milton.view->background_color;
+        // A second independent drag must start outside ImGui's double-click interval.
+        io.DeltaTime = io.MouseDoubleClickTime + 0.01f;
         frame(start, true);
+        io.DeltaTime = 1.0f / 60.0f;
         frame(ImVec2(start.x + 20, start.y + 10), true);
         pending = milton.gui->pending_background_color;
         frame(ImVec2(start.x + 20, start.y + 10), true, false);
@@ -291,7 +294,7 @@ test_background_picker_deferred()
                   "picker must be no wider than Tool Options");
             check(popup->Pos.y >= 0 && popup->Pos.x + popup->Size.x <= io.DisplaySize.x,
                   "picker must fit entirely inside the canvas viewport");
-            check(popup->SizeContents.x <= popup->Size.x + 1.0f,
+            check(popup->ContentSize.x <= popup->Size.x + 1.0f,
                   "picker controls and hint must not overflow at small scales");
         }
     }
@@ -389,7 +392,6 @@ test_picker_slider_input()
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = NULL;
     io.DisplaySize = ImVec2(320, 160);
-    io.KeyMap[ImGuiKey_Enter] = 13;
     io.Fonts->AddFontDefault();
     io.Fonts->Build();
     v3f hsv = {240.0f, 0.0f, 1.0f};
@@ -397,7 +399,7 @@ test_picker_slider_input()
     auto frame = [&](ImVec2 mouse, bool down, bool enter = false) {
         io.MousePos = mouse;
         io.MouseDown[0] = down;
-        io.KeysDown[13] = enter;
+        io.AddKeyEvent(ImGuiKey_Enter, enter);
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(5, 5));
         ImGui::SetNextWindowSize(ImVec2(300, 140));
@@ -467,11 +469,11 @@ test_hud_picker()
 static bool
 test_eyedropper_preview()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Cannot initialize eyedropper cursor test: %s\n", SDL_GetError());
         return false;
     }
-    SDL_Window* window = SDL_CreateWindow("Eyedropper cursor test", 0, 0, 64, 64, SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Eyedropper cursor test", 64, 64, SDL_WINDOW_HIDDEN);
     if ( !window ) {
         fprintf(stderr, "Cannot create eyedropper test window: %s\n", SDL_GetError());
         SDL_Quit();
@@ -517,12 +519,12 @@ test_eyedropper_preview()
                 auto pixel = [&](int x, int y) {
                     return ((u32*)((u8*)surface->pixels + y * unit * surface->pitch))[x * unit];
                 };
-                check(pixel(35, 35) == SDL_MapRGBA(surface->format, (u8)color.r, (u8)color.g, (u8)color.b, 255)
-                      && pixel(33, 33) == SDL_MapRGBA(surface->format, 0, 0, 0, 255)
-                      && pixel(34, 34) == SDL_MapRGBA(surface->format, 255, 255, 255, 255),
+                check(pixel(35, 35) == SDL_MapSurfaceRGBA(surface, (u8)color.r, (u8)color.g, (u8)color.b, 255)
+                      && pixel(33, 33) == SDL_MapSurfaceRGBA(surface, 0, 0, 0, 255)
+                      && pixel(34, 34) == SDL_MapSurfaceRGBA(surface, 255, 255, 255, 255),
                       "native swatch must preserve the sampled color and contrasting borders");
                 check(pixel(15, 15) == 0, "native swatch must not cover the sampling hotspot");
-                SDL_FreeSurface(surface);
+                SDL_DestroySurface(surface);
             }
             pixels[0] = color_v4f_to_u32(v4f{0, 1, 0, 1});
             eyedropper_input(&eyedropper, &gui, 2, 2, v2i{0, 0});
@@ -553,8 +555,8 @@ test_eyedropper_preview()
     SDL_SetCursor(SDL_GetDefaultCursor());
     platform_update_eyedropper_cursor(&platform, v3f{0, 1, 0}, 1);
     check(SDL_GetCursor() == SDL_GetDefaultCursor(), "color updates must not replace the normal UI cursor");
-    if ( platform.cursor_eyedropper ) { SDL_FreeCursor(platform.cursor_eyedropper); }
-    SDL_FreeCursor(platform.cursor_pick);
+    if ( platform.cursor_eyedropper ) { SDL_DestroyCursor(platform.cursor_eyedropper); }
+    SDL_DestroyCursor(platform.cursor_pick);
     SDL_DestroyWindow(window);
     SDL_Quit();
     fprintf(passed ? stdout : stderr, "Native eyedropper color, DPI and pointer-independent caching: %s\n",
@@ -589,12 +591,12 @@ test_blur_tool_ui()
     };
     frame(ImVec2(900, 700), false);
     frame(ImVec2(900, 700), false);
-    ImGuiWindow* tools = ImGui::FindWindowByName("Tools");
+    ImGuiWindow* tools = ImGui::FindWindowByName(loc_window(TXT_tools));
     ImGuiWindow* options = ImGui::FindWindowByName("Tool Options (Blur)###brush_options");
     bool passed = tools && options;
     if ( passed ) {
         ImVec2 strength(options->Pos.x + 6 + 55,
-                        options->Pos.y + options->TitleBarHeight() + 4 + ImGui::GetFrameHeight() * 0.5f);
+                        options->Pos.y + options->TitleBarHeight + 4 + ImGui::GetFrameHeight() * 0.5f);
         frame(strength, true);
         frame(strength, false);
         passed = milton.brushes[BrushEnum_BLUR].alpha > 0.4f
@@ -611,7 +613,7 @@ test_blur_tool_ui()
         frame(blur_button, false);
         passed = passed && input.mode_to_set == MiltonMode::BLUR;
 
-        const ImVec2 title = options->Pos + ImVec2(30, options->TitleBarHeight()*0.5f);
+        const ImVec2 title = options->Pos + ImVec2(30, options->TitleBarHeight*0.5f);
         const ImVec2 floating(500, 120);
         frame(title, false);
         frame(title, true);
@@ -637,8 +639,8 @@ test_blur_tool_ui()
             ImGui::Render();
         };
         perspective_frame(ImVec2(500, 120), false);
-        ImGuiWindow* perspective = ImGui::FindWindowByName("Perspective");
-        const ImVec2 perspective_title = perspective->Pos + ImVec2(30, perspective->TitleBarHeight()*0.5f);
+        ImGuiWindow* perspective = ImGui::FindWindowByName(loc_window(TXT_ui_perspective));
+        const ImVec2 perspective_title = perspective->Pos + ImVec2(30, perspective->TitleBarHeight*0.5f);
         perspective_frame(perspective_title, false);
         perspective_frame(perspective_title, true);
         perspective_frame(floating, true);
@@ -725,17 +727,17 @@ test_navigation_preview()
 static bool
 test_input_priority()
 {
-    if ( SDL_Init(SDL_INIT_EVENTS) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_EVENTS) ) {
         fprintf(stderr, "Input priority: cannot initialize SDL events: %s\n", SDL_GetError());
         return false;
     }
     ImGui::CreateContext();
-    SDL_SetModState(KMOD_NONE);
+    SDL_SetModState(SDL_KMOD_NONE);
     SDL_Event key = {};
-    key.type = SDL_KEYDOWN;
-    key.key.keysym.sym = SDLK_z;
-    key.key.keysym.scancode = SDL_SCANCODE_Z;
-    key.key.keysym.mod = KMOD_LCTRL;
+    key.type = SDL_EVENT_KEY_DOWN;
+    key.key.key = SDLK_Z;
+    key.key.scancode = SDL_SCANCODE_Z;
+    key.key.mod = SDL_KMOD_LCTRL;
     bool passed = SDL_PushEvent(&key) == 1;
     CanvasTileCache cache = {};
     cache.can_build = true;
@@ -745,18 +747,18 @@ test_input_priority()
     cache.jobs = 1;
     passed = passed && !tile_time_available(&cache) && !cache.can_build;
     SDL_Event queued = {};
-    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_KEYDOWN, SDL_KEYDOWN) == 1
-             && queued.key.keysym.sym == SDLK_z && queued.key.keysym.mod == KMOD_LCTRL;
+    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN) == 1
+             && queued.key.key == SDLK_Z && queued.key.mod == SDL_KMOD_LCTRL;
     cache.can_build = true;
     passed = passed && tile_time_available(&cache);
     SDL_Event mouse = {};
-    mouse.type = SDL_MOUSEMOTION;
+    mouse.type = SDL_EVENT_MOUSE_MOTION;
     passed = passed && SDL_PushEvent(&mouse) == 1 && tile_time_available(&cache);
-    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) == 1;
-    mouse.type = SDL_MOUSEWHEEL;
+    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_EVENT_MOUSE_MOTION, SDL_EVENT_MOUSE_MOTION) == 1;
+    mouse.type = SDL_EVENT_MOUSE_WHEEL;
     passed = passed && SDL_PushEvent(&mouse) == 1
              && !tile_time_available(&cache) && !cache.can_build;
-    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_MOUSEWHEEL, SDL_MOUSEWHEEL) == 1;
+    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_EVENT_MOUSE_WHEEL, SDL_EVENT_MOUSE_WHEEL) == 1;
 
     Milton milton = {};
     MiltonSettings settings = {};
@@ -766,54 +768,49 @@ test_input_priority()
     set_default_bindings(&settings.bindings);
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && (input.flags & MiltonInputFlags_UNDO);
-    SDL_SetModState(KMOD_LCTRL);
-    key.key.keysym.mod = KMOD_NONE;
+    SDL_SetModState(SDL_KMOD_LCTRL);
+    key.key.mod = SDL_KMOD_NONE;
     input.flags = 0;
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && !(input.flags & MiltonInputFlags_UNDO);
 
-    SDL_SetModState(KMOD_NONE);
+    SDL_SetModState(SDL_KMOD_NONE);
     binding(&settings.bindings, Modifier_SPACE, 'z', Action_UNDO);
     platform.is_space_down = true;
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && (input.flags & MiltonInputFlags_UNDO);
     ImGui::GetIO().WantCaptureKeyboard = true;
-    key.key.keysym.mod = KMOD_LALT;
-    shortcut_handle_key(&milton, &platform, &key, &input, false);
-    passed = passed && ImGui::GetIO().KeyAlt && !ImGui::GetIO().KeyCtrl;
+    key.key.mod = SDL_KMOD_LALT;
+    passed = passed && !shortcut_handle_key(&milton, &platform, &key, &input, false);
 
     ImGuiIO& io = ImGui::GetIO();
     io.WantCaptureKeyboard = false;
     platform.is_space_down = false;
     milton_set_gui_visibility(&milton, true);
-    key.key.keysym.sym = SDLK_TAB;
-    key.key.keysym.scancode = SDL_SCANCODE_TAB;
-    key.key.keysym.mod = KMOD_NONE;
+    key.key.key = SDLK_TAB;
+    key.key.scancode = SDL_SCANCODE_TAB;
+    key.key.mod = SDL_KMOD_NONE;
     const size_t visibility = get_gui_visibility_index(&milton);
     for ( int i = 0; i < 6; ++i ) {
-        ImGui_ImplSDL2_ProcessEvent(&key);
-        shortcut_handle_key(&milton, &platform, &key, &input, false);
+        passed = passed && shortcut_handle_key(&milton, &platform, &key, &input, false);
         const bool expected_visible = (i % 2) != 0;
-        passed = passed && !io.KeysDown[SDL_SCANCODE_TAB]
+        passed = passed && !ImGui::IsKeyDown(ImGuiKey_Tab)
                  && milton.mode_gui_visibility[visibility] == expected_visible;
 
         key.key.repeat = 1;
-        ImGui_ImplSDL2_ProcessEvent(&key);
-        shortcut_handle_key(&milton, &platform, &key, &input, false);
-        passed = passed && !io.KeysDown[SDL_SCANCODE_TAB]
+        passed = passed && shortcut_handle_key(&milton, &platform, &key, &input, false);
+        passed = passed && !ImGui::IsKeyDown(ImGuiKey_Tab)
                  && milton.mode_gui_visibility[visibility] == expected_visible;
         key.key.repeat = 0;
     }
     io.WantCaptureKeyboard = true;
-    ImGui_ImplSDL2_ProcessEvent(&key);
-    shortcut_handle_key(&milton, &platform, &key, &input, false);
-    passed = passed && io.KeysDown[SDL_SCANCODE_TAB] && milton.mode_gui_visibility[visibility];
+    passed = passed && !shortcut_handle_key(&milton, &platform, &key, &input, false) && milton.mode_gui_visibility[visibility];
     MiltonGui gui = {};
     gui.menu_visible = true;
     milton.gui = &gui;
     io.WantCaptureKeyboard = false;
-    key.key.keysym.sym = SDLK_m;
-    key.key.keysym.scancode = SDL_SCANCODE_M;
+    key.key.key = SDLK_M;
+    key.key.scancode = SDL_SCANCODE_M;
     input.mode_to_set = MiltonMode::MODE_COUNT;
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && input.mode_to_set == MiltonMode::MEMBRANE && gui.menu_visible;
@@ -912,7 +909,6 @@ test_export_resolution()
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = NULL;
     io.DisplaySize = ImVec2(600, 400);
-    io.KeyMap[ImGuiKey_Enter] = SDL_SCANCODE_RETURN;
     io.Fonts->AddFontDefault();
     io.Fonts->Build();
 
@@ -921,7 +917,7 @@ test_export_resolution()
     auto frame = [&](ImVec2 mouse, bool down = false, const char* text = NULL, bool enter = false) {
         io.MousePos = mouse;
         io.MouseDown[0] = down;
-        io.KeysDown[SDL_SCANCODE_RETURN] = enter;
+        io.AddKeyEvent(ImGuiKey_Enter, enter);
         if ( text ) { io.AddInputCharactersUTF8(text); }
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(20, 20));

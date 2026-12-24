@@ -1,3 +1,6 @@
+// Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 gpu_update_canvas(RenderBackend* r, CanvasState* canvas, CanvasView* view)
 {
     r->replay_valid = false;
@@ -485,9 +488,8 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 if ( brush.shape == BrushShape_RECTANGLE ) {
                     reach = sqrtf(1.0f + brush.shape_aspect*brush.shape_aspect);
                 }
-                const float smin = clamp(brush.pressure_size_min, 0.0f, 1.0f);
-                float size_p_i = brush.pressure_size ? smin + (1.0f - smin)*pressure_a : 1.0f;
-                float size_p_j = brush.pressure_size ? smin + (1.0f - smin)*pressure_b : 1.0f;
+                float size_p_i = mlt::pressure_factor(pressure_a, brush.pressure_size_min, brush.pressure_size);
+                float size_p_j = mlt::pressure_factor(pressure_b, brush.pressure_size_min, brush.pressure_size);
                 float radius_i = size_p_i*brush.radius*reach + pad;
                 float radius_j = size_p_j*brush.radius*reach + pad;
 

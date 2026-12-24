@@ -2,7 +2,7 @@
 
 struct CanvasSnapshotStroke
 {
-    SDL_atomic_t refs;
+    SDL_AtomicInt refs;
     TileStrokeKey key;
     Stroke data;
 };
@@ -26,7 +26,7 @@ struct CanvasSnapshotLayer
 
 struct CanvasSnapshot
 {
-    SDL_atomic_t refs;
+    SDL_AtomicInt refs;
     DArray<CanvasSnapshotLayer> layers;
     CanvasSnapshotStroke* working;
 };
@@ -78,9 +78,9 @@ struct CanvasWorker
     SDL_Window* window;
     SDL_GLContext context;
     SDL_Thread* thread;
-    SDL_mutex* mutex;
-    SDL_cond* condition;
-    SDL_atomic_t generation, minimum_generation, stop, status, result_ready, rendering;
+    SDL_Mutex* mutex;
+    SDL_Condition* condition;
+    SDL_AtomicInt generation, minimum_generation, stop, status, result_ready, rendering;
     Uint32 wake_event;
     CanvasSnapshot* pending;
     CanvasView pending_view;
@@ -119,9 +119,9 @@ struct CanvasWorker
     CanvasView initial_view;
     GLint color_format;
 #if defined(TESTING)
-    SDL_atomic_t hold, entered, completed, render_thread, hold_after_completion, reference_only;
-    SDL_atomic_t single_tile_batches, hold_after_partial, partial_completed, peripheral_completed;
-    SDL_atomic_t disable_peripheral;
+    SDL_AtomicInt hold, entered, completed, render_thread, hold_after_completion, reference_only;
+    SDL_AtomicInt single_tile_batches, hold_after_partial, partial_completed, peripheral_completed;
+    SDL_AtomicInt disable_peripheral;
     CanvasWorkerProfile profile;
 #endif
 };
@@ -347,7 +347,7 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
     const size_t extra = stroke->bristles ? sizeof(SpeckleMap) : 0;
     CanvasSnapshotStroke* copy = (CanvasSnapshotStroke*)calloc(1, sizeof(*copy) + extra);
     if ( !copy ) { milton_die_gracefully("Cannot allocate canvas stroke snapshot."); }
-    SDL_AtomicSet(&copy->refs, 1);
+    SDL_SetAtomicInt(&copy->refs, 1);
     copy->key = tile_stroke_key(stroke, position);
     copy->data = *stroke;
     if ( stroke->bristles ) {
@@ -456,7 +456,7 @@ canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
 {
     CanvasSnapshot* scene = (CanvasSnapshot*)calloc(1, sizeof(*scene));
     if ( !scene ) { milton_die_gracefully("Cannot allocate canvas snapshot."); }
-    SDL_AtomicSet(&scene->refs, 1);
+    SDL_SetAtomicInt(&scene->refs, 1);
     for ( Layer* source = r->tile_root; source; source = source->next ) {
         CanvasSnapshotLayer layer = {};
         layer.source = source; layer.id = source->id; layer.flags = source->flags; layer.alpha = source->alpha;
@@ -543,8 +543,8 @@ static void
 canvas_worker_cancel(CanvasWorker* worker)
 {
     if ( !worker->requested ) { return; }
-    int generation = SDL_AtomicAdd(&worker->generation, 1) + 1;
-    SDL_AtomicSet(&worker->minimum_generation, generation);
+    int generation = SDL_AddAtomicInt(&worker->generation, 1) + 1;
+    SDL_SetAtomicInt(&worker->minimum_generation, generation);
     worker->requested = false;
     SDL_LockMutex(worker->mutex);
     CanvasSnapshot* pending = worker->pending;

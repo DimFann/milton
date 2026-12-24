@@ -1,0 +1,119 @@
+#include "persistence/mlta.h"
+#include "tools/controller.h"
+
+static bool test_sdl3_pen_events()
+{
+    if (!SDL_Init(SDL_INIT_EVENTS)) return false;
+    ImGui::CreateContext();
+    Milton milton = {};
+    PlatformState platform = {};
+    MiltonSettings settings = {};
+    MiltonGui gui = {};
+    milton.platform = &platform;
+    milton.settings = &settings;
+    milton.gui = &gui;
+    milton.current_mode = MiltonMode::PEN;
+    platform.window_id = 1;
+    auto axis = [](SDL_PenAxis axis, float value) {
+        SDL_Event e = {};
+        e.type = SDL_EVENT_PEN_AXIS;
+        e.paxis.windowID = 1;
+        e.paxis.which = 2;
+        e.paxis.axis = axis;
+        e.paxis.value = value;
+        return SDL_PushEvent(&e);
+    };
+    auto touch = [](bool down, float x) {
+        SDL_Event e = {};
+        e.type = down ? SDL_EVENT_PEN_DOWN : SDL_EVENT_PEN_UP;
+        e.ptouch.windowID = 1;
+        e.ptouch.which = 2;
+        e.ptouch.x = x;
+        e.ptouch.y = 50;
+        e.ptouch.pen_state = down ? SDL_PEN_INPUT_DOWN : 0;
+        return SDL_PushEvent(&e);
+    };
+    SDL_Event alias = {};
+    alias.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    alias.button.button = SDL_BUTTON_LEFT;
+    alias.button.windowID = 1;
+    alias.button.which = SDL_PEN_MOUSEID;
+    bool ok = axis(SDL_PEN_AXIS_PRESSURE, 0.625f) && axis(SDL_PEN_AXIS_YTILT, 25)
+           && touch(true, 40) && SDL_PushEvent(&alias) && touch(false, 41) && touch(true, 90);
+    auto first = sdl_event_loop(&milton, &platform);
+    ok = ok && platform.num_point_results == 1 && first.points[0].x == 40
+         && first.tilt_valid[0] && fabsf(first.tilt_angles[0] - 90) < 0.01f
+         && first.pressures[0] == 0.625f && (first.flags & MiltonInputFlags_END_STROKE);
+    auto second = sdl_event_loop(&milton, &platform);
+    ok = ok && platform.num_point_results == 1 && second.points[0].x == 90
+         && !(second.flags & MiltonInputFlags_END_STROKE) && platform.is_pointer_down;
+    ImGui::DestroyContext();
+    SDL_Quit();
+    return ok;
+}
+
+static bool test_framework()
+{
+    if (!test_sdl3_pen_events()) return false;
+    mlt::Document doc;
+    mlt::Viewport view{{INT64_MIN+10, INT64_MAX-10}, {80,80}, 1};
+    mlt::Point point;
+    if (!view.to_canvas({81,79}, point) || point.x != INT64_MIN+11 || point.y != INT64_MAX-11
+        || view.to_canvas({60,100}, point) || !view.zoom_at({81,79}, 8)) return false;
+    if (doc.append({point}) || !doc.begin({}, {point, 0.7f, -1}) || !doc.commit()) return false;
+    if (!doc.undo() || doc.size() || !doc.redo() || doc.size() != 1) return false;
+    mlt::mlta::Bytes data;
+    if (!mlt::mlta::encode(doc, data)) return false;
+    data.insert(data.end(), {'T','E','S','T',1,0,0,0,42});
+    mlt::Document loaded;
+    if (!mlt::mlta::decode(data, loaded) || loaded.size() != 1) return false;
+    const auto& s = loaded.stroke(0).samples.front();
+    if (s.point.x != point.x || s.point.y != point.y || s.pressure != 0.7f || s.tilt != -1) return false;
+    data.pop_back();
+    if (mlt::mlta::decode(data, loaded) || loaded.size() != 1) return false;
+    data[12] = 0xff;
+    if (mlt::mlta::decode(data, loaded)) return false;
+
+    mlt::Line line;
+    mlt::Freehand draw;
+    mlt::Viewport camera;
+    mlt::ToolController controller(doc, camera);
+    controller.select(line);
+    if (!controller.press(1, {0,0}) || controller.motion(2, {4,4}) || controller.release(2)
+        || !controller.motion(1, {4,4}) || !controller.motion(1, {8,8}) || !controller.release(1)
+        || doc.stroke(1).samples.size() != 2 || doc.stroke(1).samples[1].point.x != 8192) return false;
+    if (!controller.press(2, {4,4})) return false;
+    controller.select(draw);
+    if (doc.painting() || controller.active() || doc.size() != 2) return false;
+
+    mlt::SDL3Pen pen{};
+    SDL_Event event = {};
+    event.type = SDL_EVENT_PEN_AXIS;
+    event.paxis.which = 5;
+    event.paxis.windowID = 4;
+    event.paxis.axis = SDL_PEN_AXIS_PRESSURE;
+    event.paxis.value = 0.625f;
+    if (pen.process(event, 3) || !pen.process(event, 4)) return false;
+    event.type = SDL_EVENT_PEN_DOWN;
+    event.ptouch.pen_state = SDL_PEN_INPUT_DOWN | SDL_PEN_INPUT_ERASER_TIP;
+    if (!pen.process(event, 4) || pen.sample.pressure != 0.625f ||
+        !(pen.sample.buttons & SDL_PEN_INPUT_ERASER_TIP)) return false;
+    event.type = SDL_EVENT_PEN_PROXIMITY_OUT;
+    if (!pen.process(event, 4) || pen.sample.proximity || pen.sample.axes) return false;
+
+    init_localization();
+    MiltonBindings bindings = {};
+    set_default_bindings(&bindings);
+    set_language(Language::Spanish, false);
+    localization_bindings(&bindings);
+    if (!strstr(loc(TXT_undo), "Deshacer") || !strstr(loc(TXT_undo), "Ctrl+Z")) return false;
+    binding(&bindings, Modifier_ALT, 'u', Action_UNDO);
+    localization_bindings(&bindings);
+    if (!strstr(loc(TXT_undo), "Alt+U")) return false;
+    set_language(Language::English, false);
+    if (strcmp(loc(TXT_undo), "Undo")) return false;
+    for (int i = 0; i < TXT_Count; ++i) {
+        if (!messages[i][0] || !messages[i][1]) return false;
+    }
+    return true;
+}

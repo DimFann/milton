@@ -3,7 +3,7 @@ test_tile_cache()
     setvbuf(stdout, NULL, _IONBF, 0);
     const int size = 768;
     const size_t bytes = (size_t)size * size * 4;
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Tile cache: cannot initialize SDL video: %s\n", SDL_GetError());
         return false;
     }
@@ -12,12 +12,12 @@ test_tile_cache()
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
-    SDL_Window* window = SDL_CreateWindow("Tile cache test", 0, 0, size, size,
+    SDL_Window* window = SDL_CreateWindow("Tile cache test", size, size,
                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Tile cache: cannot initialize OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -38,7 +38,7 @@ test_tile_cache()
     if ( !gpu_init(r, view, &milton.gui->picker) ) {
         fprintf(stderr, "Tile cache: cannot initialize renderer\n");
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return false;
@@ -852,9 +852,9 @@ test_tile_cache()
     r->flags &= ~RenderBackendFlags_NAVIGATION_PREVIEW;
     r->tile_cache_unlimited = false;
     SDL_Event pending_key = {};
-    pending_key.type = SDL_KEYDOWN;
+    pending_key.type = SDL_EVENT_KEY_DOWN;
     pending_key.key.windowID = SDL_GetWindowID(window);
-    pending_key.key.keysym.sym = SDLK_SPACE;
+    pending_key.key.key = SDLK_SPACE;
     check(SDL_PushEvent(&pending_key) == 1, "input-priority test must queue a key event");
     clip_scene();
     gpu_render(r, 0, 0, size, size);
@@ -862,9 +862,9 @@ test_tile_cache()
           && r->tiles->display_preview && !r->tiles->can_build,
           "input arriving after polling must preempt even the first background tile job");
     SDL_Event queued_key = {};
-    check(SDL_PeepEvents(&queued_key, 1, SDL_GETEVENT, SDL_KEYDOWN, SDL_KEYDOWN) == 1
+    check(SDL_PeepEvents(&queued_key, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN) == 1
           && queued_key.key.windowID == pending_key.key.windowID
-          && queued_key.key.keysym.sym == SDLK_SPACE,
+          && queued_key.key.key == SDLK_SPACE,
           "background reconstruction must leave the key event intact for normal input handling");
     bool complete = false;
     bool saw_pending = false;
@@ -1021,7 +1021,7 @@ test_tile_cache()
     gpu_free_strokes(r, milton.canvas);
     gpu_release_data(r);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     fprintf(passed ? stdout : stderr, "Tile cache integration: %s\n", passed ? "passed" : "FAILED");

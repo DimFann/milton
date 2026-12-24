@@ -1,4 +1,3 @@
-// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
 #include <stb_image_write.h>
@@ -467,7 +466,7 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
     milton_flight_video_cancel(milton);
     const i64 keyframe_count = milton->canvas->flight_path.count;
     if ( keyframe_count < 2 || !output_path ) {
-        platform_dialog("Add at least two flight-path keyframes before rendering a video.", "Render to Video");
+        platform_dialog(loc(TXT_dialog_add_at_least_two_flight_path_keyframes_before), loc(TXT_ui_render_to_video));
         return;
     }
     if ( export_->format >= FlightVideoFormat_MP4 ) {
@@ -475,8 +474,8 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
             milton->settings->ffmpeg_path, export_->ffmpeg_version,
             sizeof(export_->ffmpeg_version));
         if ( !export_->ffmpeg_verified ) {
-            platform_dialog("Verify the FFmpeg executable in Settings before exporting MP4 or WebM.",
-                            "Render to Video");
+            platform_dialog(loc(TXT_dialog_verify_the_ffmpeg_executable_in_settings_before_exporting),
+                            loc(TXT_ui_render_to_video));
             return;
         }
     }
@@ -493,35 +492,35 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
         if ( !platform_create_temp_directory(TO_PATH_STR("milton-flight"),
                                              export_->temp_directory,
                                              array_count(export_->temp_directory)) ) {
-            platform_dialog("Could not create a temporary directory for video frames.",
-                            "Render to Video");
+            platform_dialog(loc(TXT_dialog_could_not_create_a_temporary_directory_for_video),
+                            loc(TXT_ui_render_to_video));
             return;
         }
     }
     if ( export_->format >= FlightVideoFormat_MP4
          && !export_->command[0] && export_->custom_command ) {
         flight_video_delete_sequence(milton);
-        platform_dialog("Enter an FFmpeg command before rendering.", "Render to Video");
+        platform_dialog(loc(TXT_dialog_enter_an_ffmpeg_command_before_rendering), loc(TXT_ui_render_to_video));
         return;
     }
     if ( export_->format >= FlightVideoFormat_MP4 && !export_->custom_command
          && !milton_flight_video_build_ffmpeg_command(milton, output_path) ) {
         flight_video_delete_sequence(milton);
-        platform_dialog("Could not build the FFmpeg command.", "Render to Video");
+        platform_dialog(loc(TXT_dialog_could_not_build_the_ffmpeg_command), loc(TXT_ui_render_to_video));
         return;
     }
     if ( export_->format >= FlightVideoFormat_MP4 && export_->custom_command
          && !flight_video_redirect_custom_command(export_) ) {
         flight_video_delete_sequence(milton);
-        platform_dialog("Could not redirect the custom FFmpeg command to temporary frames.",
-                        "Render to Video");
+        platform_dialog(loc(TXT_dialog_could_not_redirect_the_custom_ffmpeg_command_to),
+                        loc(TXT_ui_render_to_video));
         return;
     }
     size_t pixel_count = (size_t)size.w * (size_t)size.h * 4;
     export_->pixels = (u8*)mlt_calloc(pixel_count, 1, "Flight video pixels");
     if ( !export_->pixels ) {
         if ( export_->format >= FlightVideoFormat_MP4 ) { flight_video_delete_sequence(milton); }
-        platform_dialog("Could not allocate the selected render resolution.", "Render to Video");
+        platform_dialog(loc(TXT_dialog_could_not_allocate_the_selected_render_resolution), loc(TXT_ui_render_to_video));
         return;
     }
     if ( export_->format == FlightVideoFormat_MJPEG_AVI ) {
@@ -532,7 +531,7 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
                 mlt_free(export_->pixels, "Flight video pixels");
                 export_->pixels = NULL;
             }
-            platform_dialog("Could not create the AVI file.", "Render to Video");
+            platform_dialog(loc(TXT_dialog_could_not_create_the_avi_file), loc(TXT_ui_render_to_video));
             return;
         }
     }
@@ -581,7 +580,7 @@ milton_flight_video_tick(Milton* milton)
             export_->ffmpeg_running = false;
             export_->active = false;
             flight_video_delete_sequence(milton);
-            platform_dialog("Could not monitor the FFmpeg process.", "Render to Video");
+            platform_dialog(loc(TXT_dialog_could_not_monitor_the_ffmpeg_process), loc(TXT_ui_render_to_video));
             return;
         }
         if ( finished ) {
@@ -589,9 +588,9 @@ milton_flight_video_tick(Milton* milton)
             export_->ffmpeg_running = false;
             export_->active = false;
             flight_video_delete_sequence(milton);
-            platform_dialog(exit_code == 0 ? "Flight path video export completed."
-                                           : "FFmpeg failed to encode the rendered frames. Check the command and output path.",
-                            "Render to Video");
+            platform_dialog(exit_code == 0 ? loc(TXT_dialog_flight_path_video_export_completed)
+                                           : loc(TXT_dialog_ffmpeg_failed_to_encode_the_rendered_frames_check),
+                            loc(TXT_ui_render_to_video));
             return;
         }
         if ( milton->platform ) { milton->platform->force_next_frame = true; }
@@ -622,7 +621,7 @@ milton_flight_video_tick(Milton* milton)
     }
     if ( !ok ) {
         milton_flight_video_cancel(milton);
-        platform_dialog("Video rendering failed. Some output files may have already been written.", "Render to Video");
+        platform_dialog(loc(TXT_dialog_video_rendering_failed_some_output_files_may_have), loc(TXT_ui_render_to_video));
         return;
     }
 
@@ -640,7 +639,7 @@ milton_flight_video_tick(Milton* milton)
             if ( !export_->process ) {
                 export_->active = false;
                 flight_video_delete_sequence(milton);
-                platform_dialog("Could not start FFmpeg.", "Render to Video");
+                platform_dialog(loc(TXT_dialog_could_not_start_ffmpeg), loc(TXT_ui_render_to_video));
                 return;
             }
             export_->ffmpeg_running = true;
@@ -655,9 +654,9 @@ milton_flight_video_tick(Milton* milton)
         *milton->view = export_->saved_view;
         gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
         export_->active = false;
-        platform_dialog(completed ? "Flight path video export completed."
-                                  : "Video frames rendered, but finalizing the AVI file failed.",
-                        "Render to Video");
+        platform_dialog(completed ? loc(TXT_dialog_flight_path_video_export_completed)
+                                  : loc(TXT_dialog_video_frames_rendered_but_finalizing_the_avi_file),
+                        loc(TXT_ui_render_to_video));
     } else if ( milton->platform ) {
         milton->platform->force_next_frame = true;
     }

@@ -98,7 +98,7 @@ sel_update_drag(Milton* milton, v2l cur_raster)
         double nsx = s->s_sx, nsy = s->s_sy;
         if ( s->hx != 0 ) { nsx = max(0.02, s->hx * dx / (2.0 * s->h0x)); }
         if ( s->hy != 0 ) { nsy = max(0.02, s->hy * dy / (2.0 * s->h0y)); }
-        if ( s->hx != 0 && s->hy != 0 && (SDL_GetModState() & KMOD_SHIFT) ) {
+        if ( s->hx != 0 && s->hy != 0 && (SDL_GetModState() & SDL_KMOD_SHIFT) ) {
             double f = max(nsx / s->s_sx, nsy / s->s_sy);
             nsx = s->s_sx * f;
             nsy = s->s_sy * f;

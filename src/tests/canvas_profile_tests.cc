@@ -227,7 +227,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
         fprintf(stderr, "Profiling requires a readable current-version canvas with a valid saved viewport\n");
         return false;
     }
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Cannot initialize profiling video: %s\n", SDL_GetError());
         return false;
     }
@@ -237,12 +237,12 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     int width = saved.screen_size.w, height = saved.screen_size.h;
-    SDL_Window* window = SDL_CreateWindow("Canvas profile", 0, 0, width, height,
+    SDL_Window* window = SDL_CreateWindow("Canvas profile", width, height,
                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize profiling OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -263,7 +263,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
     if ( !gpu_init(r, view, &milton.gui->picker, high_precision) ) {
         fprintf(stderr, "Cannot initialize profiling renderer\n");
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return false;
@@ -312,7 +312,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
         gpu_free_strokes(r, milton.canvas);
         gpu_release_data(r);
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return passed;
@@ -323,7 +323,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
         gpu_free_strokes(r, milton.canvas);
         gpu_release_data(r);
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return passed;
@@ -334,13 +334,13 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
     };
     auto wait = [&](int generation) {
         u32 started = SDL_GetTicks();
-        while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
-                && SDL_AtomicGet(&r->canvas_worker->status) >= 0
+        while ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation
+                && SDL_GetAtomicInt(&r->canvas_worker->status) >= 0
                 && (u32)(SDL_GetTicks() - started) < 60000 ) {
             SDL_PumpEvents();
             SDL_Delay(1);
         }
-        bool done = SDL_AtomicGet(&r->canvas_worker->completed) == generation;
+        bool done = SDL_GetAtomicInt(&r->canvas_worker->completed) == generation;
         if ( !done ) { fprintf(stderr, "Canvas profiling worker timed out or failed\n"); }
         return done;
     };
@@ -621,9 +621,9 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
             gpu_render(r, 0, 0, width, height);
             int idle_generation = r->canvas_worker->requested_generation;
             u32 idle_started = SDL_GetTicks();
-            while ( SDL_AtomicGet(&r->canvas_worker->peripheral_completed) != idle_generation
+            while ( SDL_GetAtomicInt(&r->canvas_worker->peripheral_completed) != idle_generation
                     && SDL_GetTicks() - idle_started < 10000 ) { SDL_Delay(1); }
-            passed &= SDL_AtomicGet(&r->canvas_worker->peripheral_completed) == idle_generation;
+            passed &= SDL_GetAtomicInt(&r->canvas_worker->peripheral_completed) == idle_generation;
             if ( !passed ) { fprintf(stderr, "Idle peripheral coverage did not complete\n"); }
             gpu_render(r, 0, 0, width, height);
             int peripheral_count = 0;
@@ -648,11 +648,11 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
             fprintf(stdout, "Idle peripheral coverage: %d cached levels, %zu whole-canvas ink pixels, %.0f ms including idle delay\n",
                     peripheral_count, overview_ink, (double)(SDL_GetTicks() - idle_started));
             CanvasView base_view = *view;
-            SDL_AtomicSet(&r->canvas_worker->hold, 1);
+            SDL_SetAtomicInt(&r->canvas_worker->hold, 1);
             const char* controls[] = {"pan", "zoom", "rotate"};
             for ( int control = 0; passed && control < 3; ++control ) {
                 for ( int raster = 0; raster < 3; ++raster ) {
-                    SDL_AtomicSet(&r->canvas_worker->hold, raster == 2 ? 0 : 1);
+                    SDL_SetAtomicInt(&r->canvas_worker->hold, raster == 2 ? 0 : 1);
                     double total = 0, maximum = 0;
                     for ( int frame = 0; frame < 32; ++frame ) {
                         *view = base_view;
@@ -688,7 +688,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
     free(actual);
     arena_free(&milton.root_arena);
     if ( glGetError() != GL_NO_ERROR ) { fprintf(stderr, "Canvas profiling OpenGL error\n"); passed = false; }
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return passed;

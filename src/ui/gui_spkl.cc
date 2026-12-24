@@ -29,7 +29,7 @@ gui_spkl_picker(CanvasState* canvas, const BrushLibrary& library)
             if ( !map || !seen.insert(map).second ) { continue; }
             NamedSpeckleMap entry = {};
             entry.map = *map;
-            snprintf(entry.name, sizeof(entry.name), "Document SPKL %d", (int)picker.document.size() + 1);
+            snprintf(entry.name, sizeof(entry.name), loc(TXT_ui_document_spkl_d), (int)picker.document.size() + 1);
             picker.document.push_back(entry);
         }
     }
@@ -55,7 +55,7 @@ gui_spkl_add(BrushLibrary& library, const NamedSpeckleMap& entry)
     size_t count = library.user_maps.size();
     int index = brush_library_add_map(&library, entry);
     if ( index < 0 ) {
-        platform_dialog("The SPKL library is full.", "SPKL Library");
+        platform_dialog(loc(TXT_dialog_the_spkl_library_is_full), loc(TXT_ui_spkl_library));
         return -1;
     }
     SpeckleMap previous = library.bristles;
@@ -77,7 +77,7 @@ gui_spkl_import(BrushLibrary& library)
     bool ok = brush_library_import_map(path, &entry);
     mlt_free(path, "Strings");
     if ( !ok ) {
-        platform_dialog("Invalid SPKL map. Use 1-64 circles or ellipses inside the brush radius.", "Bristle brush");
+        platform_dialog(loc(TXT_dialog_invalid_spkl_map_use_1_64_circles_or), loc(TXT_dialog_bristle_brush));
         return -1;
     }
     return gui_spkl_add(library, entry);
@@ -116,9 +116,9 @@ gui_spkl_list(BrushLibrary& library, SpklPicker& picker, SpklSource source,
 {
     char header[64];
     snprintf(header, sizeof(header), "%s (%d)###%s", label, (int)maps.size(), label);
-    if ( reveal ) { ImGui::SetNextTreeNodeOpen(true); }
+    if ( reveal ) { ImGui::SetNextItemOpen(true); }
     if ( !ImGui::CollapsingHeader(header, ImGuiTreeNodeFlags_DefaultOpen) ) { return; }
-    if ( maps.empty() ) { ImGui::TextDisabled("  No SPKLs"); return; }
+    if ( maps.empty() ) { ImGui::TextDisabled("%s", loc(TXT_ui_no_spkls)); return; }
 
     ImGui::PushID(label);
     const float side = floorf(56 * scale);
@@ -126,14 +126,15 @@ gui_spkl_list(BrushLibrary& library, SpklPicker& picker, SpklSource source,
     const float height = side + 2 * pad;
     const float stride = height + ImGui::GetStyle().ItemSpacing.y;
     if ( reveal ) { ImGui::SetScrollFromPosY(ImGui::GetCursorPosY() + picker.selected * stride + height * 0.5f); }
-    ImGuiListClipper clipper((int)maps.size(), stride);
+    ImGuiListClipper clipper;
+    clipper.Begin((int)maps.size(), stride);
     while ( clipper.Step() ) {
         for ( int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i ) {
             const auto& entry = maps[i];
             ImGui::PushID(i);
             ImVec2 origin = ImGui::GetCursorScreenPos();
             bool selected = picker.source == source && picker.selected == i;
-            if ( ImGui::Selectable("##map", selected, ImGuiSelectableFlags_DontClosePopups, ImVec2(0, height)) ) {
+            if ( ImGui::Selectable("##map", selected, ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(0, height)) ) {
                 const SpeckleMap previous = library.bristles;
                 library.bristles = entry.map;
                 if ( speckle_map_equal(previous, entry.map) || gui_save_brush_library(library) ) {
@@ -165,12 +166,12 @@ static void
 gui_spkl_controls(Milton* milton, BrushLibrary& library, float scale)
 {
     static SpklPicker picker;
-    const char* title = "SPKL Library###spkl_picker";
+    const char* title = loc(TXT_ui_spkl_library_spkl_picker);
     const auto& style = ImGui::GetStyle();
-    float width = ImGui::GetContentRegionAvailWidth();
+    float width = ImGui::GetContentRegionAvail().x;
     float height = ImGui::GetFrameHeight();
     float side = min(3 * height + 2 * style.ItemSpacing.y,
-                     max(1.0f, width - style.ItemSpacing.x - ImGui::CalcTextSize("Import SPKL").x - 2 * style.FramePadding.x));
+                     max(1.0f, width - style.ItemSpacing.x - ImGui::CalcTextSize(loc(TXT_ui_import_spkl)).x - 2 * style.FramePadding.x));
     ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(side, side));
     if ( ImGui::IsItemVisible() ) { gui_spkl_preview(library.bristles, origin, side); }
@@ -178,10 +179,10 @@ gui_spkl_controls(Milton* milton, BrushLibrary& library, float scale)
     ImGui::SameLine();
     ImGui::BeginGroup();
     ImVec2 button(width - side - style.ItemSpacing.x, height);
-    if ( ImGui::Button("Import SPKL", button) ) { gui_spkl_import(library); }
-    ImGui::Button("Edit SPKL", button); // Reserved for the editor.
-    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Editor coming soon"); }
-    if ( ImGui::Button("SPKL Library", button) ) {
+    if ( ImGui::Button(loc(TXT_ui_import_spkl), button) ) { gui_spkl_import(library); }
+    ImGui::Button(loc(TXT_ui_edit_spkl), button); // Reserved for the editor.
+    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_editor_coming_soon)); }
+    if ( ImGui::Button(loc(TXT_ui_spkl_library), button) ) {
         picker = gui_spkl_picker(milton->canvas, library);
         ImGui::OpenPopup(title);
     }
@@ -195,28 +196,28 @@ gui_spkl_controls(Milton* milton, BrushLibrary& library, float scale)
     bool open = true;
     if ( !ImGui::BeginPopupModal(title, &open) ) { return; }
     int added = -1;
-    if ( ImGui::Button("Import SPKL") ) { added = gui_spkl_import(library); }
+    if ( ImGui::Button(loc(TXT_ui_import_spkl)) ) { added = gui_spkl_import(library); }
     ImGui::SameLine();
     const bool can_add = picker.document_selected();
     if ( !can_add ) {
         ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f);
     }
-    if ( ImGui::Button("Add to Library") && can_add ) { added = gui_spkl_add(library, picker.document[picker.selected]); }
+    if ( ImGui::Button(loc(TXT_ui_add_to_library)) && can_add ) { added = gui_spkl_add(library, picker.document[picker.selected]); }
     if ( !can_add ) {
         ImGui::PopStyleVar();
         ImGui::PopItemFlag();
     }
     ImGui::SameLine();
-    if ( ImGui::Button("Done") ) { ImGui::CloseCurrentPopup(); }
+    if ( ImGui::Button(loc(TXT_ui_done)) ) { ImGui::CloseCurrentPopup(); }
     if ( added >= 0 ) {
         picker.source = SpklSource::User;
         picker.selected = added;
     }
     if ( ImGui::BeginChild("spkl_lists", ImVec2(0, 0), true) ) {
-        gui_spkl_list(library, picker, SpklSource::User, "User", library.user_maps, scale, added >= 0);
-        gui_spkl_list(library, picker, SpklSource::Document, "Document", picker.document, scale);
-        gui_spkl_list(library, picker, SpklSource::Default, "App Default", app_speckle_maps(), scale);
+        gui_spkl_list(library, picker, SpklSource::User, loc(TXT_ui_user), library.user_maps, scale, added >= 0);
+        gui_spkl_list(library, picker, SpklSource::Document, loc(TXT_ui_document), picker.document, scale);
+        gui_spkl_list(library, picker, SpklSource::Default, loc(TXT_ui_app_default), app_speckle_maps(), scale);
     }
     ImGui::EndChild();
     ImGui::EndPopup();

@@ -76,7 +76,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             ImGui::NewFrame();
             io.MousePos = center;
             gui_rendering_indicator(milton, center);
-            ImDrawList* draw = ImGui::GetOverlayDrawList();
+            ImDrawList* draw = ImGui::GetForegroundDrawList();
             check((draw->VtxBuffer.Size > 0) == visible, "render dot must disappear when idle");
             if ( visible ) {
                 float min_y = FLT_MAX, max_y = -FLT_MAX, min_x = FLT_MAX, max_x = -FLT_MAX;
@@ -106,7 +106,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
                   && gpu_canvas_rendering(r),
                   "eyedropper swatch must install on the native cursor while reconstruction is blocked");
             SDL_SetCursor(pointer.cursor_pick);
-            if ( pointer.cursor_eyedropper ) { SDL_FreeCursor(pointer.cursor_eyedropper); }
+            if ( pointer.cursor_eyedropper ) { SDL_DestroyCursor(pointer.cursor_eyedropper); }
         }
     };
     auto clip = [&](ClipFlags flags) {
@@ -122,13 +122,13 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
         glReadPixels(0, 0, r->width, r->height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     };
-    auto wait = [&](SDL_atomic_t* value, int desired) {
+    auto wait = [&](SDL_AtomicInt* value, int desired) {
         u32 began = SDL_GetTicks();
-        while ( SDL_AtomicGet(value) != desired && (u32)(SDL_GetTicks() - began) < 10000 ) {
+        while ( SDL_GetAtomicInt(value) != desired && (u32)(SDL_GetTicks() - began) < 10000 ) {
             SDL_PumpEvents();
             SDL_Delay(1);
         }
-        return SDL_AtomicGet(value) == desired;
+        return SDL_GetAtomicInt(value) == desired;
     };
     auto compare_view_texture = [&](GLuint texture, CanvasView source, const char* label) {
         read(actual);
@@ -213,15 +213,15 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
     check(started, "shared-context renderer must start");
     if ( started ) {
         CanvasWorker* worker = r->canvas_worker;
-        SDL_AtomicSet(&worker->disable_peripheral, 1);
+        SDL_SetAtomicInt(&worker->disable_peripheral, 1);
         r->disable_display_transitions = true;
         r->flags = RenderBackendFlags_NONE;
-        SDL_AtomicSet(&worker->hold, 1);
+        SDL_SetAtomicInt(&worker->hold, 1);
         frame();
         int first = worker->requested_generation;
         check(wait(&worker->entered, first), "worker must receive its first snapshot");
         check_indicator(true);
-        check(SDL_AtomicGet(&worker->render_thread) != (int)SDL_ThreadID(),
+        check(SDL_GetAtomicInt(&worker->render_thread) != (int)SDL_GetCurrentThreadID(),
               "reconstruction must execute on another thread");
         Stroke* source = get(&milton->canvas->root_layer->strokes, 0);
         v2l original_point = source->points[0];
@@ -243,11 +243,11 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
         milton->mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING] = false;
         SDL_Event key = {};
-        key.type = SDL_KEYDOWN; key.key.windowID = platform.window_id;
-        key.key.keysym.sym = SDLK_SPACE; key.key.keysym.scancode = SDL_SCANCODE_SPACE;
+        key.type = SDL_EVENT_KEY_DOWN; key.key.windowID = platform.window_id;
+        key.key.key = SDLK_SPACE; key.key.scancode = SDL_SCANCODE_SPACE;
         check(SDL_PushEvent(&key) == 1, "must queue navigation key while worker is blocked");
         SDL_Event mouse = {};
-        mouse.type = SDL_MOUSEBUTTONDOWN; mouse.button.windowID = platform.window_id;
+        mouse.type = SDL_EVENT_MOUSE_BUTTON_DOWN; mouse.button.windowID = platform.window_id;
         mouse.button.button = SDL_BUTTON_LEFT; mouse.button.x = 500; mouse.button.y = 350;
         check(SDL_PushEvent(&mouse) == 1, "must queue pan contact");
         MiltonInput input = sdl_event_loop(milton, &platform);
@@ -256,7 +256,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         input.input_count = 0;
         milton_update_and_render(milton, &input);
         SDL_Event motion = {};
-        motion.type = SDL_MOUSEMOTION; motion.motion.windowID = platform.window_id;
+        motion.type = SDL_EVENT_MOUSE_MOTION; motion.motion.windowID = platform.window_id;
         motion.motion.x = 532; motion.motion.y = 374;
         check(SDL_PushEvent(&motion) == 1, "must queue pan movement");
         input = sdl_event_loop(milton, &platform);
@@ -268,34 +268,34 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         milton_update_and_render(milton, &input);
         check(platform.is_space_down && platform.is_panning && delta == v2l{32, 24}
               && view->pan_center != saved_view.pan_center
-              && SDL_AtomicGet(&worker->hold) && SDL_AtomicGet(&worker->completed) != first
+              && SDL_GetAtomicInt(&worker->hold) && SDL_GetAtomicInt(&worker->completed) != first
               && worker->requested && worker->requested_preview && r->tiles->navigation_valid
               && r->clip_array.count == 0 && !r->tiles->display_fading
               && r->tile_builds == 0 && r->tile_composites == 0,
               "real queued navigation must update and display without waiting for a blocked worker");
         compare_view_texture(r->tiles->navigation_texture, r->tiles->navigation_view, "navigation while worker blocked");
-        key.type = SDL_KEYUP;
-        mouse.type = SDL_MOUSEBUTTONUP;
+        key.type = SDL_EVENT_KEY_UP;
+        mouse.type = SDL_EVENT_MOUSE_BUTTON_UP;
         check(SDL_PushEvent(&key) == 1 && SDL_PushEvent(&mouse) == 1, "must queue navigation release");
         sdl_event_loop(milton, &platform);
         panning_update(&platform, false);
         Layer* undo_layer = milton->canvas->root_layer;
         i64 undo_count = undo_layer->strokes.count;
         push(&milton->canvas->history, HistoryElement{HistoryElement_STROKE_ADD, undo_layer->id});
-        key.type = SDL_KEYDOWN;
-        key.key.keysym.sym = SDLK_z;
-        key.key.keysym.scancode = SDL_SCANCODE_Z;
-        key.key.keysym.mod = KMOD_LCTRL;
+        key.type = SDL_EVENT_KEY_DOWN;
+        key.key.key = SDLK_Z;
+        key.key.scancode = SDL_SCANCODE_Z;
+        key.key.mod = SDL_KMOD_LCTRL;
         check(SDL_PushEvent(&key) == 1, "must queue undo while worker is blocked");
         input = sdl_event_loop(milton, &platform);
         input.flags |= MiltonInputFlags_IMGUI_GRABBED_INPUT;
         milton_update_and_render(milton, &input);
         check(undo_layer->strokes.count == undo_count - 1
-              && SDL_AtomicGet(&worker->hold) && !worker->requested
+              && SDL_GetAtomicInt(&worker->hold) && !worker->requested
               && !r->tiles->navigation_valid && !r->tiles->display_fading,
               "queued undo must register without waiting for the worker");
         compare(true, "undo while worker blocked");
-        key.key.keysym.mod = KMOD_LCTRL | KMOD_LSHIFT;
+        key.key.mod = SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT;
         check(SDL_PushEvent(&key) == 1, "must queue redo while worker is blocked");
         input = sdl_event_loop(milton, &platform);
         input.flags |= MiltonInputFlags_IMGUI_GRABBED_INPUT;
@@ -325,7 +325,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         frame();
         int latest = worker->requested_generation;
         check(latest != first && latest != intermediate, "new view requests must replace queued work");
-        SDL_AtomicSet(&worker->hold, 0);
+        SDL_SetAtomicInt(&worker->hold, 0);
         check(wait(&worker->completed, latest), "latest zoom/resize request must complete");
         r->disable_display_transitions = false;
         frame();
@@ -356,7 +356,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         frame();
         check(worker->requested_generation == latest, "unchanged frames must not resubmit snapshots");
 
-        SDL_AtomicSet(&worker->hold, 1);
+        SDL_SetAtomicInt(&worker->hold, 1);
         gpu_free_strokes(source, 1, r);
         source->points[0].x += 8 * view->scale;
         source->bounding_rect = bounding_box_for_stroke(source);
@@ -372,7 +372,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         latest = worker->requested_generation;
         check(frozen->data.points[0] == frozen_point && frozen_point != source->points[0],
               "edits must not mutate samples held by an in-flight request");
-        SDL_AtomicSet(&worker->hold, 0);
+        SDL_SetAtomicInt(&worker->hold, 0);
         check(wait(&worker->completed, latest), "latest edited scene must complete after cancellation");
         frame();
         compare(false, "latest immutable edit");
@@ -384,7 +384,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         const size_t history_bytes = (size_t)r->width * r->height * 4;
         std::vector<u8> old_frame(history_bytes);
         read(old_frame.data());
-        SDL_AtomicSet(&worker->hold, 1);
+        SDL_SetAtomicInt(&worker->hold, 1);
         Stroke undone = pop(&history_layer->strokes);
         r->flags = RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_LOCAL_STROKE_HISTORY;
         frame();
@@ -394,7 +394,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
               && memcmp(actual, old_frame.data(), history_bytes) == 0,
               "stationary undo retains the last frame while its tiles are queued");
         r->flags = RenderBackendFlags_NONE;
-        SDL_AtomicSet(&worker->hold, 0);
+        SDL_SetAtomicInt(&worker->hold, 0);
         check(wait(&worker->completed, latest), "stationary worker undo must finish");
         frame();
         compare(false, "stationary worker undo");
@@ -457,7 +457,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         gpu_set_navigation_cache_budget(r, 0);
         frame();
         CanvasView navigation_start = *view;
-        SDL_AtomicSet(&worker->hold, 1);
+        SDL_SetAtomicInt(&worker->hold, 1);
         GLuint frozen_texture = 0;
         for ( int transform = 0; transform < 5; ++transform ) {
             *view = navigation_start;
@@ -483,7 +483,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         gpu_update_canvas(r, milton->canvas, view);
         frame();
         latest = worker->requested_generation;
-        SDL_AtomicSet(&worker->hold, 0);
+        SDL_SetAtomicInt(&worker->hold, 0);
         check(wait(&worker->completed, latest), "worker must fill newly exposed navigation regions");
         frame();
         check(worker->preview && r->tiles->navigation_valid && r->clip_array.count == 0,
@@ -548,7 +548,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         frame();
         check(worker->history.count > 0 && worker->history_bytes <= r->navigation_cache_budget,
               "previous full-quality regions must remain in the bounded raster cache");
-        SDL_AtomicSet(&worker->hold, 1);
+        SDL_SetAtomicInt(&worker->hold, 1);
         *view = cached_view;
         gpu_update_canvas(r, milton->canvas, view);
         r->flags = RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_CANVAS_TRANSFORMING;
@@ -562,7 +562,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
               "revisiting an uncovered region must restore cached pixels while the worker is blocked");
         fprintf(stdout, "Canvas raster cache blocked-worker revisit: %d LSB\n", revisit_worst);
         latest = worker->requested_generation;
-        SDL_AtomicSet(&worker->hold, 0);
+        SDL_SetAtomicInt(&worker->hold, 0);
         check(wait(&worker->completed, latest), "revisit gap preview must finish");
         frame();
         GLuint old_preview = worker->preview;
@@ -585,7 +585,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         latest = worker->requested_generation;
         check(wait(&worker->completed, latest), "another gap preview must finish before revisit");
         frame();
-        SDL_AtomicSet(&worker->hold, 1);
+        SDL_SetAtomicInt(&worker->hold, 1);
         *view = gap_camera;
         gpu_update_canvas(r, milton->canvas, view);
         frame();
@@ -628,7 +628,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         frame();
         check(worker->history.count == 0 && worker->history_bytes == 0,
               "artwork edits must discard all flattened raster history");
-        SDL_AtomicSet(&worker->hold, 0);
+        SDL_SetAtomicInt(&worker->hold, 0);
         milton->canvas->root_layer->alpha = cache_alpha;
         *view = cached_view;
         r->flags = RenderBackendFlags_NONE;
@@ -654,7 +654,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         gpu_update_background(r, view->background_color);
         gpu_update_canvas(r, milton->canvas, view);
         r->flags = RenderBackendFlags_NONE;
-        SDL_AtomicSet(&worker->disable_peripheral, 0);
+        SDL_SetAtomicInt(&worker->disable_peripheral, 0);
         frame();
         latest = worker->requested_generation;
         check(wait(&worker->completed, latest), "full quality must resume after changing the background");
@@ -674,8 +674,8 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         for ( i64 i = worker->history.count; i-- > 0; ) {
             if ( worker->history[i].peripheral != 2 ) { canvas_raster_remove(worker, i); }
         }
-        SDL_AtomicSet(&worker->hold, 1);
-        SDL_AtomicSet(&worker->disable_peripheral, 1);
+        SDL_SetAtomicInt(&worker->hold, 1);
+        SDL_SetAtomicInt(&worker->disable_peripheral, 1);
         *view = whole.view;
         gpu_resize(r, view);
         gpu_update_canvas(r, milton->canvas, view);
@@ -690,13 +690,13 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
                           || abs((int)actual[i + 2] - (int)(255 * view->background_color.b)) > 4;
         }
         check(ink_pixels > 0, "idle overview must contain actual artwork, not just background");
-        SDL_AtomicSet(&worker->hold, 0);
+        SDL_SetAtomicInt(&worker->hold, 0);
         *view = cached_view;
         view->scale *= 64;
         gpu_resize(r, view);
         gpu_update_canvas(r, milton->canvas, view);
-        SDL_AtomicSet(&worker->single_tile_batches, 1);
-        SDL_AtomicSet(&worker->hold_after_partial, 1);
+        SDL_SetAtomicInt(&worker->single_tile_batches, 1);
+        SDL_SetAtomicInt(&worker->hold_after_partial, 1);
         r->flags = RenderBackendFlags_NONE;
         r->disable_display_transitions = false;
         frame();
@@ -704,7 +704,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         check(wait(&worker->partial_completed, latest), "native tile coverage must publish before the whole view finishes");
         frame();
         check(worker->refinement && !r->tiles->display_ready && !r->tiles->display_fading
-              && SDL_AtomicGet(&worker->completed) != latest && r->clip_array.count == 0,
+              && SDL_GetAtomicInt(&worker->completed) != latest && r->clip_array.count == 0,
               "completed tiles must display immediately over raster previews without foreground replay or a whole-view fade");
         check(gpu_canvas_rendering(r), "render activity must remain visible through partial tile completion");
         render_reference(false);
@@ -735,10 +735,10 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         *view = partial_view;
         gpu_update_canvas(r, milton->canvas, view);
         r->flags = RenderBackendFlags_NONE;
-        SDL_AtomicSet(&worker->single_tile_batches, 0);
+        SDL_SetAtomicInt(&worker->single_tile_batches, 0);
         frame();
         latest = worker->requested_generation;
-        SDL_AtomicSet(&worker->hold, 0);
+        SDL_SetAtomicInt(&worker->hold, 0);
         check(wait(&worker->completed, latest), "progressive native reconstruction must finish");
         frame();
         check(!worker->refinement && !r->tiles->display_fading,
@@ -756,39 +756,39 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             CanvasView original_view = *view;
             static glDrawElementsProc* original_draw;
             static CanvasWorker* hooked_worker;
-            static SDL_atomic_t hook_generation, hook_entered, hook_release, hook_draws;
+            static SDL_AtomicInt hook_generation, hook_entered, hook_release, hook_draws;
             original_draw = glDrawElements;
             hooked_worker = worker;
-            SDL_AtomicSet(&hook_generation, -1);
-            SDL_AtomicSet(&hook_entered, 0);
-            SDL_AtomicSet(&hook_release, 0);
-            SDL_AtomicSet(&hook_draws, 0);
+            SDL_SetAtomicInt(&hook_generation, -1);
+            SDL_SetAtomicInt(&hook_entered, 0);
+            SDL_SetAtomicInt(&hook_release, 0);
+            SDL_SetAtomicInt(&hook_draws, 0);
             glDrawElements = [](GLenum mode, GLsizei count, GLenum type, const void* indices) {
-                if ( (int)SDL_ThreadID() == SDL_AtomicGet(&hooked_worker->render_thread)
-                     && SDL_AtomicGet(&hook_generation) == SDL_AtomicGet(&hooked_worker->entered) ) {
-                    SDL_AtomicAdd(&hook_draws, 1);
-                    SDL_AtomicSet(&hook_entered, 1);
-                    while ( !SDL_AtomicGet(&hook_release) ) { SDL_Delay(1); }
+                if ( (int)SDL_GetCurrentThreadID() == SDL_GetAtomicInt(&hooked_worker->render_thread)
+                     && SDL_GetAtomicInt(&hook_generation) == SDL_GetAtomicInt(&hooked_worker->entered) ) {
+                    SDL_AddAtomicInt(&hook_draws, 1);
+                    SDL_SetAtomicInt(&hook_entered, 1);
+                    while ( !SDL_GetAtomicInt(&hook_release) ) { SDL_Delay(1); }
                 }
                 original_draw(mode, count, type, indices);
             };
-            SDL_AtomicSet(&worker->disable_peripheral, 0);
+            SDL_SetAtomicInt(&worker->disable_peripheral, 0);
             view->pan_center.x += view->scale;
             gpu_update_canvas(r, milton->canvas, view);
             frame();
             int idle_generation = worker->requested_generation;
             check(wait(&worker->completed, idle_generation), "worker must finish before cancellation test");
-            SDL_AtomicSet(&hook_generation, idle_generation);
+            SDL_SetAtomicInt(&hook_generation, idle_generation);
             bool entered_preview = wait(&hook_entered, 1);
             check(entered_preview, "idle preview must enter the controlled draw");
             view->pan_center.x += view->scale;
             gpu_update_canvas(r, milton->canvas, view);
             frame();
             latest = worker->requested_generation;
-            SDL_AtomicSet(&worker->disable_peripheral, 1);
-            SDL_AtomicSet(&hook_release, 1);
+            SDL_SetAtomicInt(&worker->disable_peripheral, 1);
+            SDL_SetAtomicInt(&hook_release, 1);
             check(wait(&worker->completed, latest), "new work must finish after cancelling idle preview");
-            check(!entered_preview || SDL_AtomicGet(&hook_draws) <= 3,
+            check(!entered_preview || SDL_GetAtomicInt(&hook_draws) <= 3,
                   "obsolete idle preview must stop without replaying the remaining strokes");
             glDrawElements = original_draw;
             *view = original_view;
@@ -808,7 +808,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         for ( int tool = 0; tool < array_count(drawing_flags); ++tool ) {
             frame();
             read(expected);
-            SDL_AtomicSet(&worker->hold, 1);
+            SDL_SetAtomicInt(&worker->hold, 1);
             working->layer_id = drawing_layer->id;
             working->num_points = 2;
             working->flags = drawing_flags[tool];
@@ -841,7 +841,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
                    matches = memcmp(sample.buffer + y * row_bytes,
                                     expected + (r->height - 1 - y) * row_bytes, row_bytes) == 0;
                 }
-                check(matches && worker->requested_generation == request && SDL_AtomicGet(&worker->hold),
+                check(matches && worker->requested_generation == request && SDL_GetAtomicInt(&worker->hold),
                      "picking while rendering must copy the last completed frame, not replay the pending stroke");
                 check(elapsed < 50, "starting cached color picking must not wait for reconstruction");
                 fprintf(stdout, "Cached eyedropper start with blocked renderer: %.2f ms\n", elapsed);
@@ -852,23 +852,23 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             working->pressures[1] = 0.6f;
             frame();
             latest = worker->requested_generation;
-            check(latest != drawing && SDL_AtomicGet(&worker->minimum_generation) <= drawing,
+            check(latest != drawing && SDL_GetAtomicInt(&worker->minimum_generation) <= drawing,
                   "new stroke samples must queue latest work without cancelling in-flight drawing");
-            SDL_AtomicSet(&worker->hold_after_completion, 1);
-            SDL_AtomicSet(&worker->hold, 0);
-            check(wait(&worker->entered, latest) && SDL_AtomicGet(&worker->completed) == drawing,
+            SDL_SetAtomicInt(&worker->hold_after_completion, 1);
+            SDL_SetAtomicInt(&worker->hold, 0);
+            check(wait(&worker->entered, latest) && SDL_GetAtomicInt(&worker->completed) == drawing,
                   "in-flight drawing must finish before the next queued snapshot begins");
             frame();
             check(r->tiles->display_ready && !r->tiles->display_preview && worker->front_generation == drawing,
                   "completed drawing progress must display even while newer samples are pending");
-            SDL_AtomicSet(&worker->hold, 0);
+            SDL_SetAtomicInt(&worker->hold, 0);
             check(wait(&worker->completed, latest), "latest drawing samples must complete");
             frame();
             compare(false, drawing_labels[tool]);
 
             frame();
             read(expected);
-            SDL_AtomicSet(&worker->hold, 1);
+            SDL_SetAtomicInt(&worker->hold, 1);
             working->points[1].x += 4 * view->scale;
             working->bounding_rect = bounding_box_for_stroke(working);
             frame();
@@ -883,10 +883,10 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             latest = worker->requested_generation;
             read(actual);
             check(r->tiles->display_ready && !r->tiles->display_preview
-                  && SDL_AtomicGet(&worker->minimum_generation) <= drawing
+                  && SDL_GetAtomicInt(&worker->minimum_generation) <= drawing
                   && memcmp(actual, expected, (size_t)r->width * r->height * 4) == 0,
                   "committing a stroke must retain rendered paint and in-flight progress");
-            SDL_AtomicSet(&worker->hold, 0);
+            SDL_SetAtomicInt(&worker->hold, 0);
             check(wait(&worker->completed, latest), "committed drawing must finish");
             frame();
             compare(false, "committed drawing");
@@ -991,19 +991,19 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
 
             view->scale *= 2;
             gpu_update_canvas(r, milton->canvas, view);
-            SDL_AtomicSet(&worker->single_tile_batches, 1);
-            SDL_AtomicSet(&worker->hold, 1);
+            SDL_SetAtomicInt(&worker->single_tile_batches, 1);
+            SDL_SetAtomicInt(&worker->hold, 1);
             frame();
             int cold = worker->requested_generation;
             check(wait(&worker->entered, cold), "worker must receive the cold bristle view");
-            SDL_AtomicSet(&worker->hold_after_partial, 1);
-            SDL_AtomicSet(&worker->hold, 0);
+            SDL_SetAtomicInt(&worker->hold_after_partial, 1);
+            SDL_SetAtomicInt(&worker->hold, 0);
             check(wait(&worker->partial_completed, cold), "cold bristles must publish a progressive frame");
             canvas_raster_trim(worker, 0);
             r->tiles->navigation_valid = false;
             frame();
             check(worker->preview && !r->tiles->display_ready && r->clip_array.count == 0
-                  && SDL_AtomicGet(&worker->completed) != cold,
+                  && SDL_GetAtomicInt(&worker->completed) != cold,
                   "cold bristle progress must display without replaying on the input thread");
             if ( worker->preview ) {
                 compare_view_texture(worker->preview, worker->preview_view, "progressive bristle preview");
@@ -1019,10 +1019,10 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             working->bounding_rect = bounding_box_for_stroke(working);
             frame();
             latest = worker->requested_generation;
-            check(latest != cold && SDL_AtomicGet(&worker->hold),
+            check(latest != cold && SDL_GetAtomicInt(&worker->hold),
                   "new drawing must queue while the progressive replay is paused");
-            SDL_AtomicSet(&worker->single_tile_batches, 0);
-            SDL_AtomicSet(&worker->hold, 0);
+            SDL_SetAtomicInt(&worker->single_tile_batches, 0);
+            SDL_SetAtomicInt(&worker->hold, 0);
             check(wait(&worker->completed, latest), "cold bristles must converge on the latest drawing");
             frame();
             read(actual);
@@ -1047,7 +1047,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         }
         frame();
         read(expected);
-        SDL_AtomicSet(&worker->hold, 1);
+        SDL_SetAtomicInt(&worker->hold, 1);
         Stroke tap = {};
         copy_stroke(&milton->canvas->arena, view,
                     get(&drawing_layer->strokes, drawing_layer->strokes.count - 1), &tap);
@@ -1060,12 +1060,12 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         check(r->tiles->display_ready && !r->tiles->display_preview
               && memcmp(actual, expected, (size_t)r->width * r->height * 4) == 0,
               "a stroke committed between frames must not switch to preview");
-        SDL_AtomicSet(&worker->hold, 0);
+        SDL_SetAtomicInt(&worker->hold, 0);
         check(wait(&worker->completed, latest), "stroke committed between frames must finish");
         frame();
         compare(false, "stroke committed between frames");
-        SDL_AtomicSet(&worker->reference_only, 1);
-        SDL_AtomicSet(&worker->disable_peripheral, 0);
+        SDL_SetAtomicInt(&worker->reference_only, 1);
+        SDL_SetAtomicInt(&worker->disable_peripheral, 0);
         view->angle += 0.0001f;
         gpu_update_canvas(r, milton->canvas, view);
         frame();
@@ -1074,7 +1074,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         frame();
         check(wait(&worker->peripheral_completed, latest), "idle coverage must also run after reference replay");
         frame();
-        SDL_AtomicSet(&worker->disable_peripheral, 1);
+        SDL_SetAtomicInt(&worker->disable_peripheral, 1);
         for ( int tool = 0; tool < array_count(drawing_flags); ++tool ) {
             for ( int update = 0; update < 2; ++update ) {
                 working->num_points = 2;
@@ -1100,7 +1100,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             }
         }
         reset_working_stroke(milton);
-        SDL_AtomicSet(&worker->reference_only, 0);
+        SDL_SetAtomicInt(&worker->reference_only, 0);
         for ( int tool = 0; tool < array_count(drawing_flags) + 1; ++tool ) {
             Stroke removed = pop(&drawing_layer->strokes);
             gpu_free_strokes(&removed, 1, r);
@@ -1108,7 +1108,7 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         *working = saved_working;
         milton->canvas->stroke_id_count = saved_stroke_id;
 
-        SDL_AtomicSet(&worker->hold, 1);
+        SDL_SetAtomicInt(&worker->hold, 1);
         gpu_free_strokes(source, 1, r);
         source->points[0] = original_point;
         source->bounding_rect = original_bounds;

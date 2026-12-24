@@ -1,3 +1,6 @@
+// Portions from upstream src/persist.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 write_data(const void* address, size_t size, size_t count, FILE* fd)
 {
     bool ok = true;
@@ -156,7 +159,7 @@ milton_write_canvas(Milton* milton)
              && !(milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
                   && milton->persist->mlt_binary_version >= MLT_VERSION_WIDE_BRUSH)) ) {
         milton_log("Cannot save an unsupported canvas version or coordinate resolution.\n");
-        platform_dialog("This canvas has an unsupported coordinate resolution or file version.", "Save error.");
+        platform_dialog(loc(TXT_dialog_this_canvas_has_an_unsupported_coordinate_resolution_or), loc(TXT_dialog_save_error));
         return end_data_tracking();
     }
 
@@ -518,7 +521,7 @@ milton_write_canvas(Milton* milton)
             int close_ret = fclose(fd);
             if ( close_ret == 0 ) {
                 if ( !could_write_milton_state ) {
-                    platform_dialog("Milton failed to write to the file!", "Save error.");
+                    platform_dialog(loc(TXT_dialog_milton_failed_to_write_to_the_file), loc(TXT_dialog_save_error));
                 }
                 else {
                     if ( platform_move_file(tmp_fname, milton->persist->mlt_file_path) ) {
@@ -661,29 +664,29 @@ milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h)
                 tje_encode_with_func(write_func, &fd, 3, w, h, 4, buffer);
             }
             else {
-                platform_dialog("File extension not handled by Milton\n", "Info");
+                platform_dialog(loc(TXT_dialog_file_extension_not_handled_by_milton_n), loc(TXT_ui_info));
             }
 
             // !! fd might have been set to NULL if write_func failed.
             if ( fd ) {
                 if ( ferror(fd) ) {
-                    platform_dialog("Unknown error when writing to file :(", "Unknown error");
+                    platform_dialog(loc(TXT_dialog_unknown_error_when_writing_to_file), loc(TXT_dialog_unknown_error));
                 }
                 else {
-                    platform_dialog("Image exported successfully!", "Success");
+                    platform_dialog(loc(TXT_dialog_image_exported_successfully), loc(TXT_dialog_success_message));
                 }
                 fclose(fd);
             }
             else {
-                platform_dialog("File created, but there was an error writing to it.", "Error");
+                platform_dialog(loc(TXT_dialog_file_created_but_there_was_an_error_writing), loc(TXT_error));
             }
         }
         else {
-            platform_dialog ( "Could not open file", "Error" );
+            platform_dialog ( loc(TXT_dialog_could_not_open_file), loc(TXT_error) );
         }
     }
     else {
-        platform_dialog("File name missing extension!\n", "Error");
+        platform_dialog(loc(TXT_dialog_file_name_missing_extension_n), loc(TXT_error));
     }
     mlt_free(fname_copy, "Strings");
 }

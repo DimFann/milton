@@ -51,62 +51,12 @@ if errorlevel 1 (
    exit /b 1
 )
 
-set warnFlags=-FC
-set includeFlags=-I..\src -I..\src\app -I..\src\canvas -I..\src\persistence -I..\src\platform -I..\src\render -I..\src\support -I..\src\ui -I..\third_party\SDL2-2.0.8\include -I..\third_party\imgui\ -I..\third_party
-
-if not exist build mkdir build
+set "target=Milton"
+if /i "%~1"=="test" set "target=milton_tests"
+if /i "%platform%"=="x86" set "platform=Win32"
+cmake -S . -B build\msvc-%platform% -A %platform%
 if errorlevel 1 exit /b 1
-pushd build
+cmake --build build\msvc-%platform% --config Release --target %target% --parallel 8
 if errorlevel 1 exit /b 1
-cl /Zi ..\src\shadergen.cc %warnFlags%
-if errorlevel 1 (
-   popd
-   exit /b 1
-)
-popd
-
-if /i not "%~1"=="test" powershell -NoProfile -Command "Get-Process milton -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '%~dp0build\milton.exe' } | ForEach-Object { Stop-Process -Id $_.Id -Force }"
-
-build\shadergen.exe
-if errorlevel 1 exit /b 1
-
-pushd build
-if errorlevel 1 exit /b 1
-
-copy "..\resources\milton_icon.ico" "milton_icon.ico"
-if errorlevel 1 (
-   popd
-   exit /b 1
-)
-copy "..\resources\Carlito.ttf" "Carlito.ttf"
-if errorlevel 1 (
-   popd
-   exit /b 1
-)
-copy "..\resources\Carlito.LICENSE" "Carlito.LICENSE"
-if errorlevel 1 (
-   popd
-   exit /b 1
-)
-rc /i .. /fo Milton.res ..\Milton.rc
-if errorlevel 1 (
-   popd
-   exit /b 1
-)
-
-set "output=milton.exe"
-if /i "%~1"=="test" set "output=milton_tests.exe"
-set compiler_flags=/O2 /MTd /Zi /EHsc %includeFlags% %warnFlags% /Fe%output% /wd4217 /link ..\third_party\bin\%platform%\SDL2.lib OpenGL32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib oleAut32.lib winmm.lib advapi32.lib version.lib dxgi.lib pdh.lib psapi.lib
-
-if /i "%~1"=="test" (
-   cl ..\src\unity_tests.cc %compiler_flags% /SUBSYSTEM:Console
-) else (
-   cl Milton.res ..\src\unity.cc %compiler_flags%
-)
-if errorlevel 1 (
-   popd
-   exit /b 1
-)
-:: ..\third_party\bin\%platform%\SDL2.lib
 popd
 exit /b 0

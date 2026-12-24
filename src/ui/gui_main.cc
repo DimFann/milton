@@ -1,10 +1,13 @@
+// Portions from upstream src/gui.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 static void
 gui_rendering_indicator(Milton* milton, ImVec2 center)
 {
     if ( !gpu_canvas_rendering(milton->renderer) ) { return; }
     const f32 pulse = 0.5f + 0.5f * (f32)sin(ImGui::GetTime() * 2 * kPi);
     const int alpha = (int)(100 + 155 * pulse);
-    ImGui::GetOverlayDrawList()->AddCircleFilled(center, milton->gui->scale * 3,
+    ImGui::GetForegroundDrawList()->AddCircleFilled(center, milton->gui->scale * 3,
                                                 IM_COL32(0, 160, 255, alpha), 16);
 }
 
@@ -60,7 +63,7 @@ gui_perf_stats(Milton* milton)
     f32 dot_space = ui * 14;
     ImVec2 p0 = ImVec2((ds.x - sz.x - dot_space) * 0.5f - pad, ds.y - sz.y - pad * 2 - ui * 4);
     ImVec2 p1 = ImVec2(p0.x + sz.x + dot_space + pad * 2, p0.y + sz.y + pad * 2);
-    ImDrawList* dl = ImGui::GetOverlayDrawList();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
     const bool light = milton->settings->light_theme != 0;
     dl->AddRectFilled(p0, p1, light ? IM_COL32(255, 255, 255, 70) : IM_COL32(0, 0, 0, 90), ui * 4);
     dl->AddText(font, fsize, ImVec2(p0.x + pad, p0.y + pad), light ? IM_COL32(30, 30, 30, 170) : IM_COL32(230, 230, 230, 160), text);
@@ -130,7 +133,7 @@ gui_nearest_highlight(Milton* milton, PlatformState* platform)
     f32 alpha = elapsed <= NEAREST_HIGHLIGHT_HOLD_MS ? 1.0f
                 : 1.0f - (f32)(elapsed - NEAREST_HIGHLIGHT_HOLD_MS)
                          / (f32)(NEAREST_HIGHLIGHT_TOTAL_MS - NEAREST_HIGHLIGHT_HOLD_MS);
-    gui_nearest_highlight_draw(milton, stroke, ImGui::GetOverlayDrawList(), alpha);
+    gui_nearest_highlight_draw(milton, stroke, ImGui::GetForegroundDrawList(), alpha);
     if ( platform ) { platform->force_next_frame = true; }
 }
 
@@ -223,16 +226,16 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
 
     // Helper Imgui code to select color scheme
 #if 0
-    ImGui::ColorEdit3("Window Background", (float*)&color_window_background);
-    ImGui::ColorEdit3("Title background", (float*)&color_title_bg);
-    ImGui::ColorEdit3("Title background active", (float*)&color_title_fg);
+    ImGui::ColorEdit3(loc(TXT_ui_window_background), (float*)&color_window_background);
+    ImGui::ColorEdit3(loc(TXT_ui_title_background), (float*)&color_title_bg);
+    ImGui::ColorEdit3(loc(TXT_ui_title_background_active), (float*)&color_title_fg);
 
-    ImGui::ColorEdit3("Buttons", (float*)&color_buttons);
-    ImGui::ColorEdit3("Menu BG", (float*)&color_menu_bg);
-    ImGui::ColorEdit3("text", (float*)&color_text);
-    ImGui::ColorEdit3("frame background", (float*)&frame_background);
-    ImGui::ColorEdit3("selected", (float*)&color_text_selected);
-    if ( ImGui::Button("Print out") ) {
+    ImGui::ColorEdit3(loc(TXT_ui_buttons), (float*)&color_buttons);
+    ImGui::ColorEdit3(loc(TXT_ui_menu_bg), (float*)&color_menu_bg);
+    ImGui::ColorEdit3(loc(TXT_ui_text), (float*)&color_text);
+    ImGui::ColorEdit3(loc(TXT_ui_frame_background), (float*)&frame_background);
+    ImGui::ColorEdit3(loc(TXT_ui_selected), (float*)&color_text_selected);
+    if ( ImGui::Button(loc(TXT_ui_print_out)) ) {
         auto print_color = [&](char* label, ImVec4 c) {
             milton_log("%s : %f, %f, %f \n", label, c.x, c.y, c.z);
         };
@@ -330,7 +333,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         v2f direction;
         b32 valid_direction = gui_canvas_up_direction(view, &direction);
 
-        ImDrawList* dl = ImGui::GetOverlayDrawList();
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
         const ImU32 dark = IM_COL32(0, 0, 0, 200);
         const ImU32 light = IM_COL32(255, 255, 255, 200);
         const ImU32 red = IM_COL32(230, 30, 30, 255);
@@ -366,7 +369,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         const ImU32 dark = IM_COL32(0, 0, 0, 200);
         const ImU32 light = IM_COL32(255, 255, 255, 230);
 
-        ImDrawList* dl = ImGui::GetOverlayDrawList();
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
         ImVec2 tl = ImVec2(c.x - half_w, c.y - half_h);
         ImVec2 tr = ImVec2(c.x + half_w, c.y - half_h);
         ImVec2 bl = ImVec2(c.x - half_w, c.y + half_h);
@@ -429,11 +432,11 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         }
 
         if ( gui->show_hotkeys ) {
-            ImGui::SetNextWindowSize(ImVec2(ui_scale*420, ui_scale*400), ImGuiSetCond_FirstUseEver);
+            ImGui::SetNextWindowSize(ImVec2(ui_scale*420, ui_scale*400), ImGuiCond_FirstUseEver);
             bool open = true;
-            if ( ImGui::Begin("Hotkeys", &open) ) {
+            if ( ImGui::Begin(loc_window(TXT_ui_hotkeys), &open) ) {
                 MiltonSettings* st = milton->settings;
-                ImGui::TextWrapped("Type a key to assign it. Clear the field to unbind. Assigning a key that is already in use unbinds the old action.");
+                ImGui::TextWrapped("%s", loc(TXT_ui_type_a_key_to_assign_it_clear));
                 ImGui::Separator();
                 ImGui::BeginChild("HotkeyList");
 
@@ -451,8 +454,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     ImGui::TextUnformatted(label);
                     ImGui::PopID();
                 };
-                rotate_binding("Rotate canvas (hold + drag)", &st->rotate_key, &st->rotate_alt_key);
-                rotate_binding("Rotate canvas alternate (hold + drag)", &st->rotate_alt_key, &st->rotate_key);
+                rotate_binding(loc(TXT_ui_rotate_canvas_hold_drag), &st->rotate_key, &st->rotate_alt_key);
+                rotate_binding(loc(TXT_ui_rotate_canvas_alternate_hold_drag), &st->rotate_alt_key, &st->rotate_key);
 
                 MiltonBindings* bs = &st->bindings;
                 for ( int i = Action_FIRST; i < Action_COUNT; ++i ) {
@@ -505,11 +508,11 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
             {
                 Rect pb = picker_get_bounds(&gui->picker);
                 auto width = 20 + pb.right - pb.left;
-                ImGui::SetNextWindowPos(ImVec2(width, 30), ImGuiSetCond_FirstUseEver);
+                ImGui::SetNextWindowPos(ImVec2(width, 30), ImGuiCond_FirstUseEver);
             }
-            ImGui::SetNextWindowSize(ImVec2(ui_scale*500, ui_scale*100), ImGuiSetCond_FirstUseEver);
-            if ( ImGui::Begin("History Slider") ) {
-                ImGui::SliderInt("History", &gui->history, 0,
+            ImGui::SetNextWindowSize(ImVec2(ui_scale*500, ui_scale*100), ImGuiCond_FirstUseEver);
+            if ( ImGui::Begin(loc_window(TXT_ui_history_slider)) ) {
+                ImGui::SliderInt(loc(TXT_ui_history), &gui->history, 0,
                                  layer::count_strokes(milton->canvas->root_layer));
             } ImGui::End();
 
@@ -522,20 +525,20 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         Exporter* exporter = &milton->gui->exporter;
         const StrokeMask* selection = exporter->use_selection ? selection_export_region(milton) : NULL;
 
-        ImGui::SetNextWindowPos(ImVec2(100, 30), ImGuiSetCond_FirstUseEver);
-        ImGui::SetNextWindowSize({ui_scale*350, ui_scale*275}, ImGuiSetCond_FirstUseEver);
+        ImGui::SetNextWindowPos(ImVec2(100, 30), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize({ui_scale*350, ui_scale*275}, ImGuiCond_FirstUseEver);
 
-        const char* title = exporter->use_selection ? "Export Selected Area" : loc(TXT_export_DOTS);
+        const char* title = exporter->use_selection ? loc(TXT_ui_export_selected_area_detail) : loc(TXT_export_DOTS);
         if ( ImGui::Begin(title, &opened, ImGuiWindowFlags_NoCollapse) ) {
             Rect bounds = {};
             bool has_bounds = false;
             if ( exporter->use_selection ) {
                 has_bounds = selection_export_bounds(milton->view, selection, &bounds);
                 if ( !has_bounds ) {
-                    ImGui::TextWrapped("The selected area cannot be exported at this zoom level.");
+                    ImGui::TextWrapped("%s", loc(TXT_ui_the_selected_area_cannot_be_exported_at));
                 }
             } else {
-                ImGui::Text(loc(TXT_MSG_click_and_drag_instruction));
+                ImGui::Text("%s", loc(TXT_MSG_click_and_drag_instruction));
                 has_bounds = exporter->state == ExporterState_SELECTED;
                 bounds.left = min(exporter->needle.x, exporter->pivot.x);
                 bounds.top = min(exporter->needle.y, exporter->pivot.y);
@@ -553,11 +556,11 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                 ImGui::Text("%s: %lldx%lld", loc(TXT_current_selection),
                             (long long)raster_w, (long long)raster_h);
                 if ( !gui_export_resolution(exporter, extent, limits) ) {
-                    ImGui::TextWrapped("The export area exceeds the image size limits at this zoom level.");
+                    ImGui::TextWrapped("%s", loc(TXT_ui_the_export_area_exceeds_the_image_size));
                 } else {
                     i32 w = exporter->resolution.w;
                     i32 h = exporter->resolution.h;
-                    ImGui::Text(loc(TXT_background_COLON));
+                    ImGui::Text("%s", loc(TXT_background_COLON));
                     static int radio_v = 0;
                     ImGui::RadioButton(loc(TXT_background_color), &radio_v, 0);
                     ImGui::RadioButton(loc(TXT_transparent_background), &radio_v, 1);
@@ -573,8 +576,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                                     milton_save_buffer_to_file(fname, buffer, w, h);
                                 }
                             } else {
-                                platform_dialog("Cannot export this selection: invalid dimensions or canvas coordinate limit.",
-                                                "Export error");
+                                platform_dialog(loc(TXT_dialog_cannot_export_this_selection_invalid_dimensions_or_canvas),
+                                                loc(TXT_dialog_export_error));
                             }
                             mlt_free(buffer, "Bitmap");
                         } else {
@@ -591,11 +594,11 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
     gui_commit_background_picker(input, milton);
 
 #if MILTON_ENABLE_PROFILING
-    ImGui::SetNextWindowPos(ImVec2(ui_scale*300, ui_scale*205), ImGuiSetCond_FirstUseEver);
-    ImGui::SetNextWindowSize({ui_scale*350, ui_scale*285}, ImGuiSetCond_FirstUseEver);  // We don't want to set it *every* time, the user might have preferences
+    ImGui::SetNextWindowPos(ImVec2(ui_scale*300, ui_scale*205), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize({ui_scale*350, ui_scale*285}, ImGuiCond_FirstUseEver);  // We don't want to set it *every* time, the user might have preferences
     if ( milton->viz_window_visible ) {
         bool opened = true;
-        if ( ImGui::Begin("Debug Data ([BACKQUOTE] to toggle)", &opened, ImGuiWindowFlags_NoCollapse) ) {
+        if ( ImGui::Begin(loc_window(TXT_ui_debug_data_backquote_to_toggle), &opened, ImGuiWindowFlags_NoCollapse) ) {
             float graph_height = 20;
             char msg[512] = {};
 

@@ -1,3 +1,6 @@
+// Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 milton_primitive_line_input(Milton* milton, MiltonInput const* input, b32 end_stroke)
 {
     if ( milton->flags & MiltonStateFlags_STROKE_INPUT_ERROR ) { return; }
@@ -177,15 +180,7 @@ milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_st
 static f32
 smooth_tilt_angle(f32 previous, f32 target, f32 strength, bool bitmap)
 {
-    if ( strength <= 0 ) { return target; }
-    constexpr f32 pi = 3.14159265f;
-    const f32 period = bitmap ? 2.0f * pi : pi;
-    const f32 delta = remainderf(target - previous, period);
-    const f32 turn = clamp((fabsf(delta) - pi / 90.0f) / (pi / 6.0f), 0.0f, 1.0f);
-    const f32 adaptive = turn * turn * (3.0f - 2.0f * turn);
-    const f32 slow_gain = 0.018f + 0.052f * adaptive;
-    const f32 gain = powf(slow_gain, strength);
-    return remainderf(previous + gain * delta, 2.0f * pi);
+    return mlt::smooth_angle(previous, target, strength, bitmap);
 }
 
 void
@@ -386,7 +381,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                     if ( !bitmap ) {
                         reset_working_stroke(milton);
                         milton->flags |= MiltonStateFlags_STROKE_INPUT_ERROR;
-                        platform_dialog("The bitmap tip could not be added to this canvas.", "Bitmap brush");
+                        platform_dialog(loc(TXT_dialog_the_bitmap_tip_could_not_be_added_to), loc(TXT_dialog_bitmap_brush));
                         return;
                     }
                 }
@@ -415,7 +410,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             if ( !ws->bristles ) {
                 reset_working_stroke(milton);
                 milton->flags |= MiltonStateFlags_STROKE_INPUT_ERROR;
-                platform_dialog("The speckle map is invalid or this canvas has too many maps.", "Bristle brush");
+                platform_dialog(loc(TXT_dialog_the_speckle_map_is_invalid_or_this_canvas), loc(TXT_dialog_bristle_brush));
                 return;
             }
         }
@@ -612,16 +607,10 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         f32 pressure = NO_PRESSURE_INFO;
 
         if ( input->pressures[input_i] != NO_PRESSURE_INFO ) {
-            f32 pressure_min = milton->settings->pressure_min;
-            f32 curved = pressure_curve_eval(milton->settings, clamp(input->pressures[input_i], 0.0f, 1.0f));
-            pressure = pressure_min + curved * (1.0f - pressure_min);
-
-            // Low-pass the mapped pressure against the previous point of this stroke.
-            const f32 pressure_smoothing = milton->settings->pressure_smoothing;
-            if ( ws->num_points > 0 && pressure_smoothing < 1.0f ) {
-                f32 prev = ws->pressures[ws->num_points - 1];
-                pressure = prev + pressure_smoothing * (pressure - prev);
-            }
+            const auto& settings = *milton->settings;
+            const float curved = pressure_curve_eval(&settings, mlt::unit(input->pressures[input_i]));
+            pressure = mlt::stroke_pressure(curved, settings.pressure_min, settings.pressure_smoothing,
+                                            ws->num_points ? &ws->pressures[ws->num_points - 1] : nullptr);
         } else {
             pressure = 1.0f;
         }

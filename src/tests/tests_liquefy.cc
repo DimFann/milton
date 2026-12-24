@@ -223,18 +223,18 @@ test_liquefy()
 static bool
 test_liquefy_preview()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if defined(__APPLE__)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const i32 size = 64;
-    SDL_Window* window = SDL_CreateWindow("Liquefy preview test", 0, 0, size, size,
+    SDL_Window* window = SDL_CreateWindow("Liquefy preview test", size, size,
                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
     if ( !context || !gl::load() ) {
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -300,7 +300,7 @@ test_liquefy_preview()
             };
             passed = wait_for_exact() && passed;
             const int before_drag = worker->requested_generation;
-            SDL_AtomicSet(&worker->hold, 1);
+            SDL_SetAtomicInt(&worker->hold, 1);
             gpu_reset_render_flags(r, RenderBackendFlags_LIQUEFY_DRAG);
             gpu_queue_liquefy_preview(r, {32, 32}, {5, 0}, 24);
             milton.canvas->working_layer->alpha = 0.5f;
@@ -311,7 +311,7 @@ test_liquefy_preview()
             gpu_render(r, 0, 0, size, size);
             passed = passed && r->liquefy_preview_valid && worker->requested_generation > before_drag
                      && !r->tiles->display_ready;
-            SDL_AtomicSet(&worker->hold, 0);
+            SDL_SetAtomicInt(&worker->hold, 0);
             passed = wait_for_exact() && passed && !r->liquefy_preview_valid;
             gpu_stop_canvas_worker(r);
         } else {
@@ -319,7 +319,7 @@ test_liquefy_preview()
         }
         gpu_release_data(r);
     }
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     fprintf(passed ? stdout : stderr, "Liquefy raster preview, falloff and exact-frame handoff: %s\n",

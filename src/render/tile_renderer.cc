@@ -74,7 +74,7 @@ struct CanvasTileCache
     GLuint navigation_texture;
     bool navigation_valid, capture_ready;
     bool background_context;
-    SDL_atomic_t* cancel_generation;
+    SDL_AtomicInt* cancel_generation;
     int request_generation;
     u64 display_revision;
 #if defined(TESTING)
@@ -432,16 +432,17 @@ tile_time_available(CanvasTileCache* cache)
 #endif
     if ( !cache->can_build ) { return false; }
     if ( cache->cancel_generation
-         && cache->request_generation < SDL_AtomicGet(cache->cancel_generation) ) {
+         && cache->request_generation < SDL_GetAtomicInt(cache->cancel_generation) ) {
         cache->can_build = false;
         return false;
     }
     if ( cache->deadline && !cache->background_context ) {
         SDL_PumpEvents();
-        if ( SDL_HasEvents(SDL_KEYDOWN, SDL_TEXTINPUT)
-             || SDL_HasEvents(SDL_MOUSEBUTTONDOWN, SDL_MOUSEWHEEL)
-             || (SDL_GetMouseState(NULL, NULL) && SDL_HasEvent(SDL_MOUSEMOTION))
-             || SDL_HasEvent(SDL_QUIT) ) {
+        if ( SDL_HasEvents(SDL_EVENT_KEY_DOWN, SDL_EVENT_TEXT_INPUT)
+             || SDL_HasEvents(SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_WHEEL)
+             || (SDL_GetMouseState(NULL, NULL) && SDL_HasEvent(SDL_EVENT_MOUSE_MOTION))
+             || SDL_HasEvents(SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_AXIS)
+             || SDL_HasEvent(SDL_EVENT_QUIT) ) {
             cache->can_build = false;
             return false;
         }

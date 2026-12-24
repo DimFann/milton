@@ -1,3 +1,6 @@
+// Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 reset_working_stroke(Milton* milton)
 {
     milton->working_stroke.group_id = 0;
@@ -197,7 +200,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
 
 #if MILTON_SAVE_ASYNC
     milton->save_mutex = SDL_CreateMutex();
-    milton->save_cond = SDL_CreateCond();
+    milton->save_cond = SDL_CreateCondition();
     milton->save_thread = SDL_CreateThread(milton_save_thread, "Save thread", (void*)milton);
 #endif
 }
@@ -439,7 +442,7 @@ milton_kill_save_thread(Milton* milton)
 
     // Do a save tick.
     SDL_LockMutex(milton->save_mutex);
-    SDL_CondSignal(milton->save_cond);
+    SDL_SignalCondition(milton->save_cond);
     SDL_UnlockMutex(milton->save_mutex);
 
     SDL_WaitThread(milton->save_thread, NULL);
@@ -460,7 +463,7 @@ milton_save_thread(void* state_)
         SDL_LockMutex(milton->save_mutex);
 
         if ( milton->save_flag != SaveEnum_KILL ) {
-            SDL_CondWait(milton->save_cond, milton->save_mutex);
+            SDL_WaitCondition(milton->save_cond, milton->save_mutex);
         }
 
         if ( milton->save_flag == SaveEnum_KILL ) {

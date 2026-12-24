@@ -1,48 +1,49 @@
-{
-#pragma warning(push)
-#pragma warning(disable:4061)
-    switch( kind ) {
-    case FileKind_IMAGE: {
-        ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_image;
-        ofn->lpstrDefExt = L"jpg";
-    } break;
-    case FileKind_BRUSH_PATTERN: {
-        ofn->lpstrFilter = L"PNG images (*.png)\0*.png\0";
-        ofn->lpstrDefExt = L"png";
-    } break;
-    case FileKind_SPECKLE_MAP: {
-        ofn->lpstrFilter = L"Speckle maps (*.spkl)\0*.spkl\0";
-        ofn->lpstrDefExt = L"spkl";
-    } break;
-    case FileKind_MILTON_CANVAS: {
-        ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_milton;
-        ofn->lpstrDefExt = L"mlt";
-    } break;
-    case FileKind_VIDEO_AVI: {
-        ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_avi;
-        ofn->lpstrDefExt = L"avi";
-    } break;
-    case FileKind_VIDEO_MP4: {
-        ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_mp4;
-        ofn->lpstrDefExt = L"mp4";
-    } break;
-    case FileKind_VIDEO_WEBM: {
-        ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_webm;
-        ofn->lpstrDefExt = L"webm";
-    } break;
-    default: {
-        milton_die_gracefully("Invalid filter in Open File Dialog.");
-    } break;
+// Portions from upstream src/platform_windows.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
+struct FileDialogText {
+    wchar_t filter[512]{};
+    wchar_t title[128]{};
+    int used = 0;
+
+    void append(Texts label, const wchar_t* pattern)
+    {
+        int count = MultiByteToWideChar(CP_UTF8, 0, loc(label), -1, filter + used, 128);
+        if (count <= 0) return;
+        used += count;
+        size_t length = wcslen(pattern) + 1;
+        memcpy(filter + used, pattern, length * sizeof(wchar_t));
+        used += (int)length;
     }
-#pragma warning(pop)
-}
+
+    void configure(OPENFILENAMEW& ofn, FileKind kind, Texts caption)
+    {
+        MultiByteToWideChar(CP_UTF8, 0, loc(caption), -1, title, 128);
+        ofn.lpstrTitle = title;
+        ofn.lpstrFilter = filter;
+        switch (kind) {
+            case FileKind_IMAGE:
+                append(TXT_filter_png, L"*.png");
+                append(TXT_filter_jpeg, L"*.jpg;*.jpeg");
+                ofn.lpstrDefExt = L"jpg";
+                break;
+            case FileKind_BRUSH_PATTERN: append(TXT_filter_png, L"*.png"); ofn.lpstrDefExt = L"png"; break;
+            case FileKind_SPECKLE_MAP: append(TXT_filter_spkl, L"*.spkl"); ofn.lpstrDefExt = L"spkl"; break;
+            case FileKind_MILTON_CANVAS: append(TXT_filter_mlt, L"*.mlt"); ofn.lpstrDefExt = L"mlt"; break;
+            case FileKind_VIDEO_AVI: append(TXT_filter_avi, L"*.avi"); ofn.lpstrDefExt = L"avi"; break;
+            case FileKind_VIDEO_MP4: append(TXT_filter_mp4, L"*.mp4"); ofn.lpstrDefExt = L"mp4"; break;
+            case FileKind_VIDEO_WEBM: append(TXT_filter_webm, L"*.webm"); ofn.lpstrDefExt = L"webm"; break;
+            default: ofn.lpstrFilter = nullptr; break;
+        }
+    }
+};
 
 static HWND
 win32_prepare_dialog()
 {
     platform_cursor_show();
     // A dialog opened on pen-down must not inherit SDL's mouse capture.
-    if ( g_win32_window && SDL_CaptureMouse(SDL_FALSE) != 0 ) {
+    if ( g_win32_window && !SDL_CaptureMouse(false) ) {
         milton_log("Could not release mouse capture before dialog: %s\n", SDL_GetError());
     }
     return g_win32_window;
@@ -59,7 +60,8 @@ platform_save_dialog(FileKind kind)
     ofn.lStructSize = sizeof(OPENFILENAME);
     ofn.hwndOwner = owner;
     //ofn.hInstance;
-    win32_set_OFN_filter(&ofn, kind);
+    FileDialogText text;
+    text.configure(ofn, kind, TXT_save_file);
     ofn.lpstrFile = save_filename;
     ofn.nMaxFile = MAX_PATH;
     /* ofn.lpstrInitialDir; */
@@ -99,7 +101,8 @@ platform_open_dialog(FileKind kind)
 
     ofn.lStructSize = sizeof(OPENFILENAME);
     ofn.hwndOwner = owner;
-    win32_set_OFN_filter(&ofn, kind);
+    FileDialogText text;
+    text.configure(ofn, kind, TXT_open_file);
     ofn.lpstrFile = fname;
     ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_FILEMUSTEXIST;
@@ -113,43 +116,48 @@ platform_open_dialog(FileKind kind)
     return fname;
 }
 
+static int localized_dialog(const char* info, const char* title, int count)
+{
+    win32_prepare_dialog();
+    SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, IDYES, loc(count == 1 ? TXT_ok : TXT_yes)},
+        {0, IDNO, loc(TXT_no)},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, IDCANCEL, loc(TXT_cancel)}
+    };
+    SDL_MessageBoxData box = {};
+    box.flags = SDL_MESSAGEBOX_INFORMATION;
+    box.window = SDL_GetKeyboardFocus();
+    box.title = title;
+    box.message = info;
+    box.numbuttons = count;
+    box.buttons = buttons;
+    int answer = IDCANCEL;
+    if (!SDL_ShowMessageBox(&box, &answer)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, info, NULL);
+        return IDCANCEL;
+    }
+    return answer;
+}
+
 b32
 platform_dialog_yesno(const char* info, const char* title)
 {
-    HWND owner = win32_prepare_dialog();
-    i32 yes = MessageBoxA(owner, //_In_opt_ HWND    hWnd,
-                          (LPCSTR)info, // _In_opt_ LPCTSTR lpText,
-                          (LPCSTR)title,// _In_opt_ LPCTSTR lpCaption,
-                          MB_YESNO//_In_     UINT    uType
-                         );
-    return yes == IDYES;
+    return localized_dialog(info, title, 2) == IDYES;
 }
 
 YesNoCancelAnswer
 platform_dialog_yesnocancel(const char* info, const char* title)
 {
-    HWND owner = win32_prepare_dialog();
-    i32 answer = MessageBoxA(owner, //_In_opt_ HWND    hWnd,
-                             (LPCSTR)info, // _In_opt_ LPCTSTR lpText,
-                             (LPCSTR)title,// _In_opt_ LPCTSTR lpCaption,
-                             MB_YESNOCANCEL//_In_     UINT    uType
-                            );
-    if ( answer == IDYES )
-        return YesNoCancelAnswer::YES_;
-    if ( answer == IDNO )
-        return YesNoCancelAnswer::NO_;
+    int answer = localized_dialog(info, title, 3);
+    if (answer == IDYES) return YesNoCancelAnswer::YES_;
+    if (answer == IDNO) return YesNoCancelAnswer::NO_;
     return YesNoCancelAnswer::CANCEL_;
 }
 
 void
 platform_dialog(const char* info, const char* title)
 {
-    HWND owner = win32_prepare_dialog();
-    MessageBoxA( owner, //_In_opt_ HWND    hWnd,
-                 (LPCSTR)info, // _In_opt_ LPCTSTR lpText,
-                 (LPCSTR)title,// _In_opt_ LPCTSTR lpCaption,
-                 MB_OK//_In_     UINT    uType
-               );
+    localized_dialog(info, title, 1);
 }
 
 void
@@ -755,20 +763,13 @@ perf_count_to_sec(u64 counter)
 void
 platform_cursor_hide()
 {
-    while ( SDL_ShowCursor(-1) == SDL_ENABLE )  {
-        SDL_ShowCursor(SDL_DISABLE);
-    }
-    while ( ShowCursor(FALSE) >=  0 );
+    SDL_HideCursor();
 }
 
 void
 platform_cursor_show()
 {
-    while ( SDL_ShowCursor(-1) == SDL_DISABLE )  {
-        SDL_ShowCursor(SDL_ENABLE);
-    }
-
-    while ( ShowCursor(TRUE) < 0 );
+    SDL_ShowCursor();
 }
 
 void
@@ -780,8 +781,8 @@ platform_cursor_set_position(PlatformState* platform, v2i pos)
     SetCursorPos(pos.x, pos.y);
 
     // Pending mouse move events will have the cursor close to where it was before we set it.
-    SDL_FlushEvent(SDL_MOUSEMOTION);
-    SDL_FlushEvent(SDL_SYSWMEVENT);
+    SDL_FlushEvent(SDL_EVENT_MOUSE_MOTION);
+    SDL_FlushEvents(SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_AXIS);
 }
 
 v2i

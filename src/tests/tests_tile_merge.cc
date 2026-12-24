@@ -2,7 +2,7 @@ test_merge_down(bool wide_format = false)
 {
     const int size = 256;
     const size_t bytes = (size_t)size * size * 4;
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Merge test video initialization failed: %s\n", SDL_GetError());
         return false;
     }
@@ -11,11 +11,11 @@ test_merge_down(bool wide_format = false)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
-    SDL_Window* window = SDL_CreateWindow("Merge test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Merge test", size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Merge test OpenGL initialization failed: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -25,7 +25,7 @@ test_merge_down(bool wide_format = false)
     PATH_CHAR temporary[MAX_PATH] = {};
     if ( !GetTempPathW(MAX_PATH, temporary) || !GetTempFileNameW(temporary, L"mlt", 0, filename) ) {
         fprintf(stderr, "Cannot create merge test fixture\n");
-        SDL_GL_DeleteContext(context); SDL_DestroyWindow(window); SDL_Quit();
+        SDL_GL_DestroyContext(context); SDL_DestroyWindow(window); SDL_Quit();
         return false;
     }
 #else
@@ -178,7 +178,7 @@ test_merge_down(bool wide_format = false)
     r->disable_display_transitions = true;
     check(gpu_start_canvas_worker(r, window), "start merge rendering worker");
     if ( r->canvas_worker ) {
-        SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1);
+        SDL_SetAtomicInt(&r->canvas_worker->disable_peripheral, 1);
         const u32 tools[] = {0, StrokeFlag_ERASER, StrokeFlag_BLUR};
         for ( u32 flags : tools ) {
             milton.working_stroke.num_points = 2;
@@ -189,11 +189,11 @@ test_merge_down(bool wide_format = false)
             gpu_render(r, 0, 0, size, size);
             int generation = r->canvas_worker->requested_generation;
             u32 start = SDL_GetTicks();
-            while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
-                    && SDL_AtomicGet(&r->canvas_worker->status) >= 0 && SDL_GetTicks() - start < 10000 ) {
+            while ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation
+                    && SDL_GetAtomicInt(&r->canvas_worker->status) >= 0 && SDL_GetTicks() - start < 10000 ) {
                 SDL_Delay(1);
             }
-            bool done = SDL_AtomicGet(&r->canvas_worker->completed) == generation;
+            bool done = SDL_GetAtomicInt(&r->canvas_worker->completed) == generation;
             check(done, "merged worker completes");
             if ( !done ) { break; }
             gpu_render(r, 0, 0, size, size);
@@ -258,11 +258,11 @@ test_merge_down(bool wide_format = false)
         gpu_render(r, 0, 0, size, size);
         generation = r->canvas_worker->requested_generation;
         u32 started = SDL_GetTicks();
-        while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
-                && SDL_AtomicGet(&r->canvas_worker->status) >= 0 && SDL_GetTicks() - started < 10000 ) {
+        while ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation
+                && SDL_GetAtomicInt(&r->canvas_worker->status) >= 0 && SDL_GetTicks() - started < 10000 ) {
             SDL_Delay(1);
         }
-        bool done = SDL_AtomicGet(&r->canvas_worker->completed) == generation;
+        bool done = SDL_GetAtomicInt(&r->canvas_worker->completed) == generation;
         check(done, "accurate rendering completes after release");
         if ( done ) {
             gpu_render(r, 0, 0, size, size);
@@ -306,7 +306,7 @@ test_merge_down(bool wide_format = false)
 #else
     check(remove(filename) == 0, "remove temporary fixture");
 #endif
-    SDL_GL_DeleteContext(context); SDL_DestroyWindow(window); SDL_Quit();
+    SDL_GL_DestroyContext(context); SDL_DestroyWindow(window); SDL_Quit();
     return passed;
 }
 

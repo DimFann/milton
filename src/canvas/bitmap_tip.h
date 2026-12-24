@@ -1,7 +1,7 @@
 #pragma once
 
 #include "utils.h"
-#include "SDL_atomic.h"
+#include <SDL3/SDL_atomic.h>
 
 struct CanvasState;
 
@@ -11,7 +11,7 @@ static constexpr size_t BITMAP_TIP_MAX_BYTES = 256 * 1024 * 1024;
 
 struct BitmapTip
 {
-    SDL_atomic_t refs;
+    SDL_AtomicInt refs;
     u32 serial;
     u32 width;
     u32 height;

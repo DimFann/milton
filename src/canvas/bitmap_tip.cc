@@ -1,7 +1,7 @@
 #include "bitmap_tip.h"
 #include "milton.h"
 
-static SDL_atomic_t g_bitmap_tip_serial;
+static SDL_AtomicInt g_bitmap_tip_serial;
 
 size_t
 bitmap_tip_size(u32 width, u32 height)
@@ -27,8 +27,8 @@ canvas_bitmap_tip(CanvasState* canvas, u32 width, u32 height, const u8* pixels)
 
     BitmapTip* tip = (BitmapTip*)malloc(sizeof(*tip) + size);
     if ( !tip ) { return nullptr; }
-    SDL_AtomicSet(&tip->refs, 1);
-    tip->serial = (u32)SDL_AtomicAdd(&g_bitmap_tip_serial, 1) + 1;
+    SDL_SetAtomicInt(&tip->refs, 1);
+    tip->serial = (u32)SDL_AddAtomicInt(&g_bitmap_tip_serial, 1) + 1;
     tip->width = width;
     tip->height = height;
     tip->pixels = (const u8*)memcpy(tip + 1, pixels, size);

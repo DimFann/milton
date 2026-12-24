@@ -1,3 +1,6 @@
+// Portions from upstream src/persist.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 platform_settings_load(PlatformSettings* prefs)
 {
     b32 loaded = false;
@@ -251,10 +254,7 @@ milton_settings_load(MiltonSettings* settings)
             if ( !platform_move_file(settings_fname, backup) ) {
                 milton_die_gracefully("Could not preserve unreadable user settings. See milton.log.");
             }
-            platform_dialog("User settings were unreadable or incompatible. A copy was saved as "
-                            "user_settings.invalid.bin in the configuration folder. "
-                            "Milton will use defaults; see milton.log.",
-                            "Settings recovery");
+            platform_dialog(loc(TXT_settings_invalid), loc(TXT_settings_recovery));
         }
     } else if ( errno != ENOENT ) {
         milton_die_gracefully("Could not open user settings. Check configuration folder permissions.");
@@ -289,7 +289,6 @@ void milton_settings_save(MiltonSettings* settings)
     }
     if ( !ok ) {
         milton_log("Warning: could not correctly save settings file\n");
-        platform_dialog("Could not save user settings. The previous settings file was kept. "
-                        "See milton.log.", "Settings save error");
+        platform_dialog(loc(TXT_dialog_could_not_save_user_settings_the_previous_settings), loc(TXT_dialog_settings_save_error));
     }
 }

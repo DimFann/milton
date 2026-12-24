@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <vector>
 
+#define IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui.h>
 
 
@@ -23,7 +24,7 @@
 #pragma clang system_header
 #endif
 
-#define GetWindowFont _GetWindowFont
+
 
 #ifdef _WIN32
 /* #define VC_EXTRALEAN */
@@ -35,8 +36,8 @@
 
 
 // SDL
-#include <SDL.h>
-#include <SDL_syswm.h>
+#include <SDL3/SDL.h>
+
 
 // Platform independent includes:
 #include <errno.h>

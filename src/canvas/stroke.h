@@ -4,10 +4,6 @@
 #pragma once
 
 #include "utils.h"
-#include "renderer.h"  // TODO: Stroke has a RenderElement
-                       // member. Refactor to eliminate this
-                       // dependency
-
 static const f32 k_max_hardness = 10.0f;
 
 
@@ -114,7 +110,7 @@ struct Stroke
     i32             layer_id;
     i32             group_id;  // Zero: new strokes acting on the complete layer.
     Rect            bounding_rect;
-    RenderHandle    render_handle;
+    u64             render_handle;  // Opaque runtime cache key.
     u64             content_revision;  // Runtime only; independent of GPU geometry eviction.
     StrokeMask*     mask;  // Optional clip region, owned by CanvasState::masks.
 

@@ -198,13 +198,7 @@ platform_deallocate_internal(void** ptr)
 void
 platform_cursor_hide()
 {
-    int shown = SDL_ShowCursor(-1);
-    if ( shown ) {
-        int res = SDL_ShowCursor(0);
-        if ( res < 0 ) {
-            INVALID_CODE_PATH;
-        }
-    }
+    SDL_HideCursor();
 }
 
 void
@@ -218,10 +212,7 @@ str_to_path_char(char* str, PATH_CHAR* out, size_t out_sz)
 void
 platform_cursor_show()
 {
-    int shown = SDL_ShowCursor(-1);
-    if ( !shown ) {
-        SDL_ShowCursor(1);
-    }
+    SDL_ShowCursor();
 }
 
 i32
@@ -238,6 +229,7 @@ platform_titlebar_height(PlatformState* p)
     return 20; // TODO: implement on mac and linux
 }
 
+#ifndef TESTING
 int
 main(int argc, char** argv)
 {
@@ -245,8 +237,9 @@ main(int argc, char** argv)
     if ( argc == 2 ) {
         file_to_open = argv[1];
     }
-    milton_main(false, file_to_open);
+    return milton_main(false, file_to_open);
 }
+#endif
 
 
 u64

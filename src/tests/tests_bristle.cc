@@ -102,18 +102,18 @@ test_bristle()
     } else { check(false, "temporary import test file"); }
     platform_delete_file_at_config(TO_PATH_STR("invalid_bristle_test.spkl"), DeleteErrorTolerance_OK_NOT_EXIST);
 
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if USE_GL_3_2
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const i32 size = 320;
-    SDL_Window* window = SDL_CreateWindow("Master bristle test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Master bristle test", size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize bristle test OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -483,19 +483,19 @@ test_bristle()
     input_path();
     check(ws->flags & StrokeFlag_BRISTLE_ISOLATED, "new bristle strokes default to isolated opacity");
     {
-        SDL_atomic_t generation = {};
-        SDL_AtomicSet(&generation, 1);
+        SDL_AtomicInt generation = {};
+        SDL_SetAtomicInt(&generation, 1);
         r->cancel_generation = &generation;
         r->request_generation = 1;
         static glBufferDataProc* original_buffer_data;
-        static SDL_atomic_t* cancel;
+        static SDL_AtomicInt* cancel;
         static int uploads;
         original_buffer_data = glBufferData;
         cancel = &generation;
         uploads = 0;
         glBufferData = [](GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
             original_buffer_data(target, size, data, usage);
-            if ( ++uploads == 4 ) { SDL_AtomicSet(cancel, 2); }
+            if ( ++uploads == 4 ) { SDL_SetAtomicInt(cancel, 2); }
         };
         gpu_cook_stroke(&m.root_arena, r, ws, CookStroke_UPDATE_WORKING_STROKE);
         glBufferData = original_buffer_data;
@@ -511,7 +511,7 @@ test_bristle()
         draws = 0;
         glDrawElements = [](GLenum mode, GLsizei count, GLenum type, const void* indices) {
             original_draw(mode, count, type, indices);
-            if ( ++draws == 1 ) { SDL_AtomicSet(cancel, 3); }
+            if ( ++draws == 1 ) { SDL_SetAtomicInt(cancel, 3); }
         };
         // Force single draws so the hook can interrupt between tips.
         GLuint batch_program = r->batch_program;
@@ -528,13 +528,13 @@ test_bristle()
     }
     check(gpu_start_canvas_worker(r, window), "start canvas worker");
     if ( r->canvas_worker ) {
-        SDL_AtomicSet(&r->canvas_worker->hold, 1);
+        SDL_SetAtomicInt(&r->canvas_worker->hold, 1);
         gpu_clip_strokes_and_update(&m.root_arena, r, view, view->scale, m.canvas->root_layer, ws,
                                     0, 0, size, size, ClipFlags_TILE_SCENE);
         canvas_worker_render(r);
         check(r->clip_array.count == 0 && !r->tiles->capture_ready,
               "a cold bristle view must not replay on the input thread while the worker is blocked");
-        SDL_AtomicSet(&r->canvas_worker->hold, 0);
+        SDL_SetAtomicInt(&r->canvas_worker->hold, 0);
     }
     check(ws->bristles && ws->bristles != &library.bristles, "pen-down freezes the map");
     const SpeckleMap* frozen = ws->bristles;
@@ -591,7 +591,7 @@ test_bristle()
     io.Fonts->Build();
     ImGui::NewFrame();
     selection_draw_overlay(&m);
-    ImDrawList* dl = ImGui::GetOverlayDrawList();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
     const ImU32 accent = IM_COL32(0, 190, 255, 255);
     i32 accent_vertices = 0;
     for ( const ImDrawVert& vertex : dl->VtxBuffer ) {
@@ -802,19 +802,19 @@ test_bristle()
         push(&r->clip_array, resume);
         push(&r->clip_array, resume);
         GLuint canvas_texture = r->canvas_texture, eraser_texture = r->eraser_texture;
-        SDL_atomic_t generation = {};
-        SDL_AtomicSet(&generation, 1);
+        SDL_AtomicInt generation = {};
+        SDL_SetAtomicInt(&generation, 1);
         r->cancel_generation = &generation;
         r->request_generation = 1;
         static glDrawElementsProc* original_draw;
-        static SDL_atomic_t* cancel;
+        static SDL_AtomicInt* cancel;
         static int draws;
         original_draw = glDrawElements;
         cancel = &generation;
         draws = 0;
         glDrawElements = [](GLenum mode, GLsizei count, GLenum type, const void* indices) {
             original_draw(mode, count, type, indices);
-            if ( ++draws == 1 ) { SDL_AtomicSet(cancel, 2); }
+            if ( ++draws == 1 ) { SDL_SetAtomicInt(cancel, 2); }
         };
         gpu_render_canvas(r, 0, 0, size, size, 0);
         glDrawElements = original_draw;
@@ -835,7 +835,7 @@ test_bristle()
     release(&m.canvas->speckle_maps);
     arena_free(&m.canvas->arena);
     arena_free(&m.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     printf("Master bristles: %s\n", passed ? "passed" : "FAILED");

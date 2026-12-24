@@ -1,3 +1,6 @@
+// Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 static void
 gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                   i32 view_width, i32 view_height, float background_alpha=1.0f,
@@ -783,8 +786,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     stroke_pass(re, r->stroke_program, &r->stroke_locations);
                 }
             } else {
-                static SDL_atomic_t n = {};
-                milton_log("Warning: Render element with count 0 [%d times]\n", SDL_AtomicAdd(&n, 1) + 1);
+                static SDL_AtomicInt n = {};
+                milton_log("Warning: Render element with count 0 [%d times]\n", SDL_AddAtomicInt(&n, 1) + 1);
             }
         }
     }

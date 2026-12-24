@@ -1,18 +1,18 @@
 static bool
 test_optimize()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if USE_GL_3_2
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int size = 320;
-    SDL_Window* window = SDL_CreateWindow("Optimize test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Optimize test", size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize optimize test OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -743,7 +743,7 @@ test_optimize()
     gpu_free_strokes(renderer, milton.canvas);
     gpu_release_data(renderer);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return passed;
@@ -752,6 +752,14 @@ test_optimize()
 extern "C" int
 main(int argc, char** argv)
 {
+    if ( argc == 2 && strcmp(argv[1], "--framework") == 0 ) {
+        bool ok = test_framework();
+        printf("Framework, MLTA, pen and localization %s\n", ok ? "passed" : "FAILED");
+        return ok ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--shortcuts") == 0 ) {
+        return test_input_priority() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--bristle") == 0 ) {
         return test_bristle() ? 0 : 1;
     }
