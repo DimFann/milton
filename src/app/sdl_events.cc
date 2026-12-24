@@ -175,6 +175,9 @@ brush_cursor_surface(i32 radius, i32 shape, f32 aspect, f32 angle)
 bool
 platform_update_brush_cursor(PlatformState* platform, i32 radius, i32 shape, f32 aspect, f32 angle)
 {
+    // A native cursor follows the system mouse, which can be parked far
+    // from the tablet tip. Let the canvas draw the pen outline instead.
+    if ( platform->tablet.proximity ) { return false; }
     if ( !platform->cursor_brush_cached || platform->cursor_brush_radius != radius
          || platform->cursor_brush_shape != shape || platform->cursor_brush_aspect != aspect
          || platform->cursor_brush_angle != angle ) {
@@ -207,7 +210,7 @@ platform_set_drawing_cursor(Milton* milton)
 {
     i32 shape = 0;
     f32 aspect = 1, angle = 0;
-    if ( get_outline_corner_radius(milton) > 0
+    if ( milton->platform->tablet.proximity || get_outline_corner_radius(milton) > 0
          || get_outline_shape(milton, &shape, &aspect, &angle) ) {
         platform_cursor_hide();
     } else {
@@ -748,7 +751,10 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                 if (event.motion.windowID != platform->window_id) {
                     break;
                 }
-                if ( eyedropper_uses_tablet(milton, &milton_input) ) { break; }
+                // Some drivers also report ordinary mouse motion on tip
+                // release. Only pen packets should reposition a hovering tip.
+                if ( (tablet.proximity && !platform->is_middle_button_down)
+                     || eyedropper_uses_tablet(milton, &milton_input) ) { break; }
 
                 input_point = {(int)event.motion.x, (int)event.motion.y};
 

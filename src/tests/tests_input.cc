@@ -61,6 +61,14 @@ test_brush_cursor()
         platform_set_drawing_cursor(&milton);
         check(SDL_CursorVisible() && SDL_GetCursor() == platform.cursor_brush_outline,
               "a rectangular brush must show its native outline");
+        platform.tablet.proximity = true;
+        platform_set_drawing_cursor(&milton);
+        check(!SDL_CursorVisible() && !platform_update_brush_cursor(&platform, 12, 0, 1, 0),
+              "hovering pen must keep the brush on the canvas after lift");
+        platform.tablet.proximity = false;
+        platform_set_drawing_cursor(&milton);
+        check(SDL_CursorVisible() && SDL_GetCursor() == platform.cursor_brush_outline,
+              "leaving pen proximity must restore the native mouse outline");
         milton.brushes[BrushEnum_PEN].shape = BrushShape_BRISTLE;
         platform_set_drawing_cursor(&milton);
         check(!SDL_CursorVisible(),

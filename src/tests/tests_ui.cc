@@ -814,7 +814,39 @@ test_pen_shortcuts()
     sdl_event_loop(&m,&p);
     drag_brush_size_stop(&m);
     SDL_SetModState(SDL_KMOD_NONE);
-    return m.current_mode==MiltonMode::PEN && !p.pen_scrub_hold && !p.pen_zoom_hold;
+    if (m.current_mode!=MiltonMode::PEN || p.pen_scrub_hold || p.pen_zoom_hold) return false;
+
+    // The OS mouse may be parked near the screen center while the pen is
+    // elsewhere. Replay both tagged and untagged motion across a tip lift.
+    SDL_Event mouse{};
+    mouse.type = SDL_EVENT_MOUSE_MOTION;
+    mouse.motion.x = 390;
+    mouse.motion.y = 290;
+    if (!pen(SDL_EVENT_PEN_DOWN,80,90) || !pen(SDL_EVENT_PEN_MOTION,120,130)
+        || !SDL_PushEvent(&mouse) || !pen(SDL_EVENT_PEN_UP,120,130)) return false;
+    input = sdl_event_loop(&m,&p);
+    if (!(input.flags & MiltonInputFlags_END_STROKE) || p.pointer!=v2i{120,130}) return false;
+    if (!SDL_PushEvent(&mouse)) return false;
+    mouse.motion.which = SDL_PEN_MOUSEID;
+    SDL_Event reset{};
+    reset.type = SDL_EVENT_PEN_AXIS;
+    reset.paxis.which = 1;
+    reset.paxis.axis = SDL_PEN_AXIS_PRESSURE;
+    reset.paxis.x = 390;
+    reset.paxis.y = 290;
+    if (!SDL_PushEvent(&mouse) || !SDL_PushEvent(&reset)) return false;
+    sdl_event_loop(&m,&p);
+    if (p.pointer!=v2i{120,130} || p.num_point_results) return false;
+    hover.pmotion.x = 125;
+    hover.pmotion.y = 135;
+    if (!SDL_PushEvent(&hover)) return false;
+    sdl_event_loop(&m,&p);
+    if (p.pointer!=v2i{125,135} || p.num_point_results) return false;
+    hover.type = SDL_EVENT_PEN_PROXIMITY_OUT;
+    mouse.motion.which = 0;
+    if (!SDL_PushEvent(&hover) || !SDL_PushEvent(&mouse)) return false;
+    sdl_event_loop(&m,&p);
+    return !p.tablet.proximity && p.pointer==v2i{390,290};
 }
 
 static bool

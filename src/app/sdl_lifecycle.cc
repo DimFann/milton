@@ -400,8 +400,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
             {
                 v2l v = { (long)x, (long)y };
                 platform_point_to_pixel(&platform, &v);
-                x = v.x;
-                y = v.y;
+                x = platform.tablet.proximity ? platform.pointer.x : v.x;
+                y = platform.tablet.proximity ? platform.pointer.y : v.y;
             }
 
             // NOTE: Calling SDL_SetCursor more than once seems to cause flickering.
@@ -416,7 +416,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     SDL_GetGlobalMouseState(&gmx, &gmy);
                     SDL_GetWindowPosition(window, &wx, &wy);
                     SDL_GetWindowSize(window, &ww, &wh);
-                    b32 pointer_outside_client = gmx < wx || gmy < wy || gmx >= wx + ww || gmy >= wy + wh;
+                    b32 pointer_outside_client = platform.tablet.proximity
+                        ? (x < 0 || y < 0 || x >= platform.width || y >= platform.height)
+                        : (gmx < wx || gmy < wy || gmx >= wx + ww || gmy >= wy + wh);
 
                     if ( pointer_outside_client && !platform.is_pointer_down && !platform.is_panning ) {
                         cursor_set_and_show(platform.cursor_default);

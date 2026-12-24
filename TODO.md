@@ -265,8 +265,9 @@ there is no canvas-format change or permanent flattening.
 
 ## Implemented
 
-- [x] Windows OS-managed brush outlines, cached by size/shape/orientation rather
-  than pointer position, independent of canvas rendering. Oversized footprints
+- [x] Windows OS-managed mouse brush outlines, cached by size/shape/orientation.
+  While the pen is in proximity, draw its outline at the tablet position through
+  contact and hover. Ignore mouse aliases and pressure resets on lift. Oversized mouse footprints
   retain an independently tracked native tip; their canvas preview can lag.
 - [x] Prioritize brush resizing over reconstruction and fades. Hold the displayed
   canvas during scrubbing, brush-preview sliders, and size-shortcut settling,

@@ -36,8 +36,10 @@ struct SDL3Pen {
             out.tilt_degrees = std::atan2(sample.tilt_y, sample.tilt_x) * 57.29578f;
             out.has_tilt = true;
         }
+        // Pressure can reset after tip-up. Keep the axis value for the
+        // next contact, but only motion should reposition a hovering pen.
         out.count = type == SDL_EVENT_PEN_MOTION || type == SDL_EVENT_PEN_DOWN
-                 || (type == SDL_EVENT_PEN_AXIS && last_axis == SDL_PEN_AXIS_PRESSURE);
+                 || (out.down && type == SDL_EVENT_PEN_AXIS && last_axis == SDL_PEN_AXIS_PRESSURE);
         if (out.count) {
             float pressure = (sample.axes & (1u << SDL_PEN_AXIS_PRESSURE)) ? sample.pressure : 1.0f;
             out.points[0] = {int(sample.x), int(sample.y), pressure, out.tilt_degrees, out.has_tilt};
