@@ -2,6 +2,7 @@
 
 #include "sampler.h"
 #include "pigment.h"
+#include <atomic>
 
 namespace mlt {
 
@@ -53,9 +54,9 @@ inline std::vector<float> weights(std::int64_t radius,const Viewport& view,bool 
 
 // Separable filter. Store premultiplied RGB or pigment absorption
 // while filtering so transparent pixels contribute no color.
-inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spectral,
+inline bool blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spectral,
                  const std::vector<float>* mask = nullptr, float opacity = 1, bool smooth_opacity = false,
-                 const float* weights = nullptr)
+                 const float* weights = nullptr, const std::atomic_bool* cancel = nullptr)
 {
     using pigment::Spectrum;
     auto encode = [spectral](const Pixel& p) {
@@ -80,6 +81,7 @@ inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spec
     } else { left=top=0; right=w; bottom=h; }
     if (weights) row.resize(w);
     for (int y=0; y<h; ++y) {
+        if (cancel && cancel->load()) return false;
         if (weights) {
             if (y<top-radius || y>=bottom+radius) continue;
             for (int x=left>radius ? left-radius : 0;x<w && x<right+radius;++x)
@@ -97,6 +99,7 @@ inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spec
         }
     }
     for (int x=left; x<right; ++x) {
+        if (cancel && cancel->load()) return false;
         Spectrum sum;
         for (int y=-radius; y<h; ++y) {
             if (weights) {
@@ -127,6 +130,7 @@ inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spec
             else for (int j=0; j<3; ++j) p.rgb[j] = unit(result.correction[j]/p.alpha);
         }
     }
+    return true;
 }
 
 inline float coverage(const Dab& d, const Brush& brush, float dx, float dy)
@@ -151,12 +155,14 @@ inline float coverage(const Dab& d, const Brush& brush, float dx, float dy)
 }
 
 inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
-                  std::vector<Pixel>& layer, std::vector<float>& mask)
+                  std::vector<Pixel>& layer, std::vector<float>& mask,
+                  const std::atomic_bool* cancel = nullptr)
 {
     const auto& brush = stroke.brush;
     const auto mode = brush.mode;
     mask.assign(layer.size(), mode == PaintMode::fill ? 1.f : 0.f);
     if (mode != PaintMode::fill && !sample_stroke(stroke, view, w, h, [&](const Dab& d) {
+        if (cancel && cancel->load()) return false;
         const float margin = d.radius*1.5f+1;
         const int left = int(std::fmin(float(w),std::fmax(0.f,d.x-margin)));
         const int top = int(std::fmin(float(h),std::fmax(0.f,d.y-margin)));
@@ -173,6 +179,7 @@ inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
     const bool soften = mode == PaintMode::smooth_opacity || mode == PaintMode::blur || mode == PaintMode::spectral_blur;
     bool any = false;
     for (int i=0; i<w*h; ++i) {
+        if (cancel && (i&63)==0 && cancel->load()) return false;
         float& a = mask[i];
         if (a == 0) continue;
         if (!stroke.masks.empty()) {
@@ -189,8 +196,8 @@ inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
     if (any && soften) {
         auto taps = weights(brush.radius,view,true);
         if (taps.size()>1 || mode==PaintMode::smooth_opacity)
-            blur(layer,w,h,int(taps.size())-1,mode==PaintMode::spectral_blur,
-                 &mask,ink.alpha,mode==PaintMode::smooth_opacity,taps.data());
+            return blur(layer,w,h,int(taps.size())-1,mode==PaintMode::spectral_blur,
+                 &mask,ink.alpha,mode==PaintMode::smooth_opacity,taps.data(),cancel);
     }
     return true;
 }

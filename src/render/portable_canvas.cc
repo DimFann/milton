@@ -15,7 +15,34 @@ struct PortableCanvas {
                 && key.points == s.points && key.pressures == s.pressures && key.angles == s.angles
                 && key.mask == s.mask && key.bristles == s.bristles && brush_equal(key.brush,s.brush);
         }
+
+        // The editor mutates these arrays in place, including on the last
+        // point of a stroke. Compare against our immutable copy.
+        bool prefix(const Stroke& s,unsigned layer) const
+        {
+            if (!value || value->layer!=layer || key.flags!=s.flags || key.id!=s.id
+                || key.num_points>s.num_points || !brush_equal(key.brush,s.brush)) return false;
+            auto& tips = value->brush.bristles;
+            if (bool(tips)!=bool(s.bristles) || (tips && (tips->count!=s.bristles->count
+                || memcmp(tips->tips,s.bristles->tips,sizeof(mlt::Speckle)*tips->count)))) return false;
+            auto* mask = s.mask;
+            for (auto& copy : value->masks) {
+                if (!mask || copy.inverted!=bool(mask->inverted) || copy.points.size()!=size_t(mask->count)) return false;
+                for (int i=0;i<mask->count;++i)
+                    if (copy.points[i].x!=mask->points[i].x || copy.points[i].y!=mask->points[i].y) return false;
+                mask = mask->parent;
+            }
+            if (mask) return false;
+            float angle = std::atan2(s.brush.shape_axis_y,s.brush.shape_axis_x);
+            for (int i=0;i<key.num_points;++i) {
+                auto& a = value->samples[i];
+                if (a.point.x!=s.points[i].x || a.point.y!=s.points[i].y || a.pressure!=s.pressures[i]
+                    || a.tilt!=(s.angles ? s.angles[i] : angle)) return false;
+            }
+            return true;
+        }
     };
+    Entry working;
     std::vector<Entry> entries;
     mlt::Frame frame;
     mlt::ComputeFinish finish;
@@ -37,7 +64,8 @@ struct PortableCanvas {
         PortableCanvas* owner = nullptr;
         SDL_GPUDevice* device = nullptr;
         mlt::Frame request, frame;
-        bool navigation = false;
+        bool opening = false;
+        Entry working;
         v3f bg{};
         bool precision = false, gpu = false, success = false;
 
@@ -71,12 +99,13 @@ struct PortableCanvas {
     std::unique_ptr<Replay> replay;
 
     bool start(RenderBackend* r,const mlt::Snapshot& scene,const mlt::Viewport& view,
-               int w,int h,v3f bg,bool navigating) {
+               int w,int h,v3f bg,bool opening = false) {
         auto job = std::make_unique<Replay>();
         job->request = {w,h,{},scene,view};
         job->bg = bg;
         job->precision = r->portable_precision;
-        job->navigation = navigating;
+        job->opening = opening;
+        job->working = working;
         job->owner = this;
         job->device = vulkan_presenter.device();
         job->thread = SDL_CreateThread(Replay::run,"Canvas replay",job.get());
@@ -132,11 +161,13 @@ struct PortableCanvas {
         scene->layers.clear();
         incomplete = false;
         size_t index = 0;
+        bool has_working = false;
         auto append = [&](const Stroke& stroke, unsigned layer, bool live) {
             if (!stroke.num_points || (stroke.flags & StrokeFlag_CUT)) return;
-            if (index == entries.size()) entries.emplace_back();
-            auto& e = entries[index++];
-            if (live || !e.matches(stroke,layer)) {
+            if (live) has_working = true;
+            else if (index == entries.size()) entries.emplace_back();
+            auto& e = live ? working : entries[index++];
+            if (live ? e.key.num_points!=stroke.num_points || !e.prefix(stroke,layer) : !e.matches(stroke,layer)) {
                 auto value = std::make_shared<mlt::Stroke>();
                 value->layer = layer;
                 if (!framework_stroke(*value,stroke)) {
@@ -144,7 +175,16 @@ struct PortableCanvas {
                     e = {};
                     return;
                 }
-                e = {live ? Stroke{} : stroke,std::move(value)};
+                if (live) {
+                    // The worker request keeps only the scalar comparison
+                    // key. All mutable arrays were copied by framework_stroke.
+                    e.key = {};
+                    e.key.id = stroke.id;
+                    e.key.flags = stroke.flags;
+                    e.key.brush = stroke.brush;
+                    e.key.num_points = stroke.num_points;
+                } else e.key = stroke;
+                e.value = std::move(value);
             }
             scene->strokes.push_back(e.value);
         };
@@ -172,6 +212,7 @@ struct PortableCanvas {
             };
             emit(emit,l->groups,0,l->alpha,l->effects,0);
         }
+        if (!has_working) working = {};
         entries.resize(index);
         if (frame.source.scene && scene->strokes == frame.source.scene->strokes) {
             mlt::Bounds dirty;
@@ -268,7 +309,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     // Present the saved image before potentially expensive first-frame replay.
     if (presenter.opening && !r->opening.presented) return true;
 
-    if (state.replay && !state.replay->navigation) {
+    if (state.replay && state.replay->opening) {
         if (!presenter.opening) state.replay.reset();
         else if (!state.replay->done.load()) return true;
         r->portable_pending = false;
@@ -312,7 +353,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
                 gpu_cancel_open_preview(r);
             }
         } else {
-            if (state.start(r,scene,view,w,h,bg,false)) return true;
+            if (state.start(r,scene,view,w,h,bg,true)) return true;
         }
         r->opening.replay_pending = false;
     }
@@ -341,19 +382,37 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     };
     std::unique_ptr<PortableCanvas::Replay> completed;
     bool retry_sync = false;
+    bool intermediate = false;
+    const bool async = !resized && !r->preview_background && !state.incomplete
+        && state.background==bg && !presenter.opening;
     if (state.replay) {
         auto& task = *state.replay;
-        bool current = task.request.matches(scene,view,w,h) && task.bg==bg;
-        if (!current) task.stop.store(true);
-        if (!task.done.load() && stable && !resized && scene.scene==frame.source.scene && state.background==bg) {
-            project();
+        bool same_camera = task.request.same_view(view,w,h) && task.bg==bg;
+        bool current = same_camera && PortableHistory::same_scene(task.request,scene);
+        // Let a growing stroke finish its previous samples. Otherwise a
+        // continuous stream of pen packets could starve presentation.
+        if (!current && same_camera && async && task.working.value && state.working.value) {
+            auto& old = *task.request.source.scene;
+            auto& next = *scene.scene;
+            mlt::Bounds ignored;
+            intermediate = old.strokes.size()==next.strokes.size()
+                && task.working.prefix(m->working_stroke,state.working.value->layer)
+                && mlt::raster::changes(old,next,ignored);
+            for (size_t i=0;intermediate && i<old.strokes.size();++i)
+                intermediate = old.strokes[i]==next.strokes[i]
+                    || (old.strokes[i]==task.working.value && next.strokes[i]==state.working.value);
+        }
+        if (!current && !intermediate) task.stop.store(true);
+        if (!task.done.load() && async) {
+            if (!frame.same_view(view,w,h)) project();
             return true;
         }
         bool cancelled=task.stop.load();
         task.join();
         r->portable_pending = false;
-        if (current && task.success) completed = std::move(state.replay);
+        if ((current || intermediate) && task.success && !cancelled) completed = std::move(state.replay);
         else {
+            intermediate = false;
             retry_sync = current && !cancelled;
             state.replay.reset();
         }
@@ -361,9 +420,8 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     if (full || changed) {
         auto cached = stable ? state.navigation.take(scene,view,bg,w,h) : nullptr;
         if (stable && !cached) cached = state.history.take(scene,view,bg,w,h);
-        if (navigating && stable && !cached && !completed && !retry_sync && !presenter.opening
-            && state.start(r,scene,view,w,h,bg,true)) {
-            project();
+        if (async && !cached && !completed && !retry_sync && state.start(r,scene,view,w,h,bg)) {
+            if (!frame.same_view(view,w,h)) project();
             return true;
         }
         if (state.stable && !resized && !r->preview_background && state.background==bg) {
@@ -420,5 +478,10 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     r->tile_view = r->sampling_view = *m->view;
     r->sampling_view.screen_size = {w,h};
     r->sampling_view.scale = scale;
+    if (intermediate) {
+        if (state.start(r,scene,view,w,h,bg)) return true;
+        // A failed thread launch uses the synchronous path on retry.
+        return render_portable_canvas(m,scale);
+    }
     return true;
 }

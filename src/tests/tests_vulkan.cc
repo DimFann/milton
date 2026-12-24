@@ -30,6 +30,41 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
+    // Put a blur before the live edit and a second one after it. Adding,
+    // replacing and removing ink must update the later filter's footprint,
+    // even when it crosses the workgroup boundary and the ink does not.
+    auto soft = std::make_shared<mlt::Stroke>();
+    soft->brush.mode=mlt::PaintMode::blur;
+    soft->brush.radius=48;
+    soft->samples.push_back({{view.center.x+1024,25}});
+    if (!soft->prepare()) return false;
+    auto ink = std::make_shared<mlt::Stroke>();
+    ink->brush.radius=5;
+    ink->brush.rgba=0xffffffff;
+    ink->samples.push_back({{view.center.x+1017,25}});
+    if (!ink->prepare()) return false;
+    for (int step=0;step<5;++step) {
+        auto edited = std::make_shared<mlt::Scene>();
+        edited->layers.front().blur=2;
+        edited->strokes.push_back(soft);
+        if (step==1 || step==2) edited->strokes.push_back(ink);
+        if (step>=2) edited->strokes.push_back(soft);
+        if (step==4) {
+            auto moved = std::make_shared<mlt::Stroke>(*ink);
+            moved->samples[0].point.x+=13;
+            if (!moved->prepare()) return false;
+            edited->strokes.insert(edited->strokes.begin()+1,moved);
+        }
+        mlt::Snapshot edit{edited,0,edited};
+        mlt::Frame cpu;
+        if (!offscreen.compute.export_pixels(actual.data(),edit,view,0xff0000ff,w,h)
+            || !mlt::render(edit,view,w,h,cpu)) return false;
+        portable_composite(cpu,expected.data(),{1,0,0},1,{0,0,w,h});
+        for (size_t i=0;i<actual.size();++i) if (abs(int(actual[i])-int(expected[i]))>2) {
+            fprintf(stderr,"Filtered edit %d mismatch at %zu: %u vs %u\n",step,i,actual[i],expected[i]);
+            return false;
+        }
+    }
     // More than 16K commands in one 32-pixel cell used to force the
     // entire view to CPU replay. Keep the repeated samples nonidentical.
     auto dense = std::make_shared<mlt::Scene>();
@@ -168,12 +203,46 @@ static bool test_portable_effects(Milton* m,int size)
     extra.points = &point;
     extra.id = 23;
     push(&strokes,extra);
-    VK_CHECK(render() && pixel(75,y,1) && state.history.bytes);
+    VK_CHECK(render() && r->portable_pending && !sample() && pixel(75,y,0));
+    std::vector<u8> export_pixels(size*size*4);
+    VK_CHECK(portable_export(m,export_pixels.data(),*m->view,1)
+        && export_pixels[(y*size+75)*4+1]>240 && !sample());
+    VK_CHECK(settle(1) && pixel(75,y,1) && state.history.bytes);
     pop(&strokes);
     VK_CHECK(render() && state.history.hits==1 && pixel(75,y,0) && sample());
     gpu_set_navigation_cache_budget(r,0);
     gpu_set_replay_options(r,0,true);
     VK_CHECK(render() && !state.navigation.bytes && !state.history.bytes);
+
+    // The first point must be presented even when another point arrives
+    // before publication. Neither preview can be used for a save.
+    auto& live = m->working_stroke;
+    Stroke saved = live;
+    v2l path[] = {{68,y},{90,y}};
+    float pressure[] = {1,1};
+    live = extra;
+    live.points = path;
+    live.pressures = pressure;
+    VK_CHECK(render() && r->portable_pending && !sample());
+    live.num_points = 2;
+    auto deadline = SDL_GetTicks()+10000;
+    do {
+        SDL_Delay(1);
+        VK_CHECK(render());
+    } while (state.stable && SDL_GetTicks()<deadline);
+    VK_CHECK(!state.stable && r->portable_pending && !sample() && pixel(68,y,1) && pixel(90,y,0));
+    VK_CHECK(settle(1) && pixel(90,y,1));
+    VK_CHECK(render() && !r->portable_pending);
+    // A replacement point at the same address and count invalidates the
+    // previous request. Cancellation must also restore the original scene.
+    path[1].x = 78;
+    VK_CHECK(render() && r->portable_pending && !sample());
+    path[1].x = 64;
+    VK_CHECK(settle(1) && pixel(78,y,0) && pixel(90,y,0));
+    path[1].x = 90;
+    VK_CHECK(render() && r->portable_pending);
+    live = saved;
+    VK_CHECK(settle(1) && pixel(68,y,0) && pixel(40,y,1));
 
     gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_DRAG);
     gpu_queue_liquefy_preview(r,{40,float(y)},{16,0},48);
@@ -303,8 +372,17 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
             && data[offset+1] == 255 && data[offset+3] == 128 && !data[3];
         if (!ok) fprintf(stderr,"Alpha %u color %u\n",data[offset+3],data[offset+1]);
         // Compare with CPU tiles directly, even when exports also run on GPU.
+        auto finish_edit = [&]() {
+            auto deadline = SDL_GetTicks()+10000;
+            do {
+                if (!render_portable_canvas(editor.get(),1)) return false;
+                if (!backend->portable_pending) return true;
+                SDL_Delay(1);
+            } while (SDL_GetTicks()<deadline);
+            return false;
+        };
         auto compare = [&](bool expect_gpu) {
-            if (!render_portable_canvas(editor.get(),1) || backend->portable->gpu!=expect_gpu
+            if (!finish_edit() || backend->portable->gpu!=expect_gpu
                 || !gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)) return false;
             mlt::Frame reference;
             auto& frame = backend->portable->frame;
@@ -393,7 +471,7 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         ok = ok && compare(true);
         stroke.num_points = 0;
         group.alpha = 1;
-        ok = ok && render_portable_canvas(editor.get(),1) && backend->portable->gpu && !SDL_GL_GetCurrentContext();
+        ok = ok && finish_edit() && backend->portable->gpu && !SDL_GL_GetCurrentContext();
         if (!ok) fprintf(stderr,"Before effects: %d, %s\n",size,SDL_GetError());
         if (ok) ok = test_portable_effects(editor.get(),size);
         gpu_release_data(backend.get());

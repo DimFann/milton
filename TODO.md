@@ -38,8 +38,8 @@ snapshot to a worker, use its optional atomic cancellation flag and compare
 Keep one frame per viewport to reuse unchanged tiles. For synchronous
 drawing, `SDLCanvas::draw` retains the composited texture and uploads
 the bounding rectangle of changed tiles. Call `release()` on renderer
-reset and before destroying the renderer. The CPU renderer caps
-blur radius at 32 pixels and the cumulative tile halo at 256 pixels.
+reset and before destroying the renderer. The CPU and Vulkan renderers cap
+individual kernel radii and cumulative tile margins at 256 pixels.
 Very long blur chains can approximate contributions beyond this margin.
 The custom callback replaces built-in compositing and owns any effect logic.
 
@@ -55,8 +55,7 @@ The custom callback replaces built-in compositing and owns any effect logic.
   toggle, rectangle, grid, blur opacity smoothing and the modifier-only
   brush size gesture. The default paired actions are peek, brush sizing
   and drag zoom. Keep custom shortcuts in settings independently of documents.
-- [ ] Exercise international layouts and tablet gestures on hardware.
-  Replay Shift+Alt picking, Ctrl+Alt scrubbing, alternate rotation keys
+- [ ] Replay Shift+Alt picking, Ctrl+Alt scrubbing, alternate rotation keys
   and transforms across focus changes and remapping.
 
 ## 1. SDL3 and input
@@ -72,8 +71,6 @@ The custom callback replaces built-in compositing and owns any effect logic.
   packaging. Run the shortcut checks before retiring SDL2.
 - [x] Normalize native SDL3 pen events first. Adapt EasyTab, Wintab and Windows
   Ink as a selectable fallback. Suppress pen-generated mouse aliases.
-- [ ] Compare pressure, tilt, eraser, packet history
-  and latency in the tablet inspector on physical devices.
 
 ## 1a. Live localization
 
@@ -111,9 +108,23 @@ The custom callback replaces built-in compositing and owns any effect logic.
   blurred saved preview. Join on cancellation and publish on the window thread.
 - [x] Prepare navigation frames on a worker. Cancel superseded views,
   reproject completed textures and publish only matching snapshots.
-- [ ] Move live edit preparation off the event thread. Profile dense
-  masks, long filters and video on different GPUs.
-  Preserve the 64-megapixel frame limit and 256-pixel halo in comparisons.
+- [x] Prepare live edits on the Vulkan worker after the initial frame.
+  Keep the displayed texture until a replacement is ready. Publish completed
+  prefixes while a stroke grows, reject replaced samples and export from an
+  independent snapshot. Test cancellation, in-place edits, undo and fallback.
+- [x] Restrict dirty bounds to the changed range of strokes, including
+  insertions and removals under unchanged layers. Test against cold replay.
+- [x] Preserve subpixel stroke centers through zoom, mirroring and tile
+  translations. Snap centers of marks with radii below a quarter pixel
+  to merge coincident samples at overview scales.
+- [x] Profile foreground preparation during sustained drawing. Clip GPU
+  dispatches to changed pixels and downstream filter margins. Check the
+  final stroke against independent export and restore the prior pixels.
+- [ ] Reduce synchronous work for initial frames without an embedded
+  preview, resize and background changes. Retain a synchronous fallback
+  for failed worker launches.
+- [ ] Measure long filter chains and video export on the local GPU. Test
+  against untiled reference images around the 256-pixel sampling limit.
 - [ ] Replace the separate editable model and close the remaining fidelity
   gaps in brush spacing, pressure, smoothing and blur.
 - [x] Retire bitmap tips, presets and their stroke history on both backends.
@@ -176,10 +187,15 @@ glslangValidator -V -Os src/shaders/compute/finish.comp -o src/shaders/compute/f
 
 - [ ] Share scene traversal, tile invalidation and paint operations. Keep
   shaders, resource lifetime, synchronization and presentation backend-specific.
-  Test worker cancellation, stale frame rejection and GPU completion on both.
+- [x] Test worker cancellation, stale frame rejection and GPU completion on both.
 - [ ] Compare both backends against baseline scenes for masks, blending,
   bristles, blur, preview and export. Define image tolerances per effect.
   Track input latency, frame times and memory use on the same hardware.
+  Measure through completed pixel readback after previews and pending jobs
+  clear. Track the largest frame gap separately during rapid zoom.
+- [x] Check Vulkan against CPU tiles within 2 byte levels per channel and
+  fractional exports within 3. Check the blurred half-plane response one
+  standard deviation outside its edge at five zooms (40 ± 3 out of 255).
 
 ## 3. Brushes, tools and documents
 
@@ -208,6 +224,20 @@ glslangValidator -V -Os src/shaders/compute/finish.comp -o src/shaders/compute/f
   as CUDA only for measured bottlenecks. Include transfer and synchronization
   time. Require equivalent output and a portable fallback without vendor SDKs.
 
+## Hardware-dependent validation (deferred)
+
+These checks need equipment outside the current setup. Keep them separate
+from local regression tests and software fallback checks.
+
+- [ ] Compare native SDL3 pen input with the legacy adapters on physical
+  tablets. Check pressure, tilt, eraser, packet history, latency, focus,
+  shortcuts and gesture conflicts in the inspector and editor.
+- [ ] Exercise physical international keyboard layouts with tablet gestures.
+- [ ] On additional GPU vendors and low-memory adapters, repeat dense masks,
+  long filter chains, video export, sustained drawing and cache eviction.
+  Compare output and completed-frame timings with the same scenes, viewport,
+  precision, 64-megapixel frame limit and 256-pixel margin.
+
 ## 5. Final source attribution audit
 
 - [x] Record [initial comparison evidence](SOURCE_AUDIT.md) for the SDL3 migration.
@@ -225,7 +255,7 @@ glslangValidator -V -Os src/shaders/compute/finish.comp -o src/shaders/compute/f
   A missing upstream filename alone is insufficient evidence for removal.
   Leave pinned dependencies intact. Verify the final diff and rerun checks.
 
-# Canvas-space tile renderer
+# OpenGL canvas-space tile renderer
 
 Implemented on `feature/canvas-tile-cache`. Original strokes remain authoritative;
 there is no canvas-format change or permanent flattening.
@@ -354,6 +384,11 @@ there is no canvas-format change or permanent flattening.
 
 ## Limits and follow-ups
 
+- [ ] Trace the OpenGL frame gap when jumping directly from maximum
+  zoom-out (scale 16777216) back to scale 103370 on a dense drawing.
+  Reproduce after a sequence of settled zooms and distinguish event-loop
+  stalls from time spent finishing background work.
+
 - [ ] Replace conservative accumulated-padding replay with an operation-level
   tile dependency graph for extremely long overlapping blur histories. Jobs
   exceeding the workspace/dependency budget currently log a diagnostic and use
@@ -367,8 +402,8 @@ there is no canvas-format change or permanent flattening.
   rasterization at arbitrary scales/rotations.
 - [ ] Consider sharing empty tiles and storing reusable intermediate history
   checkpoints inside heavily edited tiles to reduce cold reconstruction.
-- [ ] Broaden device coverage and benchmark very large canvases, many layers,
-  sustained edits, cache eviction, and low-memory graphics adapters.
+- [ ] Benchmark very large canvases, many layers, sustained edits and cache
+  eviction locally. See the deferred hardware checks for adapter coverage.
 
 ## Validation
 

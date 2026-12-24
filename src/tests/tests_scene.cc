@@ -40,6 +40,33 @@ static bool test_scene()
 #define SCENE_CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "Scene check failed at %d\n", __LINE__); return false; } } while (0)
     SCENE_CHECK(test_editor_scene());
     {
+        // Preserve the fractional center across mirrored views and tile
+        // origins even when the absolute coordinates exceed double precision.
+        mlt::Viewport camera{};
+        camera.center = {1ll<<56,-(1ll<<56)};
+        camera.units_per_pixel = 16;
+        camera.mirrored = true;
+        camera.anchor = {32,32};
+        mlt::Stroke stroke;
+        stroke.brush.radius = 32;
+        stroke.samples.push_back({{camera.center.x+4,camera.center.y-12}});
+        SCENE_CHECK(stroke.prepare());
+        int calls = 0;
+        for (int shift : {0,16}) {
+            camera.anchor.x = 32-shift;
+            SCENE_CHECK(mlt::sample_stroke(stroke,camera,64,64,[&](const mlt::Dab& d) {
+                ++calls;
+                return d.x==31.75f-shift && d.y==31.25f;
+            }));
+        }
+        SCENE_CHECK(calls==2);
+        std::atomic_bool stop{true};
+        std::vector<mlt::Pixel> layer(64*64);
+        std::vector<float> coverage;
+        SCENE_CHECK(!mlt::composite::paint(stroke,camera,64,64,layer,coverage,&stop));
+        SCENE_CHECK(!mlt::composite::blur(layer,64,64,5,true,nullptr,1,false,nullptr,&stop));
+    }
+    {
         std::vector<mlt::Pixel> pixels(9);
         pixels[4] = mlt::Pixel::from_rgba(0xff00ffff);
         mlt::composite::blur(pixels,3,3,1,false,nullptr,1,true);
@@ -93,6 +120,21 @@ static bool test_scene()
     SCENE_CHECK(doc.begin(ink,{{450,80}}) && doc.commit());
     SCENE_CHECK(mlt::render(doc.snapshot(),view,512,128,previous) && previous.rendered_tiles==1);
     SCENE_CHECK(mlt::render(doc.snapshot(),view,512,128,reference) && previous.pixels==reference.pixels);
+    // Insert and remove a stroke under the existing blur stack. The
+    // unchanged stroke at x=450 must not force a second tile update.
+    auto edited = std::make_shared<mlt::Scene>(*previous.source.scene);
+    auto under = std::make_shared<mlt::Stroke>();
+    under->brush = ink;
+    under->layer = 11;
+    under->samples.push_back({{25,16}});
+    SCENE_CHECK(under->prepare());
+    edited->strokes.insert(edited->strokes.begin(),under);
+    mlt::Snapshot insertion{edited,0,edited};
+    mlt::Frame cold;
+    SCENE_CHECK(mlt::render(insertion,view,512,128,previous) && previous.rendered_tiles==1);
+    SCENE_CHECK(mlt::render(insertion,view,512,128,cold) && previous.pixels==cold.pixels);
+    SCENE_CHECK(mlt::render(doc.snapshot(),view,512,128,previous) && previous.rendered_tiles==1
+                && previous.pixels==reference.pixels);
     SCENE_CHECK(doc.undo() && mlt::render(doc.snapshot(),view,50,35,frame));
     std::atomic_bool cancel{true};
     SCENE_CHECK(!mlt::render(saved,view,50,35,frame,&cancel) && doc.current(frame.source));

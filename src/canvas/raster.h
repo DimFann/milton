@@ -47,7 +47,12 @@ inline bool changes(const Scene& a, const Scene& b, Bounds& dirty)
     dirty = {{INT64_MAX,INT64_MAX},{INT64_MIN,INT64_MIN}};
     std::size_t first=0;
     while (first<a.strokes.size() && first<b.strokes.size() && a.strokes[first]==b.strokes[first]) ++first;
-    for (auto* scene : {&a,&b}) for (std::size_t i=first; i<scene->strokes.size(); ++i) {
+    // Unchanged upper strokes only need replay where their input changed.
+    // Tile padding already includes downstream filter footprints.
+    std::size_t tail=0;
+    while (first+tail<a.strokes.size() && first+tail<b.strokes.size()
+        && a.strokes[a.strokes.size()-1-tail]==b.strokes[b.strokes.size()-1-tail]) ++tail;
+    for (auto* scene : {&a,&b}) for (std::size_t i=first; i<scene->strokes.size()-tail; ++i) {
         dirty.extend(scene->strokes[i]->bounds.low);
         dirty.extend(scene->strokes[i]->bounds.high);
     }
@@ -117,17 +122,17 @@ inline bool tile(Frame& frame, int left, int top, int width, int height, int pad
         for (const auto& stroke : scene.strokes) {
             if (cancel && cancel->load()) return false;
             if (layer.id != stroke->layer || !region.overlaps(stroke->bounds)) continue;
-            if (!composite::paint(*stroke,view,w,h,buffer,mask)) return false;
+            if (!composite::paint(*stroke,view,w,h,buffer,mask,cancel)) return false;
             used = true;
         }
         if (!used) { buffer.clear(); continue; }
         auto soften = [&](std::int64_t radius) {
             auto taps = composite::weights(radius,view,false);
-            composite::blur(buffer,w,h,int(taps.size())-1,false,nullptr,1,false,
-                            taps.front()==taps.back() ? nullptr : taps.data());
+            return composite::blur(buffer,w,h,int(taps.size())-1,false,nullptr,1,false,
+                            taps.front()==taps.back() ? nullptr : taps.data(),cancel);
         };
-        if (layer.blur) soften(layer.blur);
-        for (auto radius : layer.extra_blurs) soften(radius);
+        if (layer.blur && !soften(layer.blur)) return false;
+        for (auto radius : layer.extra_blurs) if (!soften(radius)) return false;
         auto& parent = layer.depth ? levels[layer.depth-1] : dst;
         if (parent.empty()) parent.resize(dst.size());
         for (int i=0; i<w*h; ++i) parent[i].over(buffer[i], layer.opacity);

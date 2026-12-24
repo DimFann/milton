@@ -66,23 +66,28 @@ bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, in
     float last_radius = 0;
     bool connected = false;
     for (const auto& sample : stroke.samples) {
-        Point pixel;
-        if (!viewport.to_pixel(sample.point, pixel)) {
+        Position pos;
+        if (!viewport.project(sample.point,pos.x,pos.y)) {
             connected = false;
             continue;
         }
-        Position pos{double(pixel.x), double(pixel.y)};
         const float angle = float((viewport.mirrored ? -1 : 1) * (sample.tilt - viewport.rotation));
         const float r = float(stroke.brush.radius) / viewport.units_per_pixel *
             pressure_factor(sample.pressure, stroke.brush.minimum_size, stroke.brush.pressure_size);
         const float radius = r < 0.5f ? 0.5f : r;
+        // At overview scale preserve coincident marks for GPU reduction.
+        // Snap in camera space so tile translations do not move a tie.
+        if (r<0.25f) {
+            pos.x = viewport.anchor.x + std::round(pos.x-viewport.anchor.x);
+            pos.y = viewport.anchor.y + std::round(pos.y-viewport.anchor.y);
+        }
         if (connected) {
             const double dx = pos.x - previous.x, dy = pos.y - previous.y;
             const double length = std::hypot(dx, dy);
             if (length > 0) {
                 // Clip the sampling interval before subdividing a long offscreen segment.
                 double lo = 0, hi = 1;
-                const float margin = extent * std::fmax(radius, last_radius);
+                const float margin = extent * std::fmax(radius, last_radius)+0.5f;
                 auto clip = [&](double origin, double delta, double edge) {
                     if (delta == 0) return origin >= -margin && origin <= edge + margin;
                     double a = (-margin - origin) / delta, b = (edge + margin - origin) / delta;
@@ -108,8 +113,9 @@ bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, in
                 }
             }
         }
-        if (pos.x >= -extent*radius && pos.y >= -extent*radius
-            && pos.x <= width + extent*radius && pos.y <= height + extent*radius
+        const float reach = extent*radius+0.5f;
+        if (pos.x >= -reach && pos.y >= -reach
+            && pos.x <= width + reach && pos.y <= height + reach
             && !stamp(pos.x, pos.y, radius, angle, sample.pressure)) return false;
         previous = pos;
         last_radius = radius;

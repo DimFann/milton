@@ -39,6 +39,19 @@ struct Viewport {
     bool to_canvas(Point pixel, Point& out) const { return convert(pixel, out, true); }
     bool to_pixel(Point point, Point& out) const { return convert(point, out, false); }
 
+    // Keep fractional centers for rasterization. Input hit testing still
+    // uses to_pixel's integer coordinates.
+    bool project(Point point, double& x, double& y) const
+    {
+        if (units_per_pixel<=0 || units_per_pixel>INT32_MAX) return false;
+        double dx=distance_axis(point.x,center.x), dy=distance_axis(point.y,center.y);
+        if (std::abs(dx)>local_limit || std::abs(dy)>local_limit) return false;
+        double c=std::cos(rotation), s=std::sin(rotation);
+        x=anchor.x+(mirrored ? -1 : 1)*(dx*c+dy*s)/units_per_pixel;
+        y=anchor.y+(dy*c-dx*s)/units_per_pixel;
+        return std::isfinite(x) && std::isfinite(y);
+    }
+
     bool zoom_at(Point pixel, std::int64_t units)
     {
         Point fixed;

@@ -67,6 +67,32 @@ class ComputeCanvas {
         }
     };
 
+    // A change at the end of a root layer cannot affect earlier blur
+    // strokes or sibling layers. Only its layer filters spread the change.
+    // Fall back to the full dependency margin for mixed or nested edits.
+    static int edit_margin(const Scene& old,const Scene& next,const Viewport& view,int limit) {
+        size_t i=0;
+        while (i<old.strokes.size() && i<next.strokes.size() && old.strokes[i]==next.strokes[i]) ++i;
+        if (i==old.strokes.size() && i==next.strokes.size()) return 0;
+        auto id=(i<old.strokes.size() ? old : next).strokes[i]->layer;
+        const auto* layer=next.find(id);
+        if (!layer || layer->depth) return limit;
+        size_t a=old.strokes.size(), b=next.strokes.size();
+        while (a>i && b>i && old.strokes[a-1]==next.strokes[b-1]) {
+            if (next.strokes[b-1]->layer==id) return limit;
+            --a;
+            --b;
+        }
+        for (size_t j=i;j<a;++j) if (old.strokes[j]->layer!=id) return limit;
+        for (size_t j=i;j<b;++j) if (next.strokes[j]->layer!=id) return limit;
+        int margin = 1+composite::kernel(layer->blur,view);
+        for (auto radius : layer->extra_blurs) {
+            margin+=composite::kernel(radius,view);
+            if (margin>=limit) return limit;
+        }
+        return margin<limit ? margin : limit;
+    }
+
     static int plan(const Scene& scene,const Viewport& view,const std::vector<Rect>& bounds,
                     Rect core,int limit,std::vector<Rect>& clips) {
         Rect reads[9]{core}, total=core, outer=core.grow(limit);
@@ -256,6 +282,7 @@ class ComputeCanvas {
                     }
                 };
                 if (!sample_stroke(*ref,view,w,h,[&](const Dab& d) {
+                    if (cancel && cancel->load()) return false;
                     if (run && (d.x!=best[0].x || d.y!=best[0].y || d.radius!=0.5f) && !flush()) return false;
                     if (d.radius!=0.5f || d.x!=std::trunc(d.x) || d.y!=std::trunc(d.y)) return emit(d);
                     if (!run) { best[0]=d; run=1; return true; }
@@ -485,9 +512,18 @@ private:
         Bounds dirty{};
         bool reuse = previous.source.scene && previous_bg==background && previous.same_view(view,w,h)
             && raster::changes(*previous.source.scene,*scene.scene,dirty);
+        int border = raster::padding(*scene.scene,view);
+        int margin = reuse ? edit_margin(*previous.source.scene,*scene.scene,view,border) : border;
         previous = {}; // A partial submission must never become a cache hit.
         if (!allocate(w,h,4)) return false;
-        int border = raster::padding(*scene.scene,view);
+        // Keep the output allocation across edits. Include all possible
+        // downstream filter reads, then restrict the dispatched core. The
+        // reverse pass adds the input halo separately for each such core.
+        Rect update{0,0,w,h};
+        if (reuse) {
+            if (dirty.low.x>dirty.high.x) update = {};
+            else update = update.intersect(Rect::project(dirty,view,update).grow(margin));
+        }
         std::vector<Rect> bounds;
         bounds.reserve(scene.scene->strokes.size());
         for (auto& ref : scene.scene->strokes)
@@ -537,7 +573,9 @@ private:
                 int index=next.fetch_add(1);
                 if (index>=count) break;
                 int x=(index%cols)*side, y=(index/cols)*side;
-                if (!visit(visit,x,y,w-x<side?w-x:side,h-y<side?h-y:side)) failed.store(true);
+                Rect part = update.intersect({x,y,x+side,y+side});
+                if (!part.empty() && !visit(visit,part.l,part.t,part.r-part.l,part.b-part.t))
+                    failed.store(true);
             }
         };
         // Limit parallel command storage and leave a core for presentation.
