@@ -229,7 +229,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
         }
 
         // Handle pen orientation to switch to eraser or pen.
-        if ( platform.tablet.proximity ) {
+        if ( platform.tablet.proximity && !platform.pen_scrub_hold && !platform.pen_zoom_hold
+             && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE
+             && milton->current_mode != MiltonMode::DRAG_ZOOM ) {
             static int previous_orientation = 0;
 
             // TODO: This logic needs to handle primitives, not just eraser/pen

@@ -446,6 +446,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
     platform->num_point_results = 0;
     platform->keyboard_layout = get_current_keyboard_layout();
 
+    platform->pen_pressed = false;
     auto& tablet = platform->tablet;
     if (EasyTab) mlt::legacy_tablet_frame(*EasyTab, 0, tablet);
     SDL_Event event;
@@ -516,10 +517,30 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     const bool bit_lower = tablet.lower;
                     const bool bit_upper = tablet.upper;
 
+                    // Remember both ends even when down and motion arrive in
+                    // the same poll. Tilt-only events must not move the tip.
+                    if (bit_touch && (ink_event || tablet.count)) {
+                        auto position = [&](int index) {
+                            if (ink_event) return platform->pointer;
+                            v2i p = {tablet.points[index].x,tablet.points[index].y};
+                            platform_point_to_pixel_i(platform,&p);
+                            return p;
+                        };
+                        if (!bit_touch_old) {
+                            platform->pen_start = position(0);
+                            platform->pen_pressed = true;
+                        }
+                        platform->pen_point = position(tablet.count-1);
+                    }
+                    if (!bit_touch) platform->pen_zoom_hold = false;
+                    else if (milton->current_mode == MiltonMode::DRAG_ZOOM
+                             || (platform->is_space_down && (keymod & SDL_KMOD_CTRL)))
+                        platform->pen_zoom_hold = true;
+
                     // Pen in use but not drawing. A contact that resized the brush stays inert after Ctrl+Alt is released.
                     if ( !bit_touch ) { platform->pen_scrub_hold = false; }
                     else if ( brush_scrub_pen_chord(milton) ) { platform->pen_scrub_hold = true; }
-                    b32 scrub_chord = platform->pen_scrub_hold;
+                    b32 scrub_chord = platform->pen_scrub_hold || platform->pen_zoom_hold;
                     b32 taking_pen_input = tablet.proximity
                                            && bit_touch
                                            && !( bit_upper || bit_lower )
@@ -853,6 +874,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     platform->is_middle_button_down = false;
                     platform->is_right_button_down = false;
                     platform->mouse_scrub_hold = false;
+                    platform->pen_zoom_hold = platform->pen_scrub_hold = platform->pen_pressed = false;
                     platform->is_panning = false;
                     platform->force_next_frame = true;
                     tablet = {};

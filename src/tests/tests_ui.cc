@@ -724,6 +724,99 @@ test_navigation_preview()
     return passed;
 }
 
+// Exercise the event stream without moving the system mouse. Pen down and
+// motion can be coalesced into one editor frame, followed by unrelated axes.
+static bool
+test_pen_shortcuts()
+{
+    Milton m{};
+    MiltonSettings settings{};
+    PlatformState p{};
+    MiltonGui gui{};
+    CanvasView view{};
+    MiltonDragZoom zoom{};
+    MiltonDragBrush brush{};
+    auto renderer = std::make_unique<RenderBackend>();
+    renderer->portable_canvas = true;
+    m.renderer = renderer.get();
+    m.gui = &gui;
+    m.view = &view;
+    m.settings = &settings;
+    m.platform = &p;
+    m.drag_zoom = &zoom;
+    m.drag_brush = &brush;
+    m.current_mode = MiltonMode::PEN;
+    m.brush_sizes[BrushEnum_PEN] = 9;
+    settings.brush_scrub_trigger = 1;
+    settings.zoom_drag_speed = 0.01f;
+    settings.brush_scrub_speed = 1;
+    view.scale = 1024;
+    view.screen_size = {800,600};
+    auto pen = [](SDL_EventType type,int x,int y) {
+        SDL_Event e{};
+        e.type = type;
+        e.pmotion.which = 1;
+        e.pmotion.pen_state = type==SDL_EVENT_PEN_UP ? 0 : SDL_PEN_INPUT_DOWN;
+        e.pmotion.x = float(x);
+        e.pmotion.y = float(y);
+        if (type==SDL_EVENT_PEN_DOWN) e.ptouch.down = true;
+        if (type==SDL_EVENT_PEN_AXIS) {
+            e.paxis.axis = SDL_PEN_AXIS_XTILT;
+            e.paxis.value = 35;
+        }
+        return SDL_PushEvent(&e);
+    };
+    SDL_SetModState(SDL_KMOD_LCTRL);
+    set_default_bindings(&settings.bindings);
+    SDL_Event space{};
+    space.type = SDL_EVENT_KEY_DOWN;
+    space.key.key = SDLK_SPACE;
+    space.key.scancode = SDL_SCANCODE_SPACE;
+    space.key.mod = SDL_KMOD_LCTRL;
+    SDL_Event hover{};
+    hover.type = SDL_EVENT_PEN_MOTION;
+    hover.pmotion.which = 1;
+    hover.pmotion.x = 10;
+    hover.pmotion.y = 20;
+    if (!SDL_PushEvent(&hover) || !SDL_PushEvent(&space)
+        || !pen(SDL_EVENT_PEN_DOWN,100,120) || !pen(SDL_EVENT_PEN_MOTION,150,120)) return false;
+    auto input = sdl_event_loop(&m,&p);
+    if (!p.pen_zoom_hold || p.num_point_results || m.current_mode!=MiltonMode::DRAG_ZOOM) return false;
+    p.pointer = {0,0};
+    drag_zoom_tick(&m,&input);
+    if (view.scale>=1024 || view.zoom_center!=v2i{100,120} || view.pan_center!=v2l{102400,122880}) return false;
+    if (!pen(SDL_EVENT_PEN_MOTION,75,120)) return false;
+    input = sdl_event_loop(&m,&p);
+    drag_zoom_tick(&m,&input);
+    if (view.scale<=1024 || view.pan_center!=v2l{102400,122880}) return false;
+    space.type = SDL_EVENT_KEY_UP;
+    if (!SDL_PushEvent(&space)) return false;
+    SDL_SetModState(SDL_KMOD_NONE);
+    if (!pen(SDL_EVENT_PEN_MOTION,80,120)) return false;
+    sdl_event_loop(&m,&p);
+    if (m.current_mode!=MiltonMode::PEN || p.num_point_results || !pen(SDL_EVENT_PEN_UP,80,120)) return false;
+    sdl_event_loop(&m,&p);
+
+    SDL_SetModState(SDL_Keymod(SDL_KMOD_LCTRL | SDL_KMOD_LALT));
+    if (!pen(SDL_EVENT_PEN_DOWN,200,300) || !pen(SDL_EVENT_PEN_MOTION,260,380)
+        || !pen(SDL_EVENT_PEN_AXIS,260,380)) return false;
+    input = sdl_event_loop(&m,&p);
+    if (!p.pen_scrub_hold || p.num_point_results || !p.tablet.has_tilt) return false;
+    p.pointer = {0,0};
+    drag_brush_size_start(&m,p.pointer);
+    brush.by_distance = true;
+    drag_brush_size_tick(&m,&input);
+    if (brush.outline_point!=v2i{200,300} || drag_brush_position(&m)!=v2i{260,380}
+        || milton_get_brush_radius(&m)!=50) return false;
+    brush.by_distance = false;
+    drag_brush_size_tick(&m,&input);
+    if (milton_get_brush_radius(&m)!=69 || !pen(SDL_EVENT_PEN_UP,260,380)) return false;
+    sdl_event_loop(&m,&p);
+    drag_brush_size_stop(&m);
+    SDL_SetModState(SDL_KMOD_NONE);
+    return m.current_mode==MiltonMode::PEN && !p.pen_scrub_hold && !p.pen_zoom_hold;
+}
+
 static bool
 test_input_priority()
 {
@@ -733,6 +826,10 @@ test_input_priority()
     }
     ImGui::CreateContext();
     SDL_SetModState(SDL_KMOD_NONE);
+    if (!test_pen_shortcuts()) {
+        fprintf(stderr,"Pen zoom or brush resize failed\n");
+        return false;
+    }
     SDL_Event key = {};
     key.type = SDL_EVENT_KEY_DOWN;
     key.key.key = SDLK_Z;

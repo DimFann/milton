@@ -817,7 +817,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             if ( drag->by_distance && drag->distance_engaged && radius > 0 ) {
                 // SAI-style guide: a circle whose diameter spans the start point and the cursor,
                 // filled with a preview of the brush at its new size.
-                const v2i cursor = platform_cursor_get_position(milton->platform);
+                const v2i cursor = drag_brush_position(milton);
                 brush_point = v2i{ (drag->outline_point.x + cursor.x) / 2, (drag->outline_point.y + cursor.y) / 2 };
                 outline_fill = BrushOutline_FILL;
                 outline_color.rgb = milton->view->background_color;
@@ -845,7 +845,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         const SpeckleMap* bristles = get_outline_shape(milton, &outline_shape, &outline_aspect, &outline_angle);
         const f32 corner_radius = get_outline_corner_radius(milton);
 #if MILTON_HARDWARE_BRUSH_CURSOR
-        if ( !bristles && corner_radius == 0 && radius > 0 && platform_update_brush_cursor(milton->platform, (i32)radius,
+        if ( milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE && !bristles && corner_radius == 0 && radius > 0 && platform_update_brush_cursor(milton->platform, (i32)radius,
                                                        outline_shape, outline_aspect, outline_angle) ) {
             radius = -1;
         }

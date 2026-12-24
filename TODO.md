@@ -55,7 +55,10 @@ The custom callback replaces built-in compositing and owns any effect logic.
   toggle, rectangle, grid, blur opacity smoothing and the modifier-only
   brush size gesture. The default paired actions are peek, brush sizing
   and drag zoom. Keep custom shortcuts in settings independently of documents.
-- [ ] Replay Shift+Alt picking, Ctrl+Alt scrubbing, alternate rotation keys
+- [x] Replay SDL3 pen contact, motion and tilt with Ctrl+Space zoom,
+  Ctrl+Alt distance sizing and horizontal scrubbing in `--shortcuts`.
+  Check the contact anchor independently of the mouse cursor.
+- [ ] Replay Shift+Alt picking, alternate rotation keys
   and transforms across focus changes and remapping.
 
 ## 1. SDL3 and input

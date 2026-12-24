@@ -273,6 +273,7 @@ struct MiltonDragBrush
     v2i outline_point;  // Where the outline is drawn; a pen scrub keeps it across re-touches.
     b32 by_distance;    // Size follows the distance dragged from outline_point instead of the x offset.
     b32 distance_engaged;
+    b32 pen;
 };
 
 struct MiltonDragZoom
@@ -280,6 +281,7 @@ struct MiltonDragZoom
     i64 start_size;
     v2i start_point;
     v2i new_zoom_center;
+    b32 pen, dragging;
 };
 
 enum class TransformModeFSM
