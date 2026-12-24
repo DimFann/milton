@@ -1,5 +1,79 @@
+static bool test_portable_effects(Milton* m,int size)
+{
+    auto* r = m->renderer;
+    auto& state = *r->portable;
+    auto& v = vulkan_presenter;
+    auto render = [&]() { return render_portable_canvas(m,1); };
+    auto pixel = [&](int x,int y,int channel) {
+        if (!v.draw_canvas()) return false;
+        auto* surface = SDL_RenderReadPixels(v.renderer,nullptr);
+        Uint8 c[4]{};
+        bool ok = surface && SDL_ReadSurfacePixel(surface,x,y,c,c+1,c+2,c+3)
+            && c[channel]>230 && c[(channel+1)%3]<20;
+        SDL_DestroySurface(surface);
+        return ok;
+    };
+    const u8* sampled = nullptr;
+    CanvasView view{};
+    auto sample = [&]() { return gpu_get_last_rendered_canvas(r,&sampled,&view); };
+    int y = size-10;
+    const u64 budget = size*size*16;
+    gpu_set_navigation_cache_budget(r,budget);
+    gpu_set_replay_options(r,budget,true);
+#define VK_CHECK(expr) do { if (!(expr)) { fprintf(stderr,"Vulkan check failed at %d: %s (%s)\\n",__LINE__,#expr,SDL_GetError()); return false; } } while (0)
+    VK_CHECK(sample() && sampled[(y*size+40)*4+1]>240);
+
+    m->view->pan_center.x = 12;
+    m->render_settings.navigation_preview = true;
+    VK_CHECK(render() && !v.projections.empty() && !sample() && pixel(28,y,1));
+    m->render_settings.navigation_preview = false;
+    VK_CHECK(render() && v.projections.empty() && state.navigation.bytes && pixel(28,y,1));
+    m->view->pan_center.x = 0;
+    VK_CHECK(render() && state.navigation.hits==1 && sample() && sampled[(y*size+40)*4+1]>240);
+    VK_CHECK(pixel(40,y,1));
+
+    auto& strokes = m->canvas->working_layer->strokes;
+    Stroke extra = *get(&strokes,0);
+    v2l point{75,y};
+    extra.points = &point;
+    extra.id = 23;
+    push(&strokes,extra);
+    VK_CHECK(render() && pixel(75,y,1) && state.history.bytes);
+    pop(&strokes);
+    VK_CHECK(render() && state.history.hits==1 && pixel(75,y,0) && sample());
+    gpu_set_navigation_cache_budget(r,0);
+    gpu_set_replay_options(r,0,true);
+    VK_CHECK(render() && !state.navigation.bytes && !state.history.bytes);
+
+    gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_DRAG);
+    gpu_queue_liquefy_preview(r,{40,float(y)},{16,0},48);
+    VK_CHECK(render() && v.show_warp && !sample() && pixel(56,y,1));
+    gpu_queue_liquefy_preview(r,{56,float(y)},{12,0},48);
+    VK_CHECK(render() && pixel(68,y,1));
+    gpu_reset_render_flags(r,0);
+    VK_CHECK(render() && !v.show_warp && sample() && pixel(40,y,1) && pixel(68,y,0));
+
+    const u8 blue[] = {0,0,255,255};
+    gpu_begin_open_preview(r,*m->view,{size,size},{1,1},blue);
+    VK_CHECK(render() && gpu_open_preview_active(r) && pixel(5,5,2));
+    gpu_open_preview_presented(r);
+    u32 start = r->opening.started;
+    gpu_draw_open_preview(r,start+599);
+    VK_CHECK(!r->opening.started_fade);
+    gpu_draw_open_preview(r,start+600);
+    VK_CHECK(r->opening.started_fade && sample() && sampled[0]==255);
+    gpu_draw_open_preview(r,start+800);
+    VK_CHECK(!gpu_open_preview_active(r) && pixel(5,5,0));
+    gpu_begin_open_preview(r,*m->view,{size,size},{1,1},blue);
+    gpu_reset_render_flags(r,RenderBackendFlags_HISTORY_CHANGED);
+    VK_CHECK(render() && !gpu_open_preview_active(r));
+    gpu_reset_render_flags(r,0);
+#undef VK_CHECK
+    return true;
+}
+
 // Exercise Vulkan without a GL context independently of user files and settings.
-static bool test_vulkan_presenter()
+static bool test_vulkan_presenter(bool check_gl_restart = true)
 {
     if (!SDL_Init(SDL_INIT_VIDEO)) return false;
     EditorPresentation display;
@@ -43,11 +117,14 @@ static bool test_vulkan_presenter()
         const u8* sampled = nullptr;
         CanvasView sampled_view{};
         int offset = 4*((size-10)*size+40);
-        ok = gpu_init(backend.get(),&view,nullptr,false) && backend->portable_canvas
+        ok = gpu_init(backend.get(),&view,nullptr,size==192) && backend->portable_canvas
+            && backend->portable_precision==(size==192)
             && render_portable_canvas(editor.get(),1)
             && backend->portable->gpu && backend->portable->sample_pending
             && gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
             && sampled[offset+1] == 255 && sampled[0] == 255;
+        if (!ok) fprintf(stderr,"Size %d first stroke failed, precision %d gpu %d green %d bg %d: %s\n",size,
+            backend->portable_precision,backend->portable && backend->portable->gpu,sampled ? sampled[offset+1] : -1,sampled ? sampled[0] : -1,SDL_GetError());
         layer->strokes.count = 1;
         auto& committed = layer->strokes.root.data[0];
         committed = stroke;
@@ -60,6 +137,7 @@ static bool test_vulkan_presenter()
         std::vector<u8> data(size*size*4);
         ok = ok && gpu_render_to_buffer(editor.get(),data.data(),1,0,0,size,size,0)
             && data[offset+1] == 255 && data[offset+3] == 128 && !data[3];
+        if (!ok) fprintf(stderr,"Alpha %u color %u\n",data[offset+3],data[offset+1]);
         // Exercise compute, CPU effect fallback and restoration of the GPU
         // target. Compare the composed canvas against an independent export.
         auto compare = [&](bool expect_gpu) {
@@ -103,6 +181,8 @@ static bool test_vulkan_presenter()
         stroke.num_points = 0;
         group.alpha = 1;
         ok = ok && render_portable_canvas(editor.get(),1) && backend->portable->gpu && !SDL_GL_GetCurrentContext();
+        if (!ok) fprintf(stderr,"Before effects: %d, %s\n",size,SDL_GetError());
+        if (ok) ok = test_portable_effects(editor.get(),size);
         gpu_release_data(backend.get());
         if (!ok) { std::fprintf(stderr,"Editor canvas or export failed: %s\n",SDL_GetError()); break; }
         ImGui::GetIO().DisplaySize = ImVec2(float(size),float(size));
@@ -133,7 +213,7 @@ static bool test_vulkan_presenter()
     }
     if (!ok) std::fprintf(stderr,"Vulkan presentation check failed: %s\n",SDL_GetError());
     display.close();
-    if (ok) {
+    if (ok && check_gl_restart) {
         ok = display.try_open(mlt::GraphicsBackend::OpenGL,128,128,SDL_WINDOW_HIDDEN) == TXT_Count
             && !display.vulkan && !v.renderer && display.context && v.icons.empty();
         display.close();

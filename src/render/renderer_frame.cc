@@ -827,13 +827,13 @@ gpu_get_last_rendered_canvas(RenderBackend* r, const u8** pixels, CanvasView* vi
 void
 gpu_queue_liquefy_preview(RenderBackend* r, v2f center, v2f delta, f32 radius)
 {
-    if (r->portable_canvas) return;
     push(&r->liquefy_preview_dabs, LiquefyPreviewDab{center, delta, radius});
 }
 
 void
 gpu_clear_liquefy_preview(RenderBackend* r)
 {
+    if (r->portable_canvas) vulkan_presenter.show_warp = false;
     r->liquefy_preview_valid = false;
     reset(&r->liquefy_preview_dabs);
 }

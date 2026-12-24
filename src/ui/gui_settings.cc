@@ -276,8 +276,7 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
                     settings->max_fps = (u8)fps;
                 }
             }
-            ImGui::SeparatorText(loc(TXT_gl_controls));
-            ImGui::BeginDisabled(gui->backend.pending != mlt::GraphicsBackend::OpenGL);
+            ImGui::Separator();
             {
                 int mb = clamp(settings->navigation_cache_mb, 64, 2048);
                 if ( ImGui::SliderInt(loc(TXT_ui_navigation_cache), &mb, 64, 2048, "%d MiB") ) {
@@ -305,7 +304,6 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("%s", loc(TXT_ui_keeps_more_color_and_opacity_precision_when));
             }
-            ImGui::EndDisabled();
         }
         if ( ImGui::CollapsingHeader(loc(TXT_ui_diagnostics)) ) {
             bool show_stats = settings->show_perf_stats != 0;

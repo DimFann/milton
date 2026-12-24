@@ -201,6 +201,7 @@ static bool portable_sample(RenderBackend* r);
 struct RenderBackend
 {
     bool portable_canvas;
+    bool portable_precision;
     PortableCanvas* portable;
     CanvasWorker* canvas_worker;
     bool background_context;

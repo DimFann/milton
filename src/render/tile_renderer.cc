@@ -185,6 +185,7 @@ tile_entry_release(CanvasTile* tile)
 void
 gpu_clear_tile_cache(RenderBackend* r)
 {
+    if (r->portable_canvas) { portable_invalidate(r); return; }
     canvas_worker_invalidate(r);
     if ( !r->tiles ) { return; }
     CanvasTileCache* cache = r->tiles;

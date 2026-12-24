@@ -1094,6 +1094,11 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
 
     if (milton->render_settings.navigation_preview) milton->platform->force_next_frame = true;
+    gpu_reset_render_flags(milton->renderer, render_flags);
+    gpu_set_replay_options(milton->renderer, (u64)clamp(milton->settings->stroke_buffer_mb, 16, 512) * 1024 * 1024,
+                           milton->settings->minimum_open_animation != 0);
+    gpu_set_navigation_cache_budget(milton->renderer,
+                                    (u64)clamp(milton->settings->navigation_cache_mb, 64, 2048) * 1024 * 1024);
     if (vulkan_presenter.renderer) {
         if ((milton->flags & MiltonStateFlags_RUNNING) && !render_portable_canvas(milton,render_scale))
             milton_die_gracefully(loc(TXT_vulkan_failure));
@@ -1104,7 +1109,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             clip_flags = (ClipFlags)(clip_flags | ClipFlags_NAVIGATION_PREVIEW);
         }
         clip_flags = (ClipFlags)(clip_flags | ClipFlags_TILE_SCENE);
-        gpu_reset_render_flags(milton->renderer, render_flags);
         gpu_set_cook_budget(milton->renderer, 0.008f);
 
         gpu_clip_strokes_and_update(&milton->root_arena, milton->renderer, milton->view, render_scale,
@@ -1113,10 +1117,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         gpu_set_cook_budget(milton->renderer, 0);
         PROFILE_GRAPH_END(clipping);
 
-        gpu_set_replay_options(milton->renderer, (u64)clamp(milton->settings->stroke_buffer_mb, 16, 512) * 1024 * 1024,
-                               milton->settings->minimum_open_animation != 0);
-        gpu_set_navigation_cache_budget(milton->renderer,
-                                        (u64)clamp(milton->settings->navigation_cache_mb, 64, 2048) * 1024 * 1024);
         gpu_render(milton->renderer, view_x, view_y, view_width, view_height);
     }
 #if MILTON_SAVE_ASYNC

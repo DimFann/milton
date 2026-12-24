@@ -35,10 +35,10 @@ open_preview_texture(int w, int h, const u8* pixels)
 
 // Preserve the PNG's alpha. Encode distance along its centerline in red so
 // the reveal follows the loop from the left inner tail to the right one.
-static GLuint
-open_preview_icon()
+static u8*
+open_preview_mark(int& w,int& h)
 {
-    int w, h, channels;
+    int channels;
     u8* pixels = stbi_load_from_memory(g_icon_milton_icon_stroke_png, sizeof(g_icon_milton_icon_stroke_png),
                                        &w, &h, &channels, 4);
     if ( !pixels ) { return 0; }
@@ -75,6 +75,15 @@ open_preview_icon()
             px[0] = (u8)(255 * along / lengths[array_count(path)-1]);
         }
     }
+    return pixels;
+}
+
+static GLuint
+open_preview_icon()
+{
+    int w,h;
+    auto* pixels = open_preview_mark(w,h);
+    if (!pixels) return 0;
     GLuint texture = open_preview_texture(w, h, pixels);
     stbi_image_free(pixels);
     return texture;
@@ -83,12 +92,13 @@ open_preview_icon()
 bool
 gpu_open_preview_active(RenderBackend* r)
 {
-    return r && r->opening.texture;
+    return r && (r->portable_canvas ? vulkan_presenter.opening != nullptr : r->opening.texture != 0);
 }
 
 void
 gpu_cancel_open_preview(RenderBackend* r)
 {
+    if (r && r->portable_canvas) { vulkan_presenter.cancel_opening(); return; }
     if ( gpu_open_preview_active(r) ) {
         glDeleteTextures(1, &r->opening.texture);
         r->opening.texture = 0;
@@ -98,6 +108,21 @@ gpu_cancel_open_preview(RenderBackend* r)
 void
 gpu_begin_open_preview(RenderBackend* r, const CanvasView& view, v2i saved_size, v2i size, const u8* pixels)
 {
+    if (r && r->portable_canvas) {
+        auto& presenter = vulkan_presenter;
+        presenter.begin_opening(size,pixels);
+        if (presenter.opening && !presenter.logo) {
+            int w,h;
+            if (auto* mark = open_preview_mark(w,h)) {
+                presenter.prepare_logo(w,h,mark);
+                stbi_image_free(mark);
+            }
+        }
+        r->opening = {};
+        r->opening.view = view;
+        r->opening.saved_size = saved_size;
+        return;
+    }
     if ( !r || !r->fbo ) { return; }
     gpu_cancel_open_preview(r);
     auto& p = r->opening;
@@ -122,7 +147,7 @@ void
 gpu_open_preview_presented(RenderBackend* r)
 {
     auto& p = r->opening;
-    if ( p.texture && p.visible && !p.presented ) {
+    if ( gpu_open_preview_active(r) && p.visible && !p.presented ) {
         // The first swap can spend hundreds of milliseconds initializing
         // the window and shaders. Measure the minimum from visible time.
         if ( r->minimum_open_animation && !p.started_fade ) { p.started = SDL_GetTicks(); }
@@ -136,7 +161,7 @@ static void
 gpu_draw_open_preview(RenderBackend* r, u32 now)
 {
     auto& p = r->opening;
-    if ( !p.texture ) { return; }
+    if ( !gpu_open_preview_active(r) ) { return; }
     if ( (r->tile_working && r->tile_working->num_points) || r->preview_background
          || r->liquefy_preview_valid || memcmp(&p.view, &r->tile_view, sizeof(CanvasView))
          || (r->flags & (RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_SELECTION_TRANSFORMING
@@ -159,6 +184,14 @@ gpu_draw_open_preview(RenderBackend* r, u32 now)
         progress = 1 - (1 - progress) / (1 + (elapsed - minimum) / 100.0f);
     }
     progress += (1 - progress) * min(1.0f, fade * 3);
+    if (r->portable_canvas) {
+        auto& v = vulkan_presenter;
+        v.progress = progress;
+        v.fade = fade*fade*(3-2*fade);
+        v.saved_rect = {float(v.width/2-p.saved_size.w/2),float(v.height/2-p.saved_size.h/2),
+                        float(p.saved_size.w),float(p.saved_size.h)};
+        return;
+    }
     gl::use_program(p.program);
     glUniform2f(glGetUniformLocation(p.program, "u_screen"), (f32)r->width, (f32)r->height);
     glUniform2f(glGetUniformLocation(p.program, "u_saved"), (f32)p.saved_size.w, (f32)p.saved_size.h);

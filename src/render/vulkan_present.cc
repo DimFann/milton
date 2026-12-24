@@ -8,8 +8,82 @@ struct VulkanPresenter {
     // writes separate from textures produced by compute command buffers.
     SDL_Texture* computed = nullptr;
     bool show_computed = false;
+    SDL_Texture* opening = nullptr;
+    SDL_Texture* logo = nullptr;
+    SDL_Texture* warp = nullptr;
+    bool show_warp = false;
+    float fade = 0, progress = 0;
+    SDL_FRect saved_rect{};
+    SDL_FColor background{};
+    struct Projection {
+        SDL_Texture* texture;
+        SDL_Vertex vertices[4];
+    };
+    std::vector<Projection> projections;
+
+    SDL_Texture* current() const { return show_computed ? computed : canvas; }
+
+    void cancel_opening()
+    {
+        if (opening) SDL_DestroyTexture(opening);
+        opening = nullptr;
+    }
+
+    void begin_opening(v2i size,const u8* pixels)
+    {
+        cancel_opening();
+        if (!pixels || size.w<=0 || size.h<=0) return;
+        opening = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,size.w,size.h);
+        if (!opening || !SDL_UpdateTexture(opening,nullptr,pixels,size.w*4)
+            || !SDL_SetTextureBlendMode(opening,SDL_BLENDMODE_BLEND)) {
+            cancel_opening();
+            return;
+        }
+    }
+
+    std::vector<u8> mark, colored;
+    void prepare_logo(int w,int h,const u8* pixels)
+    {
+        logo = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,w,h);
+        if (!logo) return;
+        SDL_SetTextureBlendMode(logo,SDL_BLENDMODE_BLEND);
+        mark.assign(pixels,pixels+size_t(w)*h*4);
+        colored = mark;
+    }
+
+    void overlay_opening()
+    {
+        float alpha = 1-fade;
+        SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColorFloat(renderer,background.r,background.g,background.b,alpha);
+        SDL_RenderFillRect(renderer,nullptr);
+        SDL_SetTextureAlphaModFloat(opening,alpha);
+        SDL_RenderTexture(renderer,opening,nullptr,&saved_rect);
+        if (logo) {
+            float side = clamp(min(width,height)*0.085f,52.f,112.f);
+            SDL_FRect bounds{(width-side)/2,(height-side)/2,side,side};
+            for (size_t i=0;i<colored.size();i+=4) {
+                if (!mark[i+3]) continue;
+                bool lit = mark[i] <= progress*255;
+                colored[i] = lit ? 89 : 97;
+                colored[i+1] = lit ? 219 : 107;
+                colored[i+2] = lit ? 255 : 117;
+            }
+            SDL_UpdateTexture(logo,nullptr,colored.data(),logo->w*4);
+            SDL_SetTextureAlphaModFloat(logo,alpha);
+            SDL_RenderTexture(renderer,logo,nullptr,&bounds);
+        }
+        SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_NONE);
+    }
+
     std::unordered_map<unsigned, SDL_Texture*> icons;
     int width = 0, height = 0;
+
+    SDL_GPUDevice* device() const
+    {
+        return static_cast<SDL_GPUDevice*>(SDL_GetPointerProperty(SDL_GetRendererProperties(renderer),
+            SDL_PROP_RENDERER_GPU_DEVICE_POINTER,nullptr));
+    }
 
     bool open(SDL_Window* window)
     {
@@ -21,6 +95,9 @@ struct VulkanPresenter {
     void close()
     {
         icons.clear();
+        projections.clear();
+        opening = logo = warp = nullptr;
+        show_warp = false;
         if (renderer) SDL_DestroyRenderer(renderer);
         renderer = nullptr;
         next_icon = 1;
@@ -33,6 +110,10 @@ struct VulkanPresenter {
     {
         if (w == width && h == height && canvas) return true;
         SDL_SetRenderViewport(renderer,nullptr);
+        projections.clear();
+        if (warp) SDL_DestroyTexture(warp);
+        warp = nullptr;
+        show_warp = false;
         if (computed) SDL_DestroyTexture(computed);
         computed = nullptr;
         show_computed = false;
@@ -77,10 +158,24 @@ struct VulkanPresenter {
         }
     }
 
-    bool compose(ImDrawData* ui)
+    bool draw_canvas()
     {
         if (!SDL_SetRenderDrawColor(renderer,0,0,0,255) || !SDL_RenderClear(renderer)) return false;
-        if (!SDL_RenderTexture(renderer,show_computed ? computed : canvas,nullptr,nullptr)) return false;
+        if (!projections.empty()) {
+            SDL_SetRenderDrawColorFloat(renderer,background.r,background.g,background.b,1);
+            SDL_RenderClear(renderer);
+            const int indices[] = {0,1,2,0,2,3};
+            for (const auto& projection : projections)
+                if (!SDL_RenderGeometry(renderer,projection.texture,projection.vertices,4,indices,6)) return false;
+        } else if ((!opening || fade>0) && !SDL_RenderTexture(renderer,show_warp ? warp : current(),nullptr,nullptr))
+            return false;
+        if (opening) overlay_opening();
+        return true;
+    }
+
+    bool compose(ImDrawData* ui)
+    {
+        if (!draw_canvas()) return false;
         ImGui_ImplSDLRenderer3_RenderDrawData(ui,renderer);
         return true;
     }

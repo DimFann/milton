@@ -1,6 +1,7 @@
 #pragma once
 
 #include "canvas/raster.h"
+#include "compute_finish.h"
 #include <SDL3/SDL.h>
 #include <cstring>
 
@@ -14,6 +15,8 @@ class ComputeCanvas {
     SDL_GPUDevice* device = nullptr;
     SDL_GPUComputePipeline* pipeline = nullptr;
     SDL_GPUTexture* output = nullptr;
+    SDL_GPUTexture* precise = nullptr;
+    ComputeFinish* resolve = nullptr;
     SDL_GPUBuffer* storage = nullptr;
     SDL_GPUTransferBuffer* staging = nullptr;
     Word capacity = 0, width = 0, height = 0;
@@ -95,6 +98,8 @@ class ComputeCanvas {
     {
         if (!output || w!=width || h!=height) {
             if (output) SDL_ReleaseGPUTexture(device,output);
+            if (precise) SDL_ReleaseGPUTexture(device,precise);
+            precise = nullptr;
             SDL_GPUTextureCreateInfo info{};
             info.type = SDL_GPU_TEXTURETYPE_2D;
             info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -103,8 +108,13 @@ class ComputeCanvas {
             info.height = height = h;
             info.num_levels = info.layer_count_or_depth = 1;
             output = SDL_CreateGPUTexture(device,&info);
-            if (!output) return false;
+            if (output && resolve) {
+                info.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+                info.usage |= SDL_GPU_TEXTUREUSAGE_SAMPLER;
+                precise = SDL_CreateGPUTexture(device,&info);
+            }
         }
+        if (!output || (resolve && !precise)) return false;
         if (capacity < bytes) {
             if (storage) SDL_ReleaseGPUBuffer(device,storage);
             if (staging) SDL_ReleaseGPUTransferBuffer(device,staging);
@@ -126,15 +136,18 @@ public:
     ComputeCanvas(const ComputeCanvas&) = delete;
     ComputeCanvas& operator=(const ComputeCanvas&) = delete;
     ~ComputeCanvas() {
+        if (precise) SDL_ReleaseGPUTexture(device,precise);
         if (output) SDL_ReleaseGPUTexture(device,output);
         if (storage) SDL_ReleaseGPUBuffer(device,storage);
         if (staging) SDL_ReleaseGPUTransferBuffer(device,staging);
         if (pipeline) SDL_ReleaseGPUComputePipeline(device,pipeline);
     }
 
-    bool init(SDL_Renderer* renderer, const Uint8* code, size_t bytes) {
+    // The optional resolve pass consumes a matching rgba16f canvas shader.
+    bool init(SDL_Renderer* renderer, const Uint8* code, size_t bytes, ComputeFinish* finish = nullptr) {
         if (attempted) return pipeline!=nullptr;
         attempted = true;
+        resolve = finish;
         device = static_cast<SDL_GPUDevice*>(SDL_GetPointerProperty(SDL_GetRendererProperties(renderer),
             SDL_PROP_RENDERER_GPU_DEVICE_POINTER,nullptr));
         if (!device || !(SDL_GetGPUShaderFormats(device)&SDL_GPU_SHADERFORMAT_SPIRV)) return false;
@@ -170,12 +183,17 @@ public:
         SDL_GPUBufferRegion dst{storage,0,bytes};
         SDL_UploadToGPUBuffer(copy,&src,&dst,true);
         SDL_EndGPUCopyPass(copy);
-        SDL_GPUStorageTextureReadWriteBinding binding{output,0,0,true};
+        SDL_GPUStorageTextureReadWriteBinding binding{resolve ? precise : output,0,0,true};
         auto* pass = SDL_BeginGPUComputePass(cmd,&binding,1,nullptr,0);
         SDL_BindGPUComputePipeline(pass,pipeline);
         SDL_BindGPUComputeStorageBuffers(pass,0,&storage,1);
         SDL_DispatchGPUCompute(pass,(width+7)/8,(height+7)/8,1);
         SDL_EndGPUComputePass(pass);
+        if (resolve) {
+            ComputeFinish::Params params{};
+            params.dither = 1;
+            resolve->dispatch(cmd,precise,output,width,height,params);
+        }
         copy = SDL_BeginGPUCopyPass(cmd);
         SDL_GPUTextureLocation from{output}, to{dest};
         SDL_CopyGPUTextureToTexture(copy,&from,&to,width,height,1,false);
@@ -184,8 +202,9 @@ public:
     }
 
     // Read back only for sampling and saved previews, never for presentation.
-    bool read(void* pixels) const {
-        if (!output || !pixels) return false;
+    bool read(void* pixels, SDL_Texture* cached = nullptr) const {
+        auto* source = cached ? ComputeFinish::texture(cached) : output;
+        if (!source || !pixels || (cached && (cached->w!=int(width) || cached->h!=int(height)))) return false;
         SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,width*height*4};
         auto* buffer = SDL_CreateGPUTransferBuffer(device,&info);
         if (!buffer) return false;
@@ -194,7 +213,7 @@ public:
         if (cmd) {
             auto* copy = SDL_BeginGPUCopyPass(cmd);
             SDL_GPUTextureRegion region{};
-            region.texture = output;
+            region.texture = source;
             region.w = width;
             region.h = height;
             region.d = 1;

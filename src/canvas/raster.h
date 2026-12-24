@@ -15,6 +15,10 @@ struct Frame {
     // Union of changed tiles in pixel coordinates, relative to the previous frame.
     struct Update { int left, top, right, bottom; } update{};
 
+    // Optional RGBA16 storage keeps low-opacity layers precise until
+    // compositing against the editor background.
+    std::vector<std::uint16_t> precise;
+
     bool same_view(const Viewport& v, int w, int h) const
     {
         return width == w && height == h && view.center.x == v.center.x && view.center.y == v.center.y
@@ -129,6 +133,11 @@ inline bool tile(Frame& frame, int left, int top, int width, int height, int pad
         auto* out = &frame.pixels[4*(std::size_t(y+top)*frame.width+left+x)];
         for (int i=0; i<3; ++i) out[i] = std::uint8_t(unit(pixel.rgb[i])*255+0.5f);
         out[3] = std::uint8_t(unit(pixel.alpha)*255+0.5f);
+        if (!frame.precise.empty()) {
+            auto* wide = frame.precise.data()+4*(std::size_t(y+top)*frame.width+left+x);
+            for (int i=0;i<3;++i) wide[i]=std::uint16_t(unit(pixel.rgb[i])*65535+0.5f);
+            wide[3]=std::uint16_t(unit(pixel.alpha)*65535+0.5f);
+        }
     }
     return true;
 }
@@ -136,18 +145,23 @@ inline bool tile(Frame& frame, int left, int top, int width, int height, int pad
 } // namespace raster
 
 inline bool render(const Snapshot& snapshot, const Viewport& view, int w, int h, Frame& output,
-                   const std::atomic_bool* cancel = nullptr, int tile_size = 128)
+                   const std::atomic_bool* cancel = nullptr, int tile_size = 128, bool high_precision = false)
 {
     if (!snapshot.scene || w <= 0 || h <= 0 || std::uint64_t(w)*h > (1ull<<26)
         || tile_size <= 0 || tile_size > 1024 || view.units_per_pixel <= 0
         || (cancel && cancel->load())) return false;
-    if (output.matches(snapshot,view,w,h)) return true;
+    const bool compatible = high_precision == !output.precise.empty();
+    if (compatible && output.matches(snapshot,view,w,h)) return true;
     const int border = raster::padding(*snapshot.scene,view);
     Frame frame{w,h,{},snapshot,view};
     Bounds dirty{};
-    const bool reuse = output.source.scene && output.same_view(view,w,h)
+    const bool reuse = compatible && output.source.scene && output.same_view(view,w,h)
         && output.pixels.size()==std::size_t(w)*h*4
         && raster::changes(*output.source.scene,*snapshot.scene,dirty);
+    if (high_precision) {
+        if (reuse) frame.precise = output.precise;
+        else frame.precise.resize(std::size_t(w)*h*4);
+    }
     if (reuse) frame.pixels = output.pixels;
     else frame.pixels.resize(std::size_t(w)*h*4);
     for (int y=0; y<h; y+=tile_size) for (int x=0; x<w; x+=tile_size) {

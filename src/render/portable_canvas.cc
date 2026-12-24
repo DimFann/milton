@@ -1,4 +1,5 @@
 #include "integration/sdl3/compute_canvas.h"
+#include "portable_history.cc"
 
 // Retain immutable stroke data across frames. Only the editor thread reads
 // the MLT arena. The rasterizer sees a self-contained framework snapshot.
@@ -17,7 +18,41 @@ struct PortableCanvas {
     };
     std::vector<Entry> entries;
     mlt::Frame frame;
+    mlt::ComputeFinish finish;
     mlt::ComputeCanvas compute;
+    PortableHistory navigation, history;
+    bool stable = false;
+    bool restored_gpu = false;
+
+    bool warp(RenderBackend* r) {
+        auto& v = vulkan_presenter;
+        if (!finish.init(v.device(),g_compute_finish_spv,sizeof(g_compute_finish_spv))) return false;
+        if (!v.warp) {
+            v.warp = SDL_CreateTexture(v.renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,v.width,v.height);
+            if (!v.warp) return false;
+            SDL_SetTextureBlendMode(v.warp,SDL_BLENDMODE_NONE);
+        }
+        auto& dabs = r->liquefy_preview_dabs;
+        for (i64 i=0;i<dabs.count;) {
+            mlt::ComputeFinish::Params params{};
+            while (params.count<32 && i<dabs.count) {
+                const auto& dab = dabs[i++];
+                if (dab.radius<=0) continue;
+                int j = params.count++;
+                params.motion[j][0] = dab.center.x;
+                params.motion[j][1] = dab.center.y;
+                params.motion[j][2] = dab.delta.x;
+                params.motion[j][3] = dab.delta.y;
+                params.radius[j][0] = dab.radius;
+            }
+            if (!finish.warp(v.show_warp ? v.warp : v.current(),v.warp,params)) return false;
+            v.show_warp = true;
+        }
+        reset(&dabs);
+        r->liquefy_preview_valid = v.show_warp;
+        return v.show_warp;
+    }
+
     bool gpu = false, sample_pending = false;
     v3f background{};
     bool incomplete = false;
@@ -79,15 +114,19 @@ struct PortableCanvas {
 
 static void portable_invalidate(RenderBackend* r)
 {
+    if (r->portable_canvas) {
+        vulkan_presenter.projections.clear();
+        gpu_clear_liquefy_preview(r);
+    }
     delete r->portable;
     r->portable = nullptr;
 }
 
 static bool portable_sample(RenderBackend* r)
 {
-    if (!r->portable || !r->sampling_pixels) return false;
+    if (!r->portable || !r->sampling_pixels || r->liquefy_preview_valid || !vulkan_presenter.projections.empty()) return false;
     auto& state = *r->portable;
-    if (state.sample_pending && !state.compute.read(r->sampling_pixels)) return false;
+    if (state.sample_pending && !state.compute.read(r->sampling_pixels,state.restored_gpu ? vulkan_presenter.computed : nullptr)) return false;
     state.sample_pending = false;
     return true;
 }
@@ -99,6 +138,17 @@ static void portable_composite(const mlt::Frame& frame, u8* dst, v3f bg, float a
         auto* src = frame.pixels.data()+offset;
         auto* out = dst+offset;
         for (int x=0; x<area.w; ++x,src+=4,out+=4) {
+            if (!frame.precise.empty()) {
+                auto* wide = frame.precise.data()+offset+4*x;
+                float a = wide[3]/65535.f, b = (1-a)*alpha;
+                // Ordered dithering at the last conversion to display bytes.
+                static const int threshold[] = {0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
+                float t = (threshold[(y%4)*4+(area.x+x)%4]+0.5f)/16;
+                for (int c=0;c<3;++c)
+                    out[c] = a+b>0 ? u8((a*wide[c]/65535.f+b*bg.d[c])*255/(a+b)+t) : 0;
+                out[3] = u8((a+b)*255+0.5f);
+                continue;
+            }
             float a = src[3]/255.f, b = (1-a)*alpha;
             for (int c=0; c<3; ++c)
                 out[c] = a+b > 0 ? u8((a*src[c]+b*bg.d[c]*255)/(a+b)+0.5f) : 0;
@@ -112,7 +162,7 @@ static bool portable_export(Milton* m, u8* dst, const CanvasView& view, float al
     PortableCanvas state;
     auto scene = state.snapshot(m);
     v2i size = view.screen_size;
-    if (state.incomplete || !mlt::render(scene,canvas_viewport(view,view.scale),size.w,size.h,state.frame))
+    if (state.incomplete || !mlt::render(scene,canvas_viewport(view,view.scale),size.w,size.h,state.frame,nullptr,128,m->renderer->portable_precision))
         return false;
     portable_composite(state.frame,dst,view.background_color,alpha,{0,0,size.w,size.h});
     return true;
@@ -126,13 +176,35 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     if (w <= 0 || h <= 0) return true;
     if (!r->portable) r->portable = new PortableCanvas;
     auto& state = *r->portable;
-    auto scene = state.snapshot(m);
+    presenter.projections.clear();
     auto view = canvas_viewport(*m->view,scale);
     auto bg = r->preview_background ? r->preview_background_to : m->view->background_color;
+    presenter.background = {bg.r,bg.g,bg.b,1};
+    r->tile_view = *m->view;
+    r->tile_view.scale = scale;
+    r->tile_working = &m->working_stroke;
+    gpu_draw_open_preview(r,SDL_GetTicks());
+    // Present the saved image before potentially expensive first-frame replay.
+    if (presenter.opening && !r->opening.presented) return true;
+
+    auto& frame = state.frame;
+    if (frame.width!=w || frame.height!=h) {
+        state.navigation.trim(0);
+        state.history.trim(0);
+    }
+    state.navigation.trim(r->navigation_cache_budget);
+    state.history.trim(r->stroke_budget);
+    if ((r->flags & RenderBackendFlags_LIQUEFY_DRAG) && !r->preview_background
+        && !(r->flags & (RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_SELECTION_TRANSFORMING))
+        && frame.same_view(view,w,h) && state.background==bg && state.warp(r)) {
+        r->tile_root = nullptr;
+        return true;
+    }
+    gpu_clear_liquefy_preview(r);
+    auto scene = state.snapshot(m);
     if (state.incomplete) {
         ImGui::GetForegroundDrawList()->AddText({12,40},IM_COL32(255,64,32,255),loc(TXT_incomplete_canvas));
     }
-    auto& frame = state.frame;
     bool resized = w != frame.width || h != frame.height || !r->sampling_pixels;
     bool changed = !frame.matches(scene,view,w,h);
     bool full = resized || state.background != bg;
@@ -141,8 +213,38 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         if (!pixels) return false;
         r->sampling_pixels = pixels;
     }
+    const bool stable = !m->working_stroke.num_points && !r->preview_background && !state.incomplete;
+    const bool navigating = !resized && !frame.same_view(view,w,h) && state.stable
+        && state.background==bg && scene.scene==frame.source.scene;
+    if (navigating && stable && m->render_settings.navigation_preview && !presenter.opening) {
+        for (const auto& image : state.navigation.images)
+            if (image->background==bg && PortableHistory::same_scene(image->frame,scene))
+                PortableHistory::project(image->frame,image->texture,view);
+        PortableHistory::project(frame,presenter.current(),view);
+        if (!presenter.projections.empty()) {
+            r->tile_root = nullptr;
+            return true;
+        }
+    }
     if (full || changed) {
-        if (state.compute.init(presenter.renderer,g_compute_canvas_spv,sizeof(g_compute_canvas_spv))
+        auto cached = stable ? state.navigation.take(scene,view,bg,w,h) : nullptr;
+        if (stable && !cached) cached = state.history.take(scene,view,bg,w,h);
+        if (state.stable && !resized && !r->preview_background && state.background==bg) {
+            auto& cache = navigating ? state.navigation : state.history;
+            if (cache.store(frame,state.gpu,state.background,
+                            navigating ? r->navigation_cache_budget : r->stroke_budget)) full = true;
+        }
+        state.restored_gpu = false;
+        if (cached) {
+            frame = std::move(cached->frame);
+            frame.source = scene;
+            state.gpu = state.sample_pending = state.restored_gpu = cached->gpu;
+            std::swap(cached->texture,state.gpu ? presenter.computed : presenter.canvas);
+            if (!state.gpu) portable_composite(frame,r->sampling_pixels,bg,1,{0,0,w,h});
+        } else if ((r->portable_precision
+            ? state.finish.init(presenter.device(),g_compute_finish_spv,sizeof(g_compute_finish_spv))
+                && state.compute.init(presenter.renderer,g_compute_canvas16_spv,sizeof(g_compute_canvas16_spv),&state.finish)
+            : state.compute.init(presenter.renderer,g_compute_canvas_spv,sizeof(g_compute_canvas_spv)))
             && state.compute.draw(presenter.compute_target(),scene,view,framework_rgba(bg.r,bg.g,bg.b,1))) {
             frame = {w,h,{},scene,view};
             state.gpu = state.sample_pending = true;
@@ -152,7 +254,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
                 full = true;
             }
             state.gpu = state.sample_pending = false;
-            if (!mlt::render(scene,view,w,h,frame)) {
+            if (!mlt::render(scene,view,w,h,frame,nullptr,128,r->portable_precision)) {
                 r->tile_root = nullptr;
                 free(r->sampling_pixels);
                 r->sampling_pixels = nullptr;
@@ -168,6 +270,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             }
         }
     }
+    state.stable = stable;
     presenter.show_computed = state.gpu;
     state.background = bg;
     r->tile_root = state.incomplete ? nullptr : m->canvas->root_layer;

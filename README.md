@@ -37,10 +37,10 @@ backend. If Vulkan initialization fails, Milton uses OpenGL for the session
 and keeps your preference. Set `MILTON_RENDERER=opengl` or
 `MILTON_RENDERER=vulkan` to override the saved choice at launch.
 
-Both backends open and save MLT files. Vulkan uses GPU compute for common
-brushes and blending. Settings shows when effects such as masks, fills
-or blur switch the canvas to CPU rendering. See the [roadmap](TODO.md)
-for coverage and current differences.
+Both backends open and save MLT files. Vulkan runs without OpenGL and
+uses GPU compute for common brushes, blending and liquefy previews.
+Settings shows when masks, fills or blur switch the canvas to CPU rendering.
+See the [roadmap](TODO.md) for coverage and current differences.
 
 **Legacy drawings** — Milton warns before dropping bitmap brush strokes
 and their undo entries. Keep a separate copy of older files if you need

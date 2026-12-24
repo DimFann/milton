@@ -127,14 +127,25 @@ The custom callback replaces built-in compositing and owns any effect logic.
 | Masks, selection fill, normal blur, spectral blur, opacity smoothing and layer blur | The whole view uses CPU tiles while these operations are present. Deep groups and command lists exceeding compute limits also use this path. |
 | Eyedropper, membrane and save preview | Read the completed GPU image on demand or reuse the CPU pixels. |
 | Image and video export | Independent CPU snapshot in Vulkan mode. |
-| Navigation cache, stroke buffer, opening animation, high-precision framebuffers and fast liquefy warp | OpenGL only. Vulkan redraws edited geometry directly and skips the opening animation. |
+| Navigation cache | Reproject recent views during motion, then restore or redraw the settled view. |
+| Stroke buffer | Restore matching whole frames on undo. The same memory budget may cover fewer steps than OpenGL's patch cache. Eviction leaves document history intact. |
+| Opening animation | Present the embedded preview before replay and fade into the rendered view. |
+| High precision | Blend into RGBA16F and dither to display bytes. CPU tiles retain 16-bit channels through composition when the GPU path is unavailable. |
+| Fast liquefy | Warp a temporary texture during a drag. Redraw edited strokes on release. |
 
-The compute path rebuilds bins and dispatches the view on changes. It
-reuses the texture on unchanged frames. Move binning off the event thread
-and measure large scenes before increasing the 64 MiB command budget.
-Regenerate the checked-in shader using
-`glslangValidator -V -Os src/shaders/compute/canvas.comp -o src/shaders/compute/canvas.spv`.
-The normal build embeds the compiled shader through shadergen.
+Use `--vulkan-only` on the test executable to exercise the editor without
+starting OpenGL. The `--vulkan` test also checks switching back to OpenGL.
+
+Uncached changes rebuild bins and dispatch the view. Move binning off the
+event thread and measure large scenes before increasing the 64 MiB command
+budget. The normal build embeds the checked-in shaders through shadergen.
+Regenerate them from the repository root with these commands.
+
+```sh
+glslangValidator -V -Os src/shaders/compute/canvas.comp -o src/shaders/compute/canvas.spv
+glslangValidator -V -Os -DHIGH_PRECISION src/shaders/compute/canvas.comp -o src/shaders/compute/canvas16.spv
+glslangValidator -V -Os src/shaders/compute/finish.comp -o src/shaders/compute/finish.spv
+```
 
 ### Backend integration
 - [x] Select OpenGL or Vulkan before window creation, persist the preference

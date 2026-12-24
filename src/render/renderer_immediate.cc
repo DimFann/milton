@@ -5,7 +5,9 @@ void
 gpu_release_data(RenderBackend* r)
 {
     if (r->portable_canvas) {
+        gpu_cancel_open_preview(r);
         portable_invalidate(r);
+        release(&r->liquefy_preview_dabs);
         free(r->sampling_pixels);
         r->sampling_pixels = nullptr;
         return;

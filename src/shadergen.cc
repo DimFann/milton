@@ -2,6 +2,7 @@
 // License: https://github.com/serge-rgb/milton#license
 
 #include <errno.h>
+#include <initializer_list>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -243,7 +244,8 @@ output_icons()
     bool ok = true;
     ok = output_asset(of, "resources", "icon", "milton_icon_stroke") && ok;
     for ( const char* name : names ) { ok = output_asset(of, "icons", "icon", name) && ok; }
-    ok = output_asset(of, "src/shaders/compute", "compute", "canvas", "spv") && ok;
+    for (const char* name : {"canvas","canvas16","finish"})
+        ok = output_asset(of, "src/shaders/compute", "compute", name, "spv") && ok;
     ok = output_asset(of, "patterns", "pattern", "bristle", "spkl") && ok;
     ok = output_asset(of, "patterns", "pattern", "four-circles", "spkl") && ok;
     if ( fclose(of) != 0 ) { ok = false; }

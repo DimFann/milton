@@ -26,6 +26,12 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
 {
     if (vulkan_presenter.renderer) {
         r->portable_canvas = true;
+        auto* device = vulkan_presenter.device();
+        r->portable_precision = high_precision_canvas && device && SDL_GPUTextureSupportsFormat(device,
+            SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,SDL_GPU_TEXTURETYPE_2D,
+            SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        if (high_precision_canvas && !r->portable_precision && picker)
+            platform_dialog(loc(TXT_precision_warning),loc(TXT_render_error));
         r->viewport_limits[0] = r->viewport_limits[1] = 8192;
         gpu_resize(r,view);
         return true;

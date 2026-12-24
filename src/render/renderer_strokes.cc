@@ -710,7 +710,6 @@ void
 gpu_free_strokes(RenderBackend* r, CanvasState* canvas, bool content_changed)
 {
     if ( content_changed ) {
-        portable_invalidate(r);
         free(r->sampling_pixels);
         r->sampling_pixels = NULL;
         gpu_clear_tile_cache(r);

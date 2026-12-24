@@ -1,0 +1,32 @@
+#version 450
+// Resolve a floating point canvas or deform the last presented image.
+// Coordinates are top-down, matching the SDL renderer and pointer events.
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D source;
+layout(set=1,binding=0,rgba8) uniform writeonly image2D result;
+layout(set=2,binding=0,std140) uniform Params {
+    ivec4 options; // number of warp dabs, dither enabled
+    vec4 motion[32]; // center.xy, displacement.zw
+    vec4 radius[32];
+};
+
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size=imageSize(result);
+    if (any(greaterThanEqual(p,size))) return;
+    vec2 samplePoint=vec2(p)+0.5;
+    // Invert the most recent displacement first to recover source UVs.
+    for(int i=options.x-1;i>=0;--i) {
+        vec2 endPoint=samplePoint;
+        for(int step=0;step<4;++step) {
+            float t=distance(samplePoint,motion[i].xy)/radius[i].x;
+            samplePoint=endPoint-motion[i].zw*(1.0-smoothstep(0.0,1.0,t));
+        }
+    }
+    vec3 rgb=textureLod(source,samplePoint/vec2(size),0).rgb;
+    if (options.y!=0) {
+        float noise=fract(52.982*fract(dot(vec2(p),vec2(0.06711056,0.00583715))));
+        rgb=floor(clamp(rgb,0.0,1.0)*255.0+noise)/255.0;
+    }
+    imageStore(result,p,vec4(rgb,1));
+}
