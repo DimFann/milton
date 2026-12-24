@@ -526,7 +526,7 @@ ENTRY(TXT_backend_fallback, "Vulkan could not start. Milton is using OpenGL for 
 ENTRY(TXT_backend_restart, "Restart Milton after saving to switch backends.", "Reinicia Milton después de guardar para cambiar de motor.")
 ENTRY(TXT_backend_save_error, "Could not save the graphics backend. Check the configuration folder permissions.", "No se pudo guardar el motor gráfico. Comprueba los permisos de la carpeta de configuración.")
 ENTRY(TXT_retired_strokes, "This file contains bitmap brush strokes. Milton will remove them and their undo history. Saving or autosaving over the original will permanently remove them.", "Este archivo contiene trazos de pincel de mapa de bits. Milton eliminará estos trazos y su historial de deshacer. Si guardas el archivo o se guarda automáticamente sobre el original, se perderán definitivamente.")
-ENTRY(TXT_vulkan_info, "Experimental. Masks, fills and blur use CPU tiles. Some effects differ from OpenGL.", "Experimental. Las máscaras, los rellenos y el desenfoque usan la CPU. Algunos efectos difieren de OpenGL.")
+ENTRY(TXT_vulkan_info, "Experimental. Uses CPU tiles if GPU rendering is unavailable or exceeds resource limits.", "Experimental. Usa la CPU si la GPU no está disponible o se superan los límites de recursos.")
 ENTRY(TXT_active_compute, "Canvas rasterization: Vulkan compute", "Rasterización del lienzo: cómputo Vulkan")
 ENTRY(TXT_active_cpu, "Canvas rasterization: CPU tiles", "Rasterización del lienzo: mosaicos de CPU")
 ENTRY(TXT_canvas_limit, "View exceeds rendering limits. Zoom in or pan back.", "Vista fuera de los límites de renderizado. Acerca o desplaza el lienzo.")

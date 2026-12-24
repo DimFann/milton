@@ -9,6 +9,13 @@ layout(set=1,binding=0,rgba16f) uniform writeonly image2D canvas;
 layout(set=1,binding=0,rgba8) uniform writeonly image2D canvas;
 #endif
 
+// Scratch planes hold suspended layer stacks, continuation and horizontal sums.
+// Each dispatch ends before another workgroup reads its output.
+layout(set=1,binding=1,std430) buffer Scratch { vec4 work[]; };
+layout(set=2,binding=0,std140) uniform Tile {
+    ivec4 area; // padded width, height, output origin x,y
+    int pad, levels, phase, unused;
+};
 float number(uint i) { return uintBitsToFloat(data[i]); }
 vec4 over(vec4 dst,vec4 src,bool preserve) {
     float a = src.a + dst.a*(1-src.a);
@@ -33,14 +40,121 @@ float dab(uint i,vec2 p,float hardness,float corner,bool rect) {
     return number(i+6)*clamp((0.5-dist)/max(1.0,minor*(1-hardness)),0,1);
 }
 
+bool selected(uint index,vec2 pixel) {
+    uint masks=data[index+6];
+    if (masks==0) return true;
+    vec2 q=(pixel-vec2(number(1),number(2)))*vec2(number(6),1);
+    vec2 p=mat2(number(3),number(4),-number(4),number(3))*q;
+    p=round(p*number(5))/number(5);
+    uint i=index+7;
+    for (uint m=0;m<masks;++m) {
+        uint count=data[i++];
+        bool inside=data[i++]!=0;
+        vec2 b=vec2(number(i+2*count-2),number(i+2*count-1));
+        for (uint j=0;j<count;++j,i+=2) {
+            vec2 a=vec2(number(i),number(i+1));
+            if ((a.y>p.y)!=(b.y>p.y) && a.x-p.x+(p.y-a.y)/(b.y-a.y)*(b.x-a.x)>0)
+                inside=!inside;
+            b=a;
+        }
+        if (!inside) return false;
+    }
+    return true;
+}
+
+// Seven pigment bands, luminance weight, RGB correction and alpha.
+// Coefficients and the spectral model are shared with brushes/pigment.h.
+struct Spectrum { vec4 lo, hi, color; };
+vec3 matching(uint i) { return vec3(number(56+i),number(63+i),number(70+i)); }
+Spectrum encode(vec4 v,bool spectral) {
+    Spectrum s=Spectrum(vec4(0),vec4(0),vec4(v.rgb*v.a,v.a));
+    if (!spectral || v.a<=0) return s;
+    vec3 c=mix(pow((v.rgb+0.055)/1.055,vec3(2.4)),v.rgb/12.92,lessThanEqual(v.rgb,vec3(0.04045)));
+    float w=min(c.r,min(c.g,c.b));
+    vec3 secondary=min(c.gbr,c.brg)-w;
+    vec3 primary=max(c-max(c.gbr,c.brg),vec3(0));
+    float weight=v.a*sqrt(max(0.025,dot(c,vec3(0.2126,0.7152,0.0722))));
+    s.hi.w=weight;
+    for (uint i=0;i<7;++i) {
+        float r=w*number(7+i)
+              +dot(secondary,vec3(number(14+i),number(21+i),number(28+i)))
+              +dot(primary,vec3(number(35+i),number(42+i),number(49+i)));
+        r=0.005+0.995*clamp(r,0,1);
+        float k=weight*(1-r)*(1-r)/(2*r);
+        if (i<4) s.lo[i]=k; else s.hi[i-4]=k;
+        c-=r*matching(i);
+    }
+    s.color.rgb=c*weight;
+    return s;
+}
+
+vec4 decode(Spectrum s,bool spectral) {
+    float alpha=clamp(s.color.a,0,1);
+    if (alpha<0.000001) return vec4(0);
+    if (!spectral) return vec4(clamp(s.color.rgb/alpha,0,1),alpha);
+    if (s.hi.w<=0.000001) return vec4(0,0,0,alpha);
+    vec3 c=s.color.rgb/s.hi.w;
+    for (uint i=0;i<7;++i) {
+        float k=max(0.0,i<4 ? s.lo[i] : s.hi[i-4])/s.hi.w;
+        c+=matching(i)/(1+k+sqrt(k*(k+2)));
+    }
+    c=clamp(c,0,1);
+    return vec4(mix(1.055*pow(c,vec3(1.0/2.4))-0.055,12.92*c,lessThanEqual(c,vec3(0.0031308))),alpha);
+}
+
 void main() {
-    uvec2 p=gl_GlobalInvocationID.xy;
-    uvec2 size=imageSize(canvas);
-    if (any(greaterThanEqual(p,size))) return;
-    uint cell=(p.y/32)*((size.x+31)/32)+p.x/32;
-    uint cursor=data[1+cell], end=data[2+cell];
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,area.xy))) return;
+    int n=area.x*area.y, pos=p.y*area.x+p.x;
+    int meta=levels*n+pos, horizontal=meta+n;
+    int cell=(p.y/32)*((area.x+31)/32)+p.x/32;
+    uint cursor=data[77+cell], end=data[78+cell];
     vec4 stack[9];
     for (int i=0;i<9;i++) stack[i]=vec4(0);
+    if (phase!=0) {
+        vec4 state=work[meta];
+        cursor=uint(state.x);
+        uint index=uint(state.y), flags=data[index+2];
+        int depth=int(data[index])-9, radius=int(data[index+5]);
+        bool spectral=(flags&64)!=0;
+        Spectrum sum=Spectrum(vec4(0),vec4(0),vec4(0));
+        if (phase==1) {
+            for (int j=max(-radius,-p.x);j<=min(radius,area.x-1-p.x);++j) {
+                if (spectral) {
+                    sum.lo+=work[horizontal+3*n+j];
+                    sum.hi+=work[horizontal+4*n+j];
+                    sum.color+=work[horizontal+5*n+j];
+                } else {
+                    vec4 v=work[depth*n+pos+j];
+                    sum.color+=vec4(v.rgb*v.a,v.a);
+                }
+            }
+            work[horizontal]=sum.color;
+            if (spectral) { work[horizontal+n]=sum.lo; work[horizontal+2*n]=sum.hi; }
+            return;
+        }
+        for (int i=0;i<levels;i++) stack[i]=work[i*n+pos];
+        if (state.z>0) {
+            for (int j=max(-radius,-p.y);j<=min(radius,area.y-1-p.y);++j) {
+                int k=horizontal+j*area.x;
+                sum.color+=work[k];
+                if (spectral) { sum.lo+=work[k+n]; sum.hi+=work[k+2*n]; }
+            }
+            float stepSize=1.0/float(2*radius+1);
+            float factor=stepSize*stepSize;
+            vec4 old=stack[depth];
+            if ((flags&128)!=0) {
+                if (old.a>0.0001) stack[depth].a=mix(old.a,clamp(sum.color.a*factor,0.05,0.95),state.z);
+            } else {
+                Spectrum base=encode(old,false);
+                if (spectral) base=Spectrum(work[horizontal+3*n],work[horizontal+4*n],work[horizontal+5*n]);
+                sum.lo=mix(base.lo,sum.lo*factor,state.z);
+                sum.hi=mix(base.hi,sum.hi*factor,state.z);
+                sum.color=mix(base.color,sum.color*factor,state.z);
+                stack[depth]=decode(sum,spectral);
+            }
+        }
+    }
     while (cursor<end) {
         uint index=data[cursor++];
         uint depth=data[index];
@@ -52,17 +166,37 @@ void main() {
         } else {
             depth-=9;
             uint flags=data[index+2];
-            float a=0;
+            float a=(flags&8)!=0 ? 1 : 0;
             uint count=data[cursor++];
             for (uint j=0;j<count;j++)
                 a=max(a,dab(data[cursor+j],vec2(p),number(index+3),number(index+4),(flags&1)!=0));
             cursor+=count;
             vec4 ink=unpackUnorm4x8(data[index+1]).abgr;
+            if (a>0 && !selected(index,vec2(p))) a=0;
             ink.a*=a;
-            if ((flags&2)!=0) stack[depth].a*=1-ink.a;
+            if ((flags&32)!=0) {
+                for (int i=0;i<levels;i++) work[i*n+pos]=stack[i];
+                work[meta]=vec4(cursor,index,ink.a,0);
+                // Convert once per source pixel, independent of kernel width.
+                if ((flags&64)!=0) {
+                    Spectrum s=encode(stack[depth],true);
+                    work[horizontal+3*n]=s.lo;
+                    work[horizontal+4*n]=s.hi;
+                    work[horizontal+5*n]=s.color;
+                }
+                return;
+            }
+            if ((flags&16)!=0 && a>0) stack[depth]=vec4(0);
+            else if ((flags&2)!=0) stack[depth].a*=1-ink.a;
             else stack[depth]=over(stack[depth],ink,(flags&4)!=0);
         }
     }
-    vec3 bg=unpackUnorm4x8(data[0]).abgr.rgb;
-    imageStore(canvas,ivec2(p),vec4(mix(bg,stack[0].rgb,stack[0].a),1));
+    if (any(lessThan(p,ivec2(pad))) || any(greaterThanEqual(p,area.xy-pad))) return;
+    vec4 bg=unpackUnorm4x8(data[0]).abgr;
+    vec4 result=over(bg,stack[0],false);
+    if (result.a<=0) result=vec4(0);
+#ifndef HIGH_PRECISION
+    result=floor(clamp(result,0,1)*255.0+0.5)/255.0;
+#endif
+    imageStore(canvas,p+area.zw-pad,result);
 }

@@ -206,7 +206,8 @@ gpu_render_image_to_buffer(Milton* milton, u8* buffer, Rect bounds, v2i resoluti
 
     if ( source_w == resolution.w && source_h == resolution.h ) {
         if (!gpu_read_export_view(milton, buffer, output, background_alpha)) return false;
-    } else {
+    } else if (!milton->renderer->portable_canvas ||
+               !portable_export(milton,buffer,output,background_alpha,resolution,source_w,source_h)) {
         size_t bytes = (size_t)output.screen_size.w * output.screen_size.h * 4;
         u8* source = (u8*)mlt_calloc(1, bytes, "Image export pixels");
         if ( !source ) { return false; }

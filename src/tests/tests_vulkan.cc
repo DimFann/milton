@@ -1,3 +1,38 @@
+// Cross two dispatch boundaries and edit only the far tile. Compare every
+// pixel (including the filter halo) to an independent CPU render.
+static bool test_vulkan_tiles()
+{
+    constexpr int w=1501, h=53;
+    mlt::Viewport view{};
+    view.center.x = 1ll<<55;
+    view.units_per_pixel = 1;
+    auto scene = std::make_shared<mlt::Scene>();
+    scene->layers.front().blur = 4;
+    scene->layers.front().extra_blurs.push_back(3);
+    PortableCanvas offscreen;
+    if (!offscreen.init_compute(false)) return false;
+    std::vector<u8> actual(w*h*4), expected(actual.size());
+    for (int x : {688,1450}) {
+        scene = std::make_shared<mlt::Scene>(*scene);
+        auto stroke = std::make_shared<mlt::Stroke>();
+        stroke->samples.push_back({{view.center.x+x,25}});
+        stroke->brush.radius = 12;
+        stroke->brush.rgba = 0x00ff00ff;
+        if (!stroke->prepare()) return false;
+        scene->strokes.push_back(stroke);
+        mlt::Snapshot snapshot{scene,0,scene};
+        mlt::Frame reference;
+        if (!offscreen.compute.export_pixels(actual.data(),snapshot,view,0xff0000ff,w,h)
+            || !mlt::render(snapshot,view,w,h,reference)) return false;
+        portable_composite(reference,expected.data(),{1,0,0},1,{0,0,w,h});
+        for (size_t i=0;i<actual.size();++i) if (abs(int(actual[i])-int(expected[i]))>2) {
+            fprintf(stderr,"Tile mismatch at %zu: %u vs %u\n",i,actual[i],expected[i]);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool test_portable_effects(Milton* m,int size)
 {
     auto* r = m->renderer;
@@ -82,6 +117,7 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
     auto& v = vulkan_presenter;
     ok = ok && !display.context && !display.drawable && !SDL_GL_GetCurrentContext();
     if (ok) ImGui::GetIO().IniFilename = nullptr;
+    if (ok) ok = test_vulkan_tiles();
     for (int size : {128,192}) {
         if (!ok) break;
         ok = SDL_SetWindowSize(window,size,size) && SDL_SyncWindow(window) && v.resize(size,size);
@@ -138,12 +174,14 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         ok = ok && gpu_render_to_buffer(editor.get(),data.data(),1,0,0,size,size,0)
             && data[offset+1] == 255 && data[offset+3] == 128 && !data[3];
         if (!ok) fprintf(stderr,"Alpha %u color %u\n",data[offset+3],data[offset+1]);
-        // Exercise compute, CPU effect fallback and restoration of the GPU
-        // target. Compare the composed canvas against an independent export.
+        // Compare with CPU tiles directly, even when exports also run on GPU.
         auto compare = [&](bool expect_gpu) {
             if (!render_portable_canvas(editor.get(),1) || backend->portable->gpu!=expect_gpu
-                || !gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
-                || !gpu_render_to_buffer(editor.get(),data.data(),1,0,0,size,size,1)) return false;
+                || !gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)) return false;
+            mlt::Frame reference;
+            auto& frame = backend->portable->frame;
+            if (!mlt::render(frame.source,frame.view,size,size,reference,nullptr,128,backend->portable_precision)) return false;
+            portable_composite(reference,data.data(),view.background_color,1,{0,0,size,size});
             for (size_t i=0; i<data.size(); ++i) {
                 if (abs(int(data[i])-int(sampled[i]))>2) {
                     fprintf(stderr,"Difference at %zu: CPU %u GPU %u\n",i,data[i],sampled[i]);
@@ -159,7 +197,22 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         blur.blur.original_scale = 1;
         blur.blur.kernel_size = 4;
         layer->effects = &blur;
-        ok = ok && compare(false);
+        ok = ok && compare(true);
+        if (ok) {
+            v2i out{2*size+5,2*size+1};
+            std::vector<u8> scaled(out.w*out.h*4), expected(scaled.size());
+            gpu_resample_export(data.data(),{size,size},size,size,expected.data(),out);
+            ok = gpu_render_image_to_buffer(editor.get(),scaled.data(),rect_from_xywh(0,0,size,size),out,1,nullptr);
+            for (size_t i=0;ok && i<scaled.size();++i)
+                ok = abs(int(scaled[i])-int(expected[i]))<=3;
+            if (!ok) fprintf(stderr,"Image resolution export failed\n");
+            gpu_resample_export(data.data(),{size,size},size-0.25,size-0.75,expected.data(),out);
+            ok = ok && portable_export(editor.get(),scaled.data(),view,1,out,size-0.25,size-0.75);
+            for (size_t i=0;ok && i<scaled.size();++i) if (abs(int(scaled[i])-int(expected[i]))>3) {
+                fprintf(stderr,"Scaled export mismatch at %zu: GPU %u CPU %u\n",i,scaled[i],expected[i]);
+                ok = false;
+            }
+        }
         layer->effects = nullptr;
         stroke.num_points = 1;
         v2l center = {50,size-12};
@@ -174,6 +227,38 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         stroke.flags = StrokeFlag_ERASER;
         stroke.brush.alpha = 0.5f;
         ok = ok && compare(true);
+        v2l outer[] = {{25,size-30},{75,size-30},{75,size},{25,size}};
+        v2l hole[] = {{41,size-16},{48,size-16},{48,size-6},{41,size-6}};
+        StrokeMask mask{}, inverse{};
+        mask.count = inverse.count = 4;
+        mask.points = outer;
+        inverse.points = hole;
+        inverse.inverted = true;
+        mask.parent = &inverse;
+        stroke.mask = &mask;
+        stroke.flags = StrokeFlag_FILL;
+        ok = ok && compare(true);
+        // Deliberately exceed the GPU mask coordinate range, then recover.
+        outer[0].x = -(1ll<<35);
+        ok = ok && compare(false);
+        outer[0].x = 25;
+        ok = ok && compare(true);
+        stroke.flags = 0;
+        ok = ok && compare(true);
+        stroke.mask = nullptr;
+        stroke.id = 42;
+        push(&layer->strokes,stroke);
+        stroke.brush.shape = BrushShape_ROUND;
+        stroke.brush.alpha = 0.8f;
+        stroke.flags = StrokeFlag_BLUR;
+        layer->effects = &blur;
+        ok = ok && compare(true);
+        stroke.flags |= StrokeFlag_SPECTRAL_BLUR;
+        ok = ok && compare(true);
+        layer->effects = nullptr;
+        stroke.flags = StrokeFlag_OPACITY_SMOOTH;
+        ok = ok && compare(true);
+        pop(&layer->strokes);
         stroke.flags = StrokeFlag_PRESERVE_OPACITY;
         stroke.brush.shape = BrushShape_BRISTLE;
         stroke.bristles = &DEFAULT_BRISTLES;

@@ -20,6 +20,15 @@ struct PortableCanvas {
     mlt::Frame frame;
     mlt::ComputeFinish finish;
     mlt::ComputeCanvas compute;
+
+    bool init_compute(bool precision,bool scaling = false) {
+        auto& v = vulkan_presenter;
+        if ((precision || scaling) && !finish.init(v.device(),g_compute_finish_spv,sizeof(g_compute_finish_spv)))
+            return false;
+        return precision
+            ? compute.init(v.renderer,g_compute_canvas16_spv,sizeof(g_compute_canvas16_spv),&finish)
+            : compute.init(v.renderer,g_compute_canvas_spv,sizeof(g_compute_canvas_spv));
+    }
     PortableHistory navigation, history;
     bool stable = false;
     bool restored_gpu = false;
@@ -157,12 +166,23 @@ static void portable_composite(const mlt::Frame& frame, u8* dst, v3f bg, float a
     }
 }
 
-static bool portable_export(Milton* m, u8* dst, const CanvasView& view, float alpha)
+static bool portable_export(Milton* m, u8* dst, const CanvasView& view, float alpha,
+                            v2i resolution = {},double crop_w = 0,double crop_h = 0)
 {
     PortableCanvas state;
     auto scene = state.snapshot(m);
     v2i size = view.screen_size;
-    if (state.incomplete || !mlt::render(scene,canvas_viewport(view,view.scale),size.w,size.h,state.frame,nullptr,128,m->renderer->portable_precision))
+    if (state.incomplete) return false;
+    auto viewport = canvas_viewport(view,view.scale);
+    bool precise = m->renderer->portable_precision;
+    bool scaling = resolution.w>0;
+    auto bg = view.background_color;
+    if (state.init_compute(precise,scaling)
+        && state.compute.export_pixels(dst,scene,viewport,framework_rgba(bg.r,bg.g,bg.b,alpha),
+            size.w,size.h,scaling ? &state.finish : nullptr,resolution.w,resolution.h,crop_w,crop_h))
+        return true;
+    // The image exporter retries at native resolution before CPU resampling.
+    if (scaling || !mlt::render(scene,viewport,size.w,size.h,state.frame,nullptr,128,precise))
         return false;
     portable_composite(state.frame,dst,view.background_color,alpha,{0,0,size.w,size.h});
     return true;
@@ -241,10 +261,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             state.gpu = state.sample_pending = state.restored_gpu = cached->gpu;
             std::swap(cached->texture,state.gpu ? presenter.computed : presenter.canvas);
             if (!state.gpu) portable_composite(frame,r->sampling_pixels,bg,1,{0,0,w,h});
-        } else if ((r->portable_precision
-            ? state.finish.init(presenter.device(),g_compute_finish_spv,sizeof(g_compute_finish_spv))
-                && state.compute.init(presenter.renderer,g_compute_canvas16_spv,sizeof(g_compute_canvas16_spv),&state.finish)
-            : state.compute.init(presenter.renderer,g_compute_canvas_spv,sizeof(g_compute_canvas_spv)))
+        } else if (state.init_compute(r->portable_precision)
             && state.compute.draw(presenter.compute_target(),scene,view,framework_rgba(bg.r,bg.g,bg.b,1))) {
             frame = {w,h,{},scene,view};
             state.gpu = state.sample_pending = true;

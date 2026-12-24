@@ -107,16 +107,16 @@ The custom callback replaces built-in compositing and owns any effect logic.
 - [x] Render live MLT strokes, nested groups and stacked blur passes with
   the framework CPU rasterizer. Upload changed tile bounds, sample from
   the composed pixels and render exports from a separate snapshot.
-- [ ] Move expensive Vulkan tile work off the event thread. Compare CPU
-  and GPU tile timings and effect fidelity before porting individual passes.
+- [ ] Move Vulkan command preparation off the event thread. Profile dense
+  masks, long filter chains and repeated video exports on different GPUs.
   Preserve the 64-megapixel frame limit and 256-pixel halo in comparisons.
 - [ ] Replace the separate editable model and close the remaining fidelity
   gaps in brush spacing, pressure, smoothing and blur.
 - [x] Retire bitmap tips, presets and their stroke history on both backends.
   Warn before discarding referenced strokes and invalidate the file preview.
 - [x] Bin brush samples into 32-pixel cells and dispatch Vulkan compute
-  through SDL GPU. Check computed pixels against CPU exports and exercise
-  the transition through CPU blur and back at two viewport sizes.
+  through SDL GPU. Compare effects and fractional exports with CPU pixels,
+  including tile boundaries, high precision and recovery after fallback.
 
 ### Vulkan effect coverage
 
@@ -124,9 +124,11 @@ The custom callback replaces built-in compositing and owns any effect logic.
 | --- | --- |
 | Round, rounded rectangle, bristle, eraser | Shared sampling, Vulkan coverage and blending. Bristle buildup and spacing can differ from OpenGL. |
 | Layer and group opacity, preserve opacity | Vulkan compute through eight levels including the top layer. |
-| Masks, selection fill, normal blur, spectral blur, opacity smoothing and layer blur | The whole view uses CPU tiles while these operations are present. Deep groups and command lists exceeding compute limits also use this path. |
+| Stroke masks and selection fills | Test even-odd polygon coverage per pixel. Intersect chained masks, including inverted regions. |
+| Normal blur, opacity smoothing and layer blur | Pause stroke replay for horizontal and vertical compute passes. Apply coverage before resuming in paint order. |
+| Spectral blur | Encode seven pigment bands once per source pixel using the CPU model's tables. Filter and decode on the GPU. |
 | Eyedropper, membrane and save preview | Read the completed GPU image on demand or reuse the CPU pixels. |
-| Image and video export | Independent CPU snapshot in Vulkan mode. |
+| Image and video export | Render an independent snapshot offscreen. For fractional crops, resample the integer zoom on the GPU before readback. Final lasso clipping and file encoding remain on the CPU. |
 | Navigation cache | Reproject recent views during motion, then restore or redraw the settled view. |
 | Stroke buffer | Restore matching whole frames on undo. The same memory budget may cover fewer steps than OpenGL's patch cache. Eviction leaves document history intact. |
 | Opening animation | Present the embedded preview before replay and fade into the rendered view. |
@@ -136,9 +138,17 @@ The custom callback replaces built-in compositing and owns any effect logic.
 Use `--vulkan-only` on the test executable to exercise the editor without
 starting OpenGL. The `--vulkan` test also checks switching back to OpenGL.
 
-Uncached changes rebuild bins and dispatch the view. Move binning off the
-event thread and measure large scenes before increasing the 64 MiB command
-budget. The normal build embeds the checked-in shaders through shadergen.
+Unchanged views reuse the output texture. For compatible edits, rebuild
+only tiles intersecting the changed strokes plus filter margins. Filtered
+tiles share a scratch buffer of at most 121 MiB and use the CPU rasterizer's
+256-pixel maximum margin. Long filter chains share its approximation.
+
+CPU fallback covers unavailable GPU resources, deeper layer trees, masks
+over 16,384 vertices or far outside local precision, and tiles exceeding
+256 filters or the 64 MiB command budget. Both paths limit a render to
+64 megapixels. If GPU scaling fails, resample the source on the CPU.
+
+The normal build embeds the checked-in shaders through shadergen.
 Regenerate them from the repository root with these commands.
 
 ```sh
