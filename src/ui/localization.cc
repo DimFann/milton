@@ -1,16 +1,17 @@
 #include "localization.h"
 
 static Language active_language;
-static const char* messages[TXT_Count][2];
+static const char* const messages[TXT_Count][2] = {
+#define ENTRY(id, en, es) {en, es},
+#include "messages.inl"
+#undef ENTRY
+};
 static char command_labels[TXT_Count][256];
 static char window_titles[TXT_Count][256];
 
 void init_localization()
 {
     static_assert(TXT_Count - TXT_Action_FIRST == Action_COUNT - Action_FIRST, "Action catalog mismatch");
-#define ENTRY(id, en, es) messages[id][0] = en; messages[id][1] = es;
-#include "messages.inl"
-#undef ENTRY
 }
 
 Language current_language() { return active_language; }
@@ -90,6 +91,6 @@ void localization_bindings(const MiltonBindings* bindings)
     hint(TXT_ui_save_milton_canvas, Action_SAVE);
     for (Texts id : {TXT_move_canvas, TXT_stop_moving_canvas}) {
         snprintf(command_labels[id], sizeof(command_labels[id]), "%s - [%s]", translated(id),
-                 active_language == Language::Spanish ? "Espacio" : "Space");
+                 loc(TXT_space_key));
     }
 }

@@ -27,12 +27,14 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
         milton_log("Running Milton %d.%d.%d (%s) \n", MILTON_MAJOR_VERSION, MILTON_MINOR_VERSION, MILTON_MICRO_VERSION, release_string);
     }
+    init_localization();
+    load_language();
     // Note: Possible crash regarding SDL_main entry point.
     // Note: Event handling, File I/O and Threading are initialized by default
     milton_log("Initializing SDL... ");
     if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         milton_log("SDL initialization failed: %s\n", SDL_GetError());
-        milton_die_gracefully("Could not initialize SDL video. See milton.log.");
+        milton_die_gracefully(loc(TXT_fatal_sdl_video));
     }
     SDL_EnableScreenSaver();
     milton_log("Done.\n");
@@ -60,7 +62,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                 const SDL_DisplayMode* dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
                 if ( !dm ) {
                     milton_log("Display query failed: %s\n", SDL_GetError());
-                    milton_die_gracefully("Could not query the desktop display. See milton.log.");
+                    milton_die_gracefully(loc(TXT_fatal_display_query));
                 }
 
                 window_width = dm->w;
@@ -100,7 +102,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
     #endif
 
-    SDL_WindowFlags sdl_window_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    const bool prefer_vulkan = renderer_preference(false);
+    const char* backend = SDL_getenv("MILTON_RENDERER");
+    bool use_vulkan = backend ? strcmp(backend,"vulkan") == 0 : prefer_vulkan;
+    SDL_WindowFlags sdl_window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
 
     if (is_fullscreen) {
         sdl_window_flags |= SDL_WINDOW_FULLSCREEN;
@@ -109,13 +114,22 @@ milton_main(bool is_fullscreen, char* file_to_open)
         sdl_window_flags |= SDL_WINDOW_RESIZABLE;
     }
 
-    window = SDL_CreateWindow("Milton",
-                              window_width, window_height,
-                              sdl_window_flags);
+    if (use_vulkan) {
+        window = SDL_CreateWindow("Milton",window_width,window_height,sdl_window_flags | SDL_WINDOW_VULKAN);
+        if (!vulkan_presenter.open(window,window_width,window_height)) {
+            milton_log("Vulkan unavailable (%s). Falling back to OpenGL.\n",SDL_GetError());
+            vulkan_presenter.close();
+            if (window) SDL_DestroyWindow(window);
+            use_vulkan = false;
+        }
+    }
+    if (!use_vulkan)
+        window = SDL_CreateWindow("Milton",window_width,window_height,sdl_window_flags | SDL_WINDOW_OPENGL);
+    SDL_Window* drawable = use_vulkan ? vulkan_presenter.drawable : window;
 
     if ( !window ) {
         milton_log("SDL Error: %s\n", SDL_GetError());
-        milton_die_gracefully("SDL could not create window\n");
+        milton_die_gracefully(loc(TXT_fatal_window_create));
     }
 
     platform.window = window;
@@ -129,15 +143,15 @@ milton_main(bool is_fullscreen, char* file_to_open)
     platform.width = size_px.w;
     platform.height = size_px.h;
 
-    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
+    SDL_GLContext gl_context = SDL_GL_CreateContext(drawable);
 
     if ( !gl_context ) {
         milton_log("OpenGL context creation failed: %s\n", SDL_GetError());
-        milton_die_gracefully("Could not create OpenGL context\n");
+        milton_die_gracefully(loc(TXT_fatal_gl_context));
     }
 
     if ( !gl::load() ) {
-        milton_die_gracefully("Milton could not load the necessary OpenGL functionality. Exiting.");
+        milton_die_gracefully(loc(TXT_fatal_gl_load));
     }
 
     // Init ImGUI
@@ -151,10 +165,15 @@ milton_main(bool is_fullscreen, char* file_to_open)
 #endif
 
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    if (!ImGui_ImplSDL3_InitForOpenGL(window, gl_context) || !ImGui_ImplOpenGL3_Init(gl_version))
-        milton_die_gracefully("ImGui initialization failed");
+    const bool initialized = use_vulkan
+        ? ImGui_ImplSDL3_InitForSDLRenderer(window,vulkan_presenter.renderer)
+            && ImGui_ImplSDLRenderer3_Init(vulkan_presenter.renderer)
+        : ImGui_ImplSDL3_InitForOpenGL(window,gl_context) && ImGui_ImplOpenGL3_Init(gl_version);
+    if (!initialized)
+        milton_die_gracefully(loc(TXT_fatal_imgui_init));
 
-    SDL_GL_SetSwapInterval(1);
+    SDL_GL_SetSwapInterval(use_vulkan ? 0 : 1);
+    if (use_vulkan) milton_log("Vulkan UI and presentation active.\n");
 
     int actual_major = 0;
     int actual_minor = 0;
@@ -163,7 +182,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
     if ( !(actual_major == 0 && actual_minor == 0)
          && (actual_major < gl_version_major
              || (actual_major == gl_version_major && actual_minor < gl_version_minor)) ) {
-        milton_die_gracefully("This graphics driver does not support OpenGL 2.1+");
+        milton_die_gracefully(loc(TXT_fatal_gl_version));
     }
     milton_log("Created OpenGL context with version %s\n", glGetString(GL_VERSION));
     milton_log("    and GLSL %s\n", glGetString(GL_SHADING_LANGUAGE_VERSION));
@@ -193,10 +212,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
     str_to_path_char(file_to_open, (PATH_CHAR*)file_to_open_, MAX_PATH*sizeof(*file_to_open_));
 
-    init_localization();
-    load_language();
     milton_init(milton, platform.width, platform.height, platform.ui_scale, (PATH_CHAR*)file_to_open_);
     milton->platform = &platform;
+    milton->gui->prefer_vulkan = milton->gui->pending_vulkan = prefer_vulkan;
     milton->gui->prefer_legacy_tablet = milton->gui->pending_legacy_tablet = prefer_legacy;
     milton->gui->menu_visible = true;
     if ( is_fullscreen ) {
@@ -204,7 +222,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
     }
 
     milton_resize_and_pan(milton, {}, {platform.width, platform.height});
-    if ( !gpu_start_canvas_worker(milton->renderer, window) ) {
+    if ( !gpu_start_canvas_worker(milton->renderer, drawable) ) {
         platform_dialog(loc(TXT_worker_failure), loc(TXT_render_error));
     }
 
@@ -587,7 +605,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
         i32 input_flags = (i32)milton_input.flags;
 
-        ImGui_ImplOpenGL3_NewFrame();
+        if (use_vulkan) ImGui_ImplSDLRenderer3_NewFrame();
+        else ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         if ( milton->gui->hud_visible ) {
             // The Shift+Alt picker takes every click; keep ImGui from hovering or grabbing under it.
@@ -767,6 +786,13 @@ milton_main(bool is_fullscreen, char* file_to_open)
         // ==== Update and render
         PROFILE_GRAPH_END(polling);
         PROFILE_GRAPH_BEGIN(GL);
+        if (use_vulkan && platform.width > 0 && platform.height > 0 &&
+            (vulkan_presenter.width != platform.width || vulkan_presenter.height != platform.height)) {
+            if (!vulkan_presenter.resize(platform.width,platform.height))
+                milton_die_gracefully(loc(TXT_vulkan_failure));
+            // SDL GPU recreates the backbuffer at present time after a resize.
+            platform.force_next_frame = true;
+        }
         milton_update_and_render(milton, &milton_input);
         if ( milton->settings->show_tile_boundaries ) {
             ImDrawList* overlay = ImGui::GetForegroundDrawList();
@@ -790,20 +816,32 @@ milton_main(bool is_fullscreen, char* file_to_open)
         {
             ImGuiIO& io = ImGui::GetIO(); (void)io;
             ImGui::Render();
-            SDL_GL_MakeCurrent(window, gl_context);
-            PUSH_GRAPHICS_GROUP("ImGui");
-            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-            POP_GRAPHICS_GROUP();
-            gpu_render_hud_picker(milton->renderer);
+            SDL_GL_MakeCurrent(drawable, gl_context);
+            if (use_vulkan) {
+                gpu_render_hud_picker(milton->renderer);
+                if (platform.width > 0 && platform.height > 0 && !vulkan_presenter.compose(ImGui::GetDrawData()))
+                    milton_die_gracefully(loc(TXT_vulkan_failure));
+            } else {
+                PUSH_GRAPHICS_GROUP("ImGui");
+                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+                POP_GRAPHICS_GROUP();
+                gpu_render_hud_picker(milton->renderer);
+            }
         }
         PROFILE_GRAPH_END(GL);
         PROFILE_GRAPH_BEGIN(system);
         {
             static i32 applied_vsync = -1;
             i32 want = milton->settings->vsync_off ? 0 : 1;
-            if ( want != applied_vsync ) { SDL_GL_SetSwapInterval(want); applied_vsync = want; }
+            if ( want != applied_vsync ) {
+                if (use_vulkan) SDL_SetRenderVSync(vulkan_presenter.renderer,want);
+                else SDL_GL_SetSwapInterval(want);
+                applied_vsync = want;
+            }
         }
-        SDL_GL_SwapWindow(window);
+        if (use_vulkan) {
+            if (!SDL_RenderPresent(vulkan_presenter.renderer)) milton_die_gracefully(loc(TXT_vulkan_failure));
+        } else SDL_GL_SwapWindow(window);
         gpu_open_preview_presented(milton->renderer);
 
         platform_event_tick();
@@ -866,10 +904,12 @@ milton_main(bool is_fullscreen, char* file_to_open)
     prefs.height = size.h;
     platform_settings_save(&prefs);
 
-    ImGui_ImplOpenGL3_Shutdown();
+    if (use_vulkan) ImGui_ImplSDLRenderer3_Shutdown();
+    else ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
     SDL_GL_DestroyContext(gl_context);
+    if (use_vulkan) vulkan_presenter.close();
     SDL_DestroyWindow(window);
     SDL_Quit();
 

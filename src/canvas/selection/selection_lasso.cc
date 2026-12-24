@@ -32,7 +32,7 @@ sel_polygon_bridges(const v2l* points, i64 n)
 {
     if ( n < 3 ) { return NULL; }
     SelEdgeKey* keys = (SelEdgeKey*)malloc(sizeof(SelEdgeKey) * (size_t)n);
-    if ( !keys ) { milton_die_gracefully("Cannot allocate selection outline."); }
+    if ( !keys ) { milton_die_gracefully(loc(TXT_fatal_selection_outline)); }
     for ( i64 i = 0; i < n; ++i ) { keys[i] = SelEdgeKey{ points[i], points[(i + 1) % n] }; }
     qsort(keys, (size_t)n, sizeof(SelEdgeKey), sel_compare_edge_keys);
     u8* flags = NULL;
@@ -42,7 +42,7 @@ sel_polygon_bridges(const v2l* points, i64 n)
         if ( bsearch(&reverse, keys, (size_t)n, sizeof(SelEdgeKey), sel_compare_edge_keys) ) {
             if ( !flags ) {
                 flags = (u8*)calloc((size_t)n, 1);
-                if ( !flags ) { milton_die_gracefully("Cannot allocate selection outline."); }
+                if ( !flags ) { milton_die_gracefully(loc(TXT_fatal_selection_outline)); }
             }
             flags[i] = 1;
         }
@@ -349,7 +349,7 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
                 memcpy(pc.q, cur.q, sizeof(f32) * (size_t)cur.n);
                 if ( st->angles ) {
                     pc.angle = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
-                    if ( !pc.angle ) { milton_die_gracefully("Cannot allocate lasso angles."); }
+                    if ( !pc.angle ) { milton_die_gracefully(loc(TXT_fatal_lasso_angles)); }
                     memcpy(pc.angle, cur.angle, sizeof(f32) * (size_t)cur.n);
                 }
                 piece_in[n_pieces] = cur_in;

@@ -341,7 +341,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                                                 : visible ? ImGuiCol_Text : ImGuiCol_TextDisabled);
                 const GLuint tex = g_icon_textures[visible ? GuiIcon_EYE_OPEN : GuiIcon_EYE_CLOSED];
                 if ( tex ) {
-                    ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)tex, eye_pos,
+                    ImGui::GetWindowDrawList()->AddImage(gui_texture_id(tex), eye_pos,
                                                          ImVec2(eye_pos.x + eye, eye_pos.y + eye),
                                                          ImVec2(0, 0), ImVec2(1, 1), tint);
                 }
@@ -493,7 +493,7 @@ hotkey_label(const Binding* b, char* out, size_t size)
 {
     out[0] = 0;
     if ( b->bound_key == Binding::UNBOUND ) {
-        snprintf(out, size, "Unb");
+        snprintf(out, size, "%s", loc(TXT_ui_unbound));
         return;
     }
     char key[8] = {};
@@ -505,7 +505,7 @@ hotkey_label(const Binding* b, char* out, size_t size)
     }
     else { snprintf(key, sizeof(key), "?"); }
     snprintf(out, size, "%s%s%s%s%s%s",
-             (b->modifiers & Modifier_SPACE) ? (current_language() == Language::Spanish ? "Espacio+" : "Space+") : "",
+             (b->modifiers & Modifier_SPACE) ? loc(TXT_space_prefix) : "",
              (b->modifiers & Modifier_WIN) ? "Win+" : "",
              (b->modifiers & Modifier_CTRL) ? "Ctrl+" : "",
              (b->modifiers & Modifier_ALT) ? "Alt+" : "",

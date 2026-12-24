@@ -38,6 +38,7 @@ gui_upload_icon(const unsigned char* png, int png_size)
 
     GLuint tex = 0;
     glGenTextures(1, &tex);
+    vulkan_presenter.upload(tex,px,w,h);
     glBindTexture(GL_TEXTURE_2D, tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     int level = 0;
@@ -109,7 +110,7 @@ gui_icon_image(GuiIcon icon, const char* fallback, f32 side)
         ImGui::Text("%s", fallback);
         return;
     }
-    ImGui::ImageWithBg((ImTextureID)(intptr_t)tex, ImVec2(side, side), ImVec2(0, 0), ImVec2(1, 1),
+    ImGui::ImageWithBg(gui_texture_id(tex), ImVec2(side, side), ImVec2(0, 0), ImVec2(1, 1),
                  ImVec4(0, 0, 0, 0), ImGui::GetStyle().Colors[ImGuiCol_Text]);
 }
 
@@ -131,7 +132,7 @@ gui_icon_button(const char* id, GuiIcon icon, const char* fallback, ImVec2 size,
     const ImVec2 mx = ImGui::GetItemRectMax();
     const f32 side = min(icon_size, min(mx.x - mn.x, mx.y - mn.y));
     const ImVec2 c = ImVec2(floorf((mn.x + mx.x - side)*0.5f), floorf((mn.y + mx.y - side)*0.5f));
-    ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)tex, c, ImVec2(c.x + side, c.y + side),
+    ImGui::GetWindowDrawList()->AddImage(gui_texture_id(tex), c, ImVec2(c.x + side, c.y + side),
                                          ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(ImGuiCol_Text));
     return pressed;
 }

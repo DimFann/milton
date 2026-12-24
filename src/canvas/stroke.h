@@ -2,6 +2,7 @@
 // License: https://github.com/serge-rgb/milton#license
 
 #pragma once
+#include "brushes/speckle.h"
 
 #include "utils.h"
 static const f32 k_max_hardness = 10.0f;
@@ -99,7 +100,7 @@ void        stroke_mask_free(StrokeMask* mask);
 
 struct Stroke
 {
-    const struct SpeckleMap* bristles; // Immutable map owned by the canvas.
+    const mlt::SpeckleMap* bristles; // Immutable map owned by the canvas.
     i32             id;
 
     Brush           brush;

@@ -32,7 +32,7 @@ find_package(OpenGL REQUIRED)
 set(ui "${imgui_source}")
 add_library(milton_imgui STATIC
   ${ui}/imgui.cpp ${ui}/imgui_draw.cpp ${ui}/imgui_tables.cpp ${ui}/imgui_widgets.cpp
-  ${ui}/backends/imgui_impl_sdl3.cpp ${ui}/backends/imgui_impl_opengl3.cpp)
+  ${ui}/backends/imgui_impl_sdl3.cpp ${ui}/backends/imgui_impl_sdlrenderer3.cpp ${ui}/backends/imgui_impl_opengl3.cpp)
 target_include_directories(milton_imgui PUBLIC ${ui} ${ui}/backends)
 target_link_libraries(milton_imgui PUBLIC SDL3::SDL3-static OpenGL::GL)
 add_dependencies(milton_imgui verify_vendor)

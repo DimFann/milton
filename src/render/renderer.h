@@ -2,6 +2,7 @@
 // License: https://github.com/serge-rgb/milton#license
 
 #pragma once
+#include "brushes/speckle.h"
 
 #include "common.h"
 #include "system_includes.h"
@@ -64,7 +65,7 @@ void gpu_update_brush_outline(RenderBackend* renderer, i32 cx, i32 cy, i32 radiu
                               v4f color = {},
                               i32 shape = 0, f32 shape_aspect = 1.0f, f32 shape_angle_deg = 0.0f,
                               const BrushPattern* bitmap = nullptr, bool flipped = false, f32 corner_radius = 0.0f,
-                              const struct SpeckleMap* bristles = nullptr);
+                              const mlt::SpeckleMap* bristles = nullptr);
 
 
 

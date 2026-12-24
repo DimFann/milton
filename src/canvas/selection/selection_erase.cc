@@ -328,7 +328,7 @@ cut_points_push(CutPoints* b, v2l p, f32 q, f32 angle)
         b->p = (v2l*)realloc(b->p, sizeof(v2l) * (size_t)b->cap);
         b->q = (f32*)realloc(b->q, sizeof(f32) * (size_t)b->cap);
         b->angle = (f32*)realloc(b->angle, sizeof(f32) * (size_t)b->cap);
-        if ( !b->p || !b->q || !b->angle ) { milton_die_gracefully("Cannot allocate cut samples."); }
+        if ( !b->p || !b->q || !b->angle ) { milton_die_gracefully(loc(TXT_fatal_cut_samples)); }
     }
     b->p[b->n] = p;
     b->q[b->n] = q;

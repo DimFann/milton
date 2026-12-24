@@ -495,7 +495,7 @@ milton_bookmark_add(Milton* milton)
     if ( !milton_bookmark_capture(milton, &bookmark) ) { return false; }
     // Name it after the lowest number not already used by a "Bookmark N" entry.
     for ( i64 n = bookmarks->count + 1; ; ++n ) {
-        snprintf(bookmark.name, VIEW_BOOKMARK_NAME_LEN, "Bookmark %lld", (long long)n);
+        snprintf(bookmark.name, VIEW_BOOKMARK_NAME_LEN, loc(TXT_bookmark_format), (long long)n);
         bool used = false;
         for ( i64 i = 0; !used && i < bookmarks->count; ++i ) {
             used = strcmp((*bookmarks)[i].name, bookmark.name) == 0;

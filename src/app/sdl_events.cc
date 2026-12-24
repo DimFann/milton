@@ -276,6 +276,15 @@ brush_scrub_pen_chord(Milton* milton)
     return ctrl && alt;
 }
 
+static bool
+finish_held_actions(Milton* milton, PlatformState* platform, MiltonInput* input, const SDL_KeyboardEvent* key)
+{
+    return platform->held.finish(key,[&](int action) {
+        binding_dispatch_action(BindableAction(action),input,milton,platform->pointer);
+        platform->force_next_frame = true;
+    });
+}
+
 bool
 shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, MiltonInput* input, b32 is_keyup)
 {
@@ -283,48 +292,13 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
     bool consumed = false;
     SDL_Keymod m = (SDL_Keymod)event->key.mod;
 
+    if (is_keyup) return finish_held_actions(milton,platform,input,&event->key);
     if (!io.WantCaptureKeyboard) {
         MiltonBindings* bindings = &milton->settings->bindings;
 
         SDL_Keycode k = event->key.key;
 
-        i8 active_key = 0;
-        if (k >= 1 && k <= 127) {
-            active_key = k;
-        }
-        else {
-            switch (k) {
-                case SDLK_F1:           { active_key = Binding::F1;  } break;
-                case SDLK_F2:           { active_key = Binding::F2;  } break;
-                case SDLK_F3:           { active_key = Binding::F3;  } break;
-                case SDLK_F4:           { active_key = Binding::F4;  } break;
-                case SDLK_F5:           { active_key = Binding::F5;  } break;
-                case SDLK_F6:           { active_key = Binding::F6;  } break;
-                case SDLK_F7:           { active_key = Binding::F7;  } break;
-                case SDLK_F8:           { active_key = Binding::F8;  } break;
-                case SDLK_F9:           { active_key = Binding::F9;  } break;
-                case SDLK_F10:          { active_key = Binding::F10; } break;
-                case SDLK_F11:          { active_key = Binding::F11; } break;
-                case SDLK_F12:          { active_key = Binding::F12; } break;
-                case SDLK_KP_0:         { active_key = Binding::KP_0; } break;
-                case SDLK_KP_1:         { active_key = Binding::KP_1; } break;
-                case SDLK_KP_2:         { active_key = Binding::KP_2; } break;
-                case SDLK_KP_3:         { active_key = Binding::KP_3; } break;
-                case SDLK_KP_4:         { active_key = Binding::KP_4; } break;
-                case SDLK_KP_5:         { active_key = Binding::KP_5; } break;
-                case SDLK_KP_6:         { active_key = Binding::KP_6; } break;
-                case SDLK_KP_7:         { active_key = Binding::KP_7; } break;
-                case SDLK_KP_8:         { active_key = Binding::KP_8; } break;
-                case SDLK_KP_9:         { active_key = Binding::KP_9; } break;
-                case SDLK_KP_PLUS:      { active_key = Binding::KP_PLUS; } break;
-                case SDLK_KP_MINUS:     { active_key = Binding::KP_MINUS; } break;
-                case SDLK_KP_PERIOD:    { active_key = Binding::KP_PERIOD; } break;
-                case SDLK_KP_DIVIDE:    { active_key = Binding::KP_DIVIDE; } break;
-                case SDLK_KP_MULTIPLY:  { active_key = Binding::KP_MULTIPLY; } break;
-                default: {  } break;
-            }
-        }
-
+        i8 active_key = i8(mlt::shortcut_key(k));
         u32 active_modifiers = 0;
 
         if (m & SDL_KMOD_CTRL) { active_modifiers |= Modifier_CTRL; }
@@ -333,46 +307,7 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
         if (m & SDL_KMOD_ALT) { active_modifiers |= Modifier_ALT; }
         if (platform->is_space_down || k == SDLK_SPACE) { active_modifiers |= Modifier_SPACE; }
 
-        if (is_keyup) {
-
-            // Switch on k again, this time catching when some of the modifiers were released.
-            switch (k) {
-                case SDLK_LSHIFT:
-                case SDLK_RSHIFT: {
-                    active_modifiers |= Modifier_SHIFT;
-                } break;
-                case SDLK_LALT:
-                case SDLK_RALT: {
-                    active_modifiers |= Modifier_ALT;
-                } break;
-                case SDLK_LGUI:
-                case SDLK_RGUI: {
-                    active_modifiers |= Modifier_WIN;
-                } break;
-                case SDLK_LCTRL:
-                case SDLK_RCTRL: {
-                    active_modifiers |= Modifier_CTRL;
-                } break;
-            }
-
-            for (sz i = Action_COUNT + 1; i < Action_COUNT_WITH_RELEASE; ++i) {
-                Binding* b = &bindings->bindings[i];
-                if ( b->bound_key == Binding::UNBOUND && b->action != Action_DRAG_BRUSH_SIZE && b->action != Action_TRANSFORM &&
-                     b->action != ActionRelease_DRAG_BRUSH_SIZE && b->action != ActionRelease_TRANSFORM ) {
-                    continue;  // Unbound; only the modifier-only gestures may have no key.
-                }
-                if ( (!event->key.repeat || b->accepts_repeats) &&
-                     active_modifiers == b->modifiers &&
-                     active_key == b->bound_key &&
-                     b->on_release &&
-                     b->action != Action_NONE ) {
-                    binding_dispatch_action(b->action, input, milton, platform->pointer);
-                    platform->force_next_frame = true;
-                }
-            }
-        }
-        // keydown
-        else  {
+        {
             for (sz i = 0; i < Action_COUNT; ++i) {
                 Binding* b = &bindings->bindings[i];
                 if ( b->bound_key == Binding::UNBOUND && b->action != Action_DRAG_BRUSH_SIZE && b->action != Action_TRANSFORM &&
@@ -397,6 +332,10 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
                      && !b->on_release && b->action != Action_NONE ) {
                     consumed = true;
                     if ( !event->key.repeat || b->accepts_repeats ) {
+                        if (b->action >= Action_PEEK_OUT && b->action <= Action_TRANSFORM) {
+                            static_assert(Action_TRANSFORM-Action_PEEK_OUT == ActionRelease_TRANSFORM-ActionRelease_PEEK_OUT);
+                            platform->held.press(event->key,ActionRelease_PEEK_OUT+(b->action-Action_PEEK_OUT));
+                        }
                         binding_dispatch_action(b->action, input, milton, platform->pointer);
                         platform->force_next_frame = true;
                     }
@@ -542,6 +481,9 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 #pragma warning (disable : 4061)
 #endif
         switch ( event_type ) {
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                if (event.window.windowID != platform->window_id) break;
+                [[fallthrough]];
             case SDL_EVENT_QUIT: {
                 platform_cursor_show();
                 milton_try_quit(milton);
@@ -895,6 +837,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     platform->force_next_frame = true;
                     break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST:
+                    finish_held_actions(milton,platform,&milton_input,nullptr);
                     platform->pen = {};
                     ImGui::GetIO().ClearInputKeys();
                     ImGui::GetIO().ClearInputMouse();

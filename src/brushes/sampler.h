@@ -7,27 +7,61 @@ namespace mlt {
 // The sink receives pixel coordinates and can abort by returning false.
 struct Dab {
     Tip tip;
-    float x, y, radius, angle;
+    float x, y, radius, angle, opacity;
+    float aspect = 1;
 };
 
 template<class Sink>
 bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, int height, Sink&& sink)
 {
-    if (width <= 0 || height <= 0 || viewport.units_per_pixel <= 0) return false;
+    if (!stroke.brush.valid() || width <= 0 || height <= 0 || viewport.units_per_pixel <= 0) return false;
     const auto tip = stroke.brush.tip;
     const float extent = tip == Tip::rectangle ? std::hypot(1.f, stroke.brush.aspect) : 1.f;
-    auto stamp = [&](double x, double y, double radius, float angle) {
+    float spacing = tip == Tip::speckle ? 0.09f : tip == Tip::bristle ? 0.14f
+                  : tip == Tip::rectangle ? stroke.brush.aspect : 1.f;
+    if (stroke.brush.bristles) {
+        const auto& map = *stroke.brush.bristles;
+        for (int i=0; i<map.count; ++i) {
+            const auto& t = map.tips[i];
+            spacing = std::fmin(spacing, (t.minor ? t.minor : t.radius)/1000.f);
+        }
+    }
+    auto stamp = [&](double x, double y, double radius, float angle, float pressure) {
+        const float alpha = pressure_factor(pressure, stroke.brush.minimum_opacity, true);
+        if (tip == Tip::speckle) {
+            for (int i = 0; i < 13; ++i) {
+                const float a = angle + i*2.39996323f;
+                const double r = radius * std::sqrt(i/15.f);
+                if (!sink(Dab{Tip::round, float(x+r*std::cos(a)), float(y+r*std::sin(a)),
+                              float(radius*0.09), 0, alpha})) return false;
+            }
+            return true;
+        }
         if (tip != Tip::bristle)
-            return sink(Dab{tip, float(x), float(y), float(radius), angle});
+            return sink(Dab{tip, float(x), float(y), float(radius), angle, alpha});
+        if (stroke.brush.bristles) {
+            const auto& map = *stroke.brush.bristles;
+            const float c = std::cos(angle), s = std::sin(angle);
+            const float flip = viewport.mirrored ? -1.f : 1.f;
+            for (int i=0; i<map.count; ++i) {
+                const auto& t = map.tips[i];
+                const double u = flip*t.x*radius/1000, v = t.y*radius/1000;
+                if (!sink(Dab{Tip::round, float(x+c*u-s*v), float(y+s*u+c*v),
+                              float(radius*t.radius/1000), angle+flip*t.radians(), alpha,
+                              t.minor ? float(t.minor)/t.radius : 1.f})) return false;
+            }
+            return true;
+        }
         for (int i = -2; i <= 2; ++i) {
             const double offset = radius * 0.4 * i;
             if (!sink(Dab{Tip::round, float(x - std::sin(angle)*offset),
-                          float(y + std::cos(angle)*offset), float(radius*0.14), 0}))
+                          float(y + std::cos(angle)*offset), float(radius*0.14), 0, alpha}))
                 return false;
         }
         return true;
     };
     struct Position { double x, y; } previous{};
+    float last_pressure = 1;
     float last_angle = 0;
     float last_radius = 0;
     bool connected = false;
@@ -38,6 +72,7 @@ bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, in
             continue;
         }
         Position pos{double(pixel.x), double(pixel.y)};
+        const float angle = float((viewport.mirrored ? -1 : 1) * (sample.tilt - viewport.rotation));
         const float r = float(stroke.brush.radius) / viewport.units_per_pixel *
             pressure_factor(sample.pressure, stroke.brush.minimum_size, stroke.brush.pressure_size);
         const float radius = r < 0.5f ? 0.5f : r;
@@ -57,24 +92,29 @@ bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, in
                     return lo <= hi;
                 };
                 if (clip(previous.x, dx, float(width)) && clip(previous.y, dy, float(height))) {
-                    const float step = std::fmax(0.5f, std::fmin(radius, last_radius) * 0.35f);
-                    const int count = int(std::fmin(32768.0f, std::ceil((hi - lo) * length / step)));
-                    for (int i = lo == 0 ? 1 : 0; i <= count; ++i) {
-                        if (i == count && hi == 1) break;
-                        double t = count ? lo + (hi - lo) * i / count : lo;
+                    const float step = std::fmax(0.5f, std::fmin(radius, last_radius) * 0.35f * spacing);
+                    // Keep a global phase when the same segment crosses several tiles.
+                    const double count = std::ceil(length / step);
+                    const double first = std::fmax(1.,std::ceil(lo*count));
+                    const double last = std::fmin(count-1,std::floor(hi*count));
+                    const double stride = std::fmax(1.,std::ceil((last-first)/32768.));
+                    for (double i=first; i<=last; i+=stride) {
+                        const double t = i / count;
                         if (!stamp(previous.x + t * dx,
                                  previous.y + t * dy, last_radius + t * (radius - last_radius),
-                                 last_angle + float(t) * std::remainder(sample.tilt - last_angle, 3.14159265f))) return false;
+                                 last_angle + float(t) * std::remainder(angle - last_angle, 3.14159265f),
+                                 last_pressure + float(t)*(sample.pressure-last_pressure))) return false;
                     }
                 }
             }
         }
         if (pos.x >= -extent*radius && pos.y >= -extent*radius
             && pos.x <= width + extent*radius && pos.y <= height + extent*radius
-            && !stamp(pos.x, pos.y, radius, sample.tilt)) return false;
+            && !stamp(pos.x, pos.y, radius, angle, sample.pressure)) return false;
         previous = pos;
         last_radius = radius;
-        last_angle = sample.tilt;
+        last_angle = angle;
+        last_pressure = sample.pressure;
         connected = true;
     }
     return true;

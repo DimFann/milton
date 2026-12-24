@@ -153,7 +153,7 @@ gui_spkl_list(BrushLibrary& library, SpklPicker& picker, SpklSource source,
             ImVec2 text = origin + ImVec2(side + 4 * pad, height * 0.5f - line);
             draw->AddText(text, ImGui::GetColorU32(ImGuiCol_Text), entry.name);
             char count[32];
-            snprintf(count, sizeof(count), "%d bristle%s", entry.map.count, entry.map.count == 1 ? "" : "s");
+            snprintf(count, sizeof(count), entry.map.count == 1 ? loc(TXT_one_tip) : loc(TXT_tips), entry.map.count);
             draw->AddText(text + ImVec2(0, line), ImGui::GetColorU32(ImGuiCol_Text, 0.75f), count);
             if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", entry.name); }
             ImGui::PopID();
@@ -175,7 +175,7 @@ gui_spkl_controls(Milton* milton, BrushLibrary& library, float scale)
     ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(side, side));
     if ( ImGui::IsItemVisible() ) { gui_spkl_preview(library.bristles, origin, side); }
-    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%d bristles", library.bristles.count); }
+    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip(library.bristles.count == 1 ? loc(TXT_one_tip) : loc(TXT_tips), library.bristles.count); }
     ImGui::SameLine();
     ImGui::BeginGroup();
     ImVec2 button(width - side - style.ItemSpacing.x, height);

@@ -1,0 +1,138 @@
+#pragma once
+#include "brushes/composite.h"
+#include <atomic>
+
+namespace mlt {
+
+// RGBA8 rows are tightly packed, with straight alpha. A cancelled render
+// leaves the previous frame untouched. Only the host thread publishes frames.
+struct Frame {
+    int width = 0, height = 0;
+    std::vector<std::uint8_t> pixels;
+    Snapshot source{};
+    Viewport view{};
+    std::size_t rendered_tiles = 0;
+
+    bool same_view(const Viewport& v, int w, int h) const
+    {
+        return width == w && height == h && view.center.x == v.center.x && view.center.y == v.center.y
+            && view.anchor.x == v.anchor.x && view.anchor.y == v.anchor.y && view.rotation == v.rotation
+            && view.mirrored == v.mirrored && view.units_per_pixel == v.units_per_pixel;
+    }
+
+    bool matches(const Snapshot& snap, const Viewport& v, int w, int h) const
+    {
+        return source.scene == snap.scene && source.revision == snap.revision && same_view(v,w,h);
+    }
+};
+
+namespace raster {
+
+// Stable immutable stroke references make common-prefix reuse independent
+// of the reader thread and of the graphics backend.
+inline bool changes(const Scene& a, const Scene& b, Bounds& dirty)
+{
+    if (a.layers.size()!=b.layers.size()) return false;
+    for (std::size_t i=0; i<a.layers.size(); ++i) {
+        auto& l=a.layers[i];
+        auto& r=b.layers[i];
+        if (l.id!=r.id || l.visible!=r.visible || l.opacity!=r.opacity || l.blur!=r.blur) return false;
+    }
+    dirty = {{INT64_MAX,INT64_MAX},{INT64_MIN,INT64_MIN}};
+    std::size_t first=0;
+    while (first<a.strokes.size() && first<b.strokes.size() && a.strokes[first]==b.strokes[first]) ++first;
+    for (auto* scene : {&a,&b}) for (std::size_t i=first; i<scene->strokes.size(); ++i) {
+        dirty.extend(scene->strokes[i]->bounds.low);
+        dirty.extend(scene->strokes[i]->bounds.high);
+    }
+    return true;
+}
+
+inline int padding(const Scene& scene, const Viewport& view)
+{
+    int border = 1;
+    for (const auto& layer : scene.layers) {
+        if (!layer.visible || !layer.opacity) continue;
+        int size = 1 + (layer.blur ? composite::kernel(layer.blur,view) : 0);
+        for (const auto& s : scene.strokes) if (s->layer == layer.id &&
+            (s->brush.mode == PaintMode::blur || s->brush.mode == PaintMode::spectral_blur)) {
+            size += composite::kernel(s->brush.radius,view);
+            // Bound the halo for long chains of blur strokes. Dependencies
+            // further than 256 pixels outside this tile are approximated.
+            if (size >= 256) return 256;
+        }
+        if (size > border) border = size;
+    }
+    return border;
+}
+
+inline bool tile(Frame& frame, int left, int top, int width, int height, int pad,
+                 const std::atomic_bool* cancel, const Bounds* dirty)
+{
+    Viewport view = frame.view;
+    if (!translate(view.anchor.x, double(pad-left), view.anchor.x)
+        || !translate(view.anchor.y, double(pad-top), view.anchor.y)) return false;
+    const int w = width+2*pad, h = height+2*pad;
+    Bounds region{};
+    for (Point corner : {Point{-2,-2}, Point{w+2,-2}, Point{-2,h+2}, Point{w+2,h+2}}) {
+        Point p;
+        if (!view.to_canvas(corner,p)) return false;
+        if (corner.x == -2 && corner.y == -2) region = {p,p};
+        else region.extend(p);
+    }
+    if (dirty && !region.overlaps(*dirty)) return true;
+    ++frame.rendered_tiles;
+    std::vector<Pixel> dst(w*h), buffer;
+    std::vector<float> mask;
+    const Scene& scene = *frame.source.scene;
+    for (const Layer& layer : scene.layers) {
+        if (!layer.visible || !layer.opacity) continue;
+        buffer.assign(dst.size(), {});
+        bool used = false;
+        for (const auto& stroke : scene.strokes) {
+            if (cancel && cancel->load()) return false;
+            if (layer.id != stroke->layer || !region.overlaps(stroke->bounds)) continue;
+            if (!composite::paint(*stroke,view,w,h,buffer,mask)) return false;
+            used = true;
+        }
+        if (!used) continue;
+        if (layer.blur) composite::blur(buffer,w,h,composite::kernel(layer.blur,view),false);
+        for (int i=0; i<w*h; ++i) dst[i].over(buffer[i], layer.opacity);
+    }
+    for (int y=0; y<height; ++y) for (int x=0; x<width; ++x) {
+        const auto& pixel = dst[(pad+y)*w+pad+x];
+        auto* out = &frame.pixels[4*(std::size_t(y+top)*frame.width+left+x)];
+        for (int i=0; i<3; ++i) out[i] = std::uint8_t(unit(pixel.rgb[i])*255+0.5f);
+        out[3] = std::uint8_t(unit(pixel.alpha)*255+0.5f);
+    }
+    return true;
+}
+
+} // namespace raster
+
+inline bool render(const Snapshot& snapshot, const Viewport& view, int w, int h, Frame& output,
+                   const std::atomic_bool* cancel = nullptr, int tile_size = 128)
+{
+    if (!snapshot.scene || w <= 0 || h <= 0 || std::uint64_t(w)*h > (1ull<<26)
+        || tile_size <= 0 || tile_size > 1024 || view.units_per_pixel <= 0
+        || (cancel && cancel->load())) return false;
+    if (output.matches(snapshot,view,w,h)) return true;
+    const int border = raster::padding(*snapshot.scene,view);
+    Frame frame{w,h,{},snapshot,view};
+    Bounds dirty{};
+    const bool reuse = output.source.scene && output.same_view(view,w,h)
+        && output.pixels.size()==std::size_t(w)*h*4
+        && raster::changes(*output.source.scene,*snapshot.scene,dirty);
+    if (reuse) frame.pixels = output.pixels;
+    else frame.pixels.resize(std::size_t(w)*h*4);
+    for (int y=0; y<h; y+=tile_size) for (int x=0; x<w; x+=tile_size) {
+        if (cancel && cancel->load()) return false;
+        if (!raster::tile(frame,x,y,w-x < tile_size ? w-x : tile_size,
+                          h-y < tile_size ? h-y : tile_size,border,cancel,reuse ? &dirty : nullptr)) return false;
+    }
+    if (cancel && cancel->load()) return false;
+    output = std::move(frame);
+    return true;
+}
+
+} // namespace mlt

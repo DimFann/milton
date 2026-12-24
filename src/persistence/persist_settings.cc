@@ -252,12 +252,12 @@ milton_settings_load(MiltonSettings* settings)
             PATH_CHAR backup[MAX_PATH] = TO_PATH_STR("user_settings.invalid.bin");
             platform_fname_at_config(backup, MAX_PATH);
             if ( !platform_move_file(settings_fname, backup) ) {
-                milton_die_gracefully("Could not preserve unreadable user settings. See milton.log.");
+                milton_die_gracefully(loc(TXT_fatal_settings_backup));
             }
             platform_dialog(loc(TXT_settings_invalid), loc(TXT_settings_recovery));
         }
     } else if ( errno != ENOENT ) {
-        milton_die_gracefully("Could not open user settings. Check configuration folder permissions.");
+        milton_die_gracefully(loc(TXT_fatal_settings_open));
     }
     if ( !ok ) {
         milton_log("Warning: Failed to read settings file\n");

@@ -246,7 +246,7 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
                 memcpy(pc.q, cur.q, sizeof(f32) * (size_t)cur.n);
                 if ( st->angles ) {
                     pc.angle = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
-                    if ( !pc.angle ) { milton_die_gracefully("Cannot allocate cut angles."); }
+                    if ( !pc.angle ) { milton_die_gracefully(loc(TXT_fatal_cut_angles)); }
                     memcpy(pc.angle, cur.angle, sizeof(f32) * (size_t)cur.n);
                 }
                 pieces[n_pieces++] = pc;

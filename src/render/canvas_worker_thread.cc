@@ -40,7 +40,7 @@ canvas_worker_install(RenderBackend* r, Arena* arena, DArray<CanvasWorkerLayer*>
         }
         if ( !target ) {
             target = (CanvasWorkerLayer*)calloc(1, sizeof(*target));
-            if ( !target ) { milton_die_gracefully("Cannot allocate worker layer."); }
+            if ( !target ) { milton_die_gracefully(loc(TXT_fatal_worker_layer)); }
             target->layer.strokes.arena = arena;
             push(owned, target);
         }
@@ -620,7 +620,7 @@ gpu_start_canvas_worker(RenderBackend* r, SDL_Window* window)
         milton_log("Cannot restore OpenGL context-sharing attribute: %s\n", SDL_GetError());
     }
     if ( !SDL_GL_MakeCurrent(window, foreground) ) {
-        milton_die_gracefully("Cannot restore foreground OpenGL context.");
+        milton_die_gracefully(loc(TXT_fatal_gl_restore));
     }
     if ( !context ) {
         milton_log("Cannot create background canvas context: %s\n", SDL_GetError());
@@ -630,7 +630,7 @@ gpu_start_canvas_worker(RenderBackend* r, SDL_Window* window)
         return false;
     }
     CanvasWorker* worker = (CanvasWorker*)calloc(1, sizeof(*worker));
-    if ( !worker ) { milton_die_gracefully("Cannot allocate background canvas worker."); }
+    if ( !worker ) { milton_die_gracefully(loc(TXT_fatal_worker_alloc)); }
     worker->window = drawable; worker->context = context;
     worker->initial_view = r->tile_view;
     worker->initial_view.screen_size = {r->width, r->height};
@@ -683,7 +683,7 @@ canvas_worker_render(RenderBackend* r)
 {
     CanvasWorker* worker = r->canvas_worker;
     if ( SDL_GetAtomicInt(&worker->status) < 0 ) {
-        platform_dialog("Background canvas rendering failed. Using foreground rendering; see the log.", "Rendering error");
+        platform_dialog(loc(TXT_worker_failure), loc(TXT_render_error));
         gpu_stop_canvas_worker(r);
         return false;
     }

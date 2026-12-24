@@ -209,7 +209,7 @@ sel_snapshot(Milton* milton)
         memcpy(it->orig_pts, st->points, sizeof(v2l) * (size_t)st->num_points);
         if ( st->angles ) {
             it->orig_angles = (f32*)malloc(sizeof(f32) * (size_t)st->num_points);
-            if ( !it->orig_angles ) { milton_die_gracefully("Cannot allocate selection angles."); }
+            if ( !it->orig_angles ) { milton_die_gracefully(loc(TXT_fatal_selection_angles)); }
             memcpy(it->orig_angles, st->angles, sizeof(f32) * (size_t)st->num_points);
         }
         it->orig_radius = st->brush.radius;
@@ -290,7 +290,7 @@ sel_transformed_mask(Selection* s, StrokeMask* mask, double cs, double sn,
     StrokeMask* parent = sel_transformed_mask(s, mask->parent, cs, sn, from, to, ok);
     if ( !*ok ) { return NULL; }
     v2l* points = (v2l*)malloc(sizeof(v2l) * (size_t)mask->count);
-    if ( !points ) { milton_die_gracefully("Cannot allocate selection mask."); }
+    if ( !points ) { milton_die_gracefully(loc(TXT_fatal_selection_mask)); }
     for ( i32 p = 0; p < mask->count && *ok; ++p ) {
         *ok = sel_transformed_point(s, mask->points[p], cs, sn, &points[p]);
     }
@@ -507,7 +507,7 @@ sel_commit_xform(Milton* milton)
         it->orig_angles = NULL;
         if ( st->angles ) {
             oi->new_angles = (f32*)malloc(sizeof(f32) * (size_t)it->num_points);
-            if ( !oi->new_angles ) { milton_die_gracefully("Cannot allocate selection angles."); }
+            if ( !oi->new_angles ) { milton_die_gracefully(loc(TXT_fatal_selection_angles)); }
             memcpy(oi->new_angles, st->angles, sizeof(f32) * (size_t)it->num_points);
         }
         oi->new_pts = (v2l*)malloc(sizeof(v2l) * (size_t)(it->num_points > 0 ? it->num_points : 1));

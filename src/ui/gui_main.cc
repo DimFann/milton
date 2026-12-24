@@ -26,26 +26,27 @@ gui_perf_stats(Milton* milton)
     char lines[4][96];
     int n = 0;
     if ( stats.gpu_percent >= 0 ) {
-        snprintf(lines[n++], 96, "GPU %.0f%%  (Milton %.0f%%)", stats.gpu_percent, stats.gpu_app_percent);
+        snprintf(lines[n++], 96, loc(TXT_usage_gpu), stats.gpu_percent, stats.gpu_app_percent);
     } else {
-        snprintf(lines[n++], 96, "GPU n/a");
+        snprintf(lines[n++], 96, "%s", loc(TXT_gpu_na));
     }
     if ( stats.vram_total_mb > 0 ) {
-        char used[24] = "n/a";
+        char used[24];
+        snprintf(used,sizeof(used),"%s",loc(TXT_na));
         if ( stats.vram_system_used_mb >= 0 ) { snprintf(used, sizeof(used), "%.0f", stats.vram_system_used_mb); }
         if ( stats.vram_used_mb >= 0 ) {
-            snprintf(lines[n++], 96, "VRAM %s / %.0f MB  (Milton %.0f MB)", used, stats.vram_total_mb, stats.vram_used_mb);
+            snprintf(lines[n++], 96, loc(TXT_usage_vram), used, stats.vram_total_mb, stats.vram_used_mb);
         } else {
-            snprintf(lines[n++], 96, "VRAM %s / %.0f MB", used, stats.vram_total_mb);
+            snprintf(lines[n++], 96, loc(TXT_usage_system), used, stats.vram_total_mb);
         }
     } else {
-        snprintf(lines[n++], 96, "VRAM n/a");
+        snprintf(lines[n++], 96, "%s", loc(TXT_vram_na));
     }
     if ( stats.cpu_percent >= 0 ) {
-        snprintf(lines[n++], 96, "CPU %.0f%%", stats.cpu_percent);
+        snprintf(lines[n++], 96, loc(TXT_usage_cpu), stats.cpu_percent);
     }
     if ( stats.ram_total_mb > 0 ) {
-        snprintf(lines[n++], 96, "RAM %.0f MB  (system %.0f / %.0f MB)", stats.ram_used_mb,
+        snprintf(lines[n++], 96, loc(TXT_usage_ram), stats.ram_used_mb,
                  stats.ram_system_used_mb, stats.ram_total_mb);
     }
     // One compact line at the bottom centre, on a faint backing so it reads on any canvas colour.

@@ -24,6 +24,8 @@ struct SDL3Pen {
             out = {};
             return;
         }
+        out.has_tilt = false;
+        out.tilt_degrees = 0;
         out.proximity = true;
         out.timestamp_ns = sample.timestamp;
         out.down = (sample.buttons & SDL_PEN_INPUT_DOWN) != 0;

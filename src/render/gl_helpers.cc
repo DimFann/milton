@@ -171,7 +171,7 @@ compile_shader (const char* in_src, GLuint type, char* config, char* variation_c
         gl::log(log);
 
         if ( !res ) {
-            milton_die_gracefully("Shader compilation error\n");
+            milton_die_gracefully(loc(TXT_fatal_shader));
         }
 
         mlt_free(log, "Strings");

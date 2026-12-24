@@ -8,27 +8,53 @@ document, viewport, tool and MLTA interfaces.
 Build `minimal_canvas` and `tablet_inspector` with CMake. Run
 `minimal_canvas opengl` or `minimal_canvas vulkan`. Add `--smoke` after
 the backend name for a hidden draw, undo, redo and pixel readback test.
-In the interactive example, B selects freehand, L selects line and 1–3
-choose round, rectangle and bristle tips. C toggles a custom cross-shaped
-renderer for all strokes using the CPU-only `mlt::sample_stroke` callback. Use the wheel to zoom, middle
-drag to pan, Ctrl+Z to undo and Ctrl+Shift+Z to redo.
+Load an exported drawing with `minimal_canvas vulkan drawing.mlta`.
+In the interactive example, B selects freehand, L line, R rectangle and
+S lasso. Shift+F fills the last lasso. Keys 1–4 choose round, rectangle,
+bristle and speckle. E erases, X cuts, F blurs and G applies spectral blur.
+C toggles a custom cross-shaped renderer for all strokes, demonstrating
+`mlt::sample_stroke`. Use the wheel to zoom, middle drag to pan, Ctrl+Z
+to undo and Ctrl+Shift+Z to redo. Changes in the example are in memory.
 
-Milton uses the shared checked viewport transforms, brush dynamics and SDL3
-pen adapter. Its full document, tiled OpenGL rendering, bitmap support and
-MLT persistence still use the application implementations.
+## Integration boundaries
+
+Milton uses the shared checked viewport transforms, brush dynamics, speckle
+assets, membrane operations, key mapping and SDL3 pen adapter. Its editor
+still owns the full MLT document. The export adapter creates an independent
+framework drawing without changing the saved path. See
+[MLTA version 2](milton_file_format.md) for the supported subset.
+
+Milton's default path is OpenGL. Select Vulkan in Settings and restart or
+set `MILTON_RENDERER=vulkan`. SDL GPU renders ImGui and presents the frame.
+The existing canvas worker still uses OpenGL. Each frame incurs an RGBA
+readback and upload. If the Vulkan device fails to open, startup falls
+back to OpenGL. `MILTON_RENDERER=opengl` forces the default path.
+
+The standalone client uses the host's SDL renderer. Opaque tips use geometry.
+For layers and effects, `mlt::render` produces straight RGBA pixels on the
+CPU and `SDLCanvas::present` uploads to the current render target. Pass a
+snapshot to a worker, use its optional atomic cancellation flag and compare
+`Document::current` and `Frame::matches` on the host thread before publishing.
+Keep one frame per viewport to reuse unchanged tiles. The CPU renderer caps
+blur radius at 32 pixels and the cumulative tile halo at 256 pixels.
+Very long blur chains can approximate contributions beyond this margin.
+The custom callback replaces built-in compositing and owns any effect logic.
 
 ## 0. Baseline and migration checks
 
 - [ ] Use local commit `5714f40` as the behavior reference. Record representative
   strokes, deep zoom views, tile navigation, selection edits and export images.
-- [ ] Inventory default and custom bindings, unbound actions, menu shortcuts
-  and hard-coded gestures before porting events. Save settings fixtures.
-  Replay the same input sequences and compare actions after each migration.
-  Cover keyboard layouts, keypad and function keys, queued modifiers, repeats,
-  Space navigation, Shift+Alt picker and Ctrl+Alt mouse and pen scrubbing.
-- [ ] Check press and release pairs for peek, brush sizing, zoom and transforms.
-  Test focus loss, ImGui capture, text entry and rebinding. Verify that custom
-  bindings survive restart and settings migration independently of MLTA.
+- [x] Compare default bindings with `5714f40`. Test SDL3 function and keypad
+  mappings, event-time modifiers, remapped key release, capture cleanup and
+  older settings fixtures including the peek release binding.
+- [x] Compare the binding definitions and default setup byte-for-byte
+  against `5714f40`. The five explicitly unbound entries are the menu
+  toggle, rectangle, grid, blur opacity smoothing and the modifier-only
+  brush size gesture. The default paired actions are peek, brush sizing
+  and drag zoom. Keep custom shortcuts in settings independently of MLTA.
+- [ ] Exercise international layouts and tablet gestures on hardware.
+  Replay Shift+Alt picking, Ctrl+Alt scrubbing, alternate rotation keys
+  and transforms across focus changes and remapping.
 
 ## 1. SDL3 and input
 
@@ -52,27 +78,28 @@ MLT persistence still use the application implementations.
   Use `src/ui/messages.inl` for paired entries and `python tools/check_catalog.py`
   to check format arguments and common ImGui call sites.
 
-- [ ] Consolidate all user-facing text into one keyed catalog per locale.
-  Include menus, tooltips, panels, shortcut help, dialogs, file filters,
-  default labels, errors and formatted messages. Keep framework error codes,
-  widget IDs, action IDs, file keys and user content independent of language.
-- [ ] Complete English and the existing partial Spanish translation. Add a
-  Language submenu listing languages by native name. Save the locale in app
-  settings. Refresh visible text and open dialogs immediately without losing
-  focus, edits or tool state. Rebuild cached hints on locale or binding changes.
-- [ ] Localize all app-controlled native dialog text. Use application-owned
-  dialogs where system controls cannot follow the selected language and the
-  dialog needs full in-app translation.
-- [ ] Check for hard-coded UI literals, missing translations, format argument
-  mismatches, clipped labels and missing glyphs. Test switching both ways
-  with remapped shortcuts, an open dialog and after restart. Fall back to
-  English for unavailable locales or missing keys.
+- [x] Move tool names, runtime status and selection messages, optimization,
+  layer defaults and renderer warnings into the paired catalog.
+- [x] Localize application-controlled dialog titles, messages, error paths
+  and file filters. Keep user content, document keys and action IDs stable.
+  Use the selected locale for new layer, bookmark and brush preset names.
+- [x] Test both locales and remapped hints. Verify paired strings, format
+  arguments and explicit ImGui ID suffixes. Start with English when the
+  locale file is unavailable or unrecognized.
+- [ ] Inspect all panels, native file chooser controls and modal dialogs in
+  both languages for truncation and missing glyphs. Verify focus and edits
+  when switching languages, including UI owned by the operating system.
 
 ## 2. Canvas and rendering
 
-- [ ] Extract document, layers, masks, history, spatial queries and independent
-  viewports. Give renderers immutable snapshots and revision IDs. Keep GPU
-  handles out of strokes and tool APIs.
+- [x] Provide a framework document, layers, masks, undo/redo, bounds queries,
+  independent viewports and immutable snapshots with revision checks.
+- [x] Verify dirty-tile reuse, cancellation, transparent layers, masks,
+  erase, cut and spectral blur. Compare tiled and single-pass results.
+- [x] Verify Vulkan UI composition, texture orientation, resize and OpenGL
+  fallback. Run both standalone renderers with resize and pixel checks.
+- [ ] Replace the application's separate editable model and migrate the
+  remaining OpenGL-only effects to remove the hybrid readback.
 - [ ] Develop OpenGL and Vulkan together. Select the backend before window
   creation. Let clients supply their context or device and render target.
   Keep OpenGL available on systems without Vulkan. Test both with a minimal
@@ -87,16 +114,21 @@ MLT persistence still use the application implementations.
 ## 3. Brushes, tools and documents
 
 - [x] Share stroke sampling between SDL geometry and custom tip renderers.
-- [ ] Finish extracting smoothing, pressure, tilt, round, rectangle, bristle,
-  speckle, erase, cut, blur, spectral blur and selection fill. Exclude bitmap
-  mode. Demonstrate a custom brush on both renderers.
+- [x] Expose pressure and tilt smoothing, round, rectangle, bristle, speckle,
+  erase, cut, blur, spectral blur and selection fill without bitmap mode.
+- [x] Provide extensible pointer tools, freehand, line, rectangle, lasso,
+  view navigation, affine edits, vertex liquefy, perspective projection,
+  color sampling and a shared membrane flood and gap-closure implementation.
+- [ ] Match the editor's remaining grid, selection splitting, vector cut,
+  five-point guides, membrane contour fitting and detailed brush behavior.
 - [ ] Register reusable painting, primitive, selection, navigation, transform,
   liquefy, membrane, sampling and perspective tools. Route Milton shortcuts
   through the same actions and rerun the baseline input checks.
 - [x] Specify and test versioned MLTA chunks for framework strokes, unknown
   extensions and malformed data. See `milton_file_format.md`.
-- [ ] Extend MLTA to layers, masks, effects, assets and application metadata
-  as those interfaces move into the framework. Defer legacy conversion.
+- [x] Add MLTA layers, masks, brush effects, embedded speckle maps, layer
+  blur and saved view metadata. Test app export and framework reload.
+- [ ] Extend to merged layer groups and stacked effects. Defer legacy conversion.
 - [x] Verify standalone examples, targeted tests and normal Milton builds on
   Windows and Linux via WSL. Preserve unity fragment ownership during extraction.
 
@@ -110,12 +142,12 @@ MLT persistence still use the application implementations.
 ## 5. Final source attribution audit
 
 - [x] Record [initial comparison evidence](SOURCE_AUDIT.md) for the SDL3 migration.
-- [ ] Fetch [original Milton](https://github.com/serge-rgb/milton) master and
+- [x] Fetch [original Milton](https://github.com/serge-rgb/milton) master and
   record its resolved commit at audit time. The planning reference is
   `768c0351fd7a221ec047fe91c85830f544a76661`. Compare against upstream
   history as well as the current tree. Follow renames, splits, copied functions
   and shaders. Use local history to identify headers added during later work.
-- [ ] Prefer independent implementations where practical. Retain Sergio
+- [x] Prefer independent implementations where practical. Retain Sergio
   Gonzalez's notices on reused or adapted original work, including portions
   of mixed files. Preserve other contributors' notices and license terms.
   Remove unsupported boilerplate where provenance is clear. Do not add

@@ -152,31 +152,62 @@ Versions 15 and 16 use the saved view scale as the drawing scale because the
 original stroke zoom was never recorded.
 
 
-## MLTA framework draft, version 1
+## MLTA framework draft, version 2
 
-`src/persistence/mlta.h` serializes committed strokes from `mlt::Document`.
-Milton continues to load and save MLT. MLTA has no legacy reader.
+Milton saves MLT by default. **File → Export experimental MLTA copy** writes
+a separate framework document without changing the current file, undo history
+or autosave destination. Bitmap tips, merged groups and multiple active
+effects on one layer prevent export. Rendered results can differ for soft
+tips, translucent strokes, bristle overlap and blur. Use MLT for the original.
 
-All numeric fields are little-endian. The eight-byte header is ASCII
-`MLTA` followed by the 32-bit version number 1. Each chunk starts with a
-four-byte ASCII tag and an unsigned 32-bit payload length in bytes.
-There is no padding. Unknown chunks are skipped, and incomplete chunks
-invalidate the whole load. An empty document has only a header.
+The framework writes version 2 and reads versions 1 and 2. To view a copy,
+run `minimal_canvas opengl drawing.mlta` or `minimal_canvas vulkan drawing.mlta`.
+The main application's Open command still reads MLT.
 
-Each `STRK` chunk adds one stroke in drawing order. Its payload is 32 bytes
-of metadata followed by 24 bytes for each sample.
+### Encoding
+
+The eight-byte header contains ASCII `MLTA` and the little-endian u32 version.
+Each chunk has a four-byte ASCII tag, a u32 payload length in bytes and
+the payload with no padding. All numbers are little-endian. Floating point
+values are IEEE 754 binary32. Coordinates are signed 64-bit integers.
+Unknown chunks are skipped. An invalid document leaves the destination
+document and presentation unchanged. Undo and preview state stay in memory.
+
+### Version 2 chunks
+
+- `LAYR` defines a layer in bottom-to-top order. The payload contains a
+  unique u32 ID, u32 flags (bit 0 visible, bit 1 active), f32 opacity in
+  [0, 1], i64 nonnegative blur radius and up to 65535 bytes of name text.
+  Layers precede strokes, with exactly one active layer and at most 4096 layers.
+- `VIEW` optionally stores the saved viewport. Its 52 bytes contain the
+  canvas center x and y, pixel anchor x and y, and units per pixel as
+  five i64 values, followed by f32 rotation in radians, u32 horizontal
+  mirror (0 or 1) and u32 background RGBA.
+- `STRK` begins with a u32 layer ID, u32 mode (0 paint, 1 erase, 2 cut,
+  3 blur, 4 spectral blur, 5 fill), then f32 hardness, minimum opacity
+  and corner radius fractions. A u32 tip count precedes up to 64 bristle
+  records. Each holds five signed 32-bit integers for x, y, major radius,
+  minor radius and angle. Distances use thousandths of the brush radius.
+  Angles are degrees. A zero minor radius indicates a circle.
+  Next comes a u32 mask count and up to eight polygons. Each has a u32
+  inversion flag (0 or 1), u32 vertex count (at least three) and i64 x,y
+  pairs. Intersect the masks using the even-odd rule for each polygon.
+  Fill requires at least one mask. The common stroke record follows.
+
+### Common stroke record
+
+Version 1 uses this record alone for each `STRK` on a single implicit layer.
 
 | Offset | Type | Meaning |
 | --- | --- | --- |
-| 0 | u32 | Tip, 0 round, 1 rectangle, 2 bristle |
+| 0 | u32 | Tip, 0 round, 1 rectangle, 2 bristle, 3 speckle |
 | 4 | i64 | Positive radius in canvas units |
-| 12 | u32 | Packed color, most significant byte red, then green, blue, alpha |
+| 12 | u32 | Straight color, most significant byte red, then green, blue, alpha |
 | 16 | f32 | Minimum size fraction in [0, 1] |
 | 20 | f32 | Aspect ratio in (0, 1] |
-| 24 | u32 | Pressure changes size, 0 or 1 |
+| 24 | u32 | Bit 0 pressure sizing, bit 1 preserve opacity (version 2) |
 | 28 | u32 | Nonzero sample count |
 
-Each sample stores two signed 64-bit canvas coordinates, one IEEE 754
-binary32 pressure in [0, 1] and a finite binary32 tilt angle in radians.
-The decoder accepts up to 1,048,576 strokes and 8,388,608 total samples.
-Transient previews, undo history, viewports and GPU state are excluded.
+Each 24-byte sample has i64 x, i64 y, f32 pressure in [0, 1] and a finite
+f32 tilt angle in radians. The decoder permits at most 1,048,576 strokes
+and 8,388,608 samples including mask vertices.

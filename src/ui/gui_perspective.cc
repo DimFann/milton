@@ -63,7 +63,7 @@ gui_flight_video_dialog(Milton* milton)
                               ? milton->canvas->flight_path.data[keyframe_count - 1].time : 0.0;
         const i32 frame_rate = export_->fps_index == 0 ? 24
                              : export_->fps_index == 1 ? 30 : 60;
-        ImGui::TextDisabled("%.2f seconds - %d frames", duration, (int)ceil(duration * frame_rate));
+        ImGui::TextDisabled(loc(TXT_flight_duration), duration, (int)ceil(duration * frame_rate));
         if ( export_->format == FlightVideoFormat_MJPEG_AVI ) {
             ImGui::TextWrapped("%s", loc(TXT_ui_mjpeg_avi_creates_one_video_file_without));
         } else if ( export_->format < FlightVideoFormat_MP4 ) {

@@ -982,7 +982,7 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
             glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
             glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
             u8* pixels = gpu_read_sampling_pixels(r);
-            if ( !pixels ) { platform_dialog("Cannot cache the completed canvas for color sampling; see the log.", "Rendering error"); }
+            if ( !pixels ) { platform_dialog(loc(TXT_cache_warning), loc(TXT_render_error)); }
             else {
                 free(r->sampling_pixels);
                 r->sampling_pixels = pixels;

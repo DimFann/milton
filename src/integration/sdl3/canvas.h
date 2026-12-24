@@ -1,6 +1,6 @@
 #pragma once
 
-#include "brushes/sampler.h"
+#include "canvas/raster.h"
 #include "input/sdl3_pen.h"
 
 namespace mlt {
@@ -10,16 +10,43 @@ class SDLCanvas {
 public:
     using Paint = bool (*)(SDL_Renderer*, const Viewport&, const Stroke&);
     Paint custom = nullptr;
+    // One cache per view. Use separate SDLCanvas instances for concurrent draws.
+    mutable Frame cache;
+
+    bool present(SDL_Renderer* renderer, const Frame& frame) const
+    {
+        if (!frame.source.scene || frame.width <= 0 || frame.height <= 0
+            || frame.pixels.size() != std::size_t(frame.width)*frame.height*4) return false;
+        auto* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+                                          frame.width, frame.height);
+        if (!texture) return false;
+        const bool ok = SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND)
+            && SDL_UpdateTexture(texture, nullptr, frame.pixels.data(), frame.width*4)
+            && SDL_RenderTexture(renderer, texture, nullptr, nullptr);
+        SDL_DestroyTexture(texture);
+        return ok;
+    }
 
     bool draw(SDL_Renderer* renderer, const Viewport& viewport, const Document& doc) const
     {
-        return doc.visit([&](const Stroke& stroke) {
+        int width, height;
+        if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) return false;
+        auto scene = doc.snapshot();
+        bool composite = scene.scene->layers.size() > 1;
+        for (auto& l : scene.scene->layers) composite |= l.blur || l.opacity != 1;
+        for (auto& s : scene.scene->strokes) {
+            auto& b = s->brush;
+            composite |= b.mode != PaintMode::paint || !s->masks.empty() || b.hardness < 1
+                || b.minimum_opacity < 1 || b.corner > 0 || (b.rgba & 255) != 255;
+        }
+        if (!custom && composite) {
+            return render(scene,viewport,width,height,cache) && present(renderer,cache);
+        }
+        return scene.visit([&](const Stroke& stroke) {
             if (custom) return custom(renderer, viewport, stroke);
             const auto rgba = stroke.brush.rgba;
             SDL_FColor color{float(rgba >> 24) / 255, float((rgba >> 16) & 255) / 255,
                              float((rgba >> 8) & 255) / 255, float(rgba & 255) / 255};
-            int width, height;
-            if (!SDL_GetCurrentRenderOutputSize(renderer, &width, &height)) return false;
             return sample_stroke(stroke, viewport, width, height, [&](const Dab& d) {
                 return dab(renderer, stroke.brush, color, d);
             });
@@ -40,7 +67,7 @@ private:
         for (int i = 0; i < sides; ++i) {
             const float t = 6.283185307f * i / sides;
             float u = rect ? (i == 0 || i == 3 ? -radius : radius) : radius*std::cos(t);
-            float v = rect ? (i < 2 ? -radius : radius)*brush.aspect : radius*std::sin(t);
+            float v = rect ? (i < 2 ? -radius : radius)*brush.aspect : radius*d.aspect*std::sin(t);
             vertices[i+1] = {{x + u*c - v*s, y + u*s + v*c}, color, {}};
             indices[3*i] = 0;
             indices[3*i+1] = i+1;

@@ -159,7 +159,7 @@ void
 milton_die_gracefully(char* message)
 {
     milton_log("*** [FATAL] ***: \n\t");
-    milton_log(message);
+    milton_log("%s",message);
     exit(EXIT_FAILURE);
 }
 

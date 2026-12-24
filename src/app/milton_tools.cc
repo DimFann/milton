@@ -420,7 +420,7 @@ milton_commit_background_color(Milton* milton, v3f background_color)
 {
     if ( milton->view->background_color == background_color ) { return; }
     if ( milton->canvas->background_changes.count >= MAX_BACKGROUND_HISTORY ) {
-        milton_die_gracefully("Cannot record another background color change.");
+        milton_die_gracefully(loc(TXT_fatal_background_history));
     }
     BackgroundColorChange change = {milton->view->background_color, background_color};
     i32 index = (i32)milton->canvas->background_changes.count;

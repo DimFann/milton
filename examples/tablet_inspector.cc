@@ -16,14 +16,17 @@ int main(int, char**)
     Uint64 start = SDL_GetTicks(), packets = 0;
     while (SDL_WaitEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE)) break;
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) pen = {};
         if (!pen.process(e, SDL_GetWindowID(window))) continue;
         pen.frame(e.type, frame);
         packets += frame.count;
         const auto& p = pen.sample;
+        const auto sampled = SDL_GetTicksNS();
+        const double latency = p.timestamp && sampled >= p.timestamp ? (sampled-p.timestamp)*1e-6 : 0;
         char title[256];
-        std::snprintf(title, sizeof(title), "Pen %u   %s   %.1f, %.1f   pressure %.3f   tilt %.1f, %.1f   rotation %.1f",
+        std::snprintf(title, sizeof(title), "Pen %u   %s   %.1f, %.1f   pressure %.3f   tilt %.1f, %.1f   rotation %.1f   %s   event age %.2f ms",
                       p.device, frame.down ? "down" : frame.proximity ? "hover" : "out",
-                      p.x, p.y, p.pressure, p.tilt_x, p.tilt_y, p.rotation);
+                      p.x, p.y, p.pressure, p.tilt_x, p.tilt_y, p.rotation, frame.orientation < 0 ? "eraser" : "tip", latency);
         SDL_SetWindowTitle(window, title);
         const Uint64 now = SDL_GetTicks();
         if (now - start >= 1000) {

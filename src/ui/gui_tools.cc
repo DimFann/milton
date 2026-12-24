@@ -172,15 +172,15 @@ gui_tools_window(MiltonInput* input, PlatformState* platform, Milton* milton)
 
         struct Tool { Texts text; BindableAction action; MiltonMode mode; const char* label; GuiIcon icon; };
         const Tool tools[] = {
-            { TXT_switch_to_brush,               Action_MODE_PEN,                 MiltonMode::PEN,                 "Brush",  GuiIcon_BRUSH },
-            { TXT_switch_to_eraser,              Action_MODE_ERASER,              MiltonMode::ERASER,              "Eraser", GuiIcon_ERASE },
-            { TXT_Action_MODE_BLUR,              Action_MODE_BLUR,                MiltonMode::BLUR,                "Blur",   GuiIcon_BLUR  },
-            { TXT_Action_MODE_LIQUEFY,           Action_MODE_LIQUEFY,             MiltonMode::LIQUEFY,             "Liquefy", GuiIcon_LIQUEFY },
+            { TXT_switch_to_brush,               Action_MODE_PEN,                 MiltonMode::PEN,                 loc(TXT_pen_name),  GuiIcon_BRUSH },
+            { TXT_switch_to_eraser,              Action_MODE_ERASER,              MiltonMode::ERASER,              loc(TXT_eraser_name), GuiIcon_ERASE },
+            { TXT_Action_MODE_BLUR,              Action_MODE_BLUR,                MiltonMode::BLUR,                loc(TXT_blur),   GuiIcon_BLUR  },
+            { TXT_Action_MODE_LIQUEFY,           Action_MODE_LIQUEFY,             MiltonMode::LIQUEFY,             loc(TXT_Action_MODE_LIQUEFY), GuiIcon_LIQUEFY },
             { TXT_switch_to_primitive_line,      Action_MODE_PRIMITIVE_LINE,      MiltonMode::PRIMITIVE_LINE,      loc(TXT_ui_line),   GuiIcon_LINE  },
             { TXT_switch_to_primitive_rectangle, Action_MODE_PRIMITIVE_RECTANGLE, MiltonMode::PRIMITIVE_RECTANGLE, loc(TXT_ui_rect),   GuiIcon_RECT  },
             { TXT_switch_to_primitive_grid,      Action_MODE_PRIMITIVE_GRID,      MiltonMode::PRIMITIVE_GRID,      loc(TXT_switch_to_primitive_grid),   GuiIcon_GRID  },
             { TXT_Action_MODE_FILL,              Action_MODE_FILL,                MiltonMode::FILL,                loc(TXT_ui_fill),   GuiIcon_FILL  },
-            { TXT_Action_MODE_MEMBRANE,          Action_MODE_MEMBRANE,            MiltonMode::MEMBRANE,          "Membrane", GuiIcon_MEMBRANE },
+            { TXT_Action_MODE_MEMBRANE,          Action_MODE_MEMBRANE,            MiltonMode::MEMBRANE,          loc(TXT_Action_MODE_MEMBRANE), GuiIcon_MEMBRANE },
         };
         const ImVec2 button(s*kToolButtonSize, s*kToolButtonSize);
         const f32 tool_icon = s*24;
@@ -468,6 +468,7 @@ gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
         if ( gui_small_icon_button("delete_pattern", GuiIcon_TRASH, "-") ) {
             const i32 index = selection - 1;
             if ( brush_library_remove_pattern(&library, selection) ) {
+                vulkan_presenter.forget(thumbnails[index]);
                 glDeleteTextures(1, &thumbnails[index]);
                 thumbnails.erase(thumbnails.begin() + index);
             } else {
@@ -509,7 +510,7 @@ gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
                     if ( selected ) {
                         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
                     }
-                    const auto image = (ImTextureID)(intptr_t)thumbnail;
+                    const auto image = gui_texture_id(thumbnail);
                     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2((float)padding, (float)padding));
                     if ( ImGui::ImageButton("##pattern", image, ImVec2(image_size, image_size), ImVec2(0, 0), ImVec2(1, 1),
                                             ImVec4(0.12f, 0.12f, 0.12f, 1.0f)) ) {
@@ -559,7 +560,7 @@ gui_presets_section(Milton* milton)
         for (const BrushPreset& preset : presets) { n += preset.kind == kind; }
         presets.emplace_back();
         NamedBrushPreset* p = &presets.back();
-        snprintf(p->name, sizeof(p->name), "%s %d", kind == BrushEnum_PEN ? "Brush" : "Eraser", n + 1);
+        snprintf(p->name, sizeof(p->name), "%s %d", kind == BrushEnum_PEN ? loc(TXT_pen_name) : loc(TXT_eraser_name), n + 1);
         preset_capture(milton, p, kind);
         p->corner_radius = milton->brushes[kind].corner_radius;
         p->bitmap_pattern = bitmap_enabled ? library.bitmap_patterns[kind] : 0;
@@ -892,7 +893,7 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 ImGui::BeginTooltip();
                 const ImVec4 highlight = milton->settings->light_theme ? ImVec4(0.65f, 0.25f, 0.02f, 1)
                                                                       : ImVec4(1, 0.68f, 0.26f, 1);
-                ImGui::TextColored(highlight, "EXPERIMENTAL");
+                ImGui::TextColored(highlight, "%s", loc(TXT_experimental));
                 ImGui::TextUnformatted(loc(TXT_ui_moves_paint_opacity_toward_the_most_common));
                 ImGui::EndTooltip();
             }

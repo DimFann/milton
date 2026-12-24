@@ -9,6 +9,7 @@
 
 #include "memory.h"
 #include "platform.h"
+#include "localization.h"
 
 template <typename T>
 struct DArray
@@ -50,7 +51,7 @@ grow(DArray<T>* arr)
     if ( arr->data ) {
         arr->data = (T*)mlt_realloc(arr->data, (size_t)(arr->capacity*sizeof(T)), "DArray");
         if ( arr->data == NULL ) {
-            milton_die_gracefully("Milton ran out of memory :(");
+            milton_die_gracefully(loc(TXT_fatal_memory));
         }
     }
     else {

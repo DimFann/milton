@@ -752,6 +752,9 @@ test_optimize()
 extern "C" int
 main(int argc, char** argv)
 {
+    if (argc == 2 && strcmp(argv[1],"--vulkan") == 0) {
+        return test_vulkan_presenter() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--framework") == 0 ) {
         bool ok = test_framework();
         printf("Framework, MLTA, pen and localization %s\n", ok ? "passed" : "FAILED");

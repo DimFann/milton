@@ -11,6 +11,7 @@
 #include "utils.h"
 #include "vector.h"
 #include "input/sdl3_pen.h"
+#include "input/shortcuts.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -51,6 +52,7 @@ struct PlatformState
     v2i pointer;
 
     b32 is_space_down;
+    mlt::HeldActions<4> held;
     b32 is_pointer_down;
     b32 is_middle_button_down;
     b32 is_right_button_down;
@@ -167,6 +169,7 @@ enum FileKind
 {
     FileKind_IMAGE,
     FileKind_MILTON_CANVAS,
+    FileKind_MLTA,
     FileKind_VIDEO_AVI,
     FileKind_VIDEO_MP4,
     FileKind_VIDEO_WEBM,

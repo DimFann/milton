@@ -205,7 +205,7 @@ gpu_clip_mask_polygon(RenderBackend* r, const StrokeMask* mask, double lo_x, dou
 {
     i64 n = mask->count;
     double* in = (double*)malloc((size_t)n * 2 * sizeof(double));
-    if ( !in ) { milton_die_gracefully("Cannot allocate mask geometry."); }
+    if ( !in ) { milton_die_gracefully(loc(TXT_fatal_mask_geometry)); }
     for ( i64 i = 0; i < n; ++i ) {
         in[2*i] = canvas_coordinate_difference(mask->points[i].x, r->render_center.x);
         in[2*i + 1] = canvas_coordinate_difference(mask->points[i].y, r->render_center.y);
@@ -216,7 +216,7 @@ gpu_clip_mask_polygon(RenderBackend* r, const StrokeMask* mask, double lo_x, dou
         double bound = edge == 0 ? lo_x : edge == 1 ? hi_x : edge == 2 ? lo_y : hi_y;
         double sign = (edge % 2 == 0) ? 1.0 : -1.0;
         double* out = (double*)malloc((size_t)n * 4 * sizeof(double));  // At most two outputs per input.
-        if ( !out ) { milton_die_gracefully("Cannot allocate mask geometry."); }
+        if ( !out ) { milton_die_gracefully(loc(TXT_fatal_mask_geometry)); }
         i64 m = 0;
         for ( i64 i = 0; i < n; ++i ) {
             double* a = &in[2*i];
@@ -353,7 +353,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             }
             Stroke strand = {};
             if ( !bristle_strand(*stroke, stroke->bristles->tips[i], points.data(), angles.data(), &strand) ) {
-                milton_die_gracefully("Bristle geometry exceeds canvas limits.");
+                milton_die_gracefully(loc(TXT_fatal_bristle_bounds));
             }
             strand.mask = nullptr;
             strand.render_handle = reinterpret_cast<RenderHandle>(&render_element->bristle_elements[i]);
@@ -480,6 +480,12 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                     dab_phase = (f32)bitmap_dab_phase(bitmap_phase, offset, bitmap_spacing);
                     if ( !was_clipped && stroke->angles ) { angle_b = angle_a + bitmap_angle_delta(angle_a, angle_b); }
                     bitmap_phase = bitmap_dab_phase(bitmap_phase, length, bitmap_spacing);
+                }
+                // A half turn describes the same symmetric tip. Keep identical
+                // endpoints bitwise equal before interpolation on different GPUs.
+                if (!brush.bitmap && (brush.shape == BrushShape_RECTANGLE || brush.shape == BrushShape_ELLIPSE)
+                    && angle_a != angle_b && fabsf(remainderf(angle_b-angle_a,3.14159265f)) < 0.000001f) {
+                    angle_a = angle_b = remainderf(angle_a,3.14159265f);
                 }
                 // Pad by one pixel so the anti-aliased rim is inside the geometry.
                 float pad = (float)padding_scale;

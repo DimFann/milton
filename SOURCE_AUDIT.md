@@ -51,6 +51,25 @@ The notice in `src/ui/messages.inl` covers the retained English text from
   matching graphics call was insufficient to attribute the video exporter
   to upstream.
 
+## Framework extraction review
+
+Rechecked the upstream master ref at the same commit. Compared 91 matching
+source paths with upstream line history using whitespace-insensitive Git
+blame, including the original files for the split fragments above.
+For the SDL lifecycle comparison, history was bounded at January 2016
+because earlier blobs were unavailable locally. Of 191 matching distinct
+substantive lines in that fragment, 184 traced to Sergio Gonzalez. The
+seven files without substantive matches under the filter are mostly
+preprocessor directives or empty placeholders. They retain their original
+upstream notices. The migrated fragments with substantive matches include
+lines attributed to Sergio Gonzalez. Additional authors occur in upstream
+history. This check does not assign authorship to an entire mixed file.
+
+The CPU spectral code in `src/brushes/pigment.h` uses the seven-band data
+from the local spectral shader and keeps Ronald van Wijnen's MIT notice.
+The membrane and speckle routines came from this fork's selection and brush
+code. No new Sergio Gonzalez notice was applied to these extractions.
+
 ## Remaining review
 
 Repeat the comparison at the final migration commit. Examine individual

@@ -363,7 +363,7 @@ sel_overlay_path(ImDrawList* dl, CanvasView* view, const v2l* points, i64 count,
     if ( capacity < sampled ) {
         free(pts);
         pts = (ImVec2*)malloc(sizeof(ImVec2) * (size_t)sampled);
-        if ( !pts ) { milton_die_gracefully("Cannot allocate selection overlay points."); }
+        if ( !pts ) { milton_die_gracefully(loc(TXT_fatal_selection_points)); }
         capacity = sampled;
     }
     b32 normal = true;
@@ -553,33 +553,33 @@ selection_draw_overlay(Milton* milton)
             }
         }
         if ( s->toast_until && (i32)(s->toast_until - SDL_GetTicks()) > 0 ) {
-            char msg[64];
+            char msg[256];
             if ( s->toast_n == -12 ) {
-                snprintf(msg, sizeof(msg), "Membrane needs a completed view of the canvas");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_membrane_wait));
             } else if ( s->toast_n == -11 ) {
-                snprintf(msg, sizeof(msg), "Membrane selection exceeds size or precision limits");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_membrane_limit));
             } else if ( s->toast_n == -10 ) {
-                snprintf(msg, sizeof(msg), "Cannot fill a hidden layer");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_fill_hidden));
             } else if ( s->toast_n == -9 ) {
-                snprintf(msg, sizeof(msg), "Fill needs an active selection");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_fill_empty));
             } else if ( s->toast_n == -8 ) {
-                snprintf(msg, sizeof(msg), "Fill exceeds canvas limits");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_fill_limit));
             } else if ( s->toast_n == -7 ) {
-                snprintf(msg, sizeof(msg), "No strokes in the selection");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_empty_strokes));
             } else if ( s->toast_n == -6 ) {
-                snprintf(msg, sizeof(msg), "Selection cancelled: coordinate or precision limit");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_selection_limit));
             } else if ( s->toast_n == -5 ) {
-                snprintf(msg, sizeof(msg), "Navigation stopped: canvas coordinate limit");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_navigation_limit));
             } else if ( s->toast_n == -4 ) {
-                snprintf(msg, sizeof(msg), "Stroke cancelled: invalid grid dimensions");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_invalid_grid));
             } else if ( s->toast_n == -3 ) {
-                snprintf(msg, sizeof(msg), "Stroke cancelled: canvas coordinate limit");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_stroke_limit));
             } else if ( s->toast_n == -2 ) {
-                snprintf(msg, sizeof(msg), "Lasso exceeds precision limits");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_lasso_limit));
             } else if ( s->toast_n < 0 ) {
-                snprintf(msg, sizeof(msg), "Selection transform exceeds canvas limits");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_transform_limit));
             } else {
-                snprintf(msg, sizeof(msg), s->toast_n ? "Removed %d fully erased strokes" : "No fully erased strokes found", s->toast_n);
+                snprintf(msg, sizeof(msg), s->toast_n ? loc(TXT_removed_strokes) : loc(TXT_none_removed), s->toast_n);
             }
             ImVec2 ts = ImGui::CalcTextSize(msg);
             dl->AddText(ImVec2((ImGui::GetIO().DisplaySize.x - ts.x) * 0.5f, ui * 8 + ((milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED) ? ui * 48 : 0.0f)), light, msg);

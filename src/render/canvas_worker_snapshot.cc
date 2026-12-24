@@ -346,7 +346,7 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
     }
     const size_t extra = stroke->bristles ? sizeof(SpeckleMap) : 0;
     CanvasSnapshotStroke* copy = (CanvasSnapshotStroke*)calloc(1, sizeof(*copy) + extra);
-    if ( !copy ) { milton_die_gracefully("Cannot allocate canvas stroke snapshot."); }
+    if ( !copy ) { milton_die_gracefully(loc(TXT_fatal_stroke_snapshot)); }
     SDL_SetAtomicInt(&copy->refs, 1);
     copy->key = tile_stroke_key(stroke, position);
     copy->data = *stroke;
@@ -361,20 +361,20 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
     copy->data.points = (v2l*)calloc(count, sizeof(v2l));
     copy->data.pressures = (f32*)calloc(count, sizeof(f32));
     if ( !copy->data.points || !copy->data.pressures ) {
-        milton_die_gracefully("Cannot allocate canvas sample snapshot.");
+        milton_die_gracefully(loc(TXT_fatal_sample_snapshot));
     }
     memcpy(copy->data.points, stroke->points, count * sizeof(v2l));
     memcpy(copy->data.pressures, stroke->pressures, count * sizeof(f32));
     copy->data.angles = NULL;
     if ( stroke->angles ) {
         copy->data.angles = (f32*)calloc(count, sizeof(f32));
-        if ( !copy->data.angles ) { milton_die_gracefully("Cannot allocate canvas angle snapshot."); }
+        if ( !copy->data.angles ) { milton_die_gracefully(loc(TXT_fatal_angle_snapshot)); }
         memcpy(copy->data.angles, stroke->angles, count * sizeof(f32));
     }
     copy->data.mask = stroke_mask_copy(stroke->mask);
 #if STROKE_DEBUG_VIZ
     copy->data.debug_flags = (int*)calloc(count, sizeof(int));
-    if ( !copy->data.debug_flags ) { milton_die_gracefully("Cannot allocate stroke debug snapshot."); }
+    if ( !copy->data.debug_flags ) { milton_die_gracefully(loc(TXT_fatal_debug_copy)); }
     if ( stroke->debug_flags ) { memcpy(copy->data.debug_flags, stroke->debug_flags, count * sizeof(int)); }
 #endif
     return copy;
@@ -455,7 +455,7 @@ static CanvasSnapshot*
 canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
 {
     CanvasSnapshot* scene = (CanvasSnapshot*)calloc(1, sizeof(*scene));
-    if ( !scene ) { milton_die_gracefully("Cannot allocate canvas snapshot."); }
+    if ( !scene ) { milton_die_gracefully(loc(TXT_fatal_canvas_snapshot)); }
     SDL_SetAtomicInt(&scene->refs, 1);
     for ( Layer* source = r->tile_root; source; source = source->next ) {
         CanvasSnapshotLayer layer = {};

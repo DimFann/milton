@@ -1,0 +1,141 @@
+#pragma once
+
+#include "sampler.h"
+#include "pigment.h"
+
+namespace mlt {
+
+struct Pixel {
+    float rgb[3]{};
+    float alpha = 0;
+
+    void over(const Pixel& source, float coverage, bool preserve = false)
+    {
+        const float a = source.alpha*coverage;
+        const float out = a + alpha*(1-a);
+        if (out <= 0) return;
+        for (int i=0; i<3; ++i) rgb[i] += (source.rgb[i]-rgb[i])*(a/out);
+        alpha = preserve ? std::fmax(alpha, a) : out;
+    }
+
+    static Pixel from_rgba(std::uint32_t rgba)
+    {
+        return {{float(rgba>>24)/255, float((rgba>>16)&255)/255, float((rgba>>8)&255)/255},
+                float(rgba&255)/255};
+    }
+};
+
+namespace composite {
+
+inline int kernel(std::int64_t radius, const Viewport& view)
+{
+    return int(std::fmin(32., std::fmax(1., double(radius)/view.units_per_pixel)));
+}
+
+// Separable sliding box filter. Store premultiplied RGB or pigment absorption
+// while filtering so transparent pixels contribute no color.
+inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spectral,
+                 const std::vector<float>* mask = nullptr, float opacity = 1)
+{
+    using pigment::Spectrum;
+    auto encode = [spectral](const Pixel& p) {
+        if (spectral) return pigment::encode(p.rgb, p.alpha);
+        Spectrum s;
+        s.alpha = p.alpha;
+        for (int i=0; i<3; ++i) s.correction[i] = p.rgb[i]*p.alpha;
+        return s;
+    };
+    std::vector<Spectrum> horizontal(pixels.size());
+    const float step = 1.f/(2*radius+1);
+    for (int y=0; y<h; ++y) {
+        Spectrum sum;
+        for (int x=-radius; x<w; ++x) {
+            if (x+radius < w) accumulate(sum, encode(pixels[y*w+x+radius]), step);
+            if (x>radius) accumulate(sum, encode(pixels[y*w+x-radius-1]), -step);
+            if (x>=0) horizontal[y*w+x] = sum;
+        }
+    }
+    for (int x=0; x<w; ++x) {
+        Spectrum sum;
+        for (int y=-radius; y<h; ++y) {
+            if (y+radius < h) accumulate(sum, horizontal[(y+radius)*w+x], step);
+            if (y>radius) accumulate(sum, horizontal[(y-radius-1)*w+x], -step);
+            if (y<0) continue;
+            int index = y*w+x;
+            float a = mask ? (*mask)[index]*opacity : 1.f;
+            if (a <= 0) continue;
+            Pixel& p = pixels[index];
+            Spectrum result;
+            accumulate(result, sum, a);
+            if (a<1) accumulate(result, encode(p), 1-a);
+            p.alpha = unit(result.alpha);
+            if (p.alpha < 0.000001f) p = {};
+            else if (spectral) pigment::decode(result, p.rgb);
+            else for (int j=0; j<3; ++j) p.rgb[j] = unit(result.correction[j]/p.alpha);
+        }
+    }
+}
+
+inline float coverage(const Dab& d, const Brush& brush, float dx, float dy)
+{
+    float distance = std::hypot(dx,dy)-d.radius;
+    float extent = d.radius;
+    if (d.aspect != 1) {
+        const float c = std::cos(d.angle), s = std::sin(d.angle);
+        distance = (std::hypot(dx*c+dy*s,(dy*c-dx*s)/d.aspect)-d.radius)*d.aspect;
+        extent *= d.aspect;
+    }
+    if (d.tip == Tip::rectangle) {
+        const float c = std::cos(d.angle), s = std::sin(d.angle);
+        extent *= brush.aspect;
+        const float corner = extent * brush.corner;
+        float x = std::abs(dx*c + dy*s) - d.radius + corner;
+        float y = std::abs(dy*c - dx*s) - extent + corner;
+        distance = std::hypot(std::fmax(x,0.f), std::fmax(y,0.f))
+                 + std::fmin(std::fmax(x,y),0.f) - corner;
+    }
+    return d.opacity * unit((0.5f-distance)/std::fmax(1.f,extent*(1-brush.hardness)));
+}
+
+inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
+                  std::vector<Pixel>& layer, std::vector<float>& mask)
+{
+    const auto& brush = stroke.brush;
+    const auto mode = brush.mode;
+    mask.assign(layer.size(), mode == PaintMode::fill ? 1.f : 0.f);
+    if (mode != PaintMode::fill && !sample_stroke(stroke, view, w, h, [&](const Dab& d) {
+        const float margin = d.radius*1.5f+1;
+        const int left = int(std::fmin(float(w),std::fmax(0.f,d.x-margin)));
+        const int top = int(std::fmin(float(h),std::fmax(0.f,d.y-margin)));
+        const int right = int(std::fmax(0.f,std::fmin(float(w),d.x+margin)));
+        const int bottom = int(std::fmax(0.f,std::fmin(float(h),d.y+margin)));
+        for (int y=top; y<bottom; ++y) for (int x=left; x<right; ++x) {
+            float& m = mask[y*w+x];
+            m = std::fmax(m, coverage(d,brush,x-d.x,y-d.y));
+        }
+        return true;
+    })) return false;
+
+    Pixel ink = Pixel::from_rgba(brush.rgba);
+    const bool soften = mode == PaintMode::blur || mode == PaintMode::spectral_blur;
+    bool any = false;
+    for (int i=0; i<w*h; ++i) {
+        float& a = mask[i];
+        if (a == 0) continue;
+        if (!stroke.masks.empty()) {
+            Point point;
+            if (!view.to_canvas({i%w,i/w},point)) a = 0;
+            else for (const auto& region : stroke.masks) if (!region.contains(point)) { a = 0; break; }
+            if (!a) continue;
+        }
+        any = true;
+        if (mode == PaintMode::cut) layer[i] = {};
+        else if (mode == PaintMode::erase) layer[i].alpha *= 1-a*ink.alpha;
+        else if (!soften) layer[i].over(ink,a,brush.preserve_opacity);
+    }
+    if (any && soften) blur(layer,w,h,kernel(brush.radius,view),mode == PaintMode::spectral_blur,&mask,ink.alpha);
+    return true;
+}
+
+} // namespace composite
+} // namespace mlt

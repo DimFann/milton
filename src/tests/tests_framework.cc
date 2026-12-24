@@ -54,7 +54,27 @@ static bool test_sdl3_pen_events()
 
 static bool test_framework()
 {
-    if (!test_sdl3_pen_events()) return false;
+    static_assert(Binding::F1 == -2 && Binding::F12 == -13);
+    for (int i=0; i<12; ++i) if (mlt::shortcut_key(SDLK_F1+i) != -2-i) return false;
+    for (int i=0; i<9; ++i) if (mlt::shortcut_key(SDLK_KP_1+i) != '1'+i) return false;
+    if (mlt::shortcut_key(SDLK_KP_0) != '0' || mlt::shortcut_key(SDLK_KP_ENTER) != '\r') return false;
+    mlt::HeldActions<4> held{};
+    SDL_KeyboardEvent key{};
+    key.key = SDLK_P;
+    key.scancode = SDL_SCANCODE_P;
+    key.mod = SDL_KMOD_ALT;
+    held.press(key,ActionRelease_PEEK_OUT);
+    key.mod = SDL_KMOD_NONE;
+    key.key = SDLK_Q;
+    int released = 0;
+    if (!held.finish(&key,[&](int id){ released=id; }) || released != ActionRelease_PEEK_OUT
+        || held.finish(nullptr,[](int){})) return false;
+    held.press(key,ActionRelease_DRAG_ZOOM);
+    held.press(key,ActionRelease_TRANSFORM);
+    int count = 0;
+    held.finish(nullptr,[&](int){ ++count; });
+    if (count != 2) return false;
+    if (!test_scene() || !test_sdl3_pen_events()) return false;
     mlt::Document doc;
     mlt::Viewport view{{INT64_MIN+10, INT64_MAX-10}, {80,80}, 1};
     mlt::Point point;
@@ -98,6 +118,11 @@ static bool test_framework()
     event.ptouch.pen_state = SDL_PEN_INPUT_DOWN | SDL_PEN_INPUT_ERASER_TIP;
     if (!pen.process(event, 4) || pen.sample.pressure != 0.625f ||
         !(pen.sample.buttons & SDL_PEN_INPUT_ERASER_TIP)) return false;
+    mlt::TabletFrame tablet{};
+    tablet.has_tilt = true;
+    tablet.tilt_degrees = 75;
+    pen.frame(event.type,tablet);
+    if (tablet.has_tilt || tablet.tilt_degrees != 0 || tablet.orientation != -1) return false;
     event.type = SDL_EVENT_PEN_PROXIMITY_OUT;
     if (!pen.process(event, 4) || pen.sample.proximity || pen.sample.axes) return false;
 

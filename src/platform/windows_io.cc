@@ -29,6 +29,7 @@ struct FileDialogText {
                 break;
             case FileKind_BRUSH_PATTERN: append(TXT_filter_png, L"*.png"); ofn.lpstrDefExt = L"png"; break;
             case FileKind_SPECKLE_MAP: append(TXT_filter_spkl, L"*.spkl"); ofn.lpstrDefExt = L"spkl"; break;
+            case FileKind_MLTA: append(TXT_filter_mlta, L"*.mlta"); ofn.lpstrDefExt = L"mlta"; break;
             case FileKind_MILTON_CANVAS: append(TXT_filter_mlt, L"*.mlt"); ofn.lpstrDefExt = L"mlt"; break;
             case FileKind_VIDEO_AVI: append(TXT_filter_avi, L"*.avi"); ofn.lpstrDefExt = L"avi"; break;
             case FileKind_VIDEO_MP4: append(TXT_filter_mp4, L"*.mp4"); ofn.lpstrDefExt = L"mp4"; break;
@@ -169,7 +170,7 @@ platform_fname_at_exe(PATH_CHAR* fname, size_t len)
     DWORD path_len = GetModuleFileNameW(NULL, fname, (DWORD)len);
     if (path_len > len)
     {
-        milton_die_gracefully("Milton's install directory has a path that is too long.");
+        milton_die_gracefully(loc(TXT_fatal_install_path));
     }
 
     {  // Remove the exe name
@@ -271,7 +272,7 @@ platform_fname_at_config(PATH_CHAR* fname, size_t len)
     BOOL api_result = FALSE;
 
     if ( !SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA | CSIDL_FLAG_CREATE, NULL, 0, path)) ) {
-        milton_die_gracefully("Couldn't locate our prefpath");
+        milton_die_gracefully(loc(TXT_fatal_config_missing));
     }
 
     new_wpath_len = lstrlenW(worg) + lstrlenW(wapp) + lstrlenW(path) + (size_t)3;
@@ -285,7 +286,7 @@ platform_fname_at_config(PATH_CHAR* fname, size_t len)
             auto last_error = GetLastError();
             if ( last_error != ERROR_ALREADY_EXISTS ) {
                 win32_print_error((int)last_error);
-                milton_die_gracefully("Unexpected error when getting file name at config directory.");
+                milton_die_gracefully(loc(TXT_fatal_config_name));
             }
         }
 
@@ -297,7 +298,7 @@ platform_fname_at_config(PATH_CHAR* fname, size_t len)
             auto last_error = GetLastError();
             if ( last_error != ERROR_ALREADY_EXISTS ) {
                 win32_print_error((int)last_error);
-                milton_die_gracefully("Unexpected error when getting file name at config directory.");
+                milton_die_gracefully(loc(TXT_fatal_config_name));
             }
         }
 

@@ -1149,7 +1149,7 @@ stroke_mask_create(const v2l* points, i32 count)
     if ( !points || count < 3 ) { return NULL; }
     StrokeMask* mask = (StrokeMask*)calloc(1, sizeof(StrokeMask));
     v2l* copy = (v2l*)calloc((size_t)count, sizeof(v2l));
-    if ( !mask || !copy ) { milton_die_gracefully("Cannot allocate selection mask."); }
+    if ( !mask || !copy ) { milton_die_gracefully(loc(TXT_fatal_selection_mask)); }
     memcpy(copy, points, (size_t)count * sizeof(v2l));
     mask->serial = (u64)SDL_AddAtomicInt(&g_stroke_mask_serial, 1) + 1;
     mask->shape = mask->serial;

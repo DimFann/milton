@@ -215,7 +215,7 @@ milton_write_canvas(Milton* milton)
                       could_write_layer_contents && layer;
                       layer=layer->next  ) {
                     if ( layer->strokes.count > INT_MAX ) {
-                        milton_die_gracefully("FATAL. Number of strokes in layer greater than can be stored in file format. ");
+                        milton_die_gracefully(loc(TXT_fatal_stroke_count));
                     }
                     i32 num_strokes = (i32)layer->strokes.count;
                     char* name = layer->name;
@@ -545,7 +545,7 @@ milton_write_canvas(Milton* milton)
 
     }
     else {
-        milton_die_gracefully("Could not create file for saving! ");
+        milton_die_gracefully(loc(TXT_fatal_create_output));
     }
     u64 bytes_written = end_data_tracking();
     return bytes_written;
@@ -619,7 +619,7 @@ milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h)
     {
         size_t sz = PATH_STRLEN(fname);
         if ( sz > ((1u << 31) -1) ) {
-            milton_die_gracefully("A really, really long file name. This shouldn't happen.");
+            milton_die_gracefully(loc(TXT_fatal_path_length));
         }
         len = (int)sz;
     }

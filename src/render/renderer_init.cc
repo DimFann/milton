@@ -49,8 +49,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
     if ( high_precision_canvas && !gpu_supports_high_precision_canvas() ) {
         if ( r->background_context ) { return false; }
         if ( picker ) {
-            platform_dialog("High-precision canvas rendering is unavailable. Using standard precision; see the log.",
-                            "Rendering error");
+            platform_dialog(loc(TXT_precision_warning), loc(TXT_render_error));
         }
         high_precision_canvas = false;
     }

@@ -1,0 +1,107 @@
+#include "canvas/raster.h"
+#include "tools/edit.h"
+#include "persistence/mlta.h"
+
+static bool test_framework_export()
+{
+    auto layer = std::make_unique<Layer>();
+    layer->alpha = 1;
+    layer->flags = LayerFlags_VISIBLE;
+    layer->strokes.count = 1;
+    auto& stroke = layer->strokes.root.data[0];
+    stroke.brush = default_brush();
+    stroke.brush.color = {0.25f,0.5f,0,0.5f};
+    stroke.brush.shape = BrushShape_BRISTLE;
+    stroke.bristles = &DEFAULT_BRISTLES;
+    stroke.num_points = 1;
+    v2l points[] = {{123,456}};
+    float pressure[] = {0.8f};
+    stroke.points = points;
+    stroke.pressures = pressure;
+    CanvasState canvas{};
+    canvas.root_layer = canvas.working_layer = layer.get();
+    CanvasView view{};
+    view.scale = 123;
+    view.pan_center = {123,456};
+    view.zoom_center = {10,20};
+    mlt::mlta::Bytes bytes;
+    mlt::Document doc;
+    mlt::mlta::Presentation meta;
+    if (!framework_export(&canvas,view,bytes) || !mlt::mlta::decode(bytes,doc,&meta)) return false;
+    if (doc.size() != 1 || doc.stroke(0).brush.rgba != 0x80ff0080 || !doc.stroke(0).brush.bristles
+        || !speckle_map_equal(DEFAULT_BRISTLES,*doc.stroke(0).brush.bristles)
+        || meta.view.units_per_pixel != 123 || meta.view.center.y != 456 || meta.view.anchor.x != 10)
+        return false;
+    stroke.group_id = 1;
+    return !framework_export(&canvas,view,bytes);
+}
+
+static bool test_scene()
+{
+#define SCENE_CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "Scene check failed at %d\n", __LINE__); return false; } } while (0)
+    SCENE_CHECK(test_framework_export());
+    mlt::Document doc;
+    mlt::Viewport view;
+    view.units_per_pixel = 1;
+    mlt::Brush ink;
+    ink.rgba = 0xff0000ff;
+    ink.radius = 4;
+    mlt::Mask mask{{{3,3},{37,3},{37,30},{3,30}}};
+    SCENE_CHECK(mlt::fill(doc,ink,mask));
+    auto saved = doc.snapshot();
+    SCENE_CHECK(doc.set_layer({11,"blue",0.5f}));
+    ink.rgba = 0x0000ffff;
+    SCENE_CHECK(doc.begin(ink,{{0,12}}) && doc.append({{49,12}}));
+    auto preview = doc.snapshot();
+    SCENE_CHECK(doc.current(preview) && doc.commit() && !doc.current(preview));
+    SCENE_CHECK(saved.scene->strokes.size() == 1 && !doc.current(saved));
+    mlt::Frame frame;
+    SCENE_CHECK(mlt::render(doc.snapshot(),view,50,35,frame,nullptr,16));
+    auto channel = [&](int x,int y,int c) { return frame.pixels[4*(y*50+x)+c]; };
+    SCENE_CHECK(channel(20,12,0)==128 && channel(20,12,2)==128 && channel(20,12,3)==255);
+    SCENE_CHECK(channel(2,5,3)==0 && channel(20,5,3)==255);
+    std::vector<std::uint8_t> selected;
+    SCENE_CHECK(mlt::membrane::select(frame,{10,6},selected) && selected[6*50+10] && !selected[0]);
+    SCENE_CHECK(!mlt::membrane::select(frame,{0,0},selected));
+    SCENE_CHECK(doc.remove_layer(0) && doc.size()==1 && doc.undo() && doc.size()==2 && doc.redo());
+    SCENE_CHECK(doc.undo() && doc.active_layer()==11);
+    for (auto mode : {mlt::PaintMode::erase,mlt::PaintMode::cut}) {
+        ink.mode = mode;
+        SCENE_CHECK(doc.begin(ink,{{20,12}}) && doc.commit());
+        SCENE_CHECK(mlt::render(doc.snapshot(),view,50,35,frame) && channel(20,12,0)==255);
+        SCENE_CHECK(doc.undo());
+    }
+    for (auto mode : {mlt::PaintMode::blur,mlt::PaintMode::spectral_blur}) {
+        ink.mode = mode;
+        SCENE_CHECK(doc.begin(ink,{{20,16}}) && doc.commit());
+        SCENE_CHECK(mlt::render(doc.snapshot(),view,50,35,frame,nullptr,16));
+        SCENE_CHECK(channel(20,16,2)>0 && channel(20,16,2)<128);
+        mlt::Frame full;
+        SCENE_CHECK(mlt::render(doc.snapshot(),view,50,35,full));
+        for (std::size_t i=0; i<frame.pixels.size(); ++i)
+            SCENE_CHECK(std::abs(int(frame.pixels[i])-full.pixels[i])<=1);
+    }
+    mlt::Frame previous,reference;
+    SCENE_CHECK(mlt::render(doc.snapshot(),view,512,128,previous));
+    ink.mode = mlt::PaintMode::paint;
+    SCENE_CHECK(doc.begin(ink,{{450,80}}) && doc.commit());
+    SCENE_CHECK(mlt::render(doc.snapshot(),view,512,128,previous) && previous.rendered_tiles==1);
+    SCENE_CHECK(mlt::render(doc.snapshot(),view,512,128,reference) && previous.pixels==reference.pixels);
+    SCENE_CHECK(doc.undo() && mlt::render(doc.snapshot(),view,50,35,frame));
+    std::atomic_bool cancel{true};
+    SCENE_CHECK(!mlt::render(saved,view,50,35,frame,&cancel) && doc.current(frame.source));
+    mlt::mlta::Bytes bytes,copy;
+    mlt::Document loaded;
+    SCENE_CHECK(mlt::mlta::encode(doc,bytes) && mlt::mlta::decode(bytes,loaded));
+    SCENE_CHECK(loaded.layers().size()==2 && loaded.active_layer()==11 && !loaded.undo());
+    SCENE_CHECK(mlt::mlta::encode(loaded,copy) && bytes==copy);
+    bytes.pop_back();
+    SCENE_CHECK(!mlt::mlta::decode(bytes,loaded) && loaded.size()==doc.size());
+    SCENE_CHECK(mlt::liquefy(doc,{20,16},6,{1,0}) && doc.stroke(3).samples[0].point.x==21);
+    SCENE_CHECK(doc.undo() && doc.stroke(3).samples[0].point.x==20);
+    SCENE_CHECK(mlt::transform(doc,{{10,10},{30,30}},{0,0},{5,0},1,0) && doc.stroke(3).samples[0].point.x==25);
+    mlt::Point p;
+    SCENE_CHECK(mlt::project({0,0},{6,2},{10,10},p) && p.x==4 && p.y==4);
+#undef SCENE_CHECK
+    return true;
+}

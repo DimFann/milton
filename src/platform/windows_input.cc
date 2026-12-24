@@ -518,8 +518,8 @@ platform_get_gl_proc(char* name)
         else {
             static const sz msglen = 128;
             char msg[msglen] = {};
-            snprintf(msg, msglen, "Could not load function %s\nYour GPU does not support Milton :(", name);
-            milton_log(msg);
+            snprintf(msg, msglen, loc(TXT_fatal_gl_symbol), name);
+            milton_log("%s",msg);
             milton_die_gracefully(msg);
         }
     }
@@ -664,7 +664,10 @@ milton_fatal(const char* message)
     milton_log("*** [FATAL] ***: \n\t");
     milton_log("%s\n", message);
 #if !defined(TESTING)
-    MessageBoxA(g_win32_window, message, "Milton fatal error (see milton.log)", MB_OK | MB_ICONERROR);
+    wchar_t body[2048] = {}, title[128] = {};
+    MultiByteToWideChar(CP_UTF8,0,message,-1,body,array_count(body));
+    MultiByteToWideChar(CP_UTF8,0,loc(TXT_fatal_title),-1,title,array_count(title));
+    MessageBoxW(g_win32_window,body,title,MB_OK | MB_ICONERROR);
 #endif
     exit(EXIT_FAILURE);
 }

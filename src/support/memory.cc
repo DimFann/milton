@@ -47,7 +47,7 @@ arena_init(size_t min_block_size, void* base)
         arena.size = arena.min_block_size;
     }
     else {
-        milton_die_gracefully("Could not allocate memory for arena.");
+        milton_die_gracefully(loc(TXT_fatal_arena));
     }
 
     ArenaFooter footer = {};
@@ -219,7 +219,7 @@ find_bucket_for_size(size_t sz)
         }
     }
     if ( bucket == NUM_MEMORY_DEBUG_BUCKETS ) {
-        milton_die_gracefully("[Memory debugger] Allocation too large.");
+        milton_die_gracefully(loc(TXT_fatal_memory_debug));
     }
     return bucket;
 }
@@ -233,7 +233,7 @@ mark_allocation(char* category, size_t size)
     u64 index = h%HASH_TABLE_SIZE;
 
     if ( g_allocation_categories[index] && strcmp(g_allocation_categories[index], category) != 0 ) {
-        milton_die_gracefully("We can't have collisions.\n");
+        milton_die_gracefully(loc(TXT_fatal_collision));
     }
 
     if ( index != HASH_TABLE_SIZE+1 ) {

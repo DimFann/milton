@@ -83,7 +83,7 @@ liquefy_finish(Milton* milton)
     op.layer_id = state->liquefy_layer_id;
     op.n = (i32)state->liquefy_edits.count;
     op.items = (SelOpItem*)calloc((size_t)op.n, sizeof(SelOpItem));
-    if ( !op.items ) { milton_die_gracefully("Cannot allocate Liquefy undo data."); }
+    if ( !op.items ) { milton_die_gracefully(loc(TXT_fatal_liquefy_history)); }
     for ( i32 i = 0; i < op.n; ++i ) { op.items[i] = state->liquefy_edits.data[i].item; }
     reset(&state->liquefy_edits);
     sel_push_op(milton, op);

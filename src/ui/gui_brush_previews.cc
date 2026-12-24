@@ -6,6 +6,7 @@ gui_upload_thumbnail(const u8* pixels, int size, GLuint texture = 0)
     GLint previous_texture = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
     if ( !texture ) { glGenTextures(1, &texture); }
+    vulkan_presenter.upload(texture,pixels,size,size);
     glBindTexture(GL_TEXTURE_2D, texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -117,7 +118,7 @@ gui_preset_preview(int index, const NamedBrushPreset& p, f32 side)
     const ImVec2 center = (pos + end) * 0.5f;
     const ImVec2 u(cosf(angle) * radius, sinf(angle) * radius);
     const ImVec2 v(-u.y, u.x);
-    draw->AddImageQuad((ImTextureID)(intptr_t)gui_stamp_texture(index, p),
+    draw->AddImageQuad(gui_texture_id(gui_stamp_texture(index, p)),
                        center - u - v, center + u - v, center + u + v, center - u + v,
                        ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1),
                        ImGui::GetColorU32(ImGuiCol_Text, clamp(p.alpha, 0.0f, 1.0f)));

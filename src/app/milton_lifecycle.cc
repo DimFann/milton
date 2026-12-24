@@ -254,7 +254,7 @@ milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
         if ( resized ) { upload_gui(milton); }
         else if ( milton->gl ) { gpu_update_canvas(milton->renderer, milton->canvas, milton->view); }
     } else {
-        milton_die_gracefully("Fatal error. Screen size is more than Milton can handle.");
+        milton_die_gracefully(loc(TXT_fatal_display_size));
     }
 }
 
@@ -529,7 +529,7 @@ milton_new_layer_with_id(Milton* milton, i32 new_id)
         layer->alpha = 1.0f;
         strokelist_init_bucket(&layer->strokes.root);
     }
-    snprintf(layer->name, MAX_LAYER_NAME_LEN, "Layer %d", layer->id);
+    snprintf(layer->name, MAX_LAYER_NAME_LEN, loc(TXT_layer_format), layer->id);
 
     if ( canvas->root_layer != NULL ) {
         Layer* top = layer::get_topmost(canvas->root_layer);
