@@ -4,6 +4,12 @@
 void
 gpu_release_data(RenderBackend* r)
 {
+    if (r->portable_canvas) {
+        portable_invalidate(r);
+        free(r->sampling_pixels);
+        r->sampling_pixels = nullptr;
+        return;
+    }
     gpu_cancel_open_preview(r);
     if ( r->opening.icon ) { glDeleteTextures(1, &r->opening.icon); }
     if ( r->opening.program ) { glDeleteProgram(r->opening.program); }

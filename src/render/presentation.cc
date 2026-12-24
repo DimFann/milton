@@ -1,14 +1,24 @@
+// OpenGL context attributes and version checks from upstream src/sdl_milton.cc.
+// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_opengl3.h"
 
-// The editor's canvas and worker share an OpenGL context group. The visible
-// window can either share that drawable or present through SDL GPU.
 struct EditorPresentation {
     SDL_Window* window = nullptr;
     SDL_Window* drawable = nullptr;
     SDL_GLContext context = nullptr;
     bool vulkan = false;
     int vsync = -1;
+
+#if USE_GL_3_2
+    static constexpr int gl_version_major = 3;
+    static constexpr int gl_version_minor = 2;
+#else
+    static constexpr int gl_version_major = 2;
+    static constexpr int gl_version_minor = 1;
+#endif
 
     void close()
     {
@@ -30,14 +40,41 @@ struct EditorPresentation {
     Texts try_open(mlt::GraphicsBackend backend, int width, int height, SDL_WindowFlags flags)
     {
         vulkan = backend == mlt::GraphicsBackend::Vulkan;
+        if (!vulkan) {
+            SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+            SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, gl_version_major);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, gl_version_minor);
+            SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, true);
+            #if USE_GL_3_2
+                SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+            #endif
+            #if MILTON_DEBUG
+                SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
+            #endif
+        }
         window = SDL_CreateWindow("Milton",width,height,flags | mlt::window_flags(backend));
         if (!window) return TXT_fatal_window_create;
-        if (vulkan && !vulkan_presenter.open(window,width,height)) return TXT_vulkan_failure;
-        drawable = vulkan ? vulkan_presenter.drawable : window;
-        context = SDL_GL_CreateContext(drawable);
-        if (!context) return TXT_fatal_gl_context;
-        if (!gl::load()) return TXT_fatal_gl_load;
-        if (vulkan && !vulkan_presenter.resize(width,height)) return TXT_vulkan_failure;
+        if (vulkan) {
+            if (!vulkan_presenter.open(window) || !vulkan_presenter.resize(width,height))
+                return TXT_vulkan_failure;
+        } else {
+            drawable = window;
+            context = SDL_GL_CreateContext(drawable);
+            if (!context) return TXT_fatal_gl_context;
+            if (!gl::load()) return TXT_fatal_gl_load;
+            int actual_major = 0;
+            int actual_minor = 0;
+            glGetIntegerv(GL_MAJOR_VERSION, &actual_major);
+            glGetIntegerv(GL_MINOR_VERSION, &actual_minor);
+            if ( !(actual_major == 0 && actual_minor == 0)
+                 && (actual_major < gl_version_major
+                     || (actual_major == gl_version_major && actual_minor < gl_version_minor)) ) {
+                return TXT_fatal_gl_version;
+            }
+            milton_log("Created OpenGL context with version %s\n", glGetString(GL_VERSION));
+            milton_log("    and GLSL %s\n", glGetString(GL_SHADING_LANGUAGE_VERSION));
+        }
 
         ImGui::CreateContext();
         ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
@@ -51,7 +88,7 @@ struct EditorPresentation {
                 && ImGui_ImplSDLRenderer3_Init(vulkan_presenter.renderer)
             : ImGui_ImplSDL3_InitForOpenGL(window,context) && ImGui_ImplOpenGL3_Init(version);
         if (!initialized) return TXT_fatal_imgui_init;
-        SDL_GL_SetSwapInterval(vulkan ? 0 : 1);
+        if (!vulkan) SDL_GL_SetSwapInterval(1);
         return TXT_Count;
     }
 
@@ -95,12 +132,11 @@ struct EditorPresentation {
     void compose(RenderBackend* canvas, bool visible)
     {
         ImGui::Render();
-        SDL_GL_MakeCurrent(drawable,context);
         if (vulkan) {
-            gpu_render_hud_picker(canvas);
             if (visible && !vulkan_presenter.compose(ImGui::GetDrawData()))
                 milton_die_gracefully(loc(TXT_vulkan_failure));
         } else {
+            SDL_GL_MakeCurrent(drawable,context);
             PUSH_GRAPHICS_GROUP("ImGui");
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             POP_GRAPHICS_GROUP();

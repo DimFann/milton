@@ -1,14 +1,12 @@
-// Exercise the GL-to-Vulkan bridge independently of user files and settings.
+// Exercise Vulkan without a GL context independently of user files and settings.
 static bool test_vulkan_presenter()
 {
     if (!SDL_Init(SDL_INIT_VIDEO)) return false;
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_CORE);
     EditorPresentation display;
     bool ok = display.try_open(mlt::GraphicsBackend::Vulkan,128,128,SDL_WINDOW_HIDDEN) == TXT_Count;
     auto* window = display.window;
     auto& v = vulkan_presenter;
+    ok = ok && !display.context && !display.drawable && !SDL_GL_GetCurrentContext();
     if (ok) ImGui::GetIO().IniFilename = nullptr;
     for (int size : {128,192}) {
         if (!ok) break;
@@ -19,15 +17,52 @@ static bool test_vulkan_presenter()
         auto* target = SDL_CreateTexture(v.renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_TARGET,size,size);
         ok = target && SDL_SetRenderTarget(v.renderer,target);
         if (!ok) break;
-        glViewport(0,0,size,size);
-        glDisable(GL_SCISSOR_TEST);
-        glClearColor(1,0,0,1);
-        glClear(GL_COLOR_BUFFER_BIT);
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(0,0,size,size/2);
-        glClearColor(0,1,0,1);
-        glClear(GL_COLOR_BUFFER_BIT);
-        glDisable(GL_SCISSOR_TEST);
+        auto backend = std::make_unique<RenderBackend>();
+        auto layer = std::make_unique<Layer>();
+        auto editor = std::make_unique<Milton>();
+        CanvasState canvas{};
+        canvas.root_layer = canvas.working_layer = layer.get();
+        CanvasView view{};
+        view.scale = 1;
+        view.screen_size = {size,size};
+        view.background_color = {1,0,0};
+        editor->view = &view;
+        editor->canvas = &canvas;
+        editor->renderer = backend.get();
+        layer->flags = LayerFlags_VISIBLE;
+        layer->alpha = 1;
+        auto& stroke = editor->working_stroke;
+        stroke.brush = default_brush();
+        stroke.brush.radius = 8;
+        stroke.brush.color = {0,1,0,1};
+        stroke.num_points = 1;
+        v2l point = {40,size-10};
+        float pressure = 1;
+        stroke.points = &point;
+        stroke.pressures = &pressure;
+        const u8* sampled = nullptr;
+        CanvasView sampled_view{};
+        int offset = 4*((size-10)*size+40);
+        ok = gpu_init(backend.get(),&view,nullptr,false) && backend->portable_canvas
+            && render_portable_canvas(editor.get(),1)
+            && gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
+            && sampled[offset+1] == 255 && sampled[0] == 255;
+        layer->strokes.count = 1;
+        auto& committed = layer->strokes.root.data[0];
+        committed = stroke;
+        stroke.num_points = 0;
+        committed.group_id = 1;
+        LayerGroup group{};
+        group.id = 1;
+        group.alpha = 0.5f;
+        layer->groups = &group;
+        std::vector<u8> data(size*size*4);
+        ok = ok && gpu_render_to_buffer(editor.get(),data.data(),1,0,0,size,size,0)
+            && data[offset+1] == 255 && data[offset+3] == 128 && !data[3];
+        group.alpha = 1;
+        ok = ok && render_portable_canvas(editor.get(),1) && !SDL_GL_GetCurrentContext();
+        gpu_release_data(backend.get());
+        if (!ok) { std::fprintf(stderr,"Editor canvas or export failed\n"); break; }
         ImGui::GetIO().DisplaySize = ImVec2(float(size),float(size));
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui::NewFrame();
@@ -58,7 +93,7 @@ static bool test_vulkan_presenter()
     display.close();
     if (ok) {
         ok = display.try_open(mlt::GraphicsBackend::OpenGL,128,128,SDL_WINDOW_HIDDEN) == TXT_Count
-            && !display.vulkan && !v.renderer && !v.drawable && v.icons.empty();
+            && !display.vulkan && !v.renderer && display.context && v.icons.empty();
         display.close();
     }
     SDL_Quit();

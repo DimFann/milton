@@ -9,7 +9,6 @@
 #define IMPL_MISSING mlt_assert(!"IMPLEMENT")
 
 
-extern "C" void* glXGetProcAddressARB(const GLubyte * procName);
 
 float
 perf_count_to_sec(u64 counter)
@@ -415,12 +414,6 @@ platform_get_walltime()
     wt.s = time->tm_sec;
     wt.ms = tv.tv_usec / 1000;
     return wt;
-}
-
-void*
-platform_get_gl_proc(char* name)
-{
-    return glXGetProcAddressARB((GLubyte*)name);
 }
 
 void

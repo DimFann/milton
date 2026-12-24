@@ -38,7 +38,7 @@ inline bool changes(const Scene& a, const Scene& b, Bounds& dirty)
     for (std::size_t i=0; i<a.layers.size(); ++i) {
         auto& l=a.layers[i];
         auto& r=b.layers[i];
-        if (l.id!=r.id || l.visible!=r.visible || l.opacity!=r.opacity || l.blur!=r.blur) return false;
+        if (l.id!=r.id || l.visible!=r.visible || l.opacity!=r.opacity || l.blur!=r.blur || l.depth!=r.depth || l.extra_blurs!=r.extra_blurs) return false;
     }
     dirty = {{INT64_MAX,INT64_MAX},{INT64_MIN,INT64_MIN}};
     std::size_t first=0;
@@ -52,10 +52,14 @@ inline bool changes(const Scene& a, const Scene& b, Bounds& dirty)
 
 inline int padding(const Scene& scene, const Viewport& view)
 {
-    int border = 1;
+    int border = 1, nested = 0;
     for (const auto& layer : scene.layers) {
         if (!layer.visible || !layer.opacity) continue;
         int size = 1 + (layer.blur ? composite::kernel(layer.blur,view) : 0);
+        for (auto radius : layer.extra_blurs) {
+            size += composite::kernel(radius,view);
+            if (size >= 256) return 256;
+        }
         for (const auto& s : scene.strokes) if (s->layer == layer.id &&
             (s->brush.mode == PaintMode::blur || s->brush.mode == PaintMode::spectral_blur)) {
             size += composite::kernel(s->brush.radius,view);
@@ -63,6 +67,8 @@ inline int padding(const Scene& scene, const Viewport& view)
             // further than 256 pixels outside this tile are approximated.
             if (size >= 256) return 256;
         }
+        if (layer.depth) { nested += size; if (nested >= 256) return 256; }
+        else { size += nested; nested = 0; if (size >= 256) return 256; }
         if (size > border) border = size;
     }
     return border;
@@ -92,22 +98,30 @@ inline bool tile(Frame& frame, int left, int top, int width, int height, int pad
         if (top+height > bounds.bottom) bounds.bottom = top+height;
     }
     ++frame.rendered_tiles;
-    std::vector<Pixel> dst(w*h), buffer;
+    std::vector<Pixel> dst(w*h);
+    std::vector<std::vector<Pixel>> levels;
     std::vector<float> mask;
     const Scene& scene = *frame.source.scene;
     for (const Layer& layer : scene.layers) {
-        if (!layer.visible || !layer.opacity) continue;
-        buffer.assign(dst.size(), {});
-        bool used = false;
+        if (layer.depth > 64) return false;
+        if (levels.size() <= layer.depth) levels.resize(layer.depth+1);
+        auto& buffer = levels[layer.depth];
+        if (!layer.visible || !layer.opacity) { buffer.clear(); continue; }
+        bool used = !buffer.empty();
+        if (!used) buffer.resize(dst.size());
         for (const auto& stroke : scene.strokes) {
             if (cancel && cancel->load()) return false;
             if (layer.id != stroke->layer || !region.overlaps(stroke->bounds)) continue;
             if (!composite::paint(*stroke,view,w,h,buffer,mask)) return false;
             used = true;
         }
-        if (!used) continue;
+        if (!used) { buffer.clear(); continue; }
         if (layer.blur) composite::blur(buffer,w,h,composite::kernel(layer.blur,view),false);
-        for (int i=0; i<w*h; ++i) dst[i].over(buffer[i], layer.opacity);
+        for (auto radius : layer.extra_blurs) composite::blur(buffer,w,h,composite::kernel(radius,view),false);
+        auto& parent = layer.depth ? levels[layer.depth-1] : dst;
+        if (parent.empty()) parent.resize(dst.size());
+        for (int i=0; i<w*h; ++i) parent[i].over(buffer[i], layer.opacity);
+        buffer.clear();
     }
     for (int y=0; y<height; ++y) for (int x=0; x<width; ++x) {
         const auto& pixel = dst[(pad+y)*w+pad+x];

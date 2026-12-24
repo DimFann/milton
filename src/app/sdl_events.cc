@@ -817,7 +817,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 
 
                     milton_input.flags |= MiltonInputFlags_FULL_REFRESH;
-                    glViewport(0, 0, platform->width, platform->height);
+                    if (!vulkan_presenter.renderer) glViewport(0, 0, platform->width, platform->height);
                     break;
                 }
                 case SDL_EVENT_WINDOW_MOUSE_LEAVE:

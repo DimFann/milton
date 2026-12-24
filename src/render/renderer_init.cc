@@ -24,6 +24,12 @@ gpu_supports_high_precision_canvas()
 b32
 gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_precision_canvas)
 {
+    if (vulkan_presenter.renderer) {
+        r->portable_canvas = true;
+        r->viewport_limits[0] = r->viewport_limits[1] = 8192;
+        gpu_resize(r,view);
+        return true;
+    }
     #if MILTON_DEBUG
         glEnable(GL_DEBUG_OUTPUT);
         if (glDebugMessageCallback) {  glDebugMessageCallback(milton_gl_debug_callback, NULL); }
@@ -390,6 +396,11 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
 void
 gpu_resize(RenderBackend* r, CanvasView* view)
 {
+    if (r->portable_canvas) {
+        r->width = view->screen_size.w;
+        r->height = view->screen_size.h;
+        return;
+    }
     r->replay_valid = false;
     r->width = view->screen_size.w;
     r->height = view->screen_size.h;
@@ -428,6 +439,7 @@ gpu_reset_render_flags(RenderBackend* r, int flags)
 void
 gpu_update_scale(RenderBackend* r, i32 scale)
 {
+    if (r->portable_canvas) return;
     if ( r->scale != scale ) { r->replay_valid = false; }
     r->scale = scale;
     GLuint ps[] = {

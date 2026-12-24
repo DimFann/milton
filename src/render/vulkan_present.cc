@@ -1,30 +1,25 @@
 #include "imgui_impl_sdlrenderer3.h"
 
-// Milton's OpenGL canvas worker and shader passes share a hidden drawable.
-// SDL's GPU renderer owns the visible Vulkan window, UI textures and swapchain.
 struct VulkanPresenter {
     SDL_Renderer* renderer = nullptr;
-    SDL_Window* drawable = nullptr;
+    unsigned next_icon = 1;
     SDL_Texture* canvas = nullptr;
     std::unordered_map<unsigned, SDL_Texture*> icons;
     int width = 0, height = 0;
 
-    bool open(SDL_Window* window, int w, int h)
+    bool open(SDL_Window* window)
     {
         if (!window) return false;
         renderer = mlt::create_renderer(window,mlt::GraphicsBackend::Vulkan);
-        if (!renderer) return false;
-        drawable = SDL_CreateWindow("Milton canvas",w,h,SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-        return drawable != nullptr;
+        return renderer != nullptr;
     }
 
     void close()
     {
         icons.clear();
         if (renderer) SDL_DestroyRenderer(renderer);
-        if (drawable) SDL_DestroyWindow(drawable);
         renderer = nullptr;
-        drawable = nullptr;
+        next_icon = 1;
         canvas = nullptr;
         width = height = 0;
     }
@@ -32,9 +27,6 @@ struct VulkanPresenter {
     bool resize(int w, int h)
     {
         if (w == width && h == height && canvas) return true;
-        if (!SDL_SetWindowSize(drawable,w,h) || !SDL_SyncWindow(drawable)) return false;
-        // GLX defers allocating a larger default framebuffer until swap.
-        if (!SDL_GL_SwapWindow(drawable)) return false;
         SDL_SetRenderViewport(renderer,nullptr);
         if (canvas) SDL_DestroyTexture(canvas);
         canvas = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,w,h);
@@ -70,17 +62,8 @@ struct VulkanPresenter {
 
     bool compose(ImDrawData* ui)
     {
-        void* pixels = nullptr;
-        int pitch = 0;
-        if (!SDL_LockTexture(canvas,nullptr,&pixels,&pitch)) return false;
-        GLint row = 0;
-        glGetIntegerv(GL_PACK_ROW_LENGTH,&row);
-        glPixelStorei(GL_PACK_ROW_LENGTH,pitch/4);
-        glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-        glPixelStorei(GL_PACK_ROW_LENGTH,row);
-        SDL_UnlockTexture(canvas);
         if (!SDL_SetRenderDrawColor(renderer,0,0,0,255) || !SDL_RenderClear(renderer)) return false;
-        if (!SDL_RenderTextureRotated(renderer,canvas,nullptr,nullptr,0,nullptr,SDL_FLIP_VERTICAL)) return false;
+        if (!SDL_RenderTexture(renderer,canvas,nullptr,nullptr)) return false;
         ImGui_ImplSDLRenderer3_RenderDrawData(ui,renderer);
         return true;
     }

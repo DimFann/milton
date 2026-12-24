@@ -101,8 +101,18 @@ The custom callback replaces built-in compositing and owns any effect logic.
   erase, cut and spectral blur. Compare tiled and single-pass results.
 - [x] Verify Vulkan UI composition, texture orientation, resize and OpenGL
   fallback. Run both standalone renderers with resize and pixel checks.
-- [ ] Replace the application's separate editable model and migrate the
-  remaining OpenGL-only effects to remove the hybrid readback.
+- [x] Remove the hidden OpenGL drawable, canvas worker and framebuffer
+  readback from the Vulkan path. Load GL entry points through SDL only
+  when the OpenGL backend starts. Test the editor without a GL context.
+- [x] Render live MLT strokes, nested groups and stacked blur passes with
+  the framework CPU rasterizer. Upload changed tile bounds, sample from
+  the composed pixels and render exports from a separate snapshot.
+- [ ] Move expensive Vulkan tile work off the event thread. Compare CPU
+  and GPU tile timings and effect fidelity before porting individual passes.
+  Preserve the 64-megapixel frame limit and 256-pixel halo in comparisons.
+- [ ] Replace the separate editable model and close the remaining fidelity
+  gaps in brush spacing, pressure, smoothing and blur. Keep bitmap tips
+  editor-specific. Incomplete Vulkan previews currently block image export.
 - [x] Select OpenGL or Vulkan before window creation, persist the preference
   on OK and show the active backend, restart and override state in Settings.
 - [x] Accept a host renderer and optional Vulkan device. Verify resize,

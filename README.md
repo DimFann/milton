@@ -37,10 +37,12 @@ backend. If Vulkan initialization fails, Milton uses OpenGL for the session
 and keeps your preference. Set `MILTON_RENDERER=opengl` or
 `MILTON_RENDERER=vulkan` to override the saved choice at launch.
 
-Vulkan draws the editor UI and presents the frame. The editor still uses
-OpenGL for canvas rendering and copies the result to Vulkan each frame.
-Both options open and save the same MLT files. See the [roadmap](TODO.md)
-for current framework coverage.
+Both options open and save the same MLT files. The experimental Vulkan
+path uses the CPU for canvas tiles and Vulkan for composition and the UI.
+It runs without an OpenGL context. Large drawings can be slower and some
+effects look different. Use OpenGL for bitmap brushes. If strokes cannot
+be displayed, Milton warns you and blocks image export until the preview
+is complete. See the [roadmap](TODO.md) for framework coverage.
 
 # Fork Info
 This fork adds some quality of life features I've been wanting for years, as well as some rendering & functionality improvements.

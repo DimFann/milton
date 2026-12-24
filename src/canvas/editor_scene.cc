@@ -6,9 +6,9 @@ static std::uint32_t framework_rgba(float r, float g, float b, float a)
     return byte(r)<<24 | byte(g)<<16 | byte(b)<<8 | byte(a);
 }
 
-static bool framework_stroke(mlt::Document& doc, const Stroke& s)
+static bool framework_stroke(mlt::Stroke& out, const Stroke& s)
 {
-    if (s.brush.bitmap || s.num_points <= 0 || s.group_id) return false;
+    if (s.brush.bitmap || s.num_points <= 0) return false;
     const auto& brush = s.brush;
     mlt::Brush b;
     b.radius = brush.radius;
@@ -43,12 +43,15 @@ static bool framework_stroke(mlt::Document& doc, const Stroke& s)
         for (int i=0; i<m->count; ++i) mask.points.push_back({m->points[i].x,m->points[i].y});
         masks.push_back(std::move(mask));
     }
+    out.brush = std::move(b);
+    out.masks = std::move(masks);
+    out.samples.reserve(s.num_points);
     const float angle = std::atan2(brush.shape_axis_y,brush.shape_axis_x);
     for (int i=0; i<s.num_points; ++i) {
         mlt::Sample point{{s.points[i].x,s.points[i].y},s.pressures[i],s.angles ? s.angles[i] : angle};
-        if (!(i ? doc.append(point) : doc.begin(b,point,std::move(masks)))) return false;
+        out.samples.push_back(point);
     }
-    return doc.commit();
+    return out.prepare();
 }
 
 // Copy a supported editor scene without a file conversion. Build into a
@@ -74,7 +77,14 @@ static bool editor_scene(const CanvasState* canvas, const CanvasView& view, Edit
         if (l == canvas->working_layer) active = id;
         StrokeIterator iterator{};
         for (auto* s = stroke_iter_init(&l->strokes,&iterator); s; s=stroke_iter_next(&iterator))
-            if (!framework_stroke(doc,*s)) return false;
+        {
+            mlt::Stroke converted;
+            if (s->group_id || !framework_stroke(converted,*s)
+                || !doc.begin(converted.brush,converted.samples.front(),std::move(converted.masks))) return false;
+            for (size_t i=1; i<converted.samples.size(); ++i)
+                if (!doc.append(converted.samples[i])) return false;
+            if (!doc.commit()) return false;
+        }
         doc.clear_history();
     }
     const auto bg = view.background_color;

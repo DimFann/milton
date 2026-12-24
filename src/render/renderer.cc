@@ -9,6 +9,7 @@
 #include "renderer_spectral_blur.cc"
 #include "renderer_stroke_buffer.cc"
 #include "renderer_frame.cc"
+#include "portable_canvas.cc"
 #include "renderer_export.cc"
 #include "renderer_immediate.cc"
 #include "presentation.cc"

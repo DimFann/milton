@@ -3,6 +3,7 @@
 
 gpu_update_canvas(RenderBackend* r, CanvasState* canvas, CanvasView* view)
 {
+    if (r->portable_canvas) return;
     r->replay_valid = false;
     i64 chunk = gpu_render_chunk_size(view->scale);
     v2l center = {(view->pan_center.x / chunk) * chunk, (view->pan_center.y / chunk) * chunk};
@@ -733,6 +734,7 @@ void
 gpu_free_strokes(RenderBackend* r, CanvasState* canvas, bool content_changed)
 {
     if ( content_changed ) {
+        portable_invalidate(r);
         free(r->sampling_pixels);
         r->sampling_pixels = NULL;
         gpu_clear_tile_cache(r);

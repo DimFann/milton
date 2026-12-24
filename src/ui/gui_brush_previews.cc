@@ -3,10 +3,14 @@ static void gui_brush_preview_slider(MiltonSettings* settings, bool compact = fa
 static GLuint
 gui_upload_thumbnail(const u8* pixels, int size, GLuint texture = 0)
 {
+    if (vulkan_presenter.renderer) {
+        if (!texture) texture = vulkan_presenter.next_icon++;
+        vulkan_presenter.upload(texture,pixels,size,size);
+        return texture;
+    }
     GLint previous_texture = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
     if ( !texture ) { glGenTextures(1, &texture); }
-    vulkan_presenter.upload(texture,pixels,size,size);
     glBindTexture(GL_TEXTURE_2D, texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);

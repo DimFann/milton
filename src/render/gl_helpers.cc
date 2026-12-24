@@ -92,7 +92,7 @@ check_flags (int flags)
 bool
 load ()
 {
-#define X(ret, func, ...) func = (decltype(func)) platform_get_gl_proc(#func);
+#define X(ret, func, ...) func = (decltype(func)) SDL_GL_GetProcAddress(#func);
     GL_FUNCTIONS
 #undef X
 

@@ -207,8 +207,12 @@ struct BitmapTipTexture
     GLuint texture;
 };
 
+struct PortableCanvas;
+static void portable_invalidate(RenderBackend* r);
 struct RenderBackend
 {
+    bool portable_canvas;
+    PortableCanvas* portable;
     BitmapTipTexture bitmap_textures[8];
     u32 bitmap_texture_next;
     CanvasWorker* canvas_worker;
@@ -584,12 +588,17 @@ gpu_upload_picker(RenderBackend* r, GLuint program, GLuint vbo, GLuint vbo_norm,
 void
 gpu_update_picker(RenderBackend* r, ColorPicker* picker)
 {
+    if (r->portable_canvas) return;
     gpu_upload_picker(r, r->picker_program, r->vbo_picker, r->vbo_picker_norm, picker, false);
 }
 
 void
 gpu_update_hud_picker(RenderBackend* r, ColorPicker* picker)
 {
+    if (r->portable_canvas) {
+        if (picker) draw_sdl_picker(ImGui::GetForegroundDrawList(),*picker,true);
+        return;
+    }
     r->hud_picker_visible = picker != NULL;
     if ( !picker ) { return; }
     if ( r->vbo_hud_picker == 0 ) {

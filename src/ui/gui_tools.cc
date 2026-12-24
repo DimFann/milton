@@ -469,7 +469,7 @@ gui_brush_patterns(BrushLibrary& library, i32& selection, f32 scale)
             const i32 index = selection - 1;
             if ( brush_library_remove_pattern(&library, selection) ) {
                 vulkan_presenter.forget(thumbnails[index]);
-                glDeleteTextures(1, &thumbnails[index]);
+                if (!vulkan_presenter.renderer) glDeleteTextures(1, &thumbnails[index]);
                 thumbnails.erase(thumbnails.begin() + index);
             } else {
                 platform_dialog(loc(TXT_dialog_could_not_delete_the_pattern_the_previous_file), loc(TXT_dialog_brush_library));

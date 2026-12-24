@@ -1,6 +1,7 @@
 // Unity fragment group; keep includes in this order.
 #include "gui_docking.cc"
 #include "render/vulkan_present.cc"
+#include "gui_sdl_picker.cc"
 #include "gui_widgets.cc"
 #include "gui_perspective.cc"
 #include "gui_brush_previews.cc"

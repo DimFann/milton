@@ -20,7 +20,8 @@ They cannot identify the author of a particular change.
 | `src/app/milton_strokes.cc` | `src/milton.cc` | 22 |
 | `src/app/milton_transforms.cc` | `src/milton.cc` | 19 |
 | `src/app/milton_view.cc` | `src/milton.cc` | 24 |
-| `src/app/sdl_lifecycle.cc` | `src/sdl_milton.cc` | 18 |
+| `src/app/sdl_lifecycle.cc` | `src/sdl_milton.cc` | 16 |
+| `src/render/presentation.cc` | `src/sdl_milton.cc` | 7 |
 | `src/persistence/persist_load.cc` | `src/persist.cc` | 26 |
 | `src/persistence/persist_save.cc` | `src/persist.cc` | 37 |
 | `src/persistence/persist_settings.cc` | `src/persist.cc` | 11 |

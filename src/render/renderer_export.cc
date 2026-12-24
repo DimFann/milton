@@ -1,9 +1,10 @@
 // Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
-static void
+static bool
 gpu_read_export_view(Milton* milton, u8* buffer, const CanvasView& export_view, f32 background_alpha)
 {
+    if (milton->renderer->portable_canvas) return portable_export(milton,buffer,export_view,background_alpha);
     CanvasView saved_view = *milton->view;
     RenderBackend* r = milton->renderer;
     CanvasView* view = milton->view;
@@ -88,6 +89,7 @@ gpu_read_export_view(Milton* milton, u8* buffer, const CanvasView& export_view, 
                                 &milton->working_stroke, 0, 0, r->width,
                                 r->height);
     gpu_render(r, 0, 0, r->width, r->height);
+    return true;
 }
 
 bool
@@ -129,8 +131,7 @@ gpu_render_to_buffer(Milton* milton, u8* buffer, i32 scale, i32 x, i32 y, i32 w,
     if ( scale > 1 ) {
         view->scale = (i32)ceill(((f32)view->scale / (f32)scale));
     }
-    gpu_read_export_view(milton, buffer, output, background_alpha);
-    return true;
+    return gpu_read_export_view(milton, buffer, output, background_alpha);
 }
 
 static void
@@ -204,12 +205,15 @@ gpu_render_image_to_buffer(Milton* milton, u8* buffer, Rect bounds, v2i resoluti
     }
 
     if ( source_w == resolution.w && source_h == resolution.h ) {
-        gpu_read_export_view(milton, buffer, output, background_alpha);
+        if (!gpu_read_export_view(milton, buffer, output, background_alpha)) return false;
     } else {
         size_t bytes = (size_t)output.screen_size.w * output.screen_size.h * 4;
         u8* source = (u8*)mlt_calloc(1, bytes, "Image export pixels");
         if ( !source ) { return false; }
-        gpu_read_export_view(milton, source, output, background_alpha);
+        if (!gpu_read_export_view(milton, source, output, background_alpha)) {
+            mlt_free(source, "Image export pixels");
+            return false;
+        }
         gpu_resample_export(source, output.screen_size, source_w, source_h, buffer, resolution);
         mlt_free(source, "Image export pixels");
     }

@@ -126,6 +126,45 @@ gpu_update_brush_outline(RenderBackend* r, i32 cx, i32 cy, i32 radius,
                          i32 shape, f32 shape_aspect, f32 shape_angle_deg,
                          const BrushPattern* bitmap, bool flipped, f32 corner_radius, const SpeckleMap* bristles)
 {
+    if (r->portable_canvas) {
+        if (radius < 0) return;
+        auto* draw = ImGui::GetBackgroundDrawList();
+        const float angle = shape_angle_deg*kPi/180;
+        const float c = cosf(angle), s = sinf(angle);
+        auto point = [&](float x, float y) { return ImVec2(cx+x*c-y*s,cy+x*s+y*c); };
+        float inv = color.a > 0 ? 1/color.a : 0;
+        auto ink = ImGui::ColorConvertFloat4ToU32({color.r*inv,color.g*inv,color.b*inv,color.a});
+        auto fill = outline_enum == BrushOutline_FILL;
+        if (bristles) {
+            for (int i=0; i<bristles->count; ++i) {
+                const auto& tip = bristles->tips[i];
+                float k = radius/1000.f;
+                auto center = point(k*tip.x,k*tip.y*shape_aspect);
+                ImVec2 axes{k*tip.radius,k*(tip.minor ? tip.minor : tip.radius)};
+                if (fill) draw->AddEllipseFilled(center,axes,ink,angle+tip.radians());
+                draw->AddEllipse(center,axes,IM_COL32_BLACK,angle+tip.radians(),0,3);
+                draw->AddEllipse(center,axes,IM_COL32_WHITE,angle+tip.radians());
+            }
+        } else if (shape == BrushShape_RECTANGLE) {
+            float w = float(radius), h = w*shape_aspect;
+            ImVec2 vertices[36];
+            float r = corner_radius*h;
+            for (int i=0; i<36; ++i) {
+                float a = (i/9+i%9/8.f)*kPi/2;
+                vertices[i] = point((i<9 || i>=27 ? w-r : r-w)+r*cosf(a),
+                                    (i<18 ? h-r : r-h)+r*sinf(a));
+            }
+            if (fill) draw->AddConvexPolyFilled(vertices,36,ink);
+            draw->AddPolyline(vertices,36,IM_COL32_BLACK,3.f,ImDrawFlags_Closed);
+            draw->AddPolyline(vertices,36,IM_COL32_WHITE,1.f,ImDrawFlags_Closed);
+        } else {
+            auto center = point(0,0);
+            if (fill) draw->AddCircleFilled(center,float(radius),ink);
+            draw->AddCircle(center,float(radius),IM_COL32_BLACK,0,3);
+            draw->AddCircle(center,float(radius),IM_COL32_WHITE);
+        }
+        return;
+    }
     r->brush_outline_visible = radius >= 0;
     if ( !r->brush_outline_visible ) { return; }
     r->brush_outline_bitmap = bitmap && radius > 0;

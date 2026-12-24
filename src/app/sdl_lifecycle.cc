@@ -78,30 +78,6 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
     platform.keyboard_layout = get_current_keyboard_layout();
 
-#if USE_GL_3_2
-    i32 gl_version_major = 3;
-    i32 gl_version_minor = 2;
-    milton_log("Requesting OpenGL 3.2 context.\n");
-#else
-    i32 gl_version_major = 2;
-    i32 gl_version_minor = 1;
-    milton_log("Requesting OpenGL 2.1 context.\n");
-#endif
-
-    milton_log("Creating Milton Window\n");
-
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, gl_version_major);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, gl_version_minor);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, true);
-    #if USE_GL_3_2
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    #endif
-    #if MILTON_DEBUG
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
-    #endif
-
     auto backend = BackendSettings::startup(load_backend_preference(),SDL_getenv("MILTON_RENDERER"));
     EditorPresentation presentation;
     presentation.open(backend,window_width,window_height,is_fullscreen);
@@ -116,18 +92,6 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
     platform.width = size_px.w;
     platform.height = size_px.h;
-
-    int actual_major = 0;
-    int actual_minor = 0;
-    glGetIntegerv(GL_MAJOR_VERSION, &actual_major);
-    glGetIntegerv(GL_MINOR_VERSION, &actual_minor);
-    if ( !(actual_major == 0 && actual_minor == 0)
-         && (actual_major < gl_version_major
-             || (actual_major == gl_version_major && actual_minor < gl_version_minor)) ) {
-        milton_die_gracefully(loc(TXT_fatal_gl_version));
-    }
-    milton_log("Created OpenGL context with version %s\n", glGetString(GL_VERSION));
-    milton_log("    and GLSL %s\n", glGetString(GL_SHADING_LANGUAGE_VERSION));
 
     // ==== Initialize milton
 
@@ -164,7 +128,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
     }
 
     milton_resize_and_pan(milton, {}, {platform.width, platform.height});
-    if ( !gpu_start_canvas_worker(milton->renderer, presentation.drawable) ) {
+    if ( !presentation.vulkan && !gpu_start_canvas_worker(milton->renderer, presentation.drawable) ) {
         platform_dialog(loc(TXT_worker_failure), loc(TXT_render_error));
     }
 

@@ -37,8 +37,13 @@ gui_upload_icon(const unsigned char* png, int png_size)
     for ( int i = 0; i < w*h; ++i ) { px[i*4+0] = px[i*4+1] = px[i*4+2] = 255; }
 
     GLuint tex = 0;
+    if (vulkan_presenter.renderer) {
+        tex = vulkan_presenter.next_icon++;
+        vulkan_presenter.upload(tex,px,w,h);
+        stbi_image_free(px);
+        return tex;
+    }
     glGenTextures(1, &tex);
-    vulkan_presenter.upload(tex,px,w,h);
     glBindTexture(GL_TEXTURE_2D, tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     int level = 0;
@@ -412,7 +417,8 @@ gui_draw_picker_contents(MiltonInput* input, Milton* milton)
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->PushClipRect(ImVec2((f32)pbounds.left, (f32)pbounds.top),
                        ImVec2((f32)pbounds.right, (f32)pbounds.bottom), false);
-    draw->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
+    if (vulkan_presenter.renderer) draw_sdl_picker(draw,*picker,false);
+    else draw->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
         gpu_draw_ui_picker((RenderBackend*)cmd->UserCallbackData, cmd->ClipRect.x, cmd->ClipRect.y,
                            cmd->ClipRect.z, cmd->ClipRect.w);
     }, milton->renderer);

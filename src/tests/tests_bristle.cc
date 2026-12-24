@@ -272,7 +272,7 @@ test_bristle()
             r->replay_valid = false;
             gpu_render_canvas(r, 0, 0, size, size, 0);
             using ReadUniform = void (*)(GLuint, GLint, GLfloat*);
-            auto read_uniform = (ReadUniform)platform_get_gl_proc("glGetUniformfv");
+            auto read_uniform = (ReadUniform)SDL_GL_GetProcAddress("glGetUniformfv");
             GLuint program = r->batch_program ? r->batch_program : r->stroke_info_program;
             GLfloat padding = 0;
             if ( read_uniform ) { read_uniform(program, glGetUniformLocation(program, "u_tip_padding"), &padding); }

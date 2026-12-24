@@ -88,6 +88,9 @@ struct Layer {
     float opacity = 1;
     bool visible = true;
     std::int64_t blur = 0;
+    // In a snapshot, children precede their parent in paint order.
+    unsigned depth = 0;
+    std::vector<std::int64_t> extra_blurs;
 };
 
 using StrokeRef = std::shared_ptr<const Stroke>;
