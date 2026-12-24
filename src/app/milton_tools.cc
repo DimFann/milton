@@ -311,18 +311,6 @@ get_outline_corner_radius(const Milton* milton)
            ? brush.corner_radius : 0.0f;
 }
 
-static const BrushPattern*
-get_outline_bitmap(Milton const* milton)
-{
-    const BrushLibrary* library = milton->brush_library;
-    const int kind = milton_get_brush_enum(milton);
-    if ( !library || !milton->settings->enable_bitmap_brushes
-         || (kind != BrushEnum_PEN && kind != BrushEnum_ERASER)
-         || (kind == BrushEnum_ERASER && milton->settings->eraser_cut) ) { return nullptr; }
-    const i32 index = library->bitmap_patterns[kind];
-    return index > 0 ? &library->patterns[index - 1] : nullptr;
-}
-
 static bool
 liquefy_brush_size_active(const Milton* milton)
 {

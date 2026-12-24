@@ -36,7 +36,7 @@ target_include_directories(milton_imgui PUBLIC ${ui} ${ui}/backends)
 target_link_libraries(milton_imgui PUBLIC SDL3::SDL3-static)
 add_dependencies(milton_imgui verify_vendor)
 add_executable(shadergen src/shadergen.cc)
-file(GLOB_RECURSE shaders CONFIGURE_DEPENDS src/shaders/*.glsl third_party/*.glsl icons/*.png patterns/*.png patterns/*.spkl resources/milton_icon_stroke.png)
+file(GLOB_RECURSE shaders CONFIGURE_DEPENDS src/shaders/*.glsl src/shaders/compute/*.spv third_party/*.glsl icons/*.png patterns/*.spkl resources/milton_icon_stroke.png)
 add_custom_command(OUTPUT ${PROJECT_SOURCE_DIR}/src/shaders.gen.h ${PROJECT_SOURCE_DIR}/src/icons.gen.h
   COMMAND shadergen WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} DEPENDS shadergen ${shaders})
 add_custom_target(assets DEPENDS ${PROJECT_SOURCE_DIR}/src/shaders.gen.h ${PROJECT_SOURCE_DIR}/src/icons.gen.h)

@@ -1,6 +1,6 @@
 // Unity fragment group; keep includes in this order.
 #include "renderer_resources.cc"
-#include "renderer_bitmap.cc"
+#include "renderer_outline.cc"
 #include "renderer_bristle_geometry.cc"
 #include "renderer_init.cc"
 #include "renderer_strokes.cc"

@@ -751,8 +751,7 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
                 Stroke* stroke = &bucket->data[s];
                 if ( stroke->render_handle ) { return LegacyResolution_NOT_FRESHLY_LOADED; }
                 if ( stroke->num_points <= 0 || !stroke->points || stroke->brush.radius < 0
-                     || !legacy_resolution_fits(stroke->brush.radius)
-                     || stroke->brush.bitmap_draw_scale > INT32_MAX / LEGACY_RESOLUTION_FACTOR ) {
+                     || !legacy_resolution_fits(stroke->brush.radius) ) {
                     return LegacyResolution_OUT_OF_RANGE;
                 }
                 i64 radius = stroke->brush.radius * LEGACY_RESOLUTION_FACTOR;
@@ -818,7 +817,6 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
             for ( i64 i = 0; i < count; ++i ) {
                 Stroke* stroke = &bucket->data[i];
                 stroke->brush.radius *= LEGACY_RESOLUTION_FACTOR;
-                stroke->brush.bitmap_draw_scale *= LEGACY_RESOLUTION_FACTOR;
                 for ( i32 p = 0; p < stroke->num_points; ++p ) {
                     stroke->points[p].x *= LEGACY_RESOLUTION_FACTOR;
                     stroke->points[p].y *= LEGACY_RESOLUTION_FACTOR;

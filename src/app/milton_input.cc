@@ -507,7 +507,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                                      preview_pos.x, preview_pos.y,
                                      milton_get_brush_radius(milton), BrushOutline_FILL, color,
                                      outline_shape, outline_aspect, outline_angle,
-                                     get_outline_bitmap(milton), milton->view->flipped,
                                      get_outline_corner_radius(milton), bristles);
         }
     } else {
@@ -844,10 +843,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
         i32 outline_shape = 0; f32 outline_aspect = 1.0f; f32 outline_angle = 0.0f;
         const SpeckleMap* bristles = get_outline_shape(milton, &outline_shape, &outline_aspect, &outline_angle);
-        const BrushPattern* bitmap = get_outline_bitmap(milton);
         const f32 corner_radius = get_outline_corner_radius(milton);
 #if MILTON_HARDWARE_BRUSH_CURSOR
-        if ( !bitmap && !bristles && corner_radius == 0 && radius > 0 && platform_update_brush_cursor(milton->platform, (i32)radius,
+        if ( !bristles && corner_radius == 0 && radius > 0 && platform_update_brush_cursor(milton->platform, (i32)radius,
                                                        outline_shape, outline_aspect, outline_angle) ) {
             radius = -1;
         }
@@ -855,7 +853,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         gpu_update_brush_outline(milton->renderer,
                                 brush_point.x, brush_point.y,
                                 radius, outline_fill, outline_color,
-                                outline_shape, outline_aspect, outline_angle, bitmap, milton->view->flipped,
+                                outline_shape, outline_aspect, outline_angle,
                                 corner_radius, bristles);
     }
 

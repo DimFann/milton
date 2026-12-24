@@ -207,7 +207,7 @@ platform_set_drawing_cursor(Milton* milton)
 {
     i32 shape = 0;
     f32 aspect = 1, angle = 0;
-    if ( get_outline_bitmap(milton) || get_outline_corner_radius(milton) > 0
+    if ( get_outline_corner_radius(milton) > 0
          || get_outline_shape(milton, &shape, &aspect, &angle) ) {
         platform_cursor_hide();
     } else {

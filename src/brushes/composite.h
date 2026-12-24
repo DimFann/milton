@@ -35,7 +35,7 @@ inline int kernel(std::int64_t radius, const Viewport& view)
 // Separable sliding box filter. Store premultiplied RGB or pigment absorption
 // while filtering so transparent pixels contribute no color.
 inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spectral,
-                 const std::vector<float>* mask = nullptr, float opacity = 1)
+                 const std::vector<float>* mask = nullptr, float opacity = 1, bool smooth_opacity = false)
 {
     using pigment::Spectrum;
     auto encode = [spectral](const Pixel& p) {
@@ -65,6 +65,11 @@ inline void blur(std::vector<Pixel>& pixels, int w, int h, int radius, bool spec
             float a = mask ? (*mask)[index]*opacity : 1.f;
             if (a <= 0) continue;
             Pixel& p = pixels[index];
+            if (smooth_opacity) {
+                if (p.alpha > 0.0001f)
+                    p.alpha += a*(std::fmin(.95f,std::fmax(.05f,sum.alpha))-p.alpha);
+                continue;
+            }
             Spectrum result;
             accumulate(result, sum, a);
             if (a<1) accumulate(result, encode(p), 1-a);
@@ -117,7 +122,7 @@ inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
     })) return false;
 
     Pixel ink = Pixel::from_rgba(brush.rgba);
-    const bool soften = mode == PaintMode::blur || mode == PaintMode::spectral_blur;
+    const bool soften = mode == PaintMode::smooth_opacity || mode == PaintMode::blur || mode == PaintMode::spectral_blur;
     bool any = false;
     for (int i=0; i<w*h; ++i) {
         float& a = mask[i];
@@ -133,7 +138,8 @@ inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
         else if (mode == PaintMode::erase) layer[i].alpha *= 1-a*ink.alpha;
         else if (!soften) layer[i].over(ink,a,brush.preserve_opacity);
     }
-    if (any && soften) blur(layer,w,h,kernel(brush.radius,view),mode == PaintMode::spectral_blur,&mask,ink.alpha);
+    if (any && soften) blur(layer,w,h,kernel(brush.radius,view),mode == PaintMode::spectral_blur,
+                            &mask,ink.alpha,mode == PaintMode::smooth_opacity);
     return true;
 }
 

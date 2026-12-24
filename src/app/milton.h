@@ -200,7 +200,7 @@ struct MiltonSettings
     float perspective_upward_bias; // Guide selection bias, 0 = down, 1 = up.
     i32   perspective_snap_sample_index;
     u8    high_precision_canvas;
-    u8    enable_bitmap_brushes;
+    u8    reserved_brush_byte;
     u8    liquefy_fast_preview;
     u8    show_tile_boundaries;
     char  rotate_alt_key;       // Alternate hold-to-rotate key. Lowercase ASCII.

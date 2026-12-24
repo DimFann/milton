@@ -113,6 +113,11 @@ test_spkl_picker(SDL_Window* window, Milton* m)
     rewind(file);
     ok &= fread(bytes.data(), 1, bytes.size(), file) == bytes.size();
     fclose(file);
+    // v6 also had an empty pattern table, three indices and three spacings.
+    const size_t start = 4*sizeof(u32)+sizeof(BrushPreset);
+    bytes.insert(bytes.begin()+start,7*sizeof(u32),0);
+    float spacing[] = {20,20,20};
+    memcpy(bytes.data()+start+4*sizeof(u32),spacing,sizeof(spacing));
     const u32 version = 6;
     memcpy(bytes.data() + sizeof(u32), &version, sizeof(version));
     file = tmpfile();

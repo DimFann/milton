@@ -328,9 +328,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
         b32 cur_in = false;
         b32 touched = false;
         b32 any_in = false;
-        double piece_phase = st->brush.bitmap_phase;
-        const double spacing = st->brush.bitmap ? bitmap_dab_spacing(st->brush.radius, st->brush.bitmap_spacing, st->brush.bitmap_draw_scale) : 0.0;
-        double segment_phase = piece_phase;
         auto break_piece = [&]() {
             if ( cur.n == 0 ) { return; }
             if ( cur.n >= 2 || st->num_points == 1 ) {
@@ -341,7 +338,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
                 }
                 CutPiece pc;
                 pc.n = cur.n;
-                pc.bitmap_phase = piece_phase;
                 pc.p = (v2l*)malloc(sizeof(v2l) * (size_t)cur.n);
                 pc.q = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
                 pc.angle = NULL;
@@ -376,12 +372,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
             double Bx = canvas_coordinate_difference(st->points[i + 1].x, g.origin.x);
             double By = canvas_coordinate_difference(st->points[i + 1].y, g.origin.y);
             double Dx = Bx - Ax, Dy = By - Ay;
-            const double phase_at_start = segment_phase;
-            double segment_length = 0.0;
-            if ( spacing ) {
-                segment_length = hypot(Dx, Dy);
-                segment_phase = bitmap_dab_phase(segment_phase, segment_length, spacing);
-            }
             double segment_extent = max(fabs(Dx), fabs(Dy));
             // A fixed parameter tolerance would discard small pieces of long segments.
             double t_epsilon = segment_extent > 0 ? min(1e-9, 0.25 / segment_extent) : 1e-9;
@@ -437,7 +427,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
                 if ( cur.n > 0 && in != cur_in ) { break_piece(); touched = true; }
                 if ( cur.n == 0 ) {
                     cur_in = in;
-                    if ( spacing ) { piece_phase = bitmap_dab_phase(phase_at_start, t0 * segment_length, spacing); }
                     cut_points_push(&cur, p0, q0, sel_angle_at(st, i, (f32)t0));
                 }
                 cut_points_push(&cur, p1, q1, sel_angle_at(st, i, (f32)t1));
@@ -471,7 +460,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
 
         for ( i32 pi = 0; pi < n_pieces; ++pi ) {
             Stroke ns_ = *st;
-            ns_.brush.bitmap_phase = pieces[pi].bitmap_phase;
             ns_.num_points = pieces[pi].n;
             ns_.points = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, v2l);
             ns_.pressures = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, f32);

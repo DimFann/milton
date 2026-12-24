@@ -173,7 +173,6 @@ enum FileKind
     FileKind_VIDEO_MP4,
     FileKind_VIDEO_WEBM,
 
-    FileKind_BRUSH_PATTERN,
     FileKind_SPECKLE_MAP,
     FileKind_COUNT,
 };

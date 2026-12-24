@@ -8,7 +8,6 @@ reset_working_stroke(Milton* milton)
     milton->working_stroke.angles = NULL;
     milton->working_stroke.bristles = nullptr;
     milton->working_stroke.mask = NULL;
-    milton->working_stroke.brush.bitmap = NULL;
     if ( milton->gui ) {
         milton->gui->perspective_snap_pending = false;
         milton->gui->perspective_snap_active = false;
@@ -285,10 +284,7 @@ milton_reset_canvas(Milton* milton)
     release(&canvas->perspective_guides);
     for ( i64 i = 0; i < canvas->masks.count; ++i ) { stroke_mask_free(canvas->masks.data[i]); }
     release(&canvas->masks);
-    for (BitmapTip* tip : canvas->bitmap_tips) { bitmap_tip_release(tip); }
-    release(&canvas->bitmap_tips);
     release(&canvas->speckle_maps);
-    milton->working_stroke.brush.bitmap = NULL;
     milton->working_stroke.bristles = nullptr;
     release(&canvas->stroke_graveyard);
 
@@ -618,7 +614,10 @@ milton_validate(Milton* milton)
     i64 stroke_count = layer::count_strokes(milton->canvas->root_layer);
     // Operations such as Merge Down intentionally clear old stroke history.
     // Do not discard subsequent background edits or invent older undo steps.
-    if ( history_count != stroke_count && !has_background_history ) {
+    // Modern MLT files can deliberately contain just a suffix of adds
+    // following a merge. Rebuilding would also discard joined undo steps.
+    if ( history_count != stroke_count && !has_background_history
+         && (history_count > stroke_count || milton->persist->mlt_binary_version < MLT_VERSION_WIDE_BRUSH) ) {
         milton_log("WARNING: Recreating history. File says History: %d(max %d) Actual strokes: %d\n",
                    history_count, milton->canvas->history.count,
                    stroke_count);

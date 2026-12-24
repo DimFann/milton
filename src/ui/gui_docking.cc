@@ -260,7 +260,7 @@ gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapse
                 const f32 stroke = max(gui->scale*2, 1.0f);
                 const ImVec2 inset(stroke*0.5f, stroke*0.5f);
                 ImGui::GetForegroundDrawList()->AddRect(pos + inset, pos + ImGui::GetWindowSize() - inset,
-                                                     ImGui::GetColorU32(ImGuiCol_NavHighlight), 0.0f, 0, stroke);
+                                                     ImGui::GetColorU32(ImGuiCol_NavHighlight), 0.0f, stroke);
             }
             if ( platform ) { platform->force_next_frame = true; }
         } else if ( clicked ) {

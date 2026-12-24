@@ -123,34 +123,24 @@ of the currently imported map. Bristles apply to the freehand pen; primitive too
 continue to use ordinary solid strokes. Brush-library version 5 extends version 4 with the
 active map followed by one map per bristle preset, using the same binary tip records.
 
-### Bitmap tips (MLT version 15)
+### Retired bitmap tips (MLT versions 15–19)
 
-Version 15 introduced bitmap strokes and retains the version-14 main
-records. A required `BTP1` footer stores a `uint32` tip count, then each
-tip's width and height as `uint32` values and its row-major 8-bit coverage
-pixels. A `uint64` reference count follows, with each record storing the
-`int32` layer ID, `int64` stroke index, `uint32` zero-based tip index,
-and `float64` starting dab phase as a fraction of one spacing interval.
-Only referenced tips are written. Tips are shared across strokes, and the
-existing brush record supplies the orientation, radius, and pressure options.
-The dab spacing is the greater of one canvas unit or 3/8 of the stored radius.
-Overlapping dabs contribute peak coverage. Canvases without bitmap strokes
-continue to use their existing format up to version 14.
+The reader validates the legacy `BTP1` footer and skips its coverage bytes.
+Versions 15–17 require a nonempty footer. Versions 18 and 19 retain the
+footer for layout compatibility. New saves in these versions write zero
+tips and zero references.
 
-Version 16 appends a `float32` spacing percentage to each `BTP1` reference.
-The percentage measures the distance between dab centers relative to the
-full-pressure brush diameter, from 1% through 200%. Version 15 reads as
-18.75%. Bitmap strokes can also use the existing per-sample tilt records
-in version 16. Tilt interpolates over a full turn because bitmap tips can
-be asymmetric.
+The footer contains a uint32 tip count, then two uint32 dimensions and
+one byte per pixel for each tip. A uint64 reference count follows. Each
+reference contains an int32 layer ID, int64 stroke index, uint32 tip index
+and float64 starting phase. Version 16 adds a float32 spacing percentage.
+Version 17 adds an int64 drawing scale.
 
-Version 17 appends an `int64` drawing scale in canvas units per screen pixel
-at pen-down. At 1% the renderer targets approximately one pixel at this scale
-and blends back to diameter-based spacing by 3%. It raises the interval for
-tips wider than roughly 4,096 pixels at the drawing scale to bound dab sampling.
-Versions 15 and 16 use the saved view scale as the drawing scale because the
-original stroke zoom was never recorded.
-
+After all indexed footers have been read, Milton warns if any strokes
+will be removed. It drops referenced strokes, matching undo entries and
+the cached preview. Matching starts at the end of each layer because a
+merge can leave only a suffix of the original history. Unrelated layer
+and background entries keep their order.
 
 ## Archived MLTA framework draft, version 2
 

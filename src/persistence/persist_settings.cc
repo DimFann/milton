@@ -209,7 +209,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     }
     loaded.perspective_snap_sample_index =
         clamp(loaded.perspective_snap_sample_index, 0, 3);
-    loaded.enable_bitmap_brushes = loaded.enable_bitmap_brushes == 1;
+    loaded.reserved_brush_byte = 0;
     if ( struct_size + missing * sizeof(Binding) <= offsetof(MiltonSettings, liquefy_fast_preview) ) {
         loaded.liquefy_fast_preview = 1;
     }

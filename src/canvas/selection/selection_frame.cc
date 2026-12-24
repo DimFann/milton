@@ -382,8 +382,8 @@ sel_overlay_path(ImDrawList* dl, CanvasView* view, const v2l* points, i64 count,
         if ( n == 1 && single_radius > 0 ) {
             dl->AddCircle(pts[0], single_radius, color, 12, width);
         } else if ( n > 1 ) {
-            if ( under_width > 0 ) { dl->AddPolyline(pts, (int)n, under_color, closed, under_width); }
-            dl->AddPolyline(pts, (int)n, color, closed, width);
+            if ( under_width > 0 ) { dl->AddPolyline(pts, (int)n, under_color, under_width, closed ? ImDrawFlags_Closed : ImDrawFlags_None); }
+            dl->AddPolyline(pts, (int)n, color, width, closed ? ImDrawFlags_Closed : ImDrawFlags_None);
         }
         return;
     }
@@ -668,8 +668,8 @@ selection_draw_overlay(Milton* milton)
     if ( normal_box ) {
         ImVec2 box[4];
         for ( i32 i = 0; i < 4; ++i ) { box[i] = {(f32)corners[i].x, (f32)corners[i].y}; }
-        dl->AddPolyline(box, 4, dark, true, ui * 3);
-        dl->AddPolyline(box, 4, light, true, ui * 1.5f);
+        dl->AddPolyline(box, 4, dark, ui * 3, ImDrawFlags_Closed);
+        dl->AddPolyline(box, 4, light, ui * 1.5f, ImDrawFlags_Closed);
     } else {
         for ( i32 i = 0; i < 4; ++i ) {
             i32 j = (i + 1) % 4;
@@ -698,7 +698,7 @@ selection_draw_overlay(Milton* milton)
                  || point.y < -hs || point.y > view->screen_size.y + hs ) { continue; }
             ImVec2 c = {(f32)point.x, (f32)point.y};
             dl->AddRectFilled(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), light);
-            dl->AddRect(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), dark, 0.0f, ImDrawFlags_RoundCornersAll, ui * 1.5f);
+            dl->AddRect(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), dark, 0.0f, ui * 1.5f);
         }
     }
     sel_overlay_set_limited(milton, overlay_limited);

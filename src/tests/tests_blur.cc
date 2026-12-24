@@ -741,9 +741,9 @@ test_tilt_stroke()
     reset_working_stroke(&milton);
 
     constexpr f32 radians = 3.14159265f / 180.0f;
-    const f32 bitmap_wrap = smooth_tilt_angle(179 * radians, -179 * radians, 1, true);
+    const f32 directional_wrap = smooth_tilt_angle(179 * radians, -179 * radians, 1, true);
     const f32 rect_wrap = smooth_tilt_angle(89 * radians, -89 * radians, 1, false);
-    smoothing_passed &= bitmap_wrap > 179 * radians && bitmap_wrap < 180 * radians
+    smoothing_passed &= directional_wrap > 179 * radians && directional_wrap < 180 * radians
                         && rect_wrap > 89 * radians && rect_wrap < 90 * radians;
     fprintf(smoothing_passed ? stdout : stderr, "Tilt smoothing jitter, turns, wrapping, and reset: %s\n",
             smoothing_passed ? "passed" : "FAILED");

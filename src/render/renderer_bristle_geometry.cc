@@ -17,7 +17,7 @@ gpu_can_expand_bristles(RenderBackend* r, const Stroke* stroke, double* extent)
     if ( r->cpu_bristles ) { return false; }
 #endif
     const Brush& b = stroke->brush;
-    if ( STROKE_DEBUG_VIZ || b.bitmap || stroke->num_points < 1 || b.radius <= 0
+    if ( STROKE_DEBUG_VIZ || stroke->num_points < 1 || b.radius <= 0
          || b.radius > (i64)r->scale * 1024 || b.pressure_size_min < 0 || b.pressure_size_min > 1 ) {
         return false;
     }

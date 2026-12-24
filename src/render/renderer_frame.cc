@@ -132,18 +132,6 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         if ( re->tip.w ) { glUniform1f(loc->u_tip_padding, tip_padding); }
         if ( loc->u_brush_color >= 0 ) { glUniform4fv(loc->u_brush_color, 1, re->color.d); }
         if ( loc->u_radius >= 0 ) { glUniform1f(loc->u_radius, (f32)re->radius); }
-        if ( loc->u_use_bitmap >= 0 ) {
-            glUniform1i(loc->u_use_bitmap, re->bitmap != nullptr);
-            if ( re->bitmap ) {
-                glActiveTexture(GL_TEXTURE3);
-                const GLuint texture = gpu_bitmap_texture(r, re->bitmap);
-                glBindTexture(GL_TEXTURE_2D, texture);
-                glActiveTexture(GL_TEXTURE0);
-                glUniform1i(loc->u_bitmap_tip, 3);
-                glUniform1f(loc->u_bitmap_spacing, re->bitmap_spacing);
-                glUniform2f(loc->u_bitmap_tip_size, (f32)re->bitmap->width, (f32)re->bitmap->height);
-            }
-        }
         if ( loc->u_shape >= 0 ) { glUniform1i(loc->u_shape, re->shape); }
         if ( loc->u_bristle >= 0 ) { glUniform1i(loc->u_bristle, (re->flags & RenderElementFlags_BRISTLE) != 0); }
         if ( loc->u_dynamic_angle >= 0 ) { glUniform1i(loc->u_dynamic_angle, re->dynamic_angle); }
@@ -414,8 +402,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             cache_end = i;
             break;
         }
-        cache_has_expensive_strokes |= (element.count > 0 && element.bitmap)
-                                    || (element.flags & (RenderElementFlags_BLUR
+        cache_has_expensive_strokes |= (element.flags & (RenderElementFlags_BLUR
                                                         | RenderElementFlags_BRISTLE
                                                         | RenderElementFlags_OPACITY_SMOOTH)) != 0;
     }
@@ -716,8 +703,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     continue;
                 }
                 if (re->flags & RenderElementFlags_ERASER) {
-                    if ( re->bitmap
-                         || (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY))
+                    if ( (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY))
                          || re->master_alpha < 0.999f ) {
                         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                                   texture_target, r->stroke_info_texture, 0);
@@ -749,8 +735,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     }
                     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 }
-                else if ( re->bitmap
-                          || (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY)) ) {
+                else if ( (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY)) ) {
                     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                               texture_target, r->stroke_info_texture, 0);
 
@@ -828,6 +813,7 @@ gpu_read_sampling_pixels(RenderBackend* r, u8* pixels = NULL)
 bool
 gpu_get_last_rendered_canvas(RenderBackend* r, const u8** pixels, CanvasView* view)
 {
+    if (r->portable_canvas && !portable_sample(r)) return false;
     if ( !r->sampling_pixels ) { return false; }
     *pixels = r->sampling_pixels;
     *view = r->sampling_view;

@@ -1,4 +1,4 @@
-#include "canvas/raster.h"
+#include "integration/sdl3/compute_canvas.h"
 
 // Retain immutable stroke data across frames. Only the editor thread reads
 // the MLT arena. The rasterizer sees a self-contained framework snapshot.
@@ -17,6 +17,8 @@ struct PortableCanvas {
     };
     std::vector<Entry> entries;
     mlt::Frame frame;
+    mlt::ComputeCanvas compute;
+    bool gpu = false, sample_pending = false;
     v3f background{};
     bool incomplete = false;
 
@@ -81,6 +83,15 @@ static void portable_invalidate(RenderBackend* r)
     r->portable = nullptr;
 }
 
+static bool portable_sample(RenderBackend* r)
+{
+    if (!r->portable || !r->sampling_pixels) return false;
+    auto& state = *r->portable;
+    if (state.sample_pending && !state.compute.read(r->sampling_pixels)) return false;
+    state.sample_pending = false;
+    return true;
+}
+
 static void portable_composite(const mlt::Frame& frame, u8* dst, v3f bg, float alpha, SDL_Rect area)
 {
     for (int y=area.y; y<area.y+area.h; ++y) {
@@ -125,25 +136,39 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     bool resized = w != frame.width || h != frame.height || !r->sampling_pixels;
     bool changed = !frame.matches(scene,view,w,h);
     bool full = resized || state.background != bg;
-    if (changed && !mlt::render(scene,view,w,h,frame)) {
-        // A camera at the edge of the coordinate domain can temporarily
-        // exceed raster limits. Keep navigation and document saving usable.
-        r->tile_root = nullptr;
-        ImGui::GetForegroundDrawList()->AddText({12,65},IM_COL32(255,64,32,255),loc(TXT_canvas_limit));
-        return true;
-    }
     if (resized) {
         auto* pixels = static_cast<u8*>(realloc(r->sampling_pixels,size_t(w)*h*4));
         if (!pixels) return false;
         r->sampling_pixels = pixels;
     }
-    if (full || (changed && frame.rendered_tiles)) {
-        auto u = frame.update;
-        SDL_Rect area = full ? SDL_Rect{0,0,w,h} : SDL_Rect{u.left,u.top,u.right-u.left,u.bottom-u.top};
-        portable_composite(frame,r->sampling_pixels,bg,1,area);
-        auto* source = r->sampling_pixels + 4*(size_t(area.y)*w+area.x);
-        if (!SDL_UpdateTexture(presenter.canvas,&area,source,w*4)) return false;
+    if (full || changed) {
+        if (state.compute.init(presenter.renderer,g_compute_canvas_spv,sizeof(g_compute_canvas_spv))
+            && state.compute.draw(presenter.compute_target(),scene,view,framework_rgba(bg.r,bg.g,bg.b,1))) {
+            frame = {w,h,{},scene,view};
+            state.gpu = state.sample_pending = true;
+        } else {
+            if (state.gpu) {
+                frame = {};
+                full = true;
+            }
+            state.gpu = state.sample_pending = false;
+            if (!mlt::render(scene,view,w,h,frame)) {
+                r->tile_root = nullptr;
+                free(r->sampling_pixels);
+                r->sampling_pixels = nullptr;
+                ImGui::GetForegroundDrawList()->AddText({12,65},IM_COL32(255,64,32,255),loc(TXT_canvas_limit));
+                return true;
+            }
+            if (full || frame.rendered_tiles) {
+                auto u = frame.update;
+                SDL_Rect area = full ? SDL_Rect{0,0,w,h} : SDL_Rect{u.left,u.top,u.right-u.left,u.bottom-u.top};
+                portable_composite(frame,r->sampling_pixels,bg,1,area);
+                auto* source = r->sampling_pixels + 4*(size_t(area.y)*w+area.x);
+                if (!SDL_UpdateTexture(presenter.canvas,&area,source,w*4)) return false;
+            }
+        }
     }
+    presenter.show_computed = state.gpu;
     state.background = bg;
     r->tile_root = state.incomplete ? nullptr : m->canvas->root_layer;
     r->tile_view = r->sampling_view = *m->view;

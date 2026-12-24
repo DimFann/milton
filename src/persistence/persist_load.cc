@@ -152,6 +152,7 @@ void
 milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 {
     // Declare variables here to silence compiler warnings about using GOTO.
+    RetiredStrokes retired;
     i32 history_count = 0;
     i32 num_layers = 0;
     i32 saved_working_layer_id = 0;
@@ -638,7 +639,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 read_speckle_maps = true;
               } else if ( footer_magic == BITMAP_TIPS_FOOTER_MAGIC ) {
                 ok = milton_binary_version >= MLT_VERSION_BITMAP_TIPS && !read_bitmap_tips
-                     && read_bitmap_tips_footer(canvas, fd, milton_binary_version, milton->view->scale);
+                     && read_retired_tips(canvas, fd, milton_binary_version, retired);
                 if ( !ok ) {
                     milton_log("Invalid bitmap tip footer.\n");
                     goto END;
@@ -1122,6 +1123,12 @@ END:
             }
             milton_reset_canvas_and_set_default(milton);
         } else {
+            if (!retired.empty()) {
+                platform_dialog(loc(TXT_retired_strokes),loc(TXT_dialog_problem));
+                drop_retired_strokes(canvas,retired);
+                free(milton->save_frame.pixels);
+                milton->save_frame = {};
+            }
             milton->canvas->background_color_set = true;
             i32 id = milton->view->working_layer_id;
             {  // Use working_layer_id to make working_layer point to the correct thing

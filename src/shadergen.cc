@@ -243,12 +243,9 @@ output_icons()
     bool ok = true;
     ok = output_asset(of, "resources", "icon", "milton_icon_stroke") && ok;
     for ( const char* name : names ) { ok = output_asset(of, "icons", "icon", name) && ok; }
+    ok = output_asset(of, "src/shaders/compute", "compute", "canvas", "spv") && ok;
     ok = output_asset(of, "patterns", "pattern", "bristle", "spkl") && ok;
     ok = output_asset(of, "patterns", "pattern", "four-circles", "spkl") && ok;
-    const char* patterns[] = {"block", "bristle", "soft"};
-    for ( const char* name : patterns ) {
-        ok = output_asset(of, "patterns", "pattern", name) && ok;
-    }
     if ( fclose(of) != 0 ) { ok = false; }
     return ok;
 }

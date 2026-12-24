@@ -1,0 +1,64 @@
+#version 450
+// One list of ordered commands per 32x32 bin. Opacity is applied once
+// after gathering all overlapping dabs of a stroke at this pixel.
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer Commands { uint data[]; };
+layout(set=1,binding=0,rgba8) uniform writeonly image2D canvas;
+
+float number(uint i) { return uintBitsToFloat(data[i]); }
+vec4 over(vec4 dst,vec4 src,bool preserve) {
+    float a = src.a + dst.a*(1-src.a);
+    if (a<=0) return dst;
+    return vec4(mix(dst.rgb,src.rgb,src.a/a),preserve ? max(dst.a,src.a) : a);
+}
+
+float dab(uint i,vec2 p,float hardness,float corner,bool rect) {
+    vec2 d = p-vec2(number(i),number(i+1));
+    float r=number(i+2), minor=r*number(i+3);
+    if (any(greaterThan(abs(d),vec2(r*1.5+1)))) return 0;
+    vec2 axis=vec2(number(i+4),number(i+5));
+    vec2 q=vec2(dot(d,axis),dot(d,vec2(-axis.y,axis.x)));
+    float dist;
+    if (rect) {
+        float c=minor*corner;
+        vec2 t=abs(q)-vec2(r,minor)+c;
+        dist=length(max(t,vec2(0)))+min(max(t.x,t.y),0)-c;
+    } else {
+        dist=length(vec2(q.x*number(i+3),q.y))-minor;
+    }
+    return number(i+6)*clamp((0.5-dist)/max(1.0,minor*(1-hardness)),0,1);
+}
+
+void main() {
+    uvec2 p=gl_GlobalInvocationID.xy;
+    uvec2 size=imageSize(canvas);
+    if (any(greaterThanEqual(p,size))) return;
+    uint cell=(p.y/32)*((size.x+31)/32)+p.x/32;
+    uint cursor=data[1+cell], end=data[2+cell];
+    vec4 stack[9];
+    for (int i=0;i<9;i++) stack[i]=vec4(0);
+    while (cursor<end) {
+        uint index=data[cursor++];
+        uint depth=data[index];
+        if (depth<=8) {
+            vec4 layer=stack[depth];
+            layer.a*=number(index+1);
+            stack[depth-1]=over(stack[depth-1],layer,false);
+            stack[depth]=vec4(0);
+        } else {
+            depth-=9;
+            uint flags=data[index+2];
+            float a=0;
+            uint count=data[cursor++];
+            for (uint j=0;j<count;j++)
+                a=max(a,dab(data[cursor+j],vec2(p),number(index+3),number(index+4),(flags&1)!=0));
+            cursor+=count;
+            vec4 ink=unpackUnorm4x8(data[index+1]).abgr;
+            ink.a*=a;
+            if ((flags&2)!=0) stack[depth].a*=1-ink.a;
+            else stack[depth]=over(stack[depth],ink,(flags&4)!=0);
+        }
+    }
+    vec3 bg=unpackUnorm4x8(data[0]).abgr.rgb;
+    imageStore(canvas,ivec2(p),vec4(mix(bg,stack[0].rgb,stack[0].a),1));
+}

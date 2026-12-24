@@ -314,14 +314,14 @@ gui_flight_path_overlay(Milton* milton, PlatformState* platform, MiltonInput* in
     FlightPathOverlayFrame frame;
     if ( milton_flight_path_sample(milton, path->playhead, &sample)
          && gui_flight_path_frame(milton, sample, &frame) ) {
-        draw->AddPolyline(frame.corners, 4, red, true, ui * 2);
+        draw->AddPolyline(frame.corners, 4, red, ui * 2, ImDrawFlags_Closed);
     }
     const i32 editable_index = gui_flight_path_editable_keyframe(milton);
     for ( i64 i = 0; i < keyframes.count; ++i ) {
         if ( !gui_flight_path_frame(milton, keyframes[i], &frame) ) { continue; }
         const bool editable = i == editable_index;
         if ( editable ) {
-            draw->AddPolyline(frame.corners, 4, red, true, ui * 2);
+            draw->AddPolyline(frame.corners, 4, red, ui * 2, ImDrawFlags_Closed);
             for ( i32 corner = 0; corner < 4; ++corner ) {
                 const ImVec2 control = frame.scale_controls[corner];
                 draw->AddLine(frame.corners[corner], control, IM_COL32(245, 65, 65, 100), ui);
@@ -330,7 +330,7 @@ gui_flight_path_overlay(Milton* milton, PlatformState* platform, MiltonInput* in
                 draw->AddRectFilled(control - ImVec2(ui * 5, ui * 5),
                                      control + ImVec2(ui * 5, ui * 5), IM_COL32(255, 255, 255, 255));
                 draw->AddRect(control - ImVec2(ui * 5, ui * 5),
-                               control + ImVec2(ui * 5, ui * 5), red, 0, ~0, ui * 2);
+                               control + ImVec2(ui * 5, ui * 5), red, 0.f, ui * 2);
             }
             draw->AddLine((frame.corners[0] + frame.corners[1]) * 0.5f, frame.rotation, red, ui);
             draw->AddCircleFilled(frame.rotation, ui * 8, IM_COL32(0, 0, 0, 220), 20);

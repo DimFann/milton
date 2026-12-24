@@ -2,7 +2,6 @@
 
 #include <vector>
 #include "platform.h"
-#include "bitmap_tip.h"
 #include "speckle.h"
 
 struct BrushPreset
@@ -25,21 +24,10 @@ struct BrushPreset
 
 static constexpr size_t MAX_BRUSH_PRESETS = 64;
 
-struct BrushPattern
-{
-    char name[128];
-    u32 width;
-    u32 height;
-    std::vector<u8> coverage;
-    u32 serial;  // Runtime identity for the cursor texture cache.
-};
-
 struct NamedBrushPreset : BrushPreset
 {
     SpeckleMap bristles = DEFAULT_BRISTLES;
     bool bristle_overlap = false;
-    i32 bitmap_pattern = 0;
-    f32 bitmap_spacing = BITMAP_SPACING_DEFAULT;
     f32 corner_radius = 0.0f;
 };
 
@@ -55,11 +43,6 @@ struct BrushLibrary
     SpeckleMap bristles = DEFAULT_BRISTLES;
     bool bristle_overlap = false;
     std::vector<NamedBrushPreset> presets;
-    // Indexed by pen and eraser. Zero means Round/Rectangle, -1 means Bitmap without a pattern.
-    // Positive values are one-based indices into patterns.
-    i32 bitmap_patterns[2] = {};
-    f32 bitmap_spacing[2] = {BITMAP_SPACING_DEFAULT, BITMAP_SPACING_DEFAULT};
-    std::vector<BrushPattern> patterns;
     bool writable = true;
 };
 
@@ -69,6 +52,3 @@ bool brush_library_save(const BrushLibrary& library);
 const std::vector<NamedSpeckleMap>& app_speckle_maps();
 int brush_library_add_map(BrushLibrary* library, const NamedSpeckleMap& entry);
 bool brush_library_import_map(const PATH_CHAR* path, NamedSpeckleMap* entry);
-bool brush_pattern_load_png(const PATH_CHAR* path, BrushPattern* pattern);
-bool brush_library_add_pattern(BrushLibrary* library, BrushPattern pattern);
-bool brush_library_remove_pattern(BrushLibrary* library, i32 pattern);

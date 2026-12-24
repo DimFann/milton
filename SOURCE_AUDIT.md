@@ -26,7 +26,7 @@ They cannot identify the author of a particular change.
 | `src/persistence/persist_save.cc` | `src/persist.cc` | 37 |
 | `src/persistence/persist_settings.cc` | `src/persist.cc` | 11 |
 | `src/platform/windows_io.cc` | `src/platform_windows.cc` | 60 |
-| `src/render/renderer_bitmap.cc` | `src/renderer.cc` | 19 |
+| `src/render/renderer_outline.cc` | `src/renderer.cc` | 19 |
 | `src/render/renderer_culling.cc` | `src/renderer.cc` | 14 |
 | `src/render/renderer_export.cc` | `src/renderer.cc` | 41 |
 | `src/render/renderer_frame.cc` | `src/renderer.cc` | 25 |

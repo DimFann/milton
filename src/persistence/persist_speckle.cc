@@ -78,7 +78,7 @@ read_speckle_maps_footer(CanvasState* canvas, FILE* file)
         Layer* layer = layer::get_by_id(canvas->root_layer, id);
         if ( !layer || index < 0 || index >= layer->strokes.count ) { return false; }
         Stroke* stroke = get(&layer->strokes, index);
-        if ( stroke->bristles || stroke->brush.bitmap || stroke->num_points <= 0
+        if ( stroke->bristles || stroke->num_points <= 0
              || stroke->brush.shape != BrushShape_BRISTLE
              || (stroke->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_FILL | StrokeFlag_OPACITY_SMOOTH))
              || !(stroke->brush.pressure_size_min >= 0 && stroke->brush.pressure_size_min <= 1)

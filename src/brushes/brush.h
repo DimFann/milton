@@ -16,7 +16,7 @@ inline float pressure_factor(float pressure, float minimum, bool enabled)
 
 enum class Tip : std::uint32_t { round, rectangle, bristle, speckle };
 
-enum class PaintMode : std::uint32_t { paint, erase, cut, blur, spectral_blur, fill };
+enum class PaintMode : std::uint32_t { paint, erase, cut, blur, spectral_blur, fill, smooth_opacity };
 
 struct Brush {
     Tip tip = Tip::round;
@@ -36,7 +36,7 @@ struct Brush {
     bool valid() const
     {
         return (!bristles || (tip == Tip::bristle && valid_speckles(*bristles)))
-            && radius > 0 && tip <= Tip::speckle && mode <= PaintMode::fill
+            && radius > 0 && tip <= Tip::speckle && mode <= PaintMode::smooth_opacity
             && minimum_size >= 0 && minimum_size <= 1 && aspect > 0 && aspect <= 1
             && hardness >= 0 && hardness <= 1 && minimum_opacity >= 0
             && minimum_opacity <= 1 && corner >= 0 && corner <= 1;

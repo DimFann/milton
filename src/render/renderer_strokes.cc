@@ -28,7 +28,6 @@ struct ClippedSegment
     v2f a, b;
     f32 pressure_a, pressure_b;
     f32 angle_a, angle_b;
-    double start_fraction;
 };
 
 static bool
@@ -111,11 +110,6 @@ gpu_clip_segment(RenderBackend* r, Stroke* stroke, i64 index, ClippedSegment* cl
         f32 piece_end = (f32)(piece + 1) / angle_pieces;
         angle_a = angle_b = angle_a + angle_delta * (piece_start + piece_end) * 0.5f;
     }
-    if ( stroke->brush.bitmap && stroke->angles ) {
-        const f32 delta = bitmap_angle_delta(angle_a, angle_b);
-        angle_b = angle_a + delta * (f32)t1;
-        angle_a += delta * (f32)t0;
-    }
     // The info pass weights segments by min(length, radius); preserve its saturated weight.
     double clipped_length = sqrt(dx * dx + dy * dy) * (t1 - t0);
     if ( clipped_length < 2.0 * stroke->brush.radius ) { return false; }
@@ -127,7 +121,6 @@ gpu_clip_segment(RenderBackend* r, Stroke* stroke, i64 index, ClippedSegment* cl
     clipped->pressure_b = (f32)(pressure_a + pressure_delta * t1);
     clipped->angle_a = angle_a;
     clipped->angle_b = angle_b;
-    clipped->start_fraction = t0;
     return true;
 }
 
@@ -173,8 +166,6 @@ gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
         return false;
     }
     if ( !element || !element->vbo_stroke || element->padding_scale < r->scale
-         || (stroke->brush.bitmap && element->bitmap_spacing
-             != (f32)bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing, stroke->brush.bitmap_draw_scale))
          || (element->precision_clip_extent
              && (!r->precision_view_extent || element->precision_clip_extent < r->precision_view_extent
                  || (i64)r->scale * 2 < element->precision_tested_scale
@@ -438,9 +429,6 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             i64 padding_scale = gpu_stroke_padding_scale(r->scale);
             i64 precision_clip_extent = 0;
             double precision_uncut_max_distance = 0.0;
-            const double bitmap_spacing = stroke->brush.bitmap
-                ? bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing, stroke->brush.bitmap_draw_scale) : 0.0;
-            double bitmap_phase = stroke->brush.bitmap_phase;
             for ( i64 i=0; i < npoints-1; ++i ) {
                 v2l source_i = stroke->points[i];
                 v2l source_j = stroke->points[i+1];
@@ -472,19 +460,9 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 }
 
                 Brush brush = stroke->brush;
-                f32 dab_phase = 0.0f;
-                if ( brush.bitmap ) {
-                    const double dx = canvas_coordinate_difference(source_j.x, source_i.x);
-                    const double dy = canvas_coordinate_difference(source_j.y, source_i.y);
-                    const double length = sqrt(dx * dx + dy * dy);
-                    const double offset = was_clipped ? length * clipped.start_fraction : 0.0;
-                    dab_phase = (f32)bitmap_dab_phase(bitmap_phase, offset, bitmap_spacing);
-                    if ( !was_clipped && stroke->angles ) { angle_b = angle_a + bitmap_angle_delta(angle_a, angle_b); }
-                    bitmap_phase = bitmap_dab_phase(bitmap_phase, length, bitmap_spacing);
-                }
                 // A half turn describes the same symmetric tip. Keep identical
                 // endpoints bitwise equal before interpolation on different GPUs.
-                if (!brush.bitmap && (brush.shape == BrushShape_RECTANGLE || brush.shape == BrushShape_ELLIPSE)
+                if ((brush.shape == BrushShape_RECTANGLE || brush.shape == BrushShape_ELLIPSE)
                     && angle_a != angle_b && fabsf(remainderf(angle_b-angle_a,3.14159265f)) < 0.000001f) {
                     angle_a = angle_b = remainderf(angle_a,3.14159265f);
                 }
@@ -514,10 +492,10 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
 
                     mlt_assert (bounds_i < ((1<<16)-4));
 
-                    bounds[bounds_i++] = { (float)min_x, (float)min_y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { (float)min_x, (float)max_y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { (float)max_x, (float)max_y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { (float)max_x, (float)min_y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { (float)min_x, (float)min_y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { (float)min_x, (float)max_y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { (float)max_x, (float)max_y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { (float)max_x, (float)min_y, (float)stroke_z, 0.0f };
                 } else {
                     // Points are different. Do a coordinate change for a tighter box.
                     double dx = canvas_coordinate_difference(source_j.x, source_i.x);
@@ -549,10 +527,10 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
 
                     mlt_assert (bounds_i < ((1<<16)-4));
 
-                    bounds[bounds_i++] = { A.x, A.y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { B.x, B.y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { C.x, C.y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { D.x, D.y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { A.x, A.y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { B.x, B.y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { C.x, C.y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { D.x, D.y, (float)stroke_z, 0.0f };
                 }
 
                 indices[indices_i++] = (u16)(idx + 0);
@@ -632,8 +610,6 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             re->precision_uncut_max_distance = precision_uncut_max_distance;
             re->color = { stroke->brush.color.r, stroke->brush.color.g, stroke->brush.color.b, stroke->brush.color.a };
             re->radius = stroke->brush.radius;
-            re->bitmap = stroke->brush.bitmap;
-            re->bitmap_spacing = (f32)bitmap_spacing;
             re->min_opacity = stroke->brush.pressure_opacity_min;
             re->hardness = stroke->brush.hardness;
             re->shape = stroke->brush.shape;

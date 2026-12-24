@@ -60,7 +60,7 @@ test_selection_overlay_coordinates()
         v2l raster = canvas_to_raster(&view, ordinary[i]);
         reference[i] = {(f32)raster.x, (f32)raster.y};
     }
-    dl->AddPolyline(reference, 3, color, false, 1.5f);
+    dl->AddPolyline(reference, 3, color, 1.5f);
     int end = dl->VtxBuffer.Size;
     bool same = !limited && middle - start == end - middle;
     for ( int i = 0; i < middle - start && same; ++i ) {

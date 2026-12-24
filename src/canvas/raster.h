@@ -61,7 +61,8 @@ inline int padding(const Scene& scene, const Viewport& view)
             if (size >= 256) return 256;
         }
         for (const auto& s : scene.strokes) if (s->layer == layer.id &&
-            (s->brush.mode == PaintMode::blur || s->brush.mode == PaintMode::spectral_blur)) {
+            (s->brush.mode == PaintMode::blur || s->brush.mode == PaintMode::spectral_blur
+             || s->brush.mode == PaintMode::smooth_opacity)) {
             size += composite::kernel(s->brush.radius,view);
             // Bound the halo for long chains of blur strokes. Dependencies
             // further than 256 pixels outside this tile are approximated.

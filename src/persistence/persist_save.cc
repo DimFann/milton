@@ -175,7 +175,7 @@ milton_write_canvas(Milton* milton)
         u32 milton_magic = MILTON_MAGIC_NUMBER;
 
         if ( write_data(&milton_magic, sizeof(u32), 1, fd) ) {
-            milton_binary_version = bitmap_tip_save_version(milton->canvas, milton->persist->mlt_binary_version);
+            milton_binary_version = min(milton->persist->mlt_binary_version, MLT_VERSION_WIDE_BRUSH);
             for ( int i = 0; i < BrushEnum_COUNT; ++i ) {
                 if ( milton->brushes[i].corner_radius > 0 ) { milton_binary_version = MLT_VERSION_ROUNDED_RECT; }
             }
@@ -428,7 +428,7 @@ milton_write_canvas(Milton* milton)
                                             wrote_history = write_stroke_masks_footer(milton->canvas, fd);
                                         }
                                         if ( wrote_history && milton_binary_version >= MLT_VERSION_BITMAP_TIPS ) {
-                                            wrote_history = write_bitmap_tips_footer(milton->canvas, fd);
+                                            wrote_history = write_empty_tip_footer(fd);
                                         }
                                         if ( wrote_history && milton_binary_version >= MLT_VERSION_SPECKLE_MAPS ) {
                                             wrote_history = write_speckle_maps_footer(milton->canvas, fd);

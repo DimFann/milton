@@ -92,7 +92,6 @@ profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample
     if ( milton_brush_smoothing_enabled(milton) ) { milton_toggle_brush_smoothing(milton); }
     library.bristles = *sample->bristles;
     milton->brushes[BrushEnum_PEN] = sample->brush;
-    milton->brushes[BrushEnum_PEN].bitmap = NULL;
     milton->brush_sizes[BrushEnum_PEN] = max(1, (int)round((double)sample->brush.radius / view->scale));
     milton_update_brushes(milton);
     if ( !gpu_start_canvas_worker(r, window) ) {

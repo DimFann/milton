@@ -45,6 +45,7 @@ static bool test_vulkan_presenter()
         int offset = 4*((size-10)*size+40);
         ok = gpu_init(backend.get(),&view,nullptr,false) && backend->portable_canvas
             && render_portable_canvas(editor.get(),1)
+            && backend->portable->gpu && backend->portable->sample_pending
             && gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
             && sampled[offset+1] == 255 && sampled[0] == 255;
         layer->strokes.count = 1;
@@ -59,10 +60,51 @@ static bool test_vulkan_presenter()
         std::vector<u8> data(size*size*4);
         ok = ok && gpu_render_to_buffer(editor.get(),data.data(),1,0,0,size,size,0)
             && data[offset+1] == 255 && data[offset+3] == 128 && !data[3];
+        // Exercise compute, CPU effect fallback and restoration of the GPU
+        // target. Compare the composed canvas against an independent export.
+        auto compare = [&](bool expect_gpu) {
+            if (!render_portable_canvas(editor.get(),1) || backend->portable->gpu!=expect_gpu
+                || !gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
+                || !gpu_render_to_buffer(editor.get(),data.data(),1,0,0,size,size,1)) return false;
+            for (size_t i=0; i<data.size(); ++i) {
+                if (abs(int(data[i])-int(sampled[i]))>2) {
+                    fprintf(stderr,"Difference at %zu: CPU %u GPU %u\n",i,data[i],sampled[i]);
+                    return false;
+                }
+            }
+            return true;
+        };
+        ok = ok && compare(true);
+        LayerEffect blur{};
+        blur.type = LayerEffectType_BLUR;
+        blur.enabled = true;
+        blur.blur.original_scale = 1;
+        blur.blur.kernel_size = 4;
+        layer->effects = &blur;
+        ok = ok && compare(false);
+        layer->effects = nullptr;
+        stroke.num_points = 1;
+        v2l center = {50,size-12};
+        stroke.points = &center;
+        stroke.brush.color = {0,0,0.5f,0.5f};
+        stroke.brush.shape = BrushShape_RECTANGLE;
+        stroke.brush.shape_aspect = 0.7f;
+        stroke.brush.corner_radius = 0.5f;
+        stroke.brush.shape_axis_x = 0.8f;
+        stroke.brush.shape_axis_y = 0.6f;
+        ok = ok && compare(true);
+        stroke.flags = StrokeFlag_ERASER;
+        stroke.brush.alpha = 0.5f;
+        ok = ok && compare(true);
+        stroke.flags = StrokeFlag_PRESERVE_OPACITY;
+        stroke.brush.shape = BrushShape_BRISTLE;
+        stroke.bristles = &DEFAULT_BRISTLES;
+        ok = ok && compare(true);
+        stroke.num_points = 0;
         group.alpha = 1;
-        ok = ok && render_portable_canvas(editor.get(),1) && !SDL_GL_GetCurrentContext();
+        ok = ok && render_portable_canvas(editor.get(),1) && backend->portable->gpu && !SDL_GL_GetCurrentContext();
         gpu_release_data(backend.get());
-        if (!ok) { std::fprintf(stderr,"Editor canvas or export failed\n"); break; }
+        if (!ok) { std::fprintf(stderr,"Editor canvas or export failed: %s\n",SDL_GetError()); break; }
         ImGui::GetIO().DisplaySize = ImVec2(float(size),float(size));
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui::NewFrame();

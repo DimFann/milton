@@ -1,31 +1,7 @@
 static bool
 test_brush_library()
 {
-    const u8 grayscale[] = {0, 169};
-    const u8 rgba[] = {255, 255, 255, 24, 0, 0, 0, 213};
-    PATH_CHAR png_path[MAX_PATH] = TO_PATH_STR("brush_library_test.png");
-    platform_fname_at_config(png_path, MAX_PATH);
-
     BrushLibrary source;
-    for (int channels : {1, 4}) {
-        FILE* png = platform_fopen(png_path, TO_PATH_STR("wb"));
-        if ( !png ) { perror("Brush PNG fixture"); return false; }
-        const bool written = stbi_write_png_to_func(write_func, &png, 2, 1, channels,
-                                                    channels == 1 ? grayscale : rgba, 0) != 0;
-        const bool closed = png && fclose(png) == 0;
-        BrushPattern pattern = {};
-        const bool imported = written && closed && brush_pattern_load_png(png_path, &pattern);
-        platform_delete_file_at_config(TO_PATH_STR("brush_library_test.png"), DeleteErrorTolerance_OK_NOT_EXIST);
-        const std::vector<u8> expected = channels == 1 ? std::vector<u8>{0, 169} : std::vector<u8>{24, 213};
-        if ( !imported || pattern.width != 2 || pattern.height != 1 || pattern.coverage != expected
-             || strcmp(pattern.name, "brush_library_test.png") != 0
-             || !brush_library_add_pattern(&source, std::move(pattern)) ) {
-            fprintf(stderr, "Brush PNG import failed for %d channels (imported %d, %u x %u, name %s).\n",
-                    channels, imported, pattern.width, pattern.height, pattern.name);
-            return false;
-        }
-    }
-
     BrushPreset preset = {};
     strcpy(preset.name, "Test rectangle");
     preset.kind = BrushEnum_ERASER;
@@ -34,13 +10,8 @@ test_brush_library()
     preset.shape = BrushShape_RECTANGLE;
     NamedBrushPreset named = {};
     static_cast<BrushPreset&>(named) = preset;
-    named.bitmap_pattern = 2;
-    named.bitmap_spacing = 75.0f;
     named.corner_radius = 0.45f;
     source.presets.push_back(named);
-    source.bitmap_patterns[BrushEnum_PEN] = 1;
-    source.bitmap_spacing[BrushEnum_PEN] = 120.0f;
-    source.bitmap_patterns[BrushEnum_ERASER] = -1;
 
     FILE* legacy = tmpfile();
     if ( !legacy ) { perror("Legacy brush preset fixture"); return false; }
@@ -59,39 +30,27 @@ test_brush_library()
     rewind(file);
     BrushLibrary restored;
     ok = ok && brush_library_read(file, &restored)
-         && restored.presets.size() == 1 && memcmp(&preset, restored.presets.data(), sizeof(preset)) == 0
-         && restored.patterns.size() == 2 && restored.presets[0].bitmap_pattern == 2
-         && restored.bitmap_patterns[BrushEnum_PEN] == 1 && restored.bitmap_patterns[BrushEnum_ERASER] == -1
-         && restored.bitmap_spacing[BrushEnum_PEN] == 120.0f
-         && restored.bitmap_spacing[BrushEnum_ERASER] == BITMAP_SPACING_DEFAULT
-         && restored.presets[0].bitmap_spacing == 75.0f && restored.presets[0].corner_radius == 0.45f;
-    for (size_t i = 0; ok && i < source.patterns.size(); ++i) {
-        const BrushPattern& pattern = restored.patterns[i];
-        ok = pattern.width == 2 && pattern.height == 1
-             && strcmp(pattern.name, source.patterns[i].name) == 0
-             && pattern.coverage == source.patterns[i].coverage;
-    }
+         && restored.presets.size() == 1 && memcmp(&preset, restored.presets.data(), sizeof(preset)) == 0 && restored.presets[0].corner_radius == 0.45f;
     ok = ok && fseek(file, 0, SEEK_END) == 0 && fputc(0, file) != EOF;
     rewind(file);
     BrushLibrary invalid;
     ok = ok && !brush_library_read(file, &invalid);
     fclose(file);
-    BrushLibrary defaults;
-    brush_library_seed_patterns(&defaults);
-    ok = ok && defaults.patterns.size() == 3
-         && strcmp(defaults.patterns[0].name, "Block") == 0
-         && strcmp(defaults.patterns[1].name, "Bristle") == 0
-         && strcmp(defaults.patterns[2].name, "Soft") == 0;
-    for (const BrushPattern& pattern : defaults.patterns) {
-        bool has_light = false, has_dark = false;
-        for (u8 pixel : pattern.coverage) {
-            has_light |= pixel > 128;
-            has_dark |= pixel < 128;
-        }
-        ok = ok && pattern.width == 256 && pattern.height == 256 && has_light && has_dark;
-    }
-    brush_library_seed_patterns(&defaults);
-    ok = ok && defaults.patterns.size() == 3;
+    // v4 stores all indices and spacings before the per-preset radii.
+    // Removing a bitmap row must keep subsequent columns aligned.
+    file = tmpfile();
+    if (!file) return false;
+    const u32 header[] = {BRUSH_LIBRARY_MAGIC,4,sizeof(BrushPreset),2};
+    const i32 fields[] = {0,-1,0,0,0};
+    const float values[] = {20,20,20,20,0.25f,0.75f};
+    ok &= fwrite(header,sizeof(header),1,file)==1 && fwrite(&preset,sizeof(preset),1,file)==1
+        && fwrite(&preset,sizeof(preset),1,file)==1 && fwrite(fields,sizeof(fields),1,file)==1
+        && fwrite(values,sizeof(values),1,file)==1;
+    rewind(file);
+    BrushLibrary migrated;
+    ok &= brush_library_read(file,&migrated) && migrated.presets.size()==1
+        && migrated.presets.front().corner_radius==0.75f;
+    fclose(file);
     printf("Brush library persistence: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -395,7 +354,6 @@ test_tool_pressure_persistence()
     milton_load(&restored, false, false);
     passed = passed && !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED)
              && restored.persist->mlt_binary_version == MLT_VERSION_ROUNDED_RECT
-             && restored.canvas->bitmap_tips.count == 0
              && restored.canvas->working_layer->strokes.count == 1
              && get(&restored.canvas->working_layer->strokes, 0)->brush.corner_radius == 0.35f
              && restored.brushes[BrushEnum_PEN].corner_radius == 0.65f;
@@ -433,7 +391,6 @@ test_preserve_opacity_settings()
     saved.blur_spectral_mixing = 1;
     saved.brush_preview_size = 64;
     saved.high_precision_canvas = 1;
-    saved.enable_bitmap_brushes = 1;
     strcpy(saved.ffmpeg_path, "C:\\Video tools\\ffmpeg.exe");
     binding_with_release(&saved.bindings, Modifier_ALT, 'p', Action_PEEK_OUT, ActionRelease_PEEK_OUT);
     binding(&saved.bindings, Modifier_CTRL, 'k', Action_TOGGLE_PRESERVE_OPACITY);
@@ -444,7 +401,7 @@ test_preserve_opacity_settings()
     // -1 starts at Membrane, -2 at Liquefy and -3 omits only Invert selection.
     // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
     auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded,
-                         bool pre_nav = false, bool pre_precision = false, bool pre_bitmap = false) {
+                         bool pre_nav = false, bool pre_precision = false, bool pre_reserved = false) {
         FILE* file = tmpfile();
         if ( !file ) { return false; }
         bool ok = false;
@@ -469,7 +426,7 @@ test_preserve_opacity_settings()
                  && fwrite(bytes + offset + binding_missing * sizeof(Binding), 1, size - offset, file) == size - offset;
         } else {
             const u16 size = pre_precision ? offsetof(MiltonSettings, high_precision_canvas)
-                           : pre_bitmap ? offsetof(MiltonSettings, enable_bitmap_brushes) : sizeof(source);
+                           : pre_reserved ? offsetof(MiltonSettings, reserved_brush_byte) : sizeof(source);
             ok = fwrite(&size, sizeof(size), 1, file) == 1 && fwrite(&source, size, 1, file) == 1;
         }
         rewind(file);
@@ -492,7 +449,7 @@ test_preserve_opacity_settings()
                   && tile_boundaries_default && round_trip(saved, -2, &pre_liquefy)
                   && pre_liquefy.bindings.bindings[Action_MODE_LIQUEFY].bound_key == 'q'
                   && pre_liquefy.bindings.bindings[ActionRelease_PEEK_OUT].action == ActionRelease_PEEK_OUT
-                  && pre_liquefy.high_precision_canvas && pre_liquefy.enable_bitmap_brushes
+                  && pre_liquefy.high_precision_canvas
                   && pre_liquefy.liquefy_fast_preview == 1
                   && pre_liquefy.show_tile_boundaries == 0 && pre_liquefy.rotate_alt_key == 'r'
                   && pre_liquefy.tilt_smoothing_percent == 100
@@ -561,7 +518,7 @@ test_preserve_opacity_settings()
              && loaded.perspective_snap_sample_index
                 == saved.perspective_snap_sample_index
              && loaded.high_precision_canvas == 1
-             && loaded.enable_bitmap_brushes == 1 && loaded.liquefy_fast_preview == 0
+             && loaded.liquefy_fast_preview == 0
              && loaded.show_tile_boundaries == 1 && loaded.rotate_alt_key == 'x'
              && loaded.tilt_smoothing_percent == 72
              && loaded.brush_preview_size == 64
@@ -569,7 +526,7 @@ test_preserve_opacity_settings()
              && strcmp(loaded.ffmpeg_path, saved.ffmpeg_path) == 0;
     settings_init(&loaded);
     passed = passed && round_trip(saved, 0, &loaded, false, false, true)
-             && !loaded.enable_bitmap_brushes && loaded.high_precision_canvas
+             && loaded.high_precision_canvas
              && loaded.brush_preview_size == 48;
     settings_init(&loaded);
     passed = passed && round_trip(saved, 0, &loaded, false, true)

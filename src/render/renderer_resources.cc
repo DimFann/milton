@@ -92,8 +92,6 @@ struct RenderElement
         struct {  // For when element is a stroke.
             v4f     color;
             i64     radius;
-            const BitmapTip* bitmap;
-            f32     bitmap_spacing;
             f32     min_opacity;
             f32     hardness;
             i32     shape;
@@ -122,7 +120,7 @@ struct StrokeShaderLocations
     GLint u_brush_color, u_radius, u_shape, u_dynamic_angle;
     GLint u_size_pressure, u_size_min, u_shape_axis, u_shape_aspect, u_corner_radius;
     GLint u_use_pressure, u_use_distance, u_master_alpha, u_opacity_min, u_hardness;
-    GLint u_from_info, u_aa_rim, u_bristle, u_bitmap_tip, u_bitmap_tip_size, u_bitmap_spacing, u_use_bitmap;
+    GLint u_from_info, u_aa_rim, u_bristle;
 };
 
 static void
@@ -150,10 +148,6 @@ cache_stroke_shader_locations(GLuint program, StrokeShaderLocations* loc)
     loc->u_from_info = glGetUniformLocation(program, "u_from_info");
     loc->u_aa_rim = glGetUniformLocation(program, "u_aa_rim");
     loc->u_bristle = glGetUniformLocation(program, "u_bristle");
-    loc->u_bitmap_tip = glGetUniformLocation(program, "u_bitmap_tip");
-    loc->u_bitmap_tip_size = glGetUniformLocation(program, "u_bitmap_tip_size");
-    loc->u_bitmap_spacing = glGetUniformLocation(program, "u_bitmap_spacing");
-    loc->u_use_bitmap = glGetUniformLocation(program, "u_use_bitmap");
 }
 
 struct StrokePatch
@@ -201,20 +195,13 @@ struct CanvasWorker;
 static void canvas_worker_invalidate(RenderBackend* r);
 static bool canvas_worker_has_result(RenderBackend* r);
 
-struct BitmapTipTexture
-{
-    u32 serial;
-    GLuint texture;
-};
-
 struct PortableCanvas;
 static void portable_invalidate(RenderBackend* r);
+static bool portable_sample(RenderBackend* r);
 struct RenderBackend
 {
     bool portable_canvas;
     PortableCanvas* portable;
-    BitmapTipTexture bitmap_textures[8];
-    u32 bitmap_texture_next;
     CanvasWorker* canvas_worker;
     bool background_context;
     SDL_AtomicInt* cancel_generation;
@@ -293,8 +280,6 @@ struct RenderBackend
 
     u32 imm_flags;  // ImmediateFlag
     bool brush_outline_visible;
-    bool brush_outline_bitmap;
-    BitmapTipTexture brush_outline_tip;
 
     // Objects used in rendering.
     GLint color_format;

@@ -8,7 +8,7 @@ static std::uint32_t framework_rgba(float r, float g, float b, float a)
 
 static bool framework_stroke(mlt::Stroke& out, const Stroke& s)
 {
-    if (s.brush.bitmap || s.num_points <= 0) return false;
+    if (s.num_points <= 0) return false;
     const auto& brush = s.brush;
     mlt::Brush b;
     b.radius = brush.radius;
@@ -32,6 +32,10 @@ static bool framework_stroke(mlt::Stroke& out, const Stroke& s)
         b.mode = mlt::PaintMode::erase;
         b.rgba = framework_rgba(0,0,0,brush.alpha);
     } else if (s.flags & StrokeFlag_FILL) b.mode = mlt::PaintMode::fill;
+    else if (s.flags & StrokeFlag_OPACITY_SMOOTH) {
+        b.mode = mlt::PaintMode::smooth_opacity;
+        b.rgba = framework_rgba(0,0,0,brush.alpha);
+    }
     else if (s.flags & StrokeFlag_BLUR) {
         b.mode = s.flags & StrokeFlag_SPECTRAL_BLUR ? mlt::PaintMode::spectral_blur : mlt::PaintMode::blur;
         b.rgba = framework_rgba(0,0,0,brush.alpha);

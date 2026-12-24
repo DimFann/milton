@@ -193,7 +193,6 @@ gpu_clear_tile_cache(RenderBackend* r)
     tile_scene_release(cache);
     release(&cache->layers);
     RenderBackend* w = &cache->worker;
-    gpu_release_bitmap_textures(w);
     release(&w->clip_array);
     release(&w->replay_elements);
     release(&w->replay_effects);

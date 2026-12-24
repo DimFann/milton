@@ -101,8 +101,8 @@ gui_nearest_highlight_draw(Milton* milton, Stroke* stroke, ImDrawList* dl, f32 a
             dl->AddCircleFilled(run[0], ui * 5, outline, 16);
             dl->AddCircleFilled(run[0], ui * 3.5f, glow, 16);
         } else if ( run.Size > 1 ) {
-            dl->AddPolyline(run.Data, run.Size, outline, false, ui * 6);
-            dl->AddPolyline(run.Data, run.Size, glow, false, ui * 3);
+            dl->AddPolyline(run.Data, run.Size, outline, ui * 6);
+            dl->AddPolyline(run.Data, run.Size, glow, ui * 3);
         }
         run.resize(0);
     };
@@ -376,8 +376,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         ImVec2 bl = ImVec2(c.x - half_w, c.y + half_h);
         ImVec2 br = ImVec2(c.x + half_w, c.y + half_h);
         ImVec2 pts[4] = { tl, bl, br, tr };
-        dl->AddPolyline(pts, 4, dark, false, th + ui_scale * 2);
-        dl->AddPolyline(pts, 4, light, false, th);
+        dl->AddPolyline(pts, 4, dark, th + ui_scale * 2);
+        dl->AddPolyline(pts, 4, light, th);
         dl->AddCircleFilled(c, ui_scale * 6, dark, 16);
         dl->AddCircleFilled(c, ui_scale * 4.5f, dot, 16);
     }

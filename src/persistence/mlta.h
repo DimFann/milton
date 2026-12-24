@@ -93,7 +93,7 @@ inline bool encode(const Document& doc, Bytes& output, const Presentation* prese
         const auto& stroke = doc.stroke(i);
         const auto& b = stroke.brush;
         const auto n = stroke.samples.size();
-        if (!b.valid() || !n || n > budget) return false;
+        if (!b.valid() || b.mode > PaintMode::fill || !n || n > budget) return false;
         budget -= n;
         data.insert(data.end(), {'S','T','R','K'});
         std::size_t length = 60 + 24*n + (b.bristles ? b.bristles->count*20 : 0);
@@ -245,7 +245,7 @@ inline bool decode(const Bytes& data, Document& output, Presentation* presentati
         b.pressure_size = (flags & 1) != 0;
         b.preserve_opacity = (flags & 2) != 0;
         const auto n = in.read();
-        if (flags > (extended ? 3u : 1u) || !b.valid() || !n || n > budget || end - in.cursor != 24*n) return false;
+        if (flags > (extended ? 3u : 1u) || !b.valid() || b.mode > PaintMode::fill || !n || n > budget || end - in.cursor != 24*n) return false;
         budget -= n;
         for (std::size_t i = 0; i < n; ++i) {
             Sample s{{in.coordinate(), in.coordinate()}, in.scalar(), in.scalar()};

@@ -37,12 +37,14 @@ backend. If Vulkan initialization fails, Milton uses OpenGL for the session
 and keeps your preference. Set `MILTON_RENDERER=opengl` or
 `MILTON_RENDERER=vulkan` to override the saved choice at launch.
 
-Both options open and save the same MLT files. The experimental Vulkan
-path uses the CPU for canvas tiles and Vulkan for composition and the UI.
-It runs without an OpenGL context. Large drawings can be slower and some
-effects look different. Use OpenGL for bitmap brushes. If strokes cannot
-be displayed, Milton warns you and blocks image export until the preview
-is complete. See the [roadmap](TODO.md) for framework coverage.
+Both backends open and save MLT files. Vulkan uses GPU compute for common
+brushes and blending. Settings shows when effects such as masks, fills
+or blur switch the canvas to CPU rendering. See the [roadmap](TODO.md)
+for coverage and current differences.
+
+**Legacy drawings** — Milton warns before dropping bitmap brush strokes
+and their undo entries. Keep a separate copy of older files if you need
+those strokes. Saving or autosaving over the original removes them.
 
 # Fork Info
 This fork adds some quality of life features I've been wanting for years, as well as some rendering & functionality improvements.
@@ -65,7 +67,7 @@ This fork adds some quality of life features I've been wanting for years, as wel
 * Better precision for stroke placement.
 * Allow for deeper zoom, start canvas zoom further out for more in/out by default.
 * Variable hardness for brush and eraser + other brush options & tilt support.
-* Round, rectangular and bristle brushes. Bristle brushes embed SPKL maps of up to 64 circles or ellipses in each selectable stroke. By default, opacity builds up only between strokes. Enable Bristle Overlap in a preset for buildup within a stroke too. Preserve opacity overrides both modes. Use Corner Radius to round rectangle corners. Enable experimental bitmap brushes in Settings to import and paint with PNG tips. Tight stamp spacing is set at the drawing zoom.
+* Round, rectangular and bristle brushes. Bristle brushes embed SPKL maps of up to 64 circles or ellipses in each selectable stroke. By default, opacity builds up only between strokes. Enable Bristle Overlap in a preset for buildup within a stroke too. Preserve opacity overrides both modes. Use Corner Radius to round rectangle corners.
 * Blur brush (F), with optional **Spectral mixing** for pigment-like color blends.
 * Liquefy (Q) pushes strokes on the active layer, including fills and clipping boundaries. Enable All visible layers in Tool Options to push across layers. Resize its circular brush with the usual shortcuts, adjust Strength in Tool Options, or turn off Fast preview to render the edited strokes live.
 * Selection:

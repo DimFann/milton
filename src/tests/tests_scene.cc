@@ -39,6 +39,13 @@ static bool test_scene()
 {
 #define SCENE_CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "Scene check failed at %d\n", __LINE__); return false; } } while (0)
     SCENE_CHECK(test_editor_scene());
+    {
+        std::vector<mlt::Pixel> pixels(9);
+        pixels[4] = mlt::Pixel::from_rgba(0xff00ffff);
+        mlt::composite::blur(pixels,3,3,1,false,nullptr,1,true);
+        SCENE_CHECK(pixels[4].alpha > .10f && pixels[4].alpha < .12f
+                    && pixels[4].rgb[0]==1 && pixels[4].rgb[2]==1 && !pixels[3].alpha);
+    }
     mlt::Document doc;
     mlt::Viewport view;
     view.units_per_pixel = 1;

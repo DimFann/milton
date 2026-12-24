@@ -7,7 +7,6 @@ in vec4 a_pointb;
 
 out vec4 v_pointa;
 out vec4 v_pointb;
-out float v_bitmap_phase;
 
 #if STROKE_DEBUG_VIZ
 in vec3 a_debug_color;
@@ -75,12 +74,10 @@ main()
 #ifdef TIP_BATCH
         gl_Position.xy += 2.0 * (origin - u_grid.xy) / u_screen_size;
 #endif
-        v_bitmap_phase = 0.0;
         return;
     }
     v_pointa = a_pointa;
     v_pointb = a_pointb;
-    v_bitmap_phase = a_position.w;
 
 #if STROKE_DEBUG_VIZ
     v_debug_color = a_debug_color;

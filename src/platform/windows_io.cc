@@ -27,7 +27,6 @@ struct FileDialogText {
                 append(TXT_filter_jpeg, L"*.jpg;*.jpeg");
                 ofn.lpstrDefExt = L"jpg";
                 break;
-            case FileKind_BRUSH_PATTERN: append(TXT_filter_png, L"*.png"); ofn.lpstrDefExt = L"png"; break;
             case FileKind_SPECKLE_MAP: append(TXT_filter_spkl, L"*.spkl"); ofn.lpstrDefExt = L"spkl"; break;
             case FileKind_MILTON_CANVAS: append(TXT_filter_mlt, L"*.mlt"); ofn.lpstrDefExt = L"mlt"; break;
             case FileKind_VIDEO_AVI: append(TXT_filter_avi, L"*.avi"); ofn.lpstrDefExt = L"avi"; break;

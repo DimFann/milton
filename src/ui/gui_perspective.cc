@@ -633,11 +633,11 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
                 samples.push_back(ImVec2(p.x, p.y));
             }
             draw->AddPolyline(samples.Data, samples.Size, IM_COL32(0, 0, 0, 75),
-                              false, ui * 2.0f);
+                              ui * 2.0f);
             draw->AddPolyline(samples.Data, samples.Size,
                               curve == 0 ? IM_COL32(120, 220, 255, 120)
                                          : IM_COL32(255, 155, 90, 120),
-                              false, ui);
+                              ui);
         }
     }
     if ( point_count >= 2 ) {
@@ -763,7 +763,7 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
                 boundary[segment] = c + horizontal * cosf(angle) + vertical * sinf(angle);
             }
             draw->AddPolyline(boundary.Data, boundary.Size, IM_COL32(255, 40, 180, 165),
-                              false, ui);
+                              ui);
             draw->AddCircle(horizontal_scalar, ui * 5.0f, IM_COL32(120, 220, 255, 190),
                             24, ui);
             draw->AddCircle(vertical_scalar, ui * 5.0f, IM_COL32(255, 155, 90, 190),

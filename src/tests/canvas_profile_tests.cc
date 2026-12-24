@@ -275,19 +275,14 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
     gpu_update_brush_outline(r, -100, -100, -1);
     r->tile_cache_unlimited = true;
     r->disable_display_transitions = true;
-    i64 strokes = 0, points = 0, blur = 0, bitmaps = 0, bristles = 0, tips = 0, strand_points = 0;
+    i64 strokes = 0, points = 0, blur = 0, bristles = 0, tips = 0, strand_points = 0;
     i64 masked = 0, preserve = 0;
-    const Stroke* bitmap_sample = nullptr;
     const Stroke* bristle_sample = nullptr;
     for ( Layer* layer = milton.canvas->root_layer; layer; layer = layer->next ) {
         StrokeIterator iterator = {};
         for ( Stroke* s = stroke_iter_init(&layer->strokes, &iterator); s; s = stroke_iter_next(&iterator) ) {
             ++strokes; points += s->num_points;
             blur += (s->flags & StrokeFlag_BLUR) != 0;
-            if ( s->brush.bitmap ) {
-                ++bitmaps;
-                if ( layer == milton.canvas->working_layer && !(s->flags & StrokeFlag_ERASER) ) { bitmap_sample = s; }
-            }
             if ( s->bristles ) {
                 ++bristles;
                 masked += s->mask != nullptr;
@@ -299,9 +294,9 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
             }
         }
     }
-    fprintf(stdout, "Canvas profile: %dx%d scale %lld angle %.3f; %lld strokes, %lld samples, %lld blur, %lld bitmap; GPU %s\n",
+    fprintf(stdout, "Canvas profile: %dx%d scale %lld angle %.3f; %lld strokes, %lld samples, %lld blur; GPU %s\n",
             width, height, (long long)view->scale, view->angle, (long long)strokes, (long long)points,
-            (long long)blur, (long long)bitmaps, (const char*)glGetString(GL_RENDERER));
+            (long long)blur, (const char*)glGetString(GL_RENDERER));
     fprintf(stdout, "Canvas format: %s; masked bristles %lld, preserve opacity %lld\n",
             r->color_format == GL_RGBA16 ? "RGBA16" : "RGBA8", (long long)masked, (long long)preserve);
     fprintf(stdout, "Bristles: %lld masters, %lld source tips, %lld expanded samples\n",
@@ -344,8 +339,8 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
         if ( !done ) { fprintf(stderr, "Canvas profiling worker timed out or failed\n"); }
         return done;
     };
-    const u32 flags[] = {0, StrokeFlag_ERASER, StrokeFlag_BLUR, 0, 0};
-    const char* tools[] = {"pen", "eraser", "blur", "bitmap pen", "bristle pen"};
+    const u32 flags[] = {0, StrokeFlag_ERASER, StrokeFlag_BLUR, 0};
+    const char* tools[] = {"pen", "eraser", "blur", "bristle pen"};
     const char* modes[] = {"direct", "tiles", "worker"};
     size_t pixel_bytes = (size_t)width * height * 4;
     u8* actual = (u8*)calloc(max(pixel_bytes, (size_t)512 * 512 * 4), 1);
@@ -497,9 +492,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
             if ( !passed ) { fprintf(stderr, "Cannot start profiling worker\n"); break; }
         }
         for ( int tool = 0; passed && tool < array_count(flags); ++tool ) {
-            const bool bitmap = tool == 3;
-            const bool bristle = tool == 4;
-            if ( bitmap && !bitmap_sample ) { continue; }
+            const bool bristle = tool == 3;
             if ( bristle && !bristle_sample ) { continue; }
             reset_working_stroke(&milton);
             double elapsed = 0, maximum = 0, submit = 0;
@@ -509,15 +502,6 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
                 working->layer_id = milton.canvas->working_layer->id;
                 working->brush = milton.brushes[BrushEnum_PEN];
                 working->brush.radius = 14 * view->scale;
-                if ( bitmap ) {
-                    working->brush.bitmap = bitmap_sample->brush.bitmap;
-                    working->brush.bitmap_spacing = bitmap_sample->brush.bitmap_spacing;
-                    working->brush.bitmap_draw_scale = view->scale;
-                    working->brush.radius = bitmap_sample->brush.radius;
-                    working->brush.shape = BrushShape_ROUND;
-                    working->brush.shape_axis_x = bitmap_sample->brush.shape_axis_x;
-                    working->brush.shape_axis_y = bitmap_sample->brush.shape_axis_y;
-                }
                 if ( bristle ) {
                     working->brush = bristle_sample->brush;
                     working->bristles = bristle_sample->bristles;

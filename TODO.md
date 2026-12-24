@@ -111,8 +111,32 @@ The custom callback replaces built-in compositing and owns any effect logic.
   and GPU tile timings and effect fidelity before porting individual passes.
   Preserve the 64-megapixel frame limit and 256-pixel halo in comparisons.
 - [ ] Replace the separate editable model and close the remaining fidelity
-  gaps in brush spacing, pressure, smoothing and blur. Keep bitmap tips
-  editor-specific. Incomplete Vulkan previews currently block image export.
+  gaps in brush spacing, pressure, smoothing and blur.
+- [x] Retire bitmap tips, presets and their stroke history on both backends.
+  Warn before discarding referenced strokes and invalidate the file preview.
+- [x] Bin brush samples into 32-pixel cells and dispatch Vulkan compute
+  through SDL GPU. Check computed pixels against CPU exports and exercise
+  the transition through CPU blur and back at two viewport sizes.
+
+### Vulkan effect coverage
+
+| Operation | Current implementation |
+| --- | --- |
+| Round, rounded rectangle, bristle, eraser | Shared sampling, Vulkan coverage and blending. Bristle buildup and spacing can differ from OpenGL. |
+| Layer and group opacity, preserve opacity | Vulkan compute through eight levels including the top layer. |
+| Masks, selection fill, normal blur, spectral blur, opacity smoothing and layer blur | The whole view uses CPU tiles while these operations are present. Deep groups and command lists exceeding compute limits also use this path. |
+| Eyedropper, membrane and save preview | Read the completed GPU image on demand or reuse the CPU pixels. |
+| Image and video export | Independent CPU snapshot in Vulkan mode. |
+| Navigation cache, stroke buffer, opening animation, high-precision framebuffers and fast liquefy warp | OpenGL only. Vulkan redraws edited geometry directly and skips the opening animation. |
+
+The compute path rebuilds bins and dispatches the view on changes. It
+reuses the texture on unchanged frames. Move binning off the event thread
+and measure large scenes before increasing the 64 MiB command budget.
+Regenerate the checked-in shader using
+`glslangValidator -V -Os src/shaders/compute/canvas.comp -o src/shaders/compute/canvas.spv`.
+The normal build embeds the compiled shader through shadergen.
+
+### Backend integration
 - [x] Select OpenGL or Vulkan before window creation, persist the preference
   on OK and show the active backend, restart and override state in Settings.
 - [x] Accept a host renderer and optional Vulkan device. Verify resize,

@@ -31,7 +31,6 @@ test_preset_preview()
     milton_init(&milton, width, height, 1, nullptr, MiltonInit_FOR_TEST);
     BrushLibrary library;
     milton.brush_library = &library;
-    milton.settings->enable_bitmap_brushes = 1;
     milton.current_mode = MiltonMode::PEN;
     NamedBrushPreset p = {};
     strcpy(p.name, "Ink");
@@ -93,8 +92,6 @@ test_preset_preview()
     io.MouseDown[0] = false;
     frame();
     check(milton.brush_sizes[BrushEnum_PEN] == 37, "clicking the stamp applies the preset");
-    library.presets[0].bitmap_pattern = -1;
-    check(frame() < bottom - 15, "bitmap row stays compact");
 
     milton.current_mode = MiltonMode::ERASER;
     frame();

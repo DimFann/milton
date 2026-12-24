@@ -12,6 +12,8 @@ static void gui_backend_settings(BackendSettings& backend)
         ImGui::EndCombo();
     }
     ImGui::TextDisabled(loc(TXT_backend_active),mlt::backend_name(backend.active));
+    if (backend.active == Backend::Vulkan)
+        ImGui::TextDisabled("%s",loc(vulkan_presenter.show_computed ? TXT_active_compute : TXT_active_cpu));
     if (backend.overridden)
         ImGui::TextWrapped(loc(TXT_backend_override),mlt::backend_name(backend.requested));
     if (backend.fallback()) ImGui::TextWrapped("%s",loc(TXT_backend_fallback));
@@ -171,13 +173,6 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
                 settings_init(&defaults);
                 settings->hardness_min_percent = defaults.hardness_min_percent;
             }
-            bool bitmap_brushes = settings->enable_bitmap_brushes != 0;
-            if ( ImGui::Checkbox(loc(TXT_ui_enable_bitmap_brushes), &bitmap_brushes) ) {
-                settings->enable_bitmap_brushes = bitmap_brushes;
-            }
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.68f, 0.26f, 1.0f));
-            ImGui::TextWrapped("%s", loc(TXT_ui_warning_bitmap_brushes_are_experimental_and_extremely));
-            ImGui::PopStyleColor();
             bool auto_clean = settings->auto_cleanup_erased != 0;
             if ( ImGui::Checkbox(loc(TXT_ui_auto_remove_fully_erased_strokes), &auto_clean) ) {
                 settings->auto_cleanup_erased = auto_clean ? 1 : 0;
@@ -281,6 +276,8 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
                     settings->max_fps = (u8)fps;
                 }
             }
+            ImGui::SeparatorText(loc(TXT_gl_controls));
+            ImGui::BeginDisabled(gui->backend.pending != mlt::GraphicsBackend::OpenGL);
             {
                 int mb = clamp(settings->navigation_cache_mb, 64, 2048);
                 if ( ImGui::SliderInt(loc(TXT_ui_navigation_cache), &mb, 64, 2048, "%d MiB") ) {
@@ -308,6 +305,7 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
             if ( ImGui::IsItemHovered() ) {
                 ImGui::SetTooltip("%s", loc(TXT_ui_keeps_more_color_and_opacity_precision_when));
             }
+            ImGui::EndDisabled();
         }
         if ( ImGui::CollapsingHeader(loc(TXT_ui_diagnostics)) ) {
             bool show_stats = settings->show_perf_stats != 0;
