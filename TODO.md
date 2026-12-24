@@ -107,14 +107,16 @@ The custom callback replaces built-in compositing and owns any effect logic.
 - [x] Render live MLT strokes, nested groups and stacked blur passes with
   the framework CPU rasterizer. Upload changed tile bounds, sample from
   the composed pixels and render exports from a separate snapshot.
-- [ ] Move Vulkan command preparation off the event thread. Profile dense
-  masks, long filter chains and repeated video exports on different GPUs.
+- [x] Replay the initial Vulkan snapshot on a worker while presenting the
+  blurred saved preview. Join on cancellation and publish on the window thread.
+- [ ] Move command preparation for subsequent edits and navigation off the
+  event thread. Profile dense masks, long filters and video on different GPUs.
   Preserve the 64-megapixel frame limit and 256-pixel halo in comparisons.
 - [ ] Replace the separate editable model and close the remaining fidelity
   gaps in brush spacing, pressure, smoothing and blur.
 - [x] Retire bitmap tips, presets and their stroke history on both backends.
   Warn before discarding referenced strokes and invalidate the file preview.
-- [x] Bin brush samples into 32-pixel cells and dispatch Vulkan compute
+- [x] Bin brush samples into adaptive cells and dispatch Vulkan compute
   through SDL GPU. Compare effects and fractional exports with CPU pixels,
   including tile boundaries, high precision and recovery after fallback.
 
@@ -131,7 +133,7 @@ The custom callback replaces built-in compositing and owns any effect logic.
 | Image and video export | Render an independent snapshot offscreen. For fractional crops, resample the integer zoom on the GPU before readback. Final lasso clipping and file encoding remain on the CPU. |
 | Navigation cache | Reproject recent views during motion, then restore or redraw the settled view. |
 | Stroke buffer | Restore matching whole frames on undo. The same memory budget may cover fewer steps than OpenGL's patch cache. Eviction leaves document history intact. |
-| Opening animation | Present the embedded preview before replay and fade into the rendered view. |
+| Opening animation | Blur the embedded preview once. Animate while the worker renders, then fade into the completed view. |
 | High precision | Blend into RGBA16F and dither to display bytes. CPU tiles retain 16-bit channels through composition when the GPU path is unavailable. |
 | Fast liquefy | Warp a temporary texture during a drag. Redraw edited strokes on release. |
 
@@ -140,7 +142,9 @@ starting OpenGL. The `--vulkan` test also checks switching back to OpenGL.
 
 Unchanged views reuse the output texture. For compatible edits, rebuild
 only tiles intersecting the changed strokes plus filter margins. Filtered
-tiles share a scratch buffer of at most 121 MiB and use the CPU rasterizer's
+tiles share a scratch buffer of at most 121 MiB. Choose tile size from the
+required layer and filter storage. Subdivide crowded 32-pixel cells down to
+8 pixels, then split tiles if necessary. Use the CPU rasterizer's
 256-pixel maximum margin. Long filter chains share its approximation.
 
 CPU fallback covers unavailable GPU resources, deeper layer trees, masks

@@ -29,6 +29,42 @@ struct PortableCanvas {
             ? compute.init(v.renderer,g_compute_canvas16_spv,sizeof(g_compute_canvas16_spv),&finish)
             : compute.init(v.renderer,g_compute_canvas_spv,sizeof(g_compute_canvas_spv));
     }
+    // The worker owns compute until joined. Its snapshot contains no MLT
+    // arena pointers and it never touches the presenter's SDL textures.
+    struct Replay {
+        SDL_Thread* thread = nullptr;
+        std::atomic_bool stop{false}, done{false};
+        mlt::ComputeCanvas* compute = nullptr;
+        mlt::Frame frame;
+        v3f bg{};
+        bool precision = false, gpu = false, success = false;
+
+        static int SDLCALL run(void* context) {
+            auto& job = *static_cast<Replay*>(context);
+            auto& f = job.frame;
+            auto scene = f.source;
+            auto view = f.view;
+            int w = f.width, h = f.height;
+            auto bg = job.bg;
+            job.gpu = job.compute && job.compute->prepare(scene,view,
+                framework_rgba(bg.r,bg.g,bg.b,1),w,h,&job.stop);
+            if (!job.gpu) f = {};
+            job.success = job.gpu || mlt::render(scene,view,w,h,f,&job.stop,128,job.precision);
+            job.done.store(true);
+            return 0;
+        }
+
+        void join() {
+            if (thread) {
+                stop.store(true);
+                SDL_WaitThread(thread,nullptr);
+                thread = nullptr;
+            }
+        }
+
+        ~Replay() { join(); }
+    };
+    std::unique_ptr<Replay> replay;
     PortableHistory navigation, history;
     bool stable = false;
     bool restored_gpu = false;
@@ -133,7 +169,7 @@ static void portable_invalidate(RenderBackend* r)
 
 static bool portable_sample(RenderBackend* r)
 {
-    if (!r->portable || !r->sampling_pixels || r->liquefy_preview_valid || !vulkan_presenter.projections.empty()) return false;
+    if (!r->portable || r->portable->replay || !r->sampling_pixels || r->liquefy_preview_valid || !vulkan_presenter.projections.empty()) return false;
     auto& state = *r->portable;
     if (state.sample_pending && !state.compute.read(r->sampling_pixels,state.restored_gpu ? vulkan_presenter.computed : nullptr)) return false;
     state.sample_pending = false;
@@ -207,6 +243,10 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     // Present the saved image before potentially expensive first-frame replay.
     if (presenter.opening && !r->opening.presented) return true;
 
+    if (state.replay) {
+        if (!presenter.opening) state.replay.reset();
+        else if (!state.replay->done.load()) return true;
+    }
     auto& frame = state.frame;
     if (frame.width!=w || frame.height!=h) {
         state.navigation.trim(0);
@@ -222,6 +262,44 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     }
     gpu_clear_liquefy_preview(r);
     auto scene = state.snapshot(m);
+    if (presenter.opening && r->opening.replay_pending) {
+        if (state.replay) {
+            auto job = std::move(state.replay);
+            job->join();
+            auto& loaded = job->frame;
+            if (job->success && loaded.same_view(view,w,h) && job->bg==bg
+                && PortableHistory::same_scene(loaded,scene)) {
+                auto* pixels = static_cast<u8*>(realloc(r->sampling_pixels,size_t(w)*h*4));
+                if (!pixels) return false;
+                r->sampling_pixels = pixels;
+                if (job->gpu) {
+                    if (!state.compute.publish(presenter.compute_target())) return false;
+                } else {
+                    portable_composite(loaded,pixels,bg,1,{0,0,w,h});
+                    if (!SDL_UpdateTexture(presenter.canvas,nullptr,pixels,w*4)) return false;
+                }
+                frame = std::move(loaded);
+                frame.source = scene;
+                state.background = bg;
+                state.gpu = state.sample_pending = job->gpu;
+            } else if (!job->success) {
+                gpu_cancel_open_preview(r);
+            }
+        } else {
+            auto job = std::make_unique<PortableCanvas::Replay>();
+            job->frame = {w,h,{},scene,view};
+            job->bg = bg;
+            job->precision = r->portable_precision;
+            if (state.init_compute(job->precision)) job->compute = &state.compute;
+            job->thread = SDL_CreateThread(PortableCanvas::Replay::run,"Canvas replay",job.get());
+            if (job->thread) {
+                state.replay = std::move(job);
+                r->tile_root = nullptr;
+                return true;
+            }
+        }
+        r->opening.replay_pending = false;
+    }
     if (state.incomplete) {
         ImGui::GetForegroundDrawList()->AddText({12,40},IM_COL32(255,64,32,255),loc(TXT_incomplete_canvas));
     }

@@ -33,8 +33,22 @@ struct VulkanPresenter {
     {
         cancel_opening();
         if (!pixels || size.w<=0 || size.h<=0) return;
+        // The embedded preview is at most 512 pixels on its longest side.
+        // Blur it once before upload, leaving the saved pixels untouched.
+        std::vector<u8> temp(size_t(size.w)*size.h*4), blurred(temp.size());
+        for (int axis=0;axis<2;++axis) {
+            auto* src = axis ? temp.data() : pixels;
+            auto* dst = axis ? blurred.data() : temp.data();
+            for (int y=0;y<size.h;++y) for (int x=0;x<size.w;++x) {
+                int i = 4*(y*size.w+x);
+                int step = axis ? size.w*4 : 4;
+                int lo = (axis ? y : x) ? i-step : i;
+                int hi = (axis ? y+1<size.h : x+1<size.w) ? i+step : i;
+                for (int c=0;c<4;++c) dst[i+c] = (src[lo+c]+2*src[i+c]+src[hi+c]+2)/4;
+            }
+        }
         opening = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,size.w,size.h);
-        if (!opening || !SDL_UpdateTexture(opening,nullptr,pixels,size.w*4)
+        if (!opening || !SDL_UpdateTexture(opening,nullptr,blurred.data(),size.w*4)
             || !SDL_SetTextureBlendMode(opening,SDL_BLENDMODE_BLEND)) {
             cancel_opening();
             return;
@@ -61,6 +75,14 @@ struct VulkanPresenter {
         SDL_RenderTexture(renderer,opening,nullptr,&saved_rect);
         if (logo) {
             float side = clamp(min(width,height)*0.085f,52.f,112.f);
+            // Keep the progress mark legible on both light and dark images.
+            SDL_SetRenderDrawColorFloat(renderer,0.065f,0.082f,0.105f,0.88f*alpha);
+            float radius = side*0.6f;
+            for (int y=-int(radius);y<=int(radius);++y) {
+                float dx = sqrtf(radius*radius-y*y);
+                SDL_FRect row{width*0.5f-dx,height*0.5f+y,2*dx,1};
+                SDL_RenderFillRect(renderer,&row);
+            }
             SDL_FRect bounds{(width-side)/2,(height-side)/2,side,side};
             for (size_t i=0;i<colored.size();i+=4) {
                 if (!mark[i+3]) continue;

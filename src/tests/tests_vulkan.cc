@@ -2,7 +2,7 @@
 // pixel (including the filter halo) to an independent CPU render.
 static bool test_vulkan_tiles()
 {
-    constexpr int w=1501, h=53;
+    constexpr int w=2101, h=53;
     mlt::Viewport view{};
     view.center.x = 1ll<<55;
     view.units_per_pixel = 1;
@@ -12,7 +12,7 @@ static bool test_vulkan_tiles()
     PortableCanvas offscreen;
     if (!offscreen.init_compute(false)) return false;
     std::vector<u8> actual(w*h*4), expected(actual.size());
-    for (int x : {688,1450}) {
+    for (int x : {1008,2060}) {
         scene = std::make_shared<mlt::Scene>(*scene);
         auto stroke = std::make_shared<mlt::Stroke>();
         stroke->samples.push_back({{view.center.x+x,25}});
@@ -30,7 +30,19 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
-    return true;
+    // More than 16K commands in one 32-pixel cell used to force the
+    // entire view to CPU replay. Keep the repeated samples nonidentical.
+    auto dense = std::make_shared<mlt::Scene>();
+    auto mark = std::make_shared<mlt::Stroke>();
+    mark->brush.radius = 1;
+    mark->brush.rgba = 0x0000ffff;
+    for (int i=0;i<18000;++i)
+        mark->samples.push_back({{view.center.x+5+i%20,5+i/20%20}});
+    if (!mark->prepare()) return false;
+    dense->strokes.push_back(mark);
+    mlt::Snapshot snapshot{dense,0,dense};
+    return offscreen.compute.export_pixels(actual.data(),snapshot,view,0xff0000ff,64,64)
+        && actual[4*(64*12+12)+2]==255 && actual[0]==255;
 }
 
 static bool test_portable_effects(Milton* m,int size)
@@ -103,6 +115,39 @@ static bool test_portable_effects(Milton* m,int size)
     gpu_reset_render_flags(r,RenderBackendFlags_HISTORY_CHANGED);
     VK_CHECK(render() && !gpu_open_preview_active(r));
     gpu_reset_render_flags(r,0);
+
+    // Open with a fresh renderer. Simulate a long replay without relying
+    // on the speed of the test machine or sampling an unfinished canvas.
+    const u8 stripe[] = {255,0,0,255,0,0,255,255};
+    for (int attempt=0;attempt<2;++attempt) {
+        gpu_clear_tile_cache(r);
+        gpu_begin_open_preview(r,*m->view,{size,size},{2,1},stripe);
+        VK_CHECK(render() && r->opening.replay_pending && v.draw_canvas());
+        auto* surface = SDL_RenderReadPixels(v.renderer,nullptr);
+        Uint8 c[4]{};
+        bool blurred = surface && SDL_ReadSurfacePixel(surface,1,1,c,c+1,c+2,c+3)
+            && c[0]>170 && c[0]<210 && c[2]>45 && c[2]<85;
+        SDL_DestroySurface(surface);
+        VK_CHECK(blurred);
+        gpu_open_preview_presented(r);
+        VK_CHECK(render() && r->portable->replay && !sample());
+        gpu_draw_open_preview(r,r->opening.started+1200);
+        VK_CHECK(!r->opening.started_fade && v.progress>0 && v.progress<1);
+        if (!attempt) {
+            gpu_cancel_open_preview(r);
+            gpu_clear_tile_cache(r);
+            continue;
+        }
+        auto deadline = SDL_GetTicks()+10000;
+        while (r->opening.replay_pending && SDL_GetTicks()<deadline) {
+            SDL_Delay(1);
+            VK_CHECK(render());
+        }
+        VK_CHECK(!r->opening.replay_pending && sample() && r->portable->gpu);
+        gpu_draw_open_preview(r,r->opening.started+2000);
+        gpu_draw_open_preview(r,r->opening.started+2200);
+        VK_CHECK(!gpu_open_preview_active(r) && pixel(40,y,1));
+    }
 #undef VK_CHECK
     return true;
 }

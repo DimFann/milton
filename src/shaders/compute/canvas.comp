@@ -14,7 +14,7 @@ layout(set=1,binding=0,rgba8) uniform writeonly image2D canvas;
 layout(set=1,binding=1,std430) buffer Scratch { vec4 work[]; };
 layout(set=2,binding=0,std140) uniform Tile {
     ivec4 area; // padded width, height, output origin x,y
-    int pad, levels, phase, unused;
+    int pad, levels, phase, cellSize;
 };
 float number(uint i) { return uintBitsToFloat(data[i]); }
 vec4 over(vec4 dst,vec4 src,bool preserve) {
@@ -107,7 +107,7 @@ void main() {
     if (any(greaterThanEqual(p,area.xy))) return;
     int n=area.x*area.y, pos=p.y*area.x+p.x;
     int meta=levels*n+pos, horizontal=meta+n;
-    int cell=(p.y/32)*((area.x+31)/32)+p.x/32;
+    int cell=(p.y/cellSize)*((area.x+cellSize-1)/cellSize)+p.x/cellSize;
     uint cursor=data[77+cell], end=data[78+cell];
     vec4 stack[9];
     for (int i=0;i<9;i++) stack[i]=vec4(0);

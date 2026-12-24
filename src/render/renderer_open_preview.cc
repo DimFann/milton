@@ -119,6 +119,7 @@ gpu_begin_open_preview(RenderBackend* r, const CanvasView& view, v2i saved_size,
             }
         }
         r->opening = {};
+        r->opening.replay_pending = !r->portable;
         r->opening.view = view;
         r->opening.saved_size = saved_size;
         return;
@@ -172,6 +173,7 @@ gpu_draw_open_preview(RenderBackend* r, u32 now)
     if ( !p.visible ) { p.started = now; p.visible = true; }
     bool ready = r->canvas_worker ? r->tiles && r->tiles->display_ready
                                   : !r->cook_pending && (!r->tiles || !r->tiles->pending);
+    if (r->portable_canvas) ready = !p.replay_pending;
     const u32 elapsed = now - p.started;
     const u32 minimum = r->minimum_open_animation ? 600 : 0;
     if ( ready && elapsed >= minimum && !p.started_fade ) { p.completed = now; p.started_fade = true; }
@@ -186,7 +188,9 @@ gpu_draw_open_preview(RenderBackend* r, u32 now)
     progress += (1 - progress) * min(1.0f, fade * 3);
     if (r->portable_canvas) {
         auto& v = vulkan_presenter;
-        v.progress = progress;
+        // Leave visible motion throughout long replays. The normal fade
+        // completes the mark once the finished texture has been published.
+        v.progress = p.replay_pending ? elapsed/(elapsed+750.f) : progress;
         v.fade = fade*fade*(3-2*fade);
         v.saved_rect = {float(v.width/2-p.saved_size.w/2),float(v.height/2-p.saved_size.h/2),
                         float(p.saved_size.w),float(p.saved_size.h)};
