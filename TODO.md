@@ -74,6 +74,9 @@ The custom callback replaces built-in compositing and owns any effect logic.
   packaging. Run the shortcut checks before retiring SDL2.
 - [x] Normalize native SDL3 pen events first. Adapt EasyTab, Wintab and Windows
   Ink as a selectable fallback. Suppress pen-generated mouse aliases.
+- [x] Supplement SDL3 pen events on Windows with coalesced history before
+  dispatch. Run `--tablet-focus` to compare a simulated 240 Hz curve with
+  legacy samples and smoothed strokes across 5–240 FPS and stalled frames.
 
 ## 1a. Live localization
 

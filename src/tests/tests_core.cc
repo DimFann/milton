@@ -2,7 +2,7 @@
 #include "imgui_internal.h"
 
 #if defined(_WIN32)
-static POINTER_PEN_INFO test_ink_history[4];
+static POINTER_PEN_INFO test_ink_history[512];
 static UINT32 test_ink_count;
 
 static BOOL WINAPI

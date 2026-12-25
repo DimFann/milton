@@ -872,7 +872,7 @@ main(int argc, char** argv)
     }
 #if defined(_WIN32)
     if ( argc == 2 && strcmp(argv[1], "--tablet-focus") == 0 ) {
-        return test_windows_ink() ? 0 : 1;
+        return test_windows_ink() && test_native_pen_history() ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--vram-stats") == 0 ) {
         return test_vram_stats() ? 0 : 1;
@@ -918,7 +918,7 @@ main(int argc, char** argv)
         return compatibility && persistence ? 0 : 1;
     }
 #if defined(_WIN32)
-    if ( !test_windows_ink() ) { return 1; }
+    if ( !test_windows_ink() || !test_native_pen_history() ) { return 1; }
 #endif
     if ( !test_picker_slider_input() ) { return 1; }
     if ( !test_hud_picker() ) { return 1; }

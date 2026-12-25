@@ -450,10 +450,30 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
     platform->keyboard_layout = get_current_keyboard_layout();
 
     platform->pen_pressed = false;
+    int native_point = -1;
+    Uint64 native_time = 0;
     auto& tablet = platform->tablet;
     if (EasyTab) mlt::legacy_tablet_frame(*EasyTab, 0, tablet);
     SDL_Event event;
-    while ( SDL_PollEvent(&event) ) {
+    while (true) {
+        // Leave a batch queued intact when a slow frame fills the buffer.
+        // Finish the last motion's pressure and tilt before yielding, even
+        // if SDL inserts a mouse alias between motion and axis events.
+        static_assert(MAX_INPUT_BUFFER_ELEMS >= mlt::TabletFrame::capacity);
+        if (platform->num_point_results > MAX_INPUT_BUFFER_ELEMS - mlt::TabletFrame::capacity) {
+            SDL_Event next{};
+            bool queued = SDL_PeepEvents(&next,1,SDL_PEEKEVENT,SDL_EVENT_FIRST,SDL_EVENT_LAST)==1;
+            bool axis = queued && next.type==SDL_EVENT_PEN_AXIS && native_point>=0
+                     && next.common.timestamp==native_time && next.paxis.which==platform->pen.sample.device
+                     && next.paxis.x==platform->pen.sample.x && next.paxis.y==platform->pen.sample.y;
+            bool alias = queued && next.type==SDL_EVENT_MOUSE_MOTION && next.motion.which==SDL_PEN_MOUSEID;
+            if (!axis && !alias) {
+                platform->force_next_frame = true;
+                SDL_FlushEvent(SDL_EVENT_POLL_SENTINEL);
+                break;
+            }
+        }
+        if (!SDL_PollEvent(&event)) break;
         if (event.type != SDL_EVENT_KEY_DOWN && ImGui::GetIO().BackendPlatformUserData)
             ImGui_ImplSDL3_ProcessEvent(&event);
 
@@ -463,7 +483,8 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                  && event.button.which == SDL_PEN_MOUSEID) ) { continue; }
         constexpr Uint32 tablet_event = SDL_EVENT_LAST + 1;
         bool native_pen = !platform->legacy_tablet && platform->pen.process(event, platform->window_id);
-        Uint32 event_type = native_pen || (platform->legacy_event && platform->legacy_event == event.type)
+        bool history = platform->pen_history_event && event.type == platform->pen_history_event;
+        Uint32 event_type = native_pen || history || (platform->legacy_event && platform->legacy_event == event.type)
                             ? tablet_event : event.type;
         bool ink_event = false;
 #if defined(_WIN32)
@@ -495,8 +516,34 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
             case tablet_event: {
                 EasyTabResult er = EASYTAB_EVENT_NOT_HANDLED;
                 const bool bit_touch_old = tablet.down;
-                if (native_pen) {
+                if (history) {
+                    auto* batch = static_cast<mlt::TabletFrame*>(event.user.data1);
+                    // A focus change or missing down must never start a
+                    // stroke from supplementary samples alone.
+                    if (tablet.down && tablet.proximity && platform->pen.sample.proximity
+                        && event.user.windowID == platform->window_id) {
+                        tablet.count = batch->count;
+                        for (int i=0;i<tablet.count;++i) tablet.points[i] = batch->points[i];
+                        er = EASYTAB_OK;
+                    }
+                    SDL_free(batch);
+                    native_point = -1;
+                } else if (native_pen) {
                     platform->pen.frame(event.type, tablet);
+                    // SDL supplies position before pressure and tilt. Fold
+                    // axes from the same packet into its existing point so
+                    // the smoothing filter runs once per hardware sample.
+                    if (event.type == SDL_EVENT_PEN_AXIS && native_point >= 0
+                        && event.common.timestamp == native_time && tablet.down) {
+                        v2l point = {i64(event.paxis.x),i64(event.paxis.y)};
+                        platform_point_to_pixel(platform,&point);
+                        if (milton_input.points[native_point] == point) {
+                            if (tablet.count) milton_input.pressures[native_point] = tablet.points[0].pressure;
+                            milton_input.tilt_angles[native_point] = tablet.tilt_degrees;
+                            milton_input.tilt_valid[native_point] = tablet.has_tilt;
+                            tablet.count = 0;
+                        }
+                    } else native_point = -1;
                     er = EASYTAB_OK;
                 } else
 #if defined(_WIN32)
@@ -514,7 +561,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                 }
 
                 if ( er == EASYTAB_OK ) {
-                    if (!native_pen && EasyTab)
+                    if (!native_pen && !history && EasyTab)
                         mlt::legacy_tablet_frame(*EasyTab, event.common.timestamp, tablet);
                     const bool bit_touch = tablet.down;
                     const bool bit_lower = tablet.lower;
@@ -583,6 +630,10 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                             if ( point.x >= 0 && point.y >= 0 ) {
                                 if ( platform->num_point_results < MAX_INPUT_BUFFER_ELEMS ) {
                                     int index = platform->num_point_results++;
+                                    if (native_pen) {
+                                        native_point = index;
+                                        native_time = event.common.timestamp;
+                                    }
                                     milton_input.points[index] = point;
                                     milton_input.tilt_angles[index] = tablet.points[pi].tilt_degrees;
                                     milton_input.tilt_valid[index] = tablet.points[pi].has_tilt;
@@ -907,14 +958,6 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
             SDL_FlushEvent(SDL_EVENT_POLL_SENTINEL);
             break;
         }
-#if defined(_WIN32)
-        // Leave enough room for the next native pen batch, or process it next frame.
-        static_assert(MAX_INPUT_BUFFER_ELEMS >= EASYTAB_PACKETQUEUE_SIZE, "Input buffer must fit a pen batch");
-        if ( platform->num_point_results > MAX_INPUT_BUFFER_ELEMS - EASYTAB_PACKETQUEUE_SIZE ) {
-            SDL_FlushEvent(SDL_EVENT_POLL_SENTINEL);
-            break;
-        }
-#endif
     }  // ---- End of SDL event loop
 
     if ( pointer_up ) {

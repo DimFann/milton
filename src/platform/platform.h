@@ -107,6 +107,7 @@ struct PlatformState
     mlt::TabletFrame tablet;
     bool legacy_tablet;
     Uint32 legacy_event;
+    Uint32 pen_history_event;
 
     PlatformSpecific* specific;
 

@@ -17,6 +17,8 @@ static FILE* g_win32_logfile;
 static HWND g_win32_window;
 static bool wintab_active = false;
 static void ink_init(HWND hwnd);
+static void pen_history_init(PlatformState* platform);
+static void pen_history_deinit(PlatformState* platform);
 static bool SDLCALL legacy_message(void*, MSG*);
 static void ink_deinit();
 
@@ -85,7 +87,10 @@ platform_init(PlatformState* platform, SDL_Window* window)
             }
         }
     }
-    if (!platform->legacy_tablet) return;
+    if (!platform->legacy_tablet) {
+        pen_history_init(platform);
+        return;
+    }
     // Load EasyTab
     EasyTabResult easytab_res = EasyTab_Load(platform->specific->hwnd);
     if (easytab_res != EASYTAB_OK) {
@@ -100,6 +105,7 @@ void
 platform_deinit(PlatformState* platform)
 {
     ink_deinit();
+    pen_history_deinit(platform);
     EasyTab_Unload();
     g_win32_window = NULL;
 }
@@ -374,7 +380,7 @@ legacy_message(void* data, MSG* msg)
 }
 
 static void
-ink_init(HWND hwnd)
+load_pointer_api()
 {
     HMODULE user32 = GetModuleHandleA("user32.dll");
     if ( user32 ) {
@@ -382,6 +388,14 @@ ink_init(HWND hwnd)
         ink_GetPointerPenInfo = (GetPointerPenInfoProc*)GetProcAddress(user32, "GetPointerPenInfo");
         ink_GetPointerPenInfoHistory = (GetPointerPenInfoHistoryProc*)GetProcAddress(user32, "GetPointerPenInfoHistory");
     }
+}
+
+#include "windows_pen_history.cc"
+
+static void
+ink_init(HWND hwnd)
+{
+    load_pointer_api();
     if ( !ink_GetPointerType || !ink_GetPointerPenInfo ) {
         return;
     }
