@@ -1,5 +1,8 @@
 # SDL3 framework roadmap
 
+See [Rendering limits and priorities](TODO_LIMITS.md) for the Merge Down
+redesign, Vulkan fallback risks and boundary tests.
+
 The host owns its SDL3 window, event loop and presentation. To embed the
 framework, provide SDL3::SDL3, add `src/framework` with CMake's
 `add_subdirectory` and link `mlt::sdl3`. Use `mlt::canvas` for the CPU-only
