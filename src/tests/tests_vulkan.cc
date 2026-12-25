@@ -84,6 +84,29 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
+    // A nested eraser/opacity scope used to reject the whole scene
+    // before culling. Exercise both local and spilled filter state.
+    for (int depth : {7,8,9,64}) {
+        auto nested=std::make_shared<mlt::Scene>();
+        nested->layers.clear();
+        for (int d=depth;d>=0;--d) {
+            mlt::Layer layer{};
+            layer.id=unsigned(depth-d);
+            layer.depth=d;
+            layer.opacity=d==8 ? 0.5f : 1.f;
+            nested->layers.push_back(layer);
+        }
+        nested->strokes={ink,soft};
+        auto local=view;
+        local.center.x+=992;
+        mlt::Snapshot test{nested,0,nested};
+        mlt::Frame cpu;
+        if (!offscreen.compute.export_pixels(actual.data(),test,local,0xff0000ff,64,64)
+            || !mlt::render(test,local,64,64,cpu)) return false;
+        portable_composite(cpu,expected.data(),{1,0,0},1,{0,0,64,64});
+        for (int i=0;i<64*64*4;++i)
+            if (abs(int(actual[i])-int(expected[i]))>2) return false;
+    }
     // More than 16K commands in one 32-pixel cell used to force the
     // entire view to CPU replay. Keep the repeated samples nonidentical.
     auto dense = std::make_shared<mlt::Scene>();

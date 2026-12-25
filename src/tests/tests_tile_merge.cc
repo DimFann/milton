@@ -141,12 +141,14 @@ test_merge_down(bool wide_format = false)
     check(layer_merge_down(&milton), "merge two previously merged layers");
     compare("two merged layers with overlapping group IDs");
     Layer* merged = milton.canvas->working_layer;
+    int compact_count = layer::group_count(merged->groups);
+    check(compact_count > 0 && compact_count < 8, "remove redundant merge scopes");
     draw(before);
     check(milton_save(&milton) > 0, "save merged canvas");
     gpu_free_strokes(r, milton.canvas);
     milton_load(&milton);
     check((milton.flags & MiltonStateFlags_JUST_SAVED) != 0
-          && layer::group_count(milton.canvas->working_layer->groups) == 8
+          && layer::group_count(milton.canvas->working_layer->groups) == compact_count
           && (!wide_format || milton.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH),
           "reload group structure and format");
     merged = milton.canvas->working_layer;
@@ -299,6 +301,14 @@ test_merge_down(bool wide_format = false)
     milton_update_and_render(&milton, &history_input);
     check(view->background_color == new_background, "redo loaded background change");
     gpu_free_strokes(r, milton.canvas);
+    milton_reset_canvas_and_set_default(&milton);
+    Layer* base = milton.canvas->working_layer;
+    for (int i=0;i<1000;++i) {
+        milton_new_layer(&milton);
+        add(milton.canvas->working_layer,0,{0.2f,0.4f,0.6f},0.5f,20+i%200);
+        if (!layer_merge_down(&milton) || base->groups) { check(false,"compact ordinary merge"); break; }
+    }
+    check(base->strokes.count==1000 && !base->groups,"1000 merges retain one plain stroke list");
     canvas_worker_release_renderer(r);
     arena_free(&milton.root_arena);
 #if defined(_WIN32)

@@ -448,6 +448,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 ok = false;
                 goto END;
             }
+            merge_compact_groups(layer);
         }
         milton->view->working_layer_id = saved_working_layer_id;
 

@@ -111,6 +111,18 @@ vec4 decode(Spectrum s,bool spectral) {
     return vec4(mix(1.055*pow(c,vec3(1.0/2.4))-0.055,12.92*c,lessThanEqual(c,vec3(0.0031308))),alpha);
 }
 
+// Keep common layers local. Deep isolation scopes live in tile scratch
+// and survive filter submissions without enlarging every invocation.
+vec4 stack[9];
+vec4 loadLayer(int d,int n,int pos) {
+    if (d<9) return stack[d];
+    return work[d*n+pos];
+}
+void storeLayer(int d,int n,int pos,vec4 v) {
+    if (d<9) stack[d]=v;
+    else work[d*n+pos]=v;
+}
+
 void main() {
     ivec2 p=region.xy+ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p,area.xy))) return;
@@ -118,14 +130,14 @@ void main() {
     int meta=levels*n+pos, horizontal=meta+n;
     int cell=(p.y/cellSize)*((area.x+cellSize-1)/cellSize)+p.x/cellSize;
     uint cursor=data[77+cell], end=data[78+cell];
-    vec4 stack[9];
+    if (phase==0) for (int i=9;i<levels;i++) work[i*n+pos]=vec4(0);
     for (int i=0;i<9;i++) stack[i]=vec4(0);
     if (phase!=0) {
         vec4 state=work[meta];
         cursor=uint(state.x);
         uint index=uint(state.y), flags=data[index+2];
         uint table=data[index+5];
-        int depth=int(data[index])-9, radius=int(data[table]);
+        int depth=int(data[index])-128, radius=int(data[table]);
         bool spectral=(flags&64)!=0;
         Spectrum sum=Spectrum(vec4(0),vec4(0),vec4(0));
         if (phase==1) {
@@ -144,7 +156,7 @@ void main() {
             if (spectral) { work[horizontal+n]=sum.lo; work[horizontal+2*n]=sum.hi; }
             return;
         }
-        for (int i=0;i<levels;i++) stack[i]=work[i*n+pos];
+        for (int i=0;i<min(9,levels);i++) stack[i]=work[i*n+pos];
         if (state.z>0) {
             for (int j=max(-radius,-p.y);j<=min(radius,area.y-1-p.y);++j) {
                 int k=horizontal+j*area.x;
@@ -152,29 +164,30 @@ void main() {
                 sum.color+=tap*work[k];
                 if (spectral) { sum.lo+=tap*work[k+n]; sum.hi+=tap*work[k+2*n]; }
             }
-            vec4 old=stack[depth];
+            vec4 old=loadLayer(depth,n,pos);
             if ((flags&128)!=0) {
-                if (old.a>0.0001) stack[depth].a=mix(old.a,clamp(sum.color.a,0.05,0.95),state.z);
+                if (old.a>0.0001) old.a=mix(old.a,clamp(sum.color.a,0.05,0.95),state.z);
             } else {
                 Spectrum base=encode(old,false);
                 if (spectral) base=Spectrum(work[horizontal+3*n],work[horizontal+4*n],work[horizontal+5*n]);
                 sum.lo=mix(base.lo,sum.lo,state.z);
                 sum.hi=mix(base.hi,sum.hi,state.z);
                 sum.color=mix(base.color,sum.color,state.z);
-                stack[depth]=decode(sum,spectral);
+                old=decode(sum,spectral);
             }
+            storeLayer(depth,n,pos,old);
         }
     }
     while (cursor<end) {
         uint index=data[cursor++];
-        uint depth=data[index];
-        if (depth<=8) {
-            vec4 layer=stack[depth];
+        int depth=int(data[index]);
+        if (depth<=128) {
+            vec4 layer=loadLayer(depth,n,pos);
             layer.a*=number(index+1);
-            stack[depth-1]=over(stack[depth-1],layer,false);
-            stack[depth]=vec4(0);
+            storeLayer(depth-1,n,pos,over(loadLayer(depth-1,n,pos),layer,false));
+            storeLayer(depth,n,pos,vec4(0));
         } else {
-            depth-=9;
+            depth-=128;
             uint flags=data[index+2];
             float a=(flags&8)!=0 ? 1 : 0;
             uint count=data[cursor++];
@@ -185,20 +198,22 @@ void main() {
             if (a>0 && !selected(index,vec2(p))) a=0;
             ink.a*=a;
             if ((flags&32)!=0) {
-                for (int i=0;i<levels;i++) work[i*n+pos]=stack[i];
+                for (int i=0;i<min(9,levels);i++) work[i*n+pos]=stack[i];
                 work[meta]=vec4(cursor,index,ink.a,0);
                 // Convert once per source pixel, independent of kernel width.
                 if ((flags&64)!=0) {
-                    Spectrum s=encode(stack[depth],true);
+                    Spectrum s=encode(loadLayer(depth,n,pos),true);
                     work[horizontal+3*n]=s.lo;
                     work[horizontal+4*n]=s.hi;
                     work[horizontal+5*n]=s.color;
                 }
                 return;
             }
-            if ((flags&16)!=0 && a>0) stack[depth]=vec4(0);
-            else if ((flags&2)!=0) stack[depth].a*=1-ink.a;
-            else stack[depth]=over(stack[depth],ink,(flags&4)!=0);
+            vec4 dst=loadLayer(depth,n,pos);
+            if ((flags&16)!=0 && a>0) dst=vec4(0);
+            else if ((flags&2)!=0) dst.a*=1-ink.a;
+            else dst=over(dst,ink,(flags&4)!=0);
+            storeLayer(depth,n,pos,dst);
         }
     }
     if (any(lessThan(p,ivec2(pad))) || any(greaterThanEqual(p,area.xy-pad))) return;

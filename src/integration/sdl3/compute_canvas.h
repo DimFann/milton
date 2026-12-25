@@ -95,7 +95,7 @@ class ComputeCanvas {
 
     static int plan(const Scene& scene,const Viewport& view,const std::vector<Rect>& bounds,
                     Rect core,int limit,std::vector<Rect>& clips) {
-        Rect reads[9]{core}, total=core, outer=core.grow(limit);
+        Rect reads[66]{core}, total=core, outer=core.grow(limit);
         clips.resize(bounds.size());
         for (size_t i=scene.layers.size();i>0;--i) {
             auto& layer=scene.layers[i-1];
@@ -152,7 +152,7 @@ class ComputeCanvas {
             for (float tap : weights) data.push_back(bits(tap));
         };
         for (const auto& layer : snapshot.scene->layers) {
-            if (layer.depth>=8) return false;
+            if (layer.depth>64) return false;
             if (layer.visible && layer.opacity) for (size_t i=0;i<clips.size();++i) {
                 const auto& ref=snapshot.scene->strokes[i];
                 auto clip=clips[i];
@@ -169,7 +169,7 @@ class ComputeCanvas {
                                  | (b.mode==PaintMode::cut ? 16u : 0u) | (filter ? 32u : 0u)
                                  | (b.mode==PaintMode::spectral_blur ? 64u : 0u)
                                  | (b.mode==PaintMode::smooth_opacity ? 128u : 0u);
-                data.insert(data.end(),{10+layer.depth,b.rgba,flags,bits(b.hardness),bits(b.corner),
+                data.insert(data.end(),{129+layer.depth,b.rgba,flags,bits(b.hardness),bits(b.corner),
                                         0,Word(ref->masks.size())});
                 for (auto& mask : ref->masks) {
                     if (mask.points.size()<3 || mask.points.size()>16384) return false;
@@ -317,7 +317,7 @@ class ComputeCanvas {
             }
             auto blur = [&](std::int64_t radius) {
                 Word op = Word(data.size());
-                data.insert(data.end(),{10+layer.depth,255,8|32,0,0,0,0});
+                data.insert(data.end(),{129+layer.depth,255,8|32,0,0,0,0});
                 filter_table(op,radius,false);
                 for (auto& bin : bins) bin.words.insert(bin.words.end(),{op,0});
                 commands += bins.size()*2;
@@ -459,7 +459,7 @@ private:
         if (cancel && cancel->load()) return false;
         Word bytes = Word(data.size()*sizeof(Word));
         if (!allocate(width,height,bytes)) return false;
-        Word required = !filters.empty() ? Word(tile.w*tile.h*(tile.levels+(spectral ? 7 : 2))*16) : 16;
+        Word required = (!filters.empty() || tile.levels>9) ? Word(tile.w*tile.h*(tile.levels+(spectral ? 7 : 2))*16) : 16;
         if (scratch_bytes<required) {
             if (scratch) SDL_ReleaseGPUBuffer(device,scratch);
             SDL_GPUBufferCreateInfo b{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,required};
@@ -520,7 +520,7 @@ private:
             || Word(w)*std::uint64_t(h)>(1ull<<26)) return false;
         int levels = 2;
         for (auto& layer : scene.scene->layers) {
-            if (layer.depth>=8) return false;
+            if (layer.depth>64) return false;
             if (int(layer.depth)+2>levels) levels = int(layer.depth)+2;
         }
         Bounds dirty{};
@@ -549,11 +549,19 @@ private:
             if (s->brush.mode==PaintMode::spectral_blur) { spectral = true; break; }
         int edge = 1024;
         while (edge*edge*(levels+(spectral ? 7 : 2))*16>121*1024*1024) edge -= 32;
-        int side = border>1 ? edge-2*border : 1024;
+        // Deep groups use additional scratch planes. Keep the full halo
+        // whenever it fits, including tiles with no filter commands.
+        int side = border>1 ? edge-2*border : (levels>9 ? edge-2 : 1024);
+        if (side<=0) side=64;
         auto visit = [&](auto&& self,int x,int y,int tw,int th) -> bool {
             if (cancel && cancel->load()) return false;
             std::vector<Rect> clips;
             int pad=plan(*scene.scene,view,bounds,{x,y,x+tw,y+th},border,clips);
+            if (levels>9 && (tw+2*pad>edge || th+2*pad>edge)) {
+                if (tw<=32 && th<=32) return false;
+                if (tw>=th) return self(self,x,y,tw/2,th) && self(self,x+tw/2,y,tw-tw/2,th);
+                return self(self,x,y,tw,th/2) && self(self,x,y+th/2,tw,th-th/2);
+            }
             Tile tile{tw+2*pad,th+2*pad,x,y,pad,levels};
             // At overview scales many whole strokes occupy only a handful
             // of pixels. Keep their dab lists local to a single workgroup.

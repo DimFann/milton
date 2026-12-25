@@ -234,6 +234,82 @@ merge_shift_groups(LayerGroup* groups, i32 offset)
     }
 }
 
+// Only source-over paint can cross an isolation boundary without reading
+// the lower layer. A masked fill is still source-over paint.
+static bool
+merge_plain_paint(const Stroke& stroke)
+{
+    return !(stroke.flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH
+                           | StrokeFlag_PRESERVE_OPACITY | StrokeFlag_CUT));
+}
+
+static bool
+merge_appendable(Layer* up, Layer* dn)
+{
+    if (up->groups || up->effects || dn->effects || up->alpha != 1 || dn->alpha != 1) return false;
+    StrokeIterator it = {};
+    for (Stroke* s = stroke_iter_init(&up->strokes, &it); s; s = stroke_iter_next(&it))
+        if (!merge_plain_paint(*s)) return false;
+    return true;
+}
+
+// Older merges wrapped both operands on every merge. Collapse empty
+// containers in paint order. Only discard all scopes when the stored stroke
+// order agrees with compositing order and every operation is independent.
+static void
+merge_compact_groups(Layer* layer)
+{
+    if (!layer->groups) return;
+    std::vector<int> order(merge_max_group_id(layer->groups)+1);
+    std::vector<bool> used(order.size());
+    int rank = 0;
+    bool plain = true;
+    auto visit = [&](auto&& self, LayerGroup* group) -> void {
+        for (; group; group = group->next) {
+            self(self,group->children);
+            order[group->id] = ++rank;
+            if (group->alpha != 1 || group->effects) plain = false;
+        }
+    };
+    visit(visit,layer->groups);
+    order[0] = ++rank;
+    int previous = 0;
+    StrokeIterator it = {};
+    for (Stroke* s = stroke_iter_init(&layer->strokes,&it); s; s = stroke_iter_next(&it)) {
+        used[s->group_id] = true;
+        if (order[s->group_id] < previous || !merge_plain_paint(*s)) plain = false;
+        previous = order[s->group_id];
+    }
+    if (plain) {
+        for (Stroke* s = stroke_iter_init(&layer->strokes,&it); s; s = stroke_iter_next(&it))
+            s->group_id = 0;
+        layer->groups = nullptr;
+        return;
+    }
+    int count = 0;
+    auto flatten = [&](auto&& self, LayerGroup** link) -> LayerGroup** {
+        while (*link) {
+            LayerGroup* g = *link;
+            if (!used[g->id] && !g->effects && g->alpha == 1) {
+                LayerGroup* next = g->next;
+                *link = g->children;
+                link = self(self,link);
+                *link = next;
+            } else {
+                int old = g->id;
+                g->id = order[old] = ++count;
+                self(self,&g->children);
+                link = &g->next;
+            }
+        }
+        return link;
+    };
+    flatten(flatten,&layer->groups);
+    order[0] = 0;
+    for (Stroke* s = stroke_iter_init(&layer->strokes,&it); s; s = stroke_iter_next(&it))
+        s->group_id = order[s->group_id];
+}
+
 b32
 layer_merge_down(Milton* milton)
 {
@@ -243,43 +319,54 @@ layer_merge_down(Milton* milton)
         platform_dialog(loc(TXT_dialog_merge_down_requires_two_visible_layers), loc(TXT_dialog_cannot_merge_layers));
         return false;
     }
-    if ( max(layer::group_depth(up->groups), layer::group_depth(dn->groups)) >= MAX_LAYER_GROUP_DEPTH
-         || layer::group_count(up->groups) + layer::group_count(dn->groups) + 2 > MAX_LAYER_GROUP_COUNT ) {
+    bool append = merge_appendable(up,dn);
+    if ( !append && (max(layer::group_depth(up->groups), layer::group_depth(dn->groups)) >= MAX_LAYER_GROUP_DEPTH
+         || layer::group_count(up->groups) + layer::group_count(dn->groups) + 2 > MAX_LAYER_GROUP_COUNT) ) {
         platform_dialog(loc(TXT_dialog_this_merge_would_exceed_the_isolated_group_nesting), loc(TXT_dialog_cannot_merge_layers));
         return false;
     }
     selection_finish(milton);
-    i32 dn_max = merge_max_group_id(dn->groups);
-    i32 up_max = merge_max_group_id(up->groups);
-    i32 offset = dn_max + 1;
-    LayerGroup* lower = arena_alloc_elem(&milton->canvas->arena, LayerGroup);
-    LayerGroup* upper = arena_alloc_elem(&milton->canvas->arena, LayerGroup);
-    *lower = {};
-    *upper = {};
-    lower->id = dn_max + 1;
-    lower->alpha = dn->alpha;
-    lower->effects = dn->effects;
-    lower->children = dn->groups;
-    lower->next = upper;
-    upper->id = offset + up_max + 1;
-    upper->alpha = up->alpha;
-    upper->effects = up->effects;
-    upper->children = up->groups;
-    merge_shift_groups(up->groups, offset);
-    for ( i64 i = 0; i < dn->strokes.count; ++i ) {
-        Stroke* s = get(&dn->strokes, i);
-        if ( !s->group_id ) { s->group_id = lower->id; }
+    if (append) {
+        StrokeIterator it = {};
+        for (Stroke* s = stroke_iter_init(&up->strokes,&it); s; s = stroke_iter_next(&it)) {
+            Stroke copy = *s;
+            copy.layer_id = dn->id;
+            push(&dn->strokes,copy);
+        }
+    } else {
+        i32 dn_max = merge_max_group_id(dn->groups);
+        i32 up_max = merge_max_group_id(up->groups);
+        i32 offset = dn_max + 1;
+        LayerGroup* lower = arena_alloc_elem(&milton->canvas->arena, LayerGroup);
+        LayerGroup* upper = arena_alloc_elem(&milton->canvas->arena, LayerGroup);
+        *lower = {};
+        *upper = {};
+        lower->id = dn_max + 1;
+        lower->alpha = dn->alpha;
+        lower->effects = dn->effects;
+        lower->children = dn->groups;
+        lower->next = upper;
+        upper->id = offset + up_max + 1;
+        upper->alpha = up->alpha;
+        upper->effects = up->effects;
+        upper->children = up->groups;
+        merge_shift_groups(up->groups, offset);
+        for ( i64 i = 0; i < dn->strokes.count; ++i ) {
+            Stroke* s = get(&dn->strokes, i);
+            if ( !s->group_id ) { s->group_id = lower->id; }
+        }
+        i64 n = up->strokes.count;
+        for ( i64 i = 0; i < n; ++i ) {
+            Stroke s = *get(&up->strokes, i);
+            s.layer_id = dn->id;
+            s.group_id = s.group_id ? s.group_id + offset : upper->id;
+            push(&dn->strokes, s);
+        }
+        dn->groups = lower;
+        dn->alpha = 1;
+        dn->effects = NULL;
+        merge_compact_groups(dn);
     }
-    i64 n = up->strokes.count;
-    for ( i64 i = 0; i < n; ++i ) {
-        Stroke s = *get(&up->strokes, i);
-        s.layer_id = dn->id;
-        s.group_id = s.group_id ? s.group_id + offset : upper->id;
-        push(&dn->strokes, s);
-    }
-    dn->groups = lower;
-    dn->alpha = 1;
-    dn->effects = NULL;
     up->groups = NULL;
     reset(&up->strokes);
     dn->next = up->next;
