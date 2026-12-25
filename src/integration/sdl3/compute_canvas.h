@@ -434,6 +434,8 @@ private:
     std::mutex submission;
     Frame previous;
     Word previous_bg = 0;
+    Viewport grid{};
+    bool grid_valid = false;
 
     bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word background,const std::vector<Rect>& clips,
                   bool& overflow,const std::atomic_bool* cancel) {
@@ -501,7 +503,7 @@ private:
     }
 
     bool rasterize(const Snapshot& scene,const Viewport& view,Word background,int w,int h,
-                   const std::atomic_bool* cancel = nullptr) {
+                   const std::atomic_bool* cancel = nullptr, Rect covered = {}) {
         if (!pipeline || !scene.scene || view.units_per_pixel<=0 || w<=0 || h<=0
             || Word(w)*std::uint64_t(h)>(1ull<<26)) return false;
         int levels = 2;
@@ -565,17 +567,33 @@ private:
             if (tw>=th) return self(self,x,y,tw/2,th) && self(self,x+tw/2,y,tw-tw/2,th);
             return self(self,x,y,tw,th/2) && self(self,x,y+th/2,tw,th-th/2);
         };
-        const int cols=(w+side-1)/side, count=cols*((h+side-1)/side);
+        // Keep tile boundaries fixed on the painted surface across pans,
+        // including the separate strips rendered around an idle viewport.
+        int dx=0,dy=0;
+        if (!grid_valid || !offset(view,grid,dx,dy)) {
+            grid=view;
+            grid_valid=true;
+        }
+        int left=(dx%side-side)%side, top=(dy%side-side)%side;
+        const int cols=(w-left+side-1)/side, count=cols*((h-top+side-1)/side);
         std::atomic<int> next{0};
         std::atomic_bool failed{false};
         auto process = [&]() {
             while (!failed.load()) {
                 int index=next.fetch_add(1);
                 if (index>=count) break;
-                int x=(index%cols)*side, y=(index/cols)*side;
+                int x=left+(index%cols)*side, y=top+(index/cols)*side;
                 Rect part = update.intersect({x,y,x+side,y+side});
-                if (!part.empty() && !visit(visit,part.l,part.t,part.r-part.l,part.b-part.t))
-                    failed.store(true);
+                auto paint = [&](Rect a) {
+                    return a.empty() || visit(visit,a.l,a.t,a.r-a.l,a.b-a.t);
+                };
+                Rect skip=part.intersect(covered);
+                // Exclude only output pixels. Each strip still walks the
+                // entire filter chain and reads across the shared edge.
+                bool ok = skip.empty() ? paint(part) :
+                    paint({part.l,part.t,part.r,skip.t}) && paint({part.l,skip.b,part.r,part.b})
+                    && paint({part.l,skip.t,skip.l,skip.b}) && paint({skip.r,skip.t,part.r,skip.b});
+                if (!ok) failed.store(true);
             }
         };
         // Limit parallel command storage and leave a core for presentation.
@@ -602,6 +620,22 @@ private:
     }
 
 public:
+    // Source pixel containing the destination's top-left corner. Fractional
+    // translations need fresh sampling. Allow small rounding errors from
+    // accumulating integer canvas units over multiple rotated drag events.
+    static bool offset(const Viewport& source,const Viewport& dest,int& x,int& y) {
+        double a,b;
+        if (source.units_per_pixel!=dest.units_per_pixel || source.rotation!=dest.rotation
+            || source.mirrored!=dest.mirrored || !source.project(dest.center,a,b)) return false;
+        a-=dest.anchor.x;
+        b-=dest.anchor.y;
+        if (std::abs(a)>1e8 || std::abs(b)>1e8 || std::abs(a-std::round(a))>1.0/128
+            || std::abs(b-std::round(b))>1.0/128) return false;
+        x=int(std::round(a));
+        y=int(std::round(b));
+        return true;
+    }
+
     // After init, a worker with exclusive ownership can replay a snapshot
     // without touching the SDL renderer. Publish on the window thread.
     bool prepare(const Snapshot& scene,const Viewport& view,Word background,int w,int h,
@@ -613,7 +647,49 @@ public:
         return target && rasterize(scene,view,background,target->w,target->h) && publish(target);
     }
 
-    bool publish(SDL_Texture* target) {
+    // Run on a fresh surface while the foreground rasterizer is idle.
+    // Borrow its pipeline and scratch buffers, leaving its resolved and
+    // high precision edit surfaces available for sampling and future edits.
+    bool prepare_edges(ComputeCanvas& owner,const Frame& frame,Word bg,SDL_Rect covered,
+                       const std::atomic_bool* cancel) {
+        if (device || !owner.pipeline) return false;
+        device=owner.device;
+        resolve=owner.resolve;
+        grid=owner.grid;
+        grid_valid=owner.grid_valid;
+        auto exchange = [&]() {
+            std::swap(pipeline,owner.pipeline);
+            std::swap(scratch,owner.scratch);
+            std::swap(scratch_bytes,owner.scratch_bytes);
+            std::swap(storage,owner.storage);
+            std::swap(staging,owner.staging);
+            std::swap(capacity,owner.capacity);
+        };
+        exchange();
+        bool ok=rasterize(frame.source,frame.view,bg,frame.width,frame.height,cancel,
+            {covered.x,covered.y,covered.x+covered.w,covered.y+covered.h});
+        exchange();
+        return ok;
+    }
+
+    bool crop(SDL_Texture* target,SDL_Texture* source,int x,int y) const {
+        auto* src=ComputeFinish::texture(source);
+        auto* dst=ComputeFinish::texture(target);
+        if (!src || !dst || x<0 || y<0 || x>source->w-target->w || y>source->h-target->h) return false;
+        auto* cmd=SDL_AcquireGPUCommandBuffer(device);
+        if (!cmd) return false;
+        auto* pass=SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureLocation from{src},to{dst};
+        from.x=x;
+        from.y=y;
+        SDL_CopyGPUTextureToTexture(pass,&from,&to,target->w,target->h,1,false);
+        SDL_EndGPUCopyPass(pass);
+        return SDL_SubmitGPUCommandBuffer(cmd);
+    }
+
+    bool publish(SDL_Texture* target,SDL_Texture* reuse=nullptr,int x=0,int y=0) {
+        auto* shared = reuse ? ComputeFinish::texture(reuse) : nullptr;
+        if (reuse && !shared) return false;
         auto* dest = ComputeFinish::texture(target);
         if (!dest || target->format!=SDL_PIXELFORMAT_RGBA32 || !previous.source.scene
             || int(width)!=target->w || int(height)!=target->h) return false;
@@ -623,6 +699,17 @@ public:
         auto* copy = SDL_BeginGPUCopyPass(cmd);
         SDL_GPUTextureLocation from{output}, to{dest};
         SDL_CopyGPUTextureToTexture(copy,&from,&to,width,height,1,false);
+        if (shared) {
+            Rect area=Rect{0,0,int(width),int(height)}.intersect({x,y,x+reuse->w,y+reuse->h});
+            if (!area.empty()) {
+                from.texture=shared;
+                from.x=area.l-x;
+                from.y=area.t-y;
+                to.x=area.l;
+                to.y=area.t;
+                SDL_CopyGPUTextureToTexture(copy,&from,&to,area.r-area.l,area.b-area.t,1,false);
+            }
+        }
         SDL_EndGPUCopyPass(copy);
         return SDL_SubmitGPUCommandBuffer(cmd);
     }

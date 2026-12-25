@@ -210,6 +210,90 @@ static bool test_portable_effects(Milton* m,int size)
     VK_CHECK(settle(1) && pixel(75,y,1) && state.history.bytes);
     pop(&strokes);
     VK_CHECK(render() && state.history.hits==1 && pixel(75,y,0) && sample());
+    // Start beyond the viewport with overlapping filter dependencies.
+    // A warm pan must be sampleable immediately, including the new edge.
+    PlatformState platform{};
+    m->platform=&platform;
+    auto* layer=m->canvas->working_layer;
+    Stroke edge=*get(&layer->strokes,0);
+    v2l tip{size+3,size/2};
+    edge.points=&tip;
+    edge.id=501;
+    push(&layer->strokes,edge);
+    edge.flags=StrokeFlag_BLUR;
+    for (int i=0;i<3;++i) {
+        ++edge.id;
+        push(&layer->strokes,edge);
+    }
+    LayerEffect effect{};
+    effect.type=LayerEffectType_BLUR;
+    effect.enabled=true;
+    effect.blur.original_scale=1;
+    effect.blur.kernel_size=4;
+    layer->effects=&effect;
+    auto warm = [&]() {
+        state.margin.due=SDL_GetTicks();
+        auto deadline=SDL_GetTicks()+10000;
+        do {
+            if (!render() || !sample() || r->portable_pending) return false;
+            SDL_Delay(1);
+        } while (state.margin.job && SDL_GetTicks()<deadline);
+        return state.margin.image && !state.margin.job && !state.margin.due;
+    };
+    VK_CHECK(settle(1) && platform.wake_after_ms && warm());
+    int distance=PortableMargin::padding(size,size);
+    std::vector<u8> reference(size*size*4);
+    for (int step : {distance-1,distance+6}) {
+        m->view->pan_center.x=step;
+        VK_CHECK(render() && !state.replay && !r->portable_pending && sample());
+        VK_CHECK(sampled[4*((size/2)*size+size+3-step)+1]>5);
+        VK_CHECK(portable_export(m,reference.data(),*m->view,1));
+        for (size_t i=0;i<reference.size();++i)
+            VK_CHECK(abs(int(sampled[i])-reference[i])<=2);
+        VK_CHECK(warm());
+    }
+    VK_CHECK(render() && !state.margin.job && !state.margin.due);
+    layer->effects=nullptr;
+    for (int i=0;i<4;++i) pop(&layer->strokes);
+    m->view->pan_center.x=0;
+    VK_CHECK(settle(1) && !state.margin.image && warm());
+    m->view->pan_center.x=distance;
+    VK_CHECK(render() && sample());
+    state.margin.due=SDL_GetTicks();
+    VK_CHECK(render() && state.margin.job);
+    m->view->pan_center.x=0;
+    m->platform=nullptr;
+    VK_CHECK(settle(1) && !state.margin.job && !state.margin.image);
+
+    // The saved drawing that exposed this issue has a rotated camera.
+    // Check small repeated drags with a mirrored, rotated view as well.
+    auto gui=std::make_unique<MiltonGui>();
+    gui->scale=1;
+    m->gui=gui.get();
+    m->platform=&platform;
+    m->view->flipped=true;
+    m->view->angle=0.09428588f;
+    m->view->scale=31759;
+    VK_CHECK(settle(31759));
+    state.margin.due=SDL_GetTicks();
+    VK_CHECK(render_portable_canvas(m,31759) && state.margin.job);
+    auto until=SDL_GetTicks()+10000;
+    while (state.margin.job && SDL_GetTicks()<until) {
+        SDL_Delay(1);
+        VK_CHECK(render_portable_canvas(m,31759));
+    }
+    VK_CHECK(state.margin.image);
+    for (int i=0;i<20;++i) {
+        milton_resize_and_pan(m,{1,-1},{size,size});
+        VK_CHECK(render_portable_canvas(m,31759) && !state.replay && sample());
+    }
+    m->view->pan_center={};
+    m->view->flipped=false;
+    m->view->angle=0;
+    m->view->scale=1;
+    VK_CHECK(settle(1) && !state.margin.image);
+    m->gui=nullptr;
+    m->platform=nullptr;
     gpu_set_navigation_cache_budget(r,0);
     gpu_set_replay_options(r,0,true);
     VK_CHECK(render() && !state.navigation.bytes && !state.history.bytes);

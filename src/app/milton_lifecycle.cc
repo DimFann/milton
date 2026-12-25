@@ -233,12 +233,18 @@ milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
         f32 x = milton->view->flipped ? -(f32)pan_delta.x : (f32)pan_delta.x;
         f32 y = pan_delta.y;
 
-        f32 cos_angle = cosf(milton->view->angle);
-        f32 sin_angle = sinf(milton->view->angle);
-
-        v2f deltaf = v2f{x * cos_angle - y * sin_angle, y * cos_angle + x * sin_angle };
-        double dx = -trunc((double)deltaf.x) * (double)milton->view->scale;
-        double dy = -trunc((double)deltaf.y) * (double)milton->view->scale;
+        double dx,dy;
+        if (vulkan_presenter.renderer && milton->view->angle!=0) {
+            // Preserve whole screen pixels for the Vulkan pan cache. Round
+            // only after converting the rotated drag to canvas units.
+            double c=cos(double(milton->view->angle)), s=sin(double(milton->view->angle));
+            dx=-std::round((x*c-y*s)*milton->view->scale);
+            dy=-std::round((y*c+x*s)*milton->view->scale);
+        } else {
+            f32 c=cosf(milton->view->angle), s=sinf(milton->view->angle);
+            dx=-trunc(double(x*c-y*s))*milton->view->scale;
+            dy=-trunc(double(y*c+x*s))*milton->view->scale;
+        }
         v2l pan_center;
         const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
         if ( milton->view->scale > 0 && milton->view->scale <= INT32_MAX

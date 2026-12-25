@@ -126,6 +126,13 @@ The custom callback replaces built-in compositing and owns any effect logic.
 - [x] Profile foreground preparation during sustained drawing. Clip GPU
   dispatches to changed pixels and downstream filter margins. Check the
   final stroke against independent export and restore the prior pixels.
+- [x] Cache a full-resolution Vulkan border for same-scale pans. After
+  600 ms at rest, render up to 256 pixels per side using the normal filter
+  dependencies and a grid anchored to the drawing. Keep the overlap and
+  refill exposed strips after moving more than half the margin. Limit the
+  retained texture to half the navigation budget and at most 64 MiB.
+  Verify rotated and mirrored drags, edge pixels against fresh export,
+  cancellation, sampling, scene changes and zoom invalidation.
 - [ ] Reduce synchronous work for initial frames without an embedded
   preview, resize and background changes. Retain a synchronous fallback
   for failed worker launches.

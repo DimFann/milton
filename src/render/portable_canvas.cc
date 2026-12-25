@@ -1,5 +1,6 @@
 #include "integration/sdl3/compute_canvas.h"
 #include "portable_history.cc"
+#include "portable_margin.cc"
 
 // Retain immutable stroke data across frames. Only the editor thread reads
 // the MLT arena. The rasterizer sees a self-contained framework snapshot.
@@ -119,6 +120,7 @@ struct PortableCanvas {
         return true;
     }
     PortableHistory navigation, history;
+    PortableMargin margin;
     bool stable = false;
     bool restored_gpu = false;
 
@@ -235,7 +237,7 @@ static void portable_invalidate(RenderBackend* r)
 
 static bool portable_sample(RenderBackend* r)
 {
-    if (!r->portable || r->portable->replay || !r->sampling_pixels || r->liquefy_preview_valid || !vulkan_presenter.projections.empty()) return false;
+    if (!r->portable || r->portable_pending || r->portable->replay || !r->sampling_pixels || r->liquefy_preview_valid || !vulkan_presenter.projections.empty()) return false;
     auto& state = *r->portable;
     if (state.sample_pending && !state.compute.read(r->sampling_pixels,state.restored_gpu ? vulkan_presenter.computed : nullptr)) return false;
     state.sample_pending = false;
@@ -319,9 +321,16 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         state.navigation.trim(0);
         state.history.trim(0);
     }
-    state.navigation.trim(r->navigation_cache_budget);
+    auto& margin=state.margin;
+    int pad=PortableMargin::padding(w,h);
+    u64 cost=u64(w+2*pad)*(h+2*pad)*4;
+    bool enabled=m->platform && pad>0 && cost<=r->navigation_cache_budget/2
+        && cost<=64*1024*1024 && !presenter.opening;
+    u64 budget=r->navigation_cache_budget;
+    if (enabled && (margin.image || margin.job)) budget-=cost;
+    state.navigation.trim(budget);
     state.history.trim(r->stroke_budget);
-    if (!state.replay && (r->flags & RenderBackendFlags_LIQUEFY_DRAG) && !r->preview_background
+    if (!margin.job && !state.replay && (r->flags & RenderBackendFlags_LIQUEFY_DRAG) && !r->preview_background
         && !(r->flags & (RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_SELECTION_TRANSFORMING))
         && frame.same_view(view,w,h) && state.background==bg && state.warp(r)) {
         r->tile_root = nullptr;
@@ -329,6 +338,22 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     }
     gpu_clear_liquefy_preview(r);
     auto scene = state.snapshot(m);
+    if (margin.job) {
+        bool discard=!enabled || !frame.matches(scene,view,w,h) || state.background!=bg
+            || m->working_stroke.num_points || r->preview_background || state.incomplete
+            || (r->flags & RenderBackendFlags_LIQUEFY_DRAG);
+        if (!margin.poll(discard) && (discard || margin.job->stop.load())) {
+            r->portable_pending=true;
+            r->tile_root=nullptr;
+            if (!frame.same_view(view,w,h)) PortableHistory::project(frame,presenter.current(),view);
+            return true;
+        }
+        r->portable_pending=false;
+    }
+    if (!enabled) {
+        margin.image.reset();
+        margin.armed=false;
+    }
     if (presenter.opening && r->opening.replay_pending) {
         if (state.replay) {
             auto job = std::move(state.replay);
@@ -371,12 +396,21 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     const bool stable = !m->working_stroke.num_points && !r->preview_background && !state.incomplete;
     const bool navigating = !resized && !frame.same_view(view,w,h) && state.stable
         && state.background==bg && scene.scene==frame.source.scene;
+    int mx=0,my=0;
+    bool covered=navigating && margin.covers(view,w,h,mx,my);
+    if (margin.image && (!stable || !state.gpu || resized || state.background!=bg
+        || frame.source.scene.get()!=scene.scene.get() || frame.view.units_per_pixel!=view.units_per_pixel
+        || frame.view.rotation!=view.rotation || frame.view.mirrored!=view.mirrored)) {
+        margin.image.reset();
+        covered=false;
+    }
     auto project = [&]() {
         // Keep drawing the old camera while a newer snapshot is prepared.
         // The presentation texture is independent of the worker's storage.
         for (const auto& image : state.navigation.images)
             if (image->background==bg && PortableHistory::same_scene(image->frame,scene))
                 PortableHistory::project(image->frame,image->texture,view);
+        if (margin.image) PortableHistory::project(margin.image->frame,margin.image->texture,view);
         PortableHistory::project(frame,presenter.current(),view);
         r->tile_root = nullptr;
     };
@@ -417,13 +451,17 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             state.replay.reset();
         }
     }
-    if (full || changed) {
+    if (covered && state.compute.crop(presenter.computed,margin.image->texture,mx,my)) {
+        frame={w,h,{},scene,view};
+        state.sample_pending=state.restored_gpu=true;
+    } else if (full || changed) {
         auto cached = stable ? state.navigation.take(scene,view,bg,w,h) : nullptr;
         if (stable && !cached) cached = state.history.take(scene,view,bg,w,h);
         if (async && !cached && !completed && !retry_sync && state.start(r,scene,view,w,h,bg)) {
             if (!frame.same_view(view,w,h)) project();
             return true;
         }
+        margin.image.reset();
         if (state.stable && !resized && !r->preview_background && state.background==bg) {
             auto& cache = navigating ? state.navigation : state.history;
             if (cache.store(frame,state.gpu,state.background,
@@ -470,6 +508,10 @@ static bool render_portable_canvas(Milton* m, i64 scale)
                 if (!SDL_UpdateTexture(presenter.canvas,&area,source,w*4)) return false;
             }
         }
+    }
+    if (enabled && stable && state.gpu && !intermediate && !(r->flags & RenderBackendFlags_LIQUEFY_DRAG)) {
+        margin.idle(m,state.compute,frame,bg,changed || full || !state.stable);
+        if (margin.job) state.navigation.trim(r->navigation_cache_budget-cost);
     }
     state.stable = stable;
     presenter.show_computed = state.gpu;
