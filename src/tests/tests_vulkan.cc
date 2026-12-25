@@ -65,6 +65,25 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
+    // Cross the old 256-filter limit and keep live ink across a submission
+    // boundary. The first 383 filters see empty pixels, so the CPU reference
+    // only needs the final two filters on either side of that boundary.
+    {
+        auto local=view;
+        local.center.x+=992;
+        auto short_chain=std::make_shared<mlt::Scene>();
+        short_chain->strokes={ink,soft,soft};
+        auto long_chain=std::make_shared<mlt::Scene>(*short_chain);
+        long_chain->strokes.insert(long_chain->strokes.begin(),383,soft);
+        mlt::Frame cpu;
+        if (!offscreen.compute.export_pixels(actual.data(),{long_chain,0,long_chain},local,0xff0000ff,64,64)
+            || !mlt::render({short_chain,0,short_chain},local,64,64,cpu)) return false;
+        portable_composite(cpu,expected.data(),{1,0,0},1,{0,0,64,64});
+        for (size_t i=0;i<64*64*4;++i) if (abs(int(actual[i])-int(expected[i]))>2) {
+            fprintf(stderr,"Long filter chain mismatch at %zu: %u vs %u\n",i,actual[i],expected[i]);
+            return false;
+        }
+    }
     // More than 16K commands in one 32-pixel cell used to force the
     // entire view to CPU replay. Keep the repeated samples nonidentical.
     auto dense = std::make_shared<mlt::Scene>();

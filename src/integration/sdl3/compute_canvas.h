@@ -330,7 +330,7 @@ class ComputeCanvas {
             const Word finish = Word(data.size());
             data.insert(data.end(),{1+layer.depth,bits(layer.visible ? layer.opacity : 0.f)});
             commands += bins.size();
-            if (filters.size()>256 || exhausted()) return false;
+            if (exhausted()) return false;
             for (auto& bin : bins) bin.words.push_back(finish);
         }
         data.reserve(data.size()+commands);
@@ -482,7 +482,15 @@ private:
         SDL_GPUStorageBufferReadWriteBinding work{scratch,false};
         // Each filter suspends the stream, gathers horizontal sums, then
         // applies the vertical pass before continuing the remaining commands.
+        // Keep the stream cursor and layer stack in scratch across submissions.
+        // Split only between complete filters so presentation can interleave.
+        constexpr Word batch = 64;
         for (Word i=0;i<=filters.size()*2;++i) {
+            if (i>1 && (i-1)%(2*batch)==0) {
+                if (!submit(cmd,true) || (cancel && cancel->load())) return false;
+                cmd=SDL_AcquireGPUCommandBuffer(device);
+                if (!cmd) return false;
+            }
             tile.phase = i==0 ? 0 : (i%2 ? 1 : 2);
             tile.range = i ? filters[(i-1)/2] : Region{0,0,tile.w,tile.h};
             SDL_PushGPUComputeUniformData(cmd,0,&tile,sizeof(tile));
@@ -492,9 +500,13 @@ private:
             SDL_DispatchGPUCompute(pass,(tile.range.w+7)/8,(tile.range.h+7)/8,1);
             SDL_EndGPUComputePass(pass);
         }
-        if (!cancel) return SDL_SubmitGPUCommandBuffer(cmd);
+        return submit(cmd,cancel || filters.size()>batch);
+    }
+
+    bool submit(SDL_GPUCommandBuffer* cmd,bool throttle) {
+        if (!throttle) return SDL_SubmitGPUCommandBuffer(cmd);
         // Leave room in the shared queue for presentation. Overlap the
-        // current upload with the preceding tile, then wait on the worker.
+        // current submission with the preceding one, then wait on the worker.
         auto* fence=SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
         if (!fence) return false;
         bool ready=drain();

@@ -178,10 +178,12 @@ Vulkan and CPU rendering share filter weights and a 256-pixel sampling
 margin. Very large kernels and long filter chains are approximated at that
 limit. OpenGL uses cascaded filters, so the results can differ slightly.
 
-CPU fallback covers unavailable GPU resources, deeper layer trees, masks
-over 16,384 vertices or far outside local precision, and tiles exceeding
-256 filters or the 64 MiB command budget. Both paths limit a render to
-64 megapixels. If GPU scaling fails, resample the source on the CPU.
+Vulkan submits up to 64 filters at a time, preserving the tile's stroke
+cursor and layer stack across batches. CPU fallback covers unavailable
+GPU resources, deeper layer trees, masks over 16,384 vertices or far
+outside local precision, and tiles exceeding the 64 MiB command budget.
+Both paths limit a render to 64 megapixels. If GPU scaling fails,
+resample the source on the CPU.
 
 The normal build embeds the checked-in shaders through shadergen.
 Regenerate them from the repository root with these commands.
