@@ -425,13 +425,18 @@ canvas_snapshot_matches(CanvasSnapshot* scene, RenderBackend* r)
         if ( index >= scene->layers.count ) { return false; }
         CanvasSnapshotLayer& old = scene->layers[index];
         if ( old.source != layer || old.id != layer->id || old.flags != layer->flags
-             || old.alpha != layer->alpha || old.strokes.count != layer->strokes.count ) { return false; }
+             || old.alpha != layer->alpha ) { return false; }
         StrokeIterator iterator = {};
         i64 position = 0;
+        int selected=0;
         for ( Stroke* stroke = stroke_iter_init(&layer->strokes, &iterator); stroke;
-              stroke = stroke_iter_next(&iterator), ++position ) {
-            if ( !canvas_snapshot_stroke_matches(old.strokes[position], stroke, position, false) ) { return false; }
+              stroke = stroke_iter_next(&iterator) ) {
+            if (moving_stroke(r->moving,layer,iterator.i,selected)) continue;
+            if (position>=old.strokes.count
+                || !canvas_snapshot_stroke_matches(old.strokes[position],stroke,position,false)) return false;
+            ++position;
         }
+        if (position!=old.strokes.count) return false;
         i64 effect_index = 0;
         for ( LayerEffect* effect = layer->effects; effect; effect = effect->next, ++effect_index ) {
             if ( effect_index >= old.effects.count ) { return false; }
@@ -465,9 +470,11 @@ canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
             }
         }
         StrokeIterator iterator = {};
-        i64 position = 0;
+        int selected=0;
         for ( Stroke* stroke = stroke_iter_init(&source->strokes, &iterator); stroke;
-              stroke = stroke_iter_next(&iterator), ++position ) {
+              stroke = stroke_iter_next(&iterator) ) {
+            if (moving_stroke(r->moving,source,iterator.i,selected)) continue;
+            i64 position=layer.strokes.count;
             CanvasSnapshotStroke* prior = old && position < old->strokes.count ? old->strokes[position] : NULL;
             push(&layer.strokes, canvas_snapshot_stroke(stroke, position, prior));
         }

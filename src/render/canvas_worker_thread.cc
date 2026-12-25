@@ -694,8 +694,8 @@ canvas_worker_render(RenderBackend* r)
     r->tile_builds = r->tile_composites = r->tile_hits = 0;
 #endif
     bool navigating = (r->flags & RenderBackendFlags_NAVIGATION_PREVIEW) != 0;
-    bool scene_control = (r->flags & (RenderBackendFlags_HISTORY_CHANGED
-                                     | RenderBackendFlags_SELECTION_TRANSFORMING)) != 0
+    bool scene_control = (r->flags & RenderBackendFlags_HISTORY_CHANGED)
+                         || (!r->moving && (r->flags & RenderBackendFlags_SELECTION_TRANSFORMING))
                          || (worker->requested && r->tile_view.background_color != worker->requested_view.background_color);
     if ( scene_control ) {
         ++worker->scene_revision;

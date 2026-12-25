@@ -1010,7 +1010,12 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     const bool needs_navigation_preview = update_navigation_preview(
         &milton->render_settings, *milton->view, render_scale,
         navigating, has_working_stroke, SDL_GetTicks());
-    if ( rendered_playback ) {
+    // A moving selection changes the foreground only. Let the renderer
+    // finish the stationary canvas even while the pointer keeps moving.
+    if (gpu_prepare_selection(milton,selection_transforming && !has_working_stroke)) {
+        milton->render_settings.navigation_preview = false;
+        render_flags |= RenderBackendFlags_LOCAL_STROKE_HISTORY;
+    } else if ( rendered_playback ) {
         milton->render_settings.navigation_preview = false;
         if ( playback_preview_frame ) { milton->render_settings.do_full_redraw = true; }
     } else if ( needs_navigation_preview ) {

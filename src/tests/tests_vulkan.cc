@@ -210,6 +210,40 @@ static bool test_portable_effects(Milton* m,int size)
     VK_CHECK(settle(1) && pixel(75,y,1) && state.history.bytes);
     pop(&strokes);
     VK_CHECK(render() && state.history.hits==1 && pixel(75,y,0) && sample());
+    Selection move{};
+    SelItem item{};
+    item.index=1;
+    move.n=1;
+    move.active=true;
+    move.items=&item;
+    move.layer_id=m->canvas->working_layer->id;
+    m->selection=&move;
+    push(&strokes,extra);
+    VK_CHECK(settle(1) && pixel(75,y,1));
+    VK_CHECK(gpu_prepare_selection(m,true));
+    auto cut_ready=SDL_GetTicks()+10000;
+    do {
+        VK_CHECK(render());
+        SDL_Delay(1);
+    } while (r->portable_pending && SDL_GetTicks()<cut_ready);
+    auto cut=state.frame.source.scene;
+    for (int x : {96,112,96}) {
+        point.x=x;
+        ++get(&strokes,1)->content_revision;
+        VK_CHECK(render() && !r->portable_pending && state.frame.source.scene==cut && !sample());
+        VK_CHECK(pixel(40,y,1) && pixel(75,y,0) && pixel(x,y,1));
+    }
+    VK_CHECK(gpu_prepare_selection(m,false) && settle(1) && !v.moving && pixel(96,y,1));
+    VK_CHECK(gpu_prepare_selection(m,true));
+    point.x=70;
+    ++get(&strokes,1)->content_revision;
+    VK_CHECK(render());
+    point.x=96;
+    ++get(&strokes,1)->content_revision;
+    VK_CHECK(gpu_prepare_selection(m,false) && settle(1) && !v.moving && pixel(96,y,1) && pixel(70,y,0));
+    m->selection=nullptr;
+    pop(&strokes);
+    VK_CHECK(settle(1));
     // Start beyond the viewport with overlapping filter dependencies.
     // A warm pan must be sampleable immediately, including the new edge.
     PlatformState platform{};

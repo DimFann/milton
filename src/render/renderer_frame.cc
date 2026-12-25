@@ -813,6 +813,7 @@ gpu_read_sampling_pixels(RenderBackend* r, u8* pixels = NULL)
 bool
 gpu_get_last_rendered_canvas(RenderBackend* r, const u8** pixels, CanvasView* view)
 {
+    if (r->moving || r->moving_visible) return false;
     if (r->portable_canvas && !portable_sample(r)) return false;
     if ( !r->sampling_pixels ) { return false; }
     *pixels = r->sampling_pixels;
@@ -927,6 +928,8 @@ gpu_can_update_history_tiles(RenderBackend* r, CanvasState* canvas, const Canvas
            && memcmp(&view, &r->tiles->display_view, sizeof(view)) == 0;
 }
 
+#include "renderer_selection.cc"
+
 void
 gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_height)
 {
@@ -947,7 +950,9 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
                         && !(r->flags & (RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_HISTORY_CHANGED))
                         && gpu_hold_tile_display(r, SDL_GetTicks());
     if ( hold_display && r->canvas_worker ) { canvas_worker_cancel(r->canvas_worker); }
-    if ( !show_drag_preview && !hold_display && !r->preview_background ) {
+    if (r->moving) {
+        gpu_render_moving_selection(r);
+    } else if ( !show_drag_preview && !hold_display && !r->preview_background ) {
         bool tiled = r->canvas_worker ? canvas_worker_render(r)
                                      : gpu_render_tile_cache(r, view_x, view_y, view_width, view_height);
         if ( !tiled ) {
@@ -981,16 +986,26 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
     GLenum texture_target;
     texture_target = GL_TEXTURE_2D;
 
+    if (!r->moving && r->moving_texture && (!r->canvas_worker || !r->tiles
+        || (r->tiles->display_ready && r->canvas_worker->front_generation==r->canvas_worker->requested_generation)
+        || memcmp(&r->moving_view,&r->tile_view,sizeof(CanvasView)))) {
+        glDeleteTextures(1,&r->moving_texture);
+        r->moving_texture=0;
+        r->moving_visible=false;
+    }
+
     // Use helper_texture as a place to do AA.
 
     // Blit the canvas to helper_texture
 
     glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
 
     PUSH_GRAPHICS_GROUP("blit to helper texture");
     glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
                               r->helper_texture, 0);
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(texture_target, r->liquefy_preview_valid ? r->liquefy_preview_texture : r->canvas_texture);
 
     if ( r->preview_background ) {
@@ -1000,6 +1015,14 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
     }
     gpu_fill_with_texture(r);
     if ( r->preview_background ) { gl::set_uniform_i(r->texture_fill_program, "u_preview_background", 0); }
+    if (r->moving_visible) {
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+        glBindTexture(GL_TEXTURE_2D,r->moving_texture);
+        gpu_fill_with_texture(r);
+        glDisable(GL_BLEND);
+    }
 
     POP_GRAPHICS_GROUP();
 

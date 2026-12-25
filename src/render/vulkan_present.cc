@@ -11,6 +11,7 @@ struct VulkanPresenter {
     SDL_Texture* opening = nullptr;
     SDL_Texture* logo = nullptr;
     SDL_Texture* warp = nullptr;
+    SDL_Texture* moving = nullptr;
     bool show_warp = false;
     float fade = 0, progress = 0;
     SDL_FRect saved_rect{};
@@ -118,7 +119,7 @@ struct VulkanPresenter {
     {
         icons.clear();
         projections.clear();
-        opening = logo = warp = nullptr;
+        opening = logo = warp = moving = nullptr;
         show_warp = false;
         if (renderer) SDL_DestroyRenderer(renderer);
         renderer = nullptr;
@@ -133,6 +134,8 @@ struct VulkanPresenter {
         if (w == width && h == height && canvas) return true;
         SDL_SetRenderViewport(renderer,nullptr);
         projections.clear();
+        if (moving) SDL_DestroyTexture(moving);
+        moving=nullptr;
         if (warp) SDL_DestroyTexture(warp);
         warp = nullptr;
         show_warp = false;
@@ -190,6 +193,8 @@ struct VulkanPresenter {
             for (const auto& projection : projections)
                 if (!SDL_RenderGeometry(renderer,projection.texture,projection.vertices,4,indices,6)) return false;
         } else if ((!opening || fade>0) && !SDL_RenderTexture(renderer,show_warp ? warp : current(),nullptr,nullptr))
+            return false;
+        if (moving && projections.empty() && !opening && !SDL_RenderTexture(renderer,moving,nullptr,nullptr))
             return false;
         if (opening) overlay_opening();
         return true;

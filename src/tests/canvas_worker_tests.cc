@@ -955,6 +955,8 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             }
             check(worst <= 2, "committed bristles must retain native-resolution rendering");
 
+            test_selection_drag(milton,drawing_layer,frame,read,wait,check,actual,expected);
+
             // A single worker snapshot can contain several commits or undos.
             // Compare the rewind to the independent full replay above.
             u64 saved_budget = r->stroke_budget;

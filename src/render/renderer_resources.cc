@@ -198,12 +198,25 @@ static bool canvas_worker_has_result(RenderBackend* r);
 struct PortableCanvas;
 static void portable_invalidate(RenderBackend* r);
 static bool portable_sample(RenderBackend* r);
+
+// Selection indices are sorted in stroke-list order. Keep a separate
+// cursor for each layer traversal, including clipped/skipped buckets.
+static bool moving_stroke(const Selection* s,const Layer* layer,i64 index,int& cursor)
+{
+    if (!s || s->layer_id!=layer->id) return false;
+    while (cursor<s->n && s->items[cursor].index<index) ++cursor;
+    return cursor<s->n && s->items[cursor].index==index;
+}
 struct RenderBackend
 {
     bool portable_canvas;
     bool portable_precision;
     bool portable_pending;
     PortableCanvas* portable;
+    Selection* moving;  // Borrowed on the editor thread only. Worker snapshots own their strokes.
+    GLuint moving_texture;
+    CanvasView moving_view;
+    bool moving_visible;
     CanvasWorker* canvas_worker;
     bool background_context;
     SDL_AtomicInt* cancel_generation;

@@ -157,7 +157,9 @@ struct PortableCanvas {
     v3f background{};
     bool incomplete = false;
 
-    mlt::Snapshot snapshot(Milton* m)
+    std::unique_ptr<PortableCanvas> piece;
+
+    mlt::Snapshot snapshot(Milton* m,const Selection* selection=nullptr,bool selected=false)
     {
         auto scene = std::make_shared<mlt::Scene>();
         scene->layers.clear();
@@ -192,6 +194,7 @@ struct PortableCanvas {
         };
         for (auto* l=m->canvas->root_layer; l; l=l->next) {
             if (!(l->flags & LayerFlags_VISIBLE) || !l->alpha) continue;
+            if (selected && l->id!=selection->layer_id) continue;
             auto emit = [&](auto&& self, LayerGroup* children, int group, float alpha,
                             LayerEffect* effects, unsigned depth) -> void {
                 if (depth > 64) { incomplete = true; return; }
@@ -208,9 +211,12 @@ struct PortableCanvas {
                 }
                 scene->layers.push_back(std::move(layer));
                 StrokeIterator iter{};
-                for (auto* s=stroke_iter_init(&l->strokes,&iter); s; s=stroke_iter_next(&iter))
-                    if (s->group_id == group) append(*s,id,false);
-                if (!group && l == m->canvas->working_layer) append(m->working_stroke,id,true);
+                int cursor=0;
+                for (auto* s=stroke_iter_init(&l->strokes,&iter); s; s=stroke_iter_next(&iter)) {
+                    if (s->group_id==group && moving_stroke(selection,l,iter.i,cursor)==selected)
+                        append(*s,id,false);
+                }
+                if (!selected && !group && l == m->canvas->working_layer) append(m->working_stroke,id,true);
             };
             emit(emit,l->groups,0,l->alpha,l->effects,0);
         }
@@ -224,9 +230,19 @@ struct PortableCanvas {
     }
 };
 
+static void portable_clear_selection(RenderBackend* r)
+{
+    auto& texture=vulkan_presenter.moving;
+    if (texture) SDL_DestroyTexture(texture);
+    texture=nullptr;
+    if (r->portable) r->portable->piece.reset();
+    r->moving_visible=false;
+}
+
 static void portable_invalidate(RenderBackend* r)
 {
     if (r->portable_canvas) {
+        portable_clear_selection(r);
         vulkan_presenter.projections.clear();
         gpu_clear_liquefy_preview(r);
     }
@@ -292,6 +308,26 @@ static bool portable_export(Milton* m, u8* dst, const CanvasView& view, float al
     return true;
 }
 
+static bool portable_draw_selection(Milton* m,const mlt::Viewport& view)
+{
+    auto* r=m->renderer;
+    auto& v=vulkan_presenter;
+    auto& piece=r->portable->piece;
+    if (!piece) piece=std::make_unique<PortableCanvas>();
+    auto scene=piece->snapshot(m,r->moving,true);
+    if (v.moving && piece->frame.matches(scene,view,v.width,v.height)) return true;
+    if (!v.moving) {
+        v.moving=SDL_CreateTexture(v.renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,v.width,v.height);
+        if (!v.moving || !SDL_SetTextureBlendMode(v.moving,SDL_BLENDMODE_BLEND)) return false;
+    }
+    if (piece->init_compute(r->portable_precision) && piece->compute.draw(v.moving,scene,view,0)) {
+        piece->frame={v.width,v.height,{},scene,view};
+        return true;
+    }
+    return mlt::render(scene,view,v.width,v.height,piece->frame)
+        && SDL_UpdateTexture(v.moving,nullptr,piece->frame.pixels.data(),v.width*4);
+}
+
 static bool render_portable_canvas(Milton* m, i64 scale)
 {
     auto* r = m->renderer;
@@ -325,7 +361,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     int pad=PortableMargin::padding(w,h);
     u64 cost=u64(w+2*pad)*(h+2*pad)*4;
     bool enabled=m->platform && pad>0 && cost<=r->navigation_cache_budget/2
-        && cost<=64*1024*1024 && !presenter.opening;
+        && cost<=64*1024*1024 && !presenter.opening && !r->moving;
     u64 budget=r->navigation_cache_budget;
     if (enabled && (margin.image || margin.job)) budget-=cost;
     state.navigation.trim(budget);
@@ -337,7 +373,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         return true;
     }
     gpu_clear_liquefy_preview(r);
-    auto scene = state.snapshot(m);
+    auto scene = state.snapshot(m,r->moving);
     if (margin.job) {
         bool discard=!enabled || !frame.matches(scene,view,w,h) || state.background!=bg
             || m->working_stroke.num_points || r->preview_background || state.incomplete
@@ -509,11 +545,17 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             }
         }
     }
+    if (r->moving) {
+        if (!portable_draw_selection(m,view)) return false;
+        r->moving_visible=true;
+    } else if (state.piece) portable_clear_selection(r);
     if (enabled && stable && state.gpu && !intermediate && !(r->flags & RenderBackendFlags_LIQUEFY_DRAG)) {
         margin.idle(m,state.compute,frame,bg,changed || full || !state.stable);
         if (margin.job) state.navigation.trim(r->navigation_cache_budget-cost);
     }
-    state.stable = stable;
+    // A cut background is a transient presentation surface, never an undo
+    // or navigation target once the complete stroke list returns.
+    state.stable = stable && !r->moving;
     presenter.show_computed = state.gpu;
     state.background = bg;
     r->tile_root = state.incomplete ? nullptr : m->canvas->root_layer;

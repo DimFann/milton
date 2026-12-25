@@ -113,6 +113,8 @@ enum ClipFlags
     ClipFlags_JUST_CLIP         = 1<<1,
     ClipFlags_NAVIGATION_PREVIEW = 1<<2,
     ClipFlags_TILE_SCENE         = 1<<3,
+    ClipFlags_SELECTION_ONLY     = 1<<4,
+    ClipFlags_SELECTION_BASE     = 1<<5,
 };
 void gpu_set_cook_budget(RenderBackend* renderer, float seconds);
 void gpu_get_cook_progress(RenderBackend* renderer, i64* pending, i64* done);

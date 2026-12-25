@@ -7,6 +7,7 @@
 #include "tests_spectral_blur.cc"
 #include "tests_blur.cc"
 #include "tests_settings.cc"
+#include "tests_selection_drag.cc"
 #include "canvas_worker_tests.cc"
 #include "tests_tile_navigation.cc"
 #include "tests_tile_merge.cc"

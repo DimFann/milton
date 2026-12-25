@@ -59,7 +59,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                                                   | RenderBackendFlags_HISTORY_CHANGED
                                                   | RenderBackendFlags_SELECTION_TRANSFORMING))
                                  && memcmp(&r->tile_view, &r->liquefy_preview_view, sizeof(CanvasView)) == 0;
-    if ( (r->canvas_worker || liquefy_preview) && (flags & ClipFlags_TILE_SCENE) ) {
+    if ( (r->canvas_worker || r->moving || liquefy_preview) && (flags & ClipFlags_TILE_SCENE) ) {
         // These presentation paths only need the scene references above.
         r->cook_burst_done = 0;
         return;
@@ -84,6 +84,8 @@ gpu_clip_strokes_and_update(Arena* arena,
                 // Skip invisible layers.
                 continue;
             }
+            if ((flags & ClipFlags_SELECTION_ONLY) && l->id!=r->moving->layer_id) continue;
+            int selected=0;
             i64 layer_start = clip_array->count;
 
             StrokeBucket* bucket = &l->strokes.root;
@@ -112,6 +114,10 @@ gpu_clip_strokes_and_update(Arena* arena,
                 if ( !bucket_outside ) {
                     for ( i64 i = 0; i < count; ++i ) {
                         if ( gpu_render_cancelled(r) ) { return; }
+                        if (flags & (ClipFlags_SELECTION_ONLY | ClipFlags_SELECTION_BASE)) {
+                            i64 index=bucket_i*STROKELIST_BUCKET_COUNT+i;
+                            if (moving_stroke(r->moving,l,index,selected)!=bool(flags & ClipFlags_SELECTION_ONLY)) continue;
+                        }
                         Stroke* s = &bucket->data[i];
 
                         if ( s != NULL ) {
