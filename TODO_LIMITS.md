@@ -125,10 +125,20 @@ bounds per-pixel polygon work. The second protects floating-point precision.
 Detailed lassos, membrane outlines, deformed masks and zooming into large
 fills can trigger them. MLT accepts up to 16,777,216 points per mask.
 
+- [ ] **Fill the entire mask, including offscreen areas.** Preserve the
+  [fill stroke's full canvas-space mask and bounds](src/canvas/selection/selection_transform.cc).
+  Clip only temporary raster work to each requested tile. Generate coverage
+  on demand for newly visible tiles and exports, even if the tile lies
+  entirely inside the mask and contains no boundary edges.
 - [ ] Clip and rebase edges at high precision per tile. Preserve even-odd
   parity for enclosing polygons with no local edges. Rasterize coverage in
   bounded batches, cache shared masks and intersect inverted chains correctly.
   Test both sides of each threshold, self-intersections, holes and tile seams.
+- [ ] Fill while zoomed into a small interior region of a larger selection.
+  Export the full selection before panning. Then pan beyond the original
+  viewport, zoom out, undo, redo and reopen the saved drawing. Compare each
+  result with a fill made while the whole selection was visible. Verify
+  offscreen holes, excluded pixels and preserve-opacity behaviour.
 
 ### P3 — Stream dense stroke commands
 
@@ -170,6 +180,15 @@ source surface or an earlier export dimension check.
 - [ ] Render overlapping tiles, resample at a consistent global phase and
   stream completed rows to encoders where supported. Test long narrow images,
   both sides of 8,192 and the area cap, fractional crops and transparent edges.
+- [ ] **Show a localized export progress bar** with the active stage and
+  current output tile, for example “Rendering tile 7 of 24” or “Exporting
+  tile 7 of 24”. Keep the UI responsive. Advance the bar by completed output
+  tiles, counting each once even if it is subdivided or retried on the CPU.
+  Show “Finalizing” while the encoder finishes and reserve 100% for a
+  successfully written file.
+- [ ] Test single-tile and multi-tile exports, a forced retry, a slow encoder
+  and a write failure. Verify the tile label updates during work, progress
+  never moves backwards and a failed export never reports completion.
 
 ### P6 — Keep navigation margins affordable
 
