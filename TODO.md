@@ -1,7 +1,8 @@
 # SDL3 framework roadmap
 
-See [Rendering limits and priorities](TODO_LIMITS.md) for the Merge Down
-redesign, Vulkan fallback risks and boundary tests.
+Follow [GPU rendering priorities](TODO_LIMITS.md) for the order of work
+across OpenGL and Vulkan, starting with Merge Down. The backend sections
+below describe existing capabilities and track individual tasks.
 
 The host owns its SDL3 window, event loop and presentation. To embed the
 framework, provide SDL3::SDL3, add `src/framework` with CMake's
@@ -237,6 +238,8 @@ glslangValidator -V -Os src/shaders/compute/finish.comp -o src/shaders/compute/f
 
 ## 4. Optional acceleration research (deferred)
 
+- [ ] Optimize standalone CPU-only rendering after the GPU milestones.
+  Maintain CPU correctness checks and emergency recovery in the meantime.
 - [ ] Profile tile reconstruction, spectral blur, bristle generation and
   selection processing. Compare portable GPU compute with vendor options such
   as CUDA only for measured bottlenecks. Include transfer and synchronization
