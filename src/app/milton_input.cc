@@ -663,6 +663,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         transform_tick(milton, input);
     }
 
+    // Include the release packet, which may contain the last deformation.
+    const bool liquefy_edit = liquefy_mode && liquefy_active(milton)
+                              && !milton->settings->liquefy_fast_preview;
     if ( liquefy_mode && (end_stroke || drawing_blocked || sel_consumed
                           || !(milton->flags & MiltonStateFlags_RUNNING)) ) {
         should_save = liquefy_finish(milton) || should_save;
@@ -989,6 +992,11 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( transforming ) { render_flags |= RenderBackendFlags_CANVAS_TRANSFORMING; }
     bool selection_transforming = selection_is_dragging(milton);
     if ( selection_transforming ) { render_flags |= RenderBackendFlags_SELECTION_TRANSFORMING; }
+    if ( liquefy_edit && !transforming && !selection_transforming
+         && !(render_flags & RenderBackendFlags_HISTORY_CHANGED) ) {
+        render_flags |= RenderBackendFlags_LIQUEFY_EDIT | RenderBackendFlags_LOCAL_STROKE_HISTORY;
+        milton->render_settings.navigation_preview = false;
+    }
     if ( milton->settings->liquefy_fast_preview && liquefy_active(milton) ) {
         render_flags |= RenderBackendFlags_LIQUEFY_DRAG;
     }

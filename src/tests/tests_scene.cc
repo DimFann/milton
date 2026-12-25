@@ -135,6 +135,19 @@ static bool test_scene()
     SCENE_CHECK(mlt::render(insertion,view,512,128,cold) && previous.pixels==cold.pixels);
     SCENE_CHECK(mlt::render(doc.snapshot(),view,512,128,previous) && previous.rendered_tiles==1
                 && previous.pixels==reference.pixels);
+    // Two nearby deformations enclose the distant x=450 stroke in paint order.
+    auto grouped=std::make_shared<mlt::Scene>(*edited);
+    grouped->strokes.push_back(under);
+    SCENE_CHECK(mlt::render({grouped,0,grouped},view,512,128,previous));
+    auto moved=std::make_shared<mlt::Scene>(*grouped);
+    auto shifted=std::make_shared<mlt::Stroke>(*under);
+    shifted->samples[0].point.x+=4;
+    SCENE_CHECK(shifted->prepare());
+    moved->strokes.front()=moved->strokes.back()=shifted;
+    mlt::Snapshot deformation{moved,0,moved};
+    mlt::Frame exact;
+    SCENE_CHECK(mlt::render(deformation,view,512,128,previous) && previous.rendered_tiles==1);
+    SCENE_CHECK(mlt::render(deformation,view,512,128,exact) && previous.pixels==exact.pixels);
     SCENE_CHECK(doc.undo() && mlt::render(doc.snapshot(),view,50,35,frame));
     std::atomic_bool cancel{true};
     SCENE_CHECK(!mlt::render(saved,view,50,35,frame,&cancel) && doc.current(frame.source));

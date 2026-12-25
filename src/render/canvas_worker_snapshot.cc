@@ -85,7 +85,7 @@ struct CanvasWorker
     CanvasSnapshot* pending;
     CanvasView pending_view;
     int pending_generation;
-    bool pending_preview;
+    bool pending_preview, pending_liquefy;
     u64 pending_scene;
     u64 pending_stroke_budget;
     GLuint result;
@@ -103,7 +103,7 @@ struct CanvasWorker
     int requested_generation;
     bool requested;
     bool requested_preview;
-    bool requested_local_history;
+    bool requested_local_history, requested_liquefy;
     GLuint front;
     int front_generation;
     GLuint preview;

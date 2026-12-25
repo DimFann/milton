@@ -844,7 +844,7 @@ gpu_update_liquefy_preview(RenderBackend* r)
 {
     if ( r->preview_background
          || (r->flags & (RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_HISTORY_CHANGED
-                         | RenderBackendFlags_SELECTION_TRANSFORMING))
+                         | RenderBackendFlags_SELECTION_TRANSFORMING | RenderBackendFlags_LIQUEFY_EDIT))
          || (r->liquefy_preview_valid
              && memcmp(&r->tile_view, &r->liquefy_preview_view, sizeof(CanvasView)) != 0) ) {
         gpu_clear_liquefy_preview(r);

@@ -313,6 +313,83 @@ test_liquefy_preview()
                      && !r->tiles->display_ready;
             SDL_SetAtomicInt(&worker->hold, 0);
             passed = wait_for_exact() && passed && !r->liquefy_preview_valid;
+
+            // Queue two exact edits while the worker is blocked. A distant
+            // bristle mark forces the native path that used to clear the view.
+            auto* layer=milton.canvas->working_layer;
+            layer->alpha=1;
+            milton.current_mode=MiltonMode::LIQUEFY;
+            milton.settings->liquefy_fast_preview=false;
+            milton.liquefy_radius=12;
+            milton.liquefy_strength=100;
+            auto dot=[&](int x,bool bristle) {
+                Stroke s{};
+                s.brush=default_brush();
+                s.brush.radius=(bristle ? 10 : 4)*milton.view->scale;
+                s.brush.color={0,0,0,1};
+                if (bristle) {
+                    s.brush.shape=BrushShape_BRISTLE;
+                    s.bristles=&DEFAULT_BRISTLES;
+                }
+                s.id=milton.canvas->stroke_id_count++;
+                s.layer_id=layer->id;
+                s.num_points=1;
+                s.points=arena_alloc_array(&milton.canvas->arena,1,v2l);
+                s.pressures=arena_alloc_array(&milton.canvas->arena,1,float);
+                s.points[0]=raster_to_canvas(milton.view,{x,32});
+                s.pressures[0]=1;
+                s.bounding_rect=bounding_box_for_stroke(&s);
+                push(&layer->strokes,s);
+            };
+            dot(12,true);
+            dot(36,false);
+            auto read=[&]() {
+                std::vector<u8> pixels(size*size*4);
+                glBindFramebufferEXT(GL_FRAMEBUFFER,r->fbo);
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,r->helper_texture,0);
+                glReadPixels(0,0,size,size,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+                return pixels;
+            };
+            auto wait=[&](SDL_AtomicInt* value,int goal) {
+                auto deadline=SDL_GetTicks()+5000;
+                while (SDL_GetAtomicInt(value)!=goal && SDL_GetTicks()<deadline) SDL_Delay(1);
+                return SDL_GetAtomicInt(value)==goal;
+            };
+            passed=wait_for_exact() && passed;
+            auto before=read();
+            SDL_SetAtomicInt(&worker->hold,1);
+            gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_EDIT | RenderBackendFlags_LOCAL_STROKE_HISTORY);
+            MiltonInput input{};
+            input.input_count=2;
+            input.points[0]={36,32};
+            input.points[1]={42,32};
+            liquefy_input(&milton,&input);
+            gpu_render(r,0,0,size,size);
+            int first=worker->requested_generation;
+            passed=wait(&worker->entered,first) && passed && read()==before && !r->tiles->display_ready;
+            input.input_count=1;
+            input.points[0]={48,32};
+            liquefy_input(&milton,&input);
+            gpu_render(r,0,0,size,size);
+            int last=worker->requested_generation;
+            passed=passed && last>first && read()==before && !r->liquefy_preview_valid;
+            SDL_SetAtomicInt(&worker->hold_after_completion,1);
+            SDL_SetAtomicInt(&worker->hold,0);
+            passed=wait(&worker->entered,last) && passed && SDL_GetAtomicInt(&worker->completed)==first;
+            gpu_render(r,0,0,size,size);
+            auto during=read();
+            const u8* preview=nullptr;
+            passed=passed && !(during==before) && !gpu_preview_source(&milton,&preview);
+            SDL_SetAtomicInt(&worker->hold,0);
+            gpu_reset_render_flags(r,RenderBackendFlags_NONE);
+            passed=liquefy_finish(&milton) && wait_for_exact() && passed;
+            auto after=read();
+            passed=passed && !(after==during) && worker->front_generation==last;
+            for (int y=0;y<size;++y) {
+                int row=y*size*4;
+                passed=passed && !memcmp(before.data()+row,during.data()+row,24*4)
+                    && !memcmp(before.data()+row,after.data()+row,24*4);
+            }
             gpu_stop_canvas_worker(r);
         } else {
             passed = false;

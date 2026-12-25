@@ -342,6 +342,7 @@ canvas_worker_thread(void* data)
         CanvasView view = worker->pending_view;
         int generation = worker->pending_generation;
         bool preview = worker->pending_preview;
+        bool liquefy = worker->pending_liquefy;
         u64 scene_revision = worker->pending_scene;
         r->stroke_budget = worker->pending_stroke_budget;
         SDL_SetAtomicInt(&worker->rendering, scene != NULL);
@@ -441,6 +442,9 @@ canvas_worker_thread(void* data)
             }
             if ( generation < SDL_GetAtomicInt(&worker->minimum_generation) ) { break; }
             bool complete = tiled ? !r->tiles->pending : r->cook_pending == 0;
+            // A partial batch can contain empty tiles or omit expensive
+            // strokes. Keep the previous complete image throughout the edit.
+            if (liquefy && !complete) continue;
             if ( tiled && !complete && r->tiles->display_revision == published_revision ) { continue; }
             if ( tiled ) { published_revision = r->tiles->display_revision; }
 #if defined(TESTING)
@@ -732,6 +736,11 @@ canvas_worker_render(RenderBackend* r)
             worker->requested_generation = SDL_GetAtomicInt(&worker->generation);
             bool compatible = camera_preview && worker->requested_preview && (!changed || continuing);
             compatible |= !camera_preview && continuing && !view_changed;
+            // Finish one deformation while the pending slot coalesces
+            // subsequent pen packets. Camera or history changes still cancel.
+            bool liquefy = (r->flags & RenderBackendFlags_LIQUEFY_EDIT) && !navigating;
+            compatible |= liquefy && worker->requested_liquefy && !view_changed;
+            worker->requested_liquefy = liquefy;
             if ( !compatible || !worker->requested || mode_changed || scene_control ) {
                 SDL_SetAtomicInt(&worker->minimum_generation, worker->requested_generation);
             }
@@ -746,6 +755,7 @@ canvas_worker_render(RenderBackend* r)
             worker->pending_view = r->tile_view;
             worker->pending_generation = worker->requested_generation;
             worker->pending_preview = camera_preview;
+            worker->pending_liquefy = liquefy;
             worker->pending_scene = worker->scene_revision;
             worker->pending_stroke_budget = r->stroke_budget;
             SDL_SignalCondition(worker->condition);
@@ -803,7 +813,8 @@ canvas_worker_render(RenderBackend* r)
     }
     free(result_pixels);
     bool ready = !navigating && worker->requested && !worker->requested_preview && worker->front
-                 && worker->front_generation >= SDL_GetAtomicInt(&worker->minimum_generation);
+                 && worker->front_generation >= SDL_GetAtomicInt(&worker->minimum_generation)
+                 && (!worker->requested_liquefy || worker->front_generation==worker->requested_generation);
     const bool retain_history_front = !ready && !navigating && worker->requested_local_history && worker->front
                                      && memcmp(&r->tile_view, &worker->front_view, sizeof(r->tile_view)) == 0;
     cache->capture_ready = ready;

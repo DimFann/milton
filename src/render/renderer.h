@@ -22,6 +22,7 @@ enum RenderBackendFlags
     RenderBackendFlags_SELECTION_TRANSFORMING = 1<<5,
     RenderBackendFlags_LOCAL_STROKE_HISTORY = 1<<6,
     RenderBackendFlags_LIQUEFY_DRAG = 1<<7,
+    RenderBackendFlags_LIQUEFY_EDIT = 1<<8, // Full stroke replay, without the fast texture warp.
 };
 
 typedef u64 RenderHandle;

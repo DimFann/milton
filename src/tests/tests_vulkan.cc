@@ -362,6 +362,28 @@ static bool test_portable_effects(Milton* m,int size)
     live = saved;
     VK_CHECK(settle(1) && pixel(68,y,0) && pixel(40,y,1));
 
+    // A full-quality liquefy gesture changes committed geometry. Keep
+    // delivering finished edits instead of cancelling on every new dab.
+    point.x=64;
+    push(&strokes,extra);
+    VK_CHECK(settle(1) && pixel(64,y,1));
+    gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_EDIT | RenderBackendFlags_LOCAL_STROKE_HISTORY);
+    point.x=84;
+    ++get(&strokes,1)->content_revision;
+    VK_CHECK(render() && r->portable_pending && pixel(40,y,1) && pixel(64,y,1));
+    auto first_edit=state.replay->request.source.scene;
+    point.x=108;
+    ++get(&strokes,1)->content_revision;
+    deadline=SDL_GetTicks()+10000;
+    do {
+        SDL_Delay(1);
+        VK_CHECK(render() && !v.show_warp && pixel(40,y,1));
+    } while (state.frame.source.scene.get()!=first_edit.get() && r->portable_pending && SDL_GetTicks()<deadline);
+    VK_CHECK(r->portable_pending && pixel(84,y,1) && !sample());
+    gpu_reset_render_flags(r,0);
+    VK_CHECK(settle(1) && pixel(108,y,1) && pixel(84,y,0) && pixel(40,y,1));
+    pop(&strokes);
+    VK_CHECK(settle(1));
     gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_DRAG);
     gpu_queue_liquefy_preview(r,{40,float(y)},{16,0},48);
     VK_CHECK(render() && v.show_warp && !sample() && pixel(56,y,1));

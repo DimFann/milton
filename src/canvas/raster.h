@@ -53,6 +53,9 @@ inline bool changes(const Scene& a, const Scene& b, Bounds& dirty)
     while (first+tail<a.strokes.size() && first+tail<b.strokes.size()
         && a.strokes[a.strokes.size()-1-tail]==b.strokes[b.strokes.size()-1-tail]) ++tail;
     for (auto* scene : {&a,&b}) for (std::size_t i=first; i<scene->strokes.size()-tail; ++i) {
+        // Liquefy can move several overlapping marks far apart in paint
+        // order. Unchanged marks between them do not expand the edit area.
+        if (a.strokes.size()==b.strokes.size() && a.strokes[i]==b.strokes[i]) continue;
         dirty.extend(scene->strokes[i]->bounds.low);
         dirty.extend(scene->strokes[i]->bounds.high);
     }

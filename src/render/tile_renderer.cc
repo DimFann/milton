@@ -337,7 +337,7 @@ gpu_present_tile_transition(RenderBackend* r, bool saved_preview, bool preview, 
     bool immediate = (r->tile_working && r->tile_working->num_points > 0)
                      || r->canvas_worker != NULL || r->liquefy_preview_valid
                      || (r->flags & (RenderBackendFlags_CANVAS_TRANSFORMING
-                                    | RenderBackendFlags_HISTORY_CHANGED));
+                                    | RenderBackendFlags_LIQUEFY_EDIT | RenderBackendFlags_HISTORY_CHANGED));
 #if defined(TESTING)
     immediate |= r->disable_display_transitions;
 #endif

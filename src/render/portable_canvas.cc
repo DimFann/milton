@@ -65,7 +65,7 @@ struct PortableCanvas {
         PortableCanvas* owner = nullptr;
         SDL_GPUDevice* device = nullptr;
         mlt::Frame request, frame;
-        bool opening = false;
+        bool opening = false, liquefy = false;
         Entry working;
         v3f bg{};
         bool precision = false, gpu = false, success = false;
@@ -106,6 +106,7 @@ struct PortableCanvas {
         job->bg = bg;
         job->precision = r->portable_precision;
         job->opening = opening;
+        job->liquefy = (r->flags & RenderBackendFlags_LIQUEFY_EDIT)!=0;
         job->working = working;
         job->owner = this;
         job->device = vulkan_presenter.device();
@@ -357,11 +358,12 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         state.navigation.trim(0);
         state.history.trim(0);
     }
+    const bool liquefy = (r->flags & RenderBackendFlags_LIQUEFY_EDIT)!=0;
     auto& margin=state.margin;
     int pad=PortableMargin::padding(w,h);
     u64 cost=u64(w+2*pad)*(h+2*pad)*4;
     bool enabled=m->platform && pad>0 && cost<=r->navigation_cache_budget/2
-        && cost<=64*1024*1024 && !presenter.opening && !r->moving;
+        && cost<=64*1024*1024 && !presenter.opening && !r->moving && !liquefy;
     u64 budget=r->navigation_cache_budget;
     if (enabled && (margin.image || margin.job)) budget-=cost;
     state.navigation.trim(budget);
@@ -429,7 +431,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         if (!pixels) return false;
         r->sampling_pixels = pixels;
     }
-    const bool stable = !m->working_stroke.num_points && !r->preview_background && !state.incomplete;
+    const bool stable = !liquefy && !m->working_stroke.num_points && !r->preview_background && !state.incomplete;
     const bool navigating = !resized && !frame.same_view(view,w,h) && state.stable
         && state.background==bg && scene.scene==frame.source.scene;
     int mx=0,my=0;
@@ -471,6 +473,11 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             for (size_t i=0;intermediate && i<old.strokes.size();++i)
                 intermediate = old.strokes[i]==next.strokes[i]
                     || (old.strokes[i]==task.working.value && next.strokes[i]==state.working.value);
+        }
+        if (!current && same_camera && async && task.liquefy && liquefy) {
+            mlt::Bounds ignored;
+            intermediate = task.request.source.scene->strokes.size()==scene.scene->strokes.size()
+                && mlt::raster::changes(*task.request.source.scene,*scene.scene,ignored);
         }
         if (!current && !intermediate) task.stop.store(true);
         if (!task.done.load() && async) {
