@@ -28,11 +28,12 @@ sel_op_apply_transform(Milton* milton, SelOp* op, b32 use_new)
 }
 
 b32
-selection_undo_op(Milton* milton)
+selection_undo_op(Milton* milton, bool* geometry_only)
 {
     Selection* s = milton->selection;
     if ( s->undo.count == 0 ) { return false; }
     SelOp op = pop(&s->undo);
+    if (geometry_only) *geometry_only = op.kind == SelOp_LIQUEFY || op.kind == SelOp_TRANSFORM;
     Layer* l = layer::get_by_id(milton->canvas->root_layer, op.layer_id);
     if ( op.kind == SelOp_REGION ) {
         s->region = s->region_orig = op.old_region;
@@ -54,11 +55,12 @@ selection_undo_op(Milton* milton)
 }
 
 b32
-selection_redo_op(Milton* milton)
+selection_redo_op(Milton* milton, bool* geometry_only)
 {
     Selection* s = milton->selection;
     if ( s->redo.count == 0 ) { return false; }
     SelOp op = pop(&s->redo);
+    if (geometry_only) *geometry_only = op.kind == SelOp_LIQUEFY || op.kind == SelOp_TRANSFORM;
     Layer* l = layer::get_by_id(milton->canvas->root_layer, op.layer_id);
     if ( op.kind == SelOp_REGION ) {
         s->region = s->region_orig = op.new_region;

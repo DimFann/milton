@@ -577,6 +577,45 @@ test_tile_cache()
           "stationary redo rebuilds just the changed tile");
     read(tiled);
     check(memcmp(before, tiled, bytes) == 0, "stationary redo reproduces the warm tiled frame");
+
+    // Both edits change existing geometry without changing stroke order.
+    // Exercise the real input history path with a warm, stationary camera.
+    auto* selection=milton.selection;
+    for (int shift : {28,288,0}) {
+        if (shift==0) {
+            std::vector<LiquefySample> samples;
+            selection->liquefy_layer_id=upper->id;
+            check(liquefy_dab(&milton,upper,raster_to_canvas(view,{160,150}),8*view->scale,
+                              0,6*view->scale,samples),"liquefy fixture must bend the stroke");
+            list_refresh_bounds(upper);
+            check(liquefy_finish(&milton),"record liquefy edit");
+        } else {
+            selection->active=true;
+            selection->layer_id=upper->id;
+            selection->n=1;
+            selection->items=(SelItem*)calloc(1,sizeof(SelItem));
+            selection->items[0].index=i32(upper->strokes.count-1);
+            sel_snapshot(&milton);
+            selection->cx+=shift*view->scale;
+            check(sel_apply(&milton),"move selection for history replay");
+            sel_deselect(&milton);
+        }
+        r->flags=RenderBackendFlags_NONE;
+        clip_scene();
+        gpu_render(r,0,0,size,size);
+        read(reference);
+        check(memcmp(before,reference,bytes)!=0,"geometry edit changes visible ink");
+        for (int action : {MiltonInputFlags_UNDO,MiltonInputFlags_REDO,MiltonInputFlags_UNDO}) {
+            history_action(action);
+            read(tiled);
+            check((r->flags & RenderBackendFlags_LOCAL_STROKE_HISTORY)
+                  && !(r->flags & RenderBackendFlags_NAVIGATION_PREVIEW)
+                  && r->tile_builds==(shift==288 ? 2 : 1) && r->tile_hits>0 && !gpu_tile_cache_pending(r),
+                  shift==0 ? "local liquefy undo/redo" : "local selection move undo/redo");
+            check(!memcmp(tiled,action==MiltonInputFlags_UNDO ? before : reference,bytes),
+                  "geometry undo/redo reproduces the exact warm image");
+        }
+    }
     history_action(MiltonInputFlags_UNDO);
     reset(&milton.canvas->redo_stack);
     clear_stroke_redo(&milton);

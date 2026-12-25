@@ -85,7 +85,7 @@ struct CanvasWorker
     CanvasSnapshot* pending;
     CanvasView pending_view;
     int pending_generation;
-    bool pending_preview, pending_liquefy;
+    bool pending_preview, pending_complete_only;
     u64 pending_scene;
     u64 pending_stroke_budget;
     GLuint result;

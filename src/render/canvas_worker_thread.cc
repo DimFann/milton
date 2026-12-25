@@ -342,7 +342,7 @@ canvas_worker_thread(void* data)
         CanvasView view = worker->pending_view;
         int generation = worker->pending_generation;
         bool preview = worker->pending_preview;
-        bool liquefy = worker->pending_liquefy;
+        bool complete_only = worker->pending_complete_only;
         u64 scene_revision = worker->pending_scene;
         r->stroke_budget = worker->pending_stroke_budget;
         SDL_SetAtomicInt(&worker->rendering, scene != NULL);
@@ -444,7 +444,7 @@ canvas_worker_thread(void* data)
             bool complete = tiled ? !r->tiles->pending : r->cook_pending == 0;
             // A partial batch can contain empty tiles or omit expensive
             // strokes. Keep the previous complete image throughout the edit.
-            if (liquefy && !complete) continue;
+            if (complete_only && !complete) continue;
             if ( tiled && !complete && r->tiles->display_revision == published_revision ) { continue; }
             if ( tiled ) { published_revision = r->tiles->display_revision; }
 #if defined(TESTING)
@@ -755,7 +755,8 @@ canvas_worker_render(RenderBackend* r)
             worker->pending_view = r->tile_view;
             worker->pending_generation = worker->requested_generation;
             worker->pending_preview = camera_preview;
-            worker->pending_liquefy = liquefy;
+            worker->pending_complete_only = liquefy || (worker->requested_local_history && worker->front
+                && !memcmp(&r->tile_view,&worker->front_view,sizeof(CanvasView)));
             worker->pending_scene = worker->scene_revision;
             worker->pending_stroke_budget = r->stroke_budget;
             SDL_SignalCondition(worker->condition);

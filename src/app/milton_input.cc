@@ -285,6 +285,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     b32 brush_outline_should_draw = false;
     int render_flags = RenderBackendFlags_NONE;
     bool stroke_history_only = true;
+    bool geometry_history = false;
 
     b32 draw_custom_rectangle = false;  // Custom rectangle used for new strokes, undo/redo.
 
@@ -382,7 +383,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             while ( milton->canvas->history.count > 0 ) {
                 HistoryElement h = pop(&milton->canvas->history);
                 if ( h.type == HistoryElement_SELECTION_OP ) {
-                    if ( selection_undo_op(milton) ) {
+                    if ( selection_undo_op(milton, &geometry_history) ) {
                         stroke_history_only = false;
                         push(&milton->canvas->redo_stack, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
@@ -428,7 +429,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 HistoryElement h = pop(&milton->canvas->redo_stack);
                 switch ( h.type ) {
                 case HistoryElement_SELECTION_OP: {
-                    if ( selection_redo_op(milton) ) {
+                    if ( selection_redo_op(milton, &geometry_history) ) {
                         stroke_history_only = false;
                         push(&milton->canvas->history, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
@@ -1007,8 +1008,10 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     bool navigating = rendered_playback ? selection_transforming
                                         : transforming || selection_transforming;
     if ( render_flags & RenderBackendFlags_HISTORY_CHANGED ) {
-        if ( stroke_history_only && !navigating && !has_working_stroke
-             && gpu_can_update_history_tiles(milton->renderer, milton->canvas, *milton->view) ) {
+        // Geometry swaps invalidate the old and new stroke bounds. Keep the
+        // stationary view on screen while those changes are replayed.
+        if ( !navigating && !has_working_stroke && (geometry_history
+             || (stroke_history_only && gpu_can_update_history_tiles(milton->renderer, milton->canvas, *milton->view))) ) {
             render_flags |= RenderBackendFlags_LOCAL_STROKE_HISTORY;
             milton->render_settings.navigation_preview = false;
         } else {

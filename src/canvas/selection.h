@@ -53,8 +53,8 @@ i32         selection_cursor(Milton* milton);
 b32         selection_take_dirty(Milton* milton);  // True once after an edit that should trigger a save
 
 // Undo/redo for HistoryElement_SELECTION_OP. Return false if there was nothing to do.
-b32         selection_undo_op(Milton* milton);
-b32         selection_redo_op(Milton* milton);
+b32         selection_undo_op(Milton* milton, bool* geometry_only = nullptr);
+b32         selection_redo_op(Milton* milton, bool* geometry_only = nullptr);
 void        selection_clear_redo(Milton* milton);
 
 // Drop all selection state (and op stacks). Used when a canvas is reset or loaded.
