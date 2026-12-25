@@ -39,6 +39,35 @@
   unity order. Do not mix a refactor with behavior changes unless the behavior
   change is covered by focused tests.
 
+# GPU-first rendering and OpenGL/Vulkan parity
+
+- Assume a working GPU. Keep painting, masks, filters, compositing, previews
+  and export scaling on the GPU. Use the CPU for document edits, precise
+  geometry preparation, scheduling and file I/O. Limit readback to the data
+  a consumer needs. Defer CPU-only performance work unless requested.
+- Preserve the same editing capabilities, document semantics and final
+  image quality across backends. Keep hardware limits out of the document
+  model and file format. Each backend must run independently of the other.
+- Share brush and compositing rules, canvas coordinates, dirty regions,
+  tile dependencies, cache invalidation and export planning in the framework.
+  Carry proven improvements from either renderer into the other where useful.
+  Use OpenGL's responsive navigation and localized redraw as baselines.
+- Branch inside the backend when an API requires it or measurements show
+  a benefit in latency, throughput or memory use. For example, OpenGL can
+  scissor a draw while Vulkan dispatches only affected compute workgroups.
+  Keep shader layouts, resource handles, batching and synchronization local
+  to each backend. Document the reason for a split and verify equivalent
+  output. Include before-and-after measurements for optimizations.
+- On resource pressure, try bounded GPU retries such as smaller tiles,
+  paged commands or multiple passes. Preserve unaffected work. Keep CPU
+  rasterization for reference tests and last-resort recovery. Log the
+  fallback reason and restrict recovery to the affected region when possible.
+- For rendering changes, compare both backends on the same scene, camera
+  path and precision. Check settled pixels, tile seams and exports. Measure
+  preview responsiveness separately from completed redraws. Verify supported
+  workloads stay on the GPU and exercise Vulkan with OpenGL disabled.
+  See [rendering priorities](../TODO_LIMITS.md) for specific scenarios.
+
 # Cross-platform build verification
 
 - During development, build and test on your development platform. When the
