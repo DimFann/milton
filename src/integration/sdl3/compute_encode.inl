@@ -59,28 +59,28 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
     const bool sparse = !building && !page.first && page.end==SIZE_MAX
         && snapshot.scene->layers.size()>1 && runs.empty();
     for (const auto& layer : snapshot.scene->layers) {
+        if (building && &layer!=&snapshot.scene->layers[field_layer]) continue;
         if (layer.depth>64) return false;
         const auto slot = layer.depth<64 ? std::uint64_t(1)<<layer.depth : 0;
-        auto field_op=[&](Word type,Word id) {
+        auto field_op=[&](Word type,Word id,Word mask,Rect region) {
             Word index=Word(data.size());
-            data.insert(data.end(),{type,id});
-            for (auto& bin:bins) bin.words.push_back(index);
-            commands+=bins.size();
+            data.insert(data.end(),{type,id,mask});
+            for (int y=region.t/cell;y<=(region.b-1)/cell;++y)
+                for (int x=region.l/cell;x<=(region.r-1)/cell;++x) {
+                    bins[y*cols+x].words.push_back(index);
+                    ++commands;
+                }
         };
         if (layer.visible && layer.opacity) for (size_t i=layer.first;i<=layer.end(clips.size());++i) {
-            if (building && i && run_ids[i-1]>=0 && runs[run_ids[i-1]].end==i) {
-                field_op(257,Word(run_ids[i-1]));
-                if (i==runs.back().end) break;
+            if (building && i && snapshot.scene->strokes[i-1]->layer==layer.id && run_ids[i-1]>=0 && runs[run_ids[i-1]].end==i) {
+                field_op(257,Word(run_ids[i-1]),0,{0,0,w,h});
+                if (i==field_end) break;
             }
             if (i==layer.end(clips.size())) break;
             const auto& ref=snapshot.scene->strokes[i];
             auto clip=clips[i];
             if (ref->layer!=layer.id || clip.empty()) continue;
             if (op++<page.first || op>page.end) continue;
-            if (!building && !runs.empty() && run_ids[i]>=0) {
-                field_op(258,Word(run_ids[i]));
-                continue;
-            }
             clip.l-=ox; clip.r-=ox; clip.t-=oy; clip.b-=oy;
             if (cancel && cancel->load()) return false;
             const auto& b = ref->brush;
@@ -128,6 +128,11 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                     data[brush+6]=0x80000000u | (1u<<bit);
                 }
             }
+            if (!building && !runs.empty() && run_ids[i]>=0) {
+                field_op(258,Word(run_ids[i]),data[brush+6],clip);
+                if (exhausted()) return false;
+                continue;
+            }
             if (exhausted()) return false;
             if (b.mode==PaintMode::fill) {
                 for (int y=clip.t/cell;y<=(clip.b-1)/cell;++y)
@@ -153,15 +158,21 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                         last.angle==d.angle && last.aspect==d.aspect && last.opacity==d.opacity) return true;
                     last = d;
                     have_last = true;
-                    float c=std::cos(d.angle), s=std::sin(d.angle);
+                    // At deep zoom most individual bristles miss the tile.
+                    // Reject them before computing their rotated basis.
+                    float c=1, s=0;
                     float mx=d.radius*1.5f+1, my=mx;
                     if (d.tip==Tip::rectangle) {
+                        c=std::cos(d.angle); s=std::sin(d.angle);
                         // Bound the actual rotated tip and antialias fringe.
                         mx=std::abs(d.hx)+(d.radius+std::abs(d.dr))*(std::abs(c)+b.aspect*std::abs(s))+0.5f;
                         my=std::abs(d.hy)+(d.radius+std::abs(d.dr))*(std::abs(s)+b.aspect*std::abs(c))+0.5f;
                     } else if (d.aspect==1) mx=my=d.radius+0.5f;
                     if (d.x+mx<clip.l || d.x-mx>=clip.r || d.y+my<clip.t || d.y-my>=clip.b)
                         return true;
+                    if (d.tip!=Tip::rectangle) {
+                        c=std::cos(d.angle); s=std::sin(d.angle);
+                    }
                     int left = (d.x-mx<clip.l ? clip.l : int(d.x-mx))/cell;
                     int right = (d.x+mx>=clip.r ? clip.r-1 : int(d.x+mx))/cell;
                     int top = (d.y-my<clip.t ? clip.t : int(d.y-my))/cell;

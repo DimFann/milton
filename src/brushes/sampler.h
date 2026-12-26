@@ -93,8 +93,7 @@ bool sample_path(const Stroke& stroke, const Viewport& viewport, int width, int 
         }
         if (connected) {
             const double dx = pos.x - previous.x, dy = pos.y - previous.y;
-            const double length = std::hypot(dx, dy);
-            if (length > 0) {
+            if (dx!=0 || dy!=0) {
                 // Clip the sampling interval before subdividing a long offscreen segment.
                 double lo = 0, hi = 1;
                 const float margin = extent * std::fmax(radius, last_radius)+0.5f;
@@ -107,6 +106,7 @@ bool sample_path(const Stroke& stroke, const Viewport& viewport, int width, int 
                     return lo <= hi;
                 };
                 if (clip(previous.x, dx, float(width)) && clip(previous.y, dy, float(height))) {
+                    const double length = std::hypot(dx, dy);
                     if (sweep) {
                         // Keep spans local to a few bins and split rotating tips
                         // by corner travel. Fixed-angle motion is continuous.

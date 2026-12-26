@@ -122,6 +122,9 @@ class ComputeCanvas {
     FieldGrid field_grid{};
     int spacing=1;
     bool building=false;
+    size_t field_layer=0, field_end=0;
+
+    static constexpr int brush_halo=320;
 
     int plan(const Scene& scene,const Viewport& view,const std::vector<Rect>& bounds,
                     Rect core,int limit,std::vector<Rect>& clips,const std::atomic_bool* cancel) {
@@ -133,6 +136,10 @@ class ComputeCanvas {
             if (layer.blur) input=input.grow(composite::kernel(layer.blur,view)).intersect(outer);
             for (auto radius : layer.extra_blurs)
                 input=input.grow(composite::kernel(radius,view)).intersect(outer);
+            // Budget residual brush history separately from layer effects.
+            // Runs already read their source taps on the shared grid. Adding
+            // every other radius forces small cores to replay the same paint.
+            Rect layer_limit=input.grow(brush_halo).intersect(outer);
             auto describe=[&](size_t j,Rect& paint,std::int64_t& margin) {
                 const auto& s=*scene.strokes[j];
                 if (s.layer!=layer.id) return false;
@@ -146,10 +153,16 @@ class ComputeCanvas {
                 auto mode=s.brush.mode;
                 if (mode==PaintMode::blur || mode==PaintMode::spectral_blur || mode==PaintMode::smooth_opacity)
                     margin=composite::kernel(s.brush.radius,view,true);
+                // The reverse walk consults layer_limit after this callback.
+                // Preserve a wider individual kernel only where it contributes.
+                if (margin>brush_halo) {
+                    auto applied=paint.intersect(input);
+                    if (!applied.empty()) layer_limit.extend(applied.grow(margin).intersect(outer));
+                }
                 return true;
             };
             if (!tiles::dependencies(layer.first>skip_strokes ? layer.first : skip_strokes,
-                    layer.end(scene.strokes.size()),input,outer,describe,
+                    layer.end(scene.strokes.size()),input,layer_limit,describe,
                     [&](size_t j,Rect clip){ clips[j]=clip; },
                     [&]{ return cancel && cancel->load(); })) return -1;
             reads[layer.depth+1]=input;
@@ -217,6 +230,8 @@ public:
     bool force_first_recovery=false,force_expanded=false,force_overview=false;
     unsigned strand_limit=3072;
     unsigned fail_allocations=0;
+    bool cancel_after_draw=false;
+    std::atomic<std::uint64_t> native_pixels{0};
 #endif
     ComputeCanvas() = default;
     ComputeCanvas(const ComputeCanvas&) = delete;
@@ -294,9 +309,14 @@ private:
                 info.command_bytes,info.peak_dabs,info.mask_points,info.filters,info.elapsed_ns/1e6);
     }
     Frame previous;
+    // Interrupted output is valid only outside this rectangle. Never publish
+    // it directly, even if the next request reverts to the original scene.
+    Frame interrupted;
+    Rect damage{};
     Word previous_bg = 0;
     Viewport grid{};
     bool grid_valid = false;
+    int grid_width=0,grid_height=0;
 
     #include "compute_masks.inl"
     #include "compute_encode.inl"
@@ -308,7 +328,7 @@ private:
     // only for a matching camera and immutable stroke prefix. A later
     // filter may sample outside the viewport and requires normal replay.
     bool prepare_paint(const Snapshot& snapshot,const Viewport& view,int w,int h,
-                       bool incremental,bool capture) {
+                       bool incremental,bool capture,int& border) {
         skip_strokes=0;
         save_paint=false;
         auto& scene=*snapshot.scene;
@@ -318,22 +338,29 @@ private:
         if (eligible && checkpoint.source.scene && checkpoint.same_view(view,w,h)
             && checkpoint.source.scene->layers.front().id==scene.layers.front().id) {
             auto& saved=checkpoint.source.scene->strokes;
-            bool match=saved.size()<=scene.strokes.size();
-            for (size_t i=0;match && i<scene.strokes.size();++i) {
-                if (i<saved.size()) match=saved[i]==scene.strokes[i];
-                else {
-                    auto mode=scene.strokes[i]->brush.mode;
-                    match=mode!=PaintMode::blur && mode!=PaintMode::spectral_blur
-                        && mode!=PaintMode::smooth_opacity;
+            if (saved.size()<=scene.strokes.size()
+                && std::equal(saved.begin(),saved.end(),scene.strokes.begin())) {
+                int reach=1;
+                for (size_t i=saved.size();i<scene.strokes.size();++i) {
+                    const auto& stroke=*scene.strokes[i];
+                    auto mode=stroke.brush.mode;
+                    if (mode!=PaintMode::blur && mode!=PaintMode::spectral_blur
+                        && mode!=PaintMode::smooth_opacity) continue;
+                    int radius=composite::kernel(stroke.brush.radius,view,true);
+                    Rect reads=Rect::project(stroke.bounds,view,{0,0,w,h}).grow(radius);
+                    // Keep the snapshot for later edits even if this filter
+                    // needs offscreen input. Replay its dirty area normally.
+                    if (reads.l<0 || reads.t<0 || reads.r>w || reads.b>h) return true;
+                    reach=(std::min)(border,reach+radius);
                 }
-            }
-            if (match) {
                 skip_strokes=saved.size();
+                border=reach;
                 return true;
             }
         }
         checkpoint={};
-        if (eligible && capture && !incremental && std::uint64_t(w)*h<=4194304) {
+        if (eligible && capture && !incremental && !scene.strokes.empty()
+            && (border>1 || scene.strokes.size()>=256) && std::uint64_t(w)*h<=4194304) {
             Word bytes=Word(w*h)*16;
             if (paint_bytes<bytes) {
                 SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,bytes};
@@ -360,6 +387,9 @@ private:
         gpu_retries=0;
         recovered_tiles=0;
         split_tiles=0;
+#if defined(TESTING)
+        native_pixels=0;
+#endif
         command_pages=0; mask_batches=0; mask_chains=0; strand_jobs=0;
         if (cancel && cancel->load()) {
             last_failure={TileFailure::cancelled,view,{},scene.revision,0,0,w,h};
@@ -370,12 +400,18 @@ private:
             if (layer.depth>64) return false;
             if (int(layer.depth)+2>levels) levels = int(layer.depth)+2;
         }
+        Rect repair{};
+        if (interrupted.source.scene) {
+            previous=std::move(interrupted);
+            repair=damage;
+        }
         Bounds dirty{};
         bool reuse = previous.source.scene && previous_bg==background && previous.same_view(view,w,h)
             && raster::changes(*previous.source.scene,*scene.scene,dirty);
-        int border = raster::padding(*scene.scene,view);
+        int border = raster::padding(*scene.scene,view,928);
         int margin = reuse ? edit_margin(*previous.source.scene,*scene.scene,view,border) : border;
-        previous = {}; // A partial submission must never become a cache hit.
+        Frame base=std::move(previous);
+        previous={};
         auto reserve=[&](auto allocate_resource) {
             auto started=SDL_GetTicksNS();
             if (allocate_resource()) return true;
@@ -391,6 +427,10 @@ private:
             report(issue,started,"frame");
             return false;
         };
+        // Only adaptive tiles depend on the surface dimensions. Fixed
+        // tiles keep their canvas origin across resizes. Fresh navigation
+        // strips have no allocation and inherit the original grid.
+        if (width && border>=brush_halo && (grid_width!=w || grid_height!=h)) grid_valid=false;
         if (!reserve([&]{ return allocate(w,h,4); })) return false;
         // Keep the output allocation across edits. Include all possible
         // downstream filter reads, then restrict the dispatched core. The
@@ -400,16 +440,19 @@ private:
             if (dirty.low.x>dirty.high.x) update = {};
             else update = update.intersect(Rect::project(dirty,view,update).grow(margin));
         }
-        if (!reserve([&]{ return prepare_paint(scene,view,w,h,reuse,capture && border>1); })) return false;
-        if (skip_strokes) border=1;
+        if (reuse && !repair.empty()) {
+            if (update.empty()) update=repair;
+            else update.extend(repair);
+        }
+        if (!reserve([&]{ return prepare_paint(scene,view,w,h,reuse,capture,border); })) return false;
         std::vector<Rect> bounds(scene.scene->strokes.size());
         for (size_t i=skip_strokes;i<bounds.size();++i)
             bounds[i]=Rect::project(scene.scene->strokes[i]->bounds,view,{-border,-border,w+border,h+border});
         runs.clear();
         reused_blur=false;
         if (!skip_strokes && !update.empty()) {
-            bool eligible=border>=256 && levels==2 && scene.scene->layers.size()==1
-                && scene.scene->layers.front().visible && scene.scene->layers.front().opacity;
+            bool eligible=border>=256 && levels==2;
+            for (auto& layer:scene.scene->layers) if (layer.keep) eligible=false;
             reused_blur=eligible && reuse_blur(*scene.scene,view,w,h);
             if (!reused_blur) {
                 bool had_fields=bool(cached.scene);
@@ -428,10 +471,20 @@ private:
         // This avoids replaying the same wide blur margins many times.
         // Keep nested layer stacks at full precision. With no shared
         // fields or pigment passes, use their bindings for two planes each.
-        bool expanded=border>320 && levels>=3 && levels<=6 && runs.empty() && !cached.scene;
+        bool expanded=border>320 && levels<=6 && runs.empty() && !cached.scene;
         if (expanded) for (auto& ref:scene.scene->strokes)
             if (ref->brush.mode==PaintMode::spectral_blur) { expanded=false; break; }
         int edge=expanded ? 1984 : border>256 ? 1408 : 1024;
+        // A spectral pass has five vec4 planes per pixel. Split the core
+        // before scheduling a region too large even for a single pass.
+        if (border>512 && !expanded) for (size_t i=skip_strokes;i<bounds.size();++i) {
+            if ((!runs.empty() && run_ids[i]>=0) || bounds[i].intersect(update.grow(brush_halo)).empty()) continue;
+            auto& brush=scene.scene->strokes[i]->brush;
+            if (brush.mode==PaintMode::spectral_blur && composite::kernel(brush.radius,view,true)>=256) {
+                edge=1248;
+                break;
+            }
+        }
         while (edge*edge*(expanded ? 2 : levels+2)*16>121*1024*1024) edge-=32;
         // Deep groups use additional scratch planes. Keep the full halo
         // whenever it fits, including tiles with no filter commands.
@@ -441,6 +494,7 @@ private:
         // Avoid forcing tiny cores on the entire scene when only a few
         // tiles actually need the maximum halo. Split those before upload.
         if (side<512 && edge>=512) side=512;
+        if (edge==1408 && side<768 && border>320) side=768;
         // In a dense overview most tips can fall into one 1024px tile.
         // Smaller cores let the bin builders feed the GPU concurrently
         // and keep each tile's strand work list within its scratch budget.
@@ -464,13 +518,16 @@ private:
             std::vector<Rect> clips;
             int pad=plan(*scene.scene,view,bounds,{x,y,x+tw,y+th},border,clips,cancel);
             if (pad<0) return false;
-            if (border>1 && (tw+2*pad>edge || th+2*pad>edge)) {
+            // Storage planes are linear. A long narrow strip can fit even
+            // if one dimension exceeds the nominal square tile size.
+            if (border>1 && (tw+2*pad)*(th+2*pad)>edge*edge) {
                 if (tw>=th) return self(self,x,y,tw/2,th) && self(self,x+tw/2,y,tw-tw/2,th);
                 return self(self,x,y,tw,th/2) && self(self,x,y+th/2,tw,th-th/2);
             }
             Tile tile{tw+2*pad,th+2*pad,x,y,pad,levels};
             tile.expanded=expanded && tile.w*tile.h*(levels+2)*16>121*1024*1024;
 #if defined(TESTING)
+            native_pixels+=std::uint64_t(tile.w)*tile.h;
             if (force_expanded && levels>=3 && levels<=6 && runs.empty()) tile.expanded=true;
 #endif
             // At overview scales many whole strokes occupy only a handful
@@ -507,7 +564,7 @@ private:
                 if (corner.x==-2 && corner.y==-2) region={point,point};
                 else region.extend(point);
             }
-            if (reuse && !region.overlaps(dirty)) return true;
+            if (reuse && repair.empty() && !region.overlaps(dirty)) return true;
             TileReport info{TileFailure::geometry,view,region,scene.revision,x,y,tw,th,pad};
             auto start=SDL_GetTicksNS();
 #if defined(TESTING)
@@ -559,17 +616,37 @@ private:
         if (!grid_valid || !offset(view,grid,dx,dy)) {
             grid=view;
             grid_valid=true;
+            grid_width=w;
+            grid_height=h;
         }
-        int left=(dx%side-side)%side, top=(dy%side-side)%side;
-        const int cols=(w-left+side-1)/side, count=cols*((h-top+side-1)/side);
+        int step_x=side,step_y=side;
+        if (border>=brush_halo && side>=512) {
+            // Balance the shorter axis first. Use spare plane capacity to
+            // remove an entire row or column of repeated halo work. Keep
+            // the same grid when rendering neighboring navigation strips.
+            auto fit=[&](int length,int cross,int& step,int& across) {
+                int rows=(cross+side-1)/side;
+                int span=(cross+rows-1)/rows;
+                int capacity=(std::min)(1024,edge*edge/(span+2*brush_halo)-2*brush_halo);
+                if (capacity<=side) return;
+                int columns=(length+capacity-1)/capacity;
+                if (columns>=(length+side-1)/side) return;
+                step=(length+columns-1)/columns;
+                across=span;
+            };
+            if (grid_width>=grid_height) fit(grid_width,grid_height,step_x,step_y);
+            else fit(grid_height,grid_width,step_y,step_x);
+        }
+        int left=(dx%step_x-step_x)%step_x, top=(dy%step_y-step_y)%step_y;
+        const int cols=(w-left+step_x-1)/step_x, count=cols*((h-top+step_y-1)/step_y);
         std::atomic<int> next{0};
         std::atomic_bool failed{false};
         auto process = [&]() {
             while (!failed.load()) {
                 int index=next.fetch_add(1);
                 if (index>=count) break;
-                int x=left+(index%cols)*side, y=top+(index/cols)*side;
-                Rect part = update.intersect({x,y,x+side,y+side});
+                int x=left+(index%cols)*step_x, y=top+(index/cols)*step_y;
+                Rect part = update.intersect({x,y,x+step_x,y+step_y});
                 auto paint = [&](Rect a) {
                     return a.empty() || visit(visit,a.l,a.t,a.r-a.l,a.b-a.t);
                 };
@@ -584,7 +661,7 @@ private:
         };
         // Limit parallel command storage and leave a core for presentation.
         SDL_Thread* helpers[2]{};
-        if (count>=4 && scene.scene->strokes.size()>=256 && SDL_GetSystemRAM()>=8192) {
+        if (count>=4 && scene.scene->strokes.size()-skip_strokes>=256 && SDL_GetSystemRAM()>=8192) {
             auto run = [](void* arg) -> int { (*static_cast<decltype(process)*>(arg))(); return 0; };
             for (int i=0;i<2 && i+3<=SDL_GetNumLogicalCPUCores();++i)
                 helpers[i]=SDL_CreateThread(run,"Canvas bins",&process);
@@ -592,7 +669,15 @@ private:
         process();
         for (auto* helper : helpers) if (helper) SDL_WaitThread(helper,nullptr);
         bool drained=drain();
-        if (cancel && cancel->load()) {
+        bool cancelled=cancel && cancel->load();
+#if defined(TESTING)
+        cancelled|=cancel_after_draw;
+#endif
+        if (cancelled) {
+            if (reuse && drained && covered.empty()) {
+                interrupted=std::move(base);
+                damage=update;
+            }
             if (last_failure.reason!=TileFailure::cancelled)
                 last_failure={TileFailure::cancelled,view,{},scene.revision,0,0,w,h};
             return false;
@@ -649,6 +734,8 @@ public:
         device=owner.device;
         resolve=owner.resolve;
         grid=owner.grid;
+        grid_width=owner.grid_width;
+        grid_height=owner.grid_height;
         grid_valid=owner.grid_valid;
         auto exchange = [&]() {
             std::swap(pipeline,owner.pipeline);
@@ -687,6 +774,7 @@ public:
         if (!src) return false;
         auto* cmd=SDL_AcquireGPUCommandBuffer(device);
         if (!cmd) return false;
+        interrupted={};
         previous={};
         auto* pass=SDL_BeginGPUCopyPass(cmd);
         SDL_GPUTextureLocation from{src},to{output};

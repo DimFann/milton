@@ -14,7 +14,14 @@ struct FieldCache {
 // The input graph is immutable. Edits following the last captured blur
 // cannot change its field. Retain the same grid for adjacent pan strips.
 bool reuse_blur(const Scene& scene,const Viewport& view,int w,int h) {
-    if (!cached.scene || cached.scene->layers.front().id!=scene.layers.front().id) return false;
+    if (!cached.scene || cached.scene->layers.size()!=scene.layers.size()) return false;
+    for (size_t i=0;i<scene.layers.size();++i) {
+        auto& a=cached.scene->layers[i];
+        auto& b=scene.layers[i];
+        if (a.id!=b.id || a.first!=b.first || a.limit!=b.limit ||
+            a.visible!=b.visible || a.opacity!=b.opacity || a.blur!=b.blur ||
+            a.extra_blurs!=b.extra_blurs) return false;
+    }
     int x,y;
     if (!offset(cached.view,view,x,y) || x < -256 || y < -256 ||
         x+w>cached.w+256 || y+h>cached.h+256) return false;
@@ -26,7 +33,8 @@ bool reuse_blur(const Scene& scene,const Viewport& view,int w,int h) {
     // remaining blur operations, even when the common prefix is unchanged.
     for (auto* source:{cached.scene.get(),&scene})
         for (size_t i=end;i<source->strokes.size();++i)
-            if (source->strokes[i]->brush.mode==PaintMode::blur &&
+            if ((source->strokes[i]->brush.mode==PaintMode::blur ||
+                 source->strokes[i]->brush.mode==PaintMode::spectral_blur) &&
                 (i>=scene.strokes.size() || i>=cached.scene->strokes.size() ||
                  scene.strokes[i].get()!=cached.scene->strokes[i].get())) return false;
     runs=cached.runs;
@@ -60,30 +68,66 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
     auto& strokes=scene.scene->strokes;
     auto radius=[&](size_t i) {
         auto& s=*strokes[i];
-        if (s.brush.mode!=PaintMode::blur || !s.masks.empty()) return 0;
+        if (s.brush.mode!=PaintMode::blur && s.brush.mode!=PaintMode::spectral_blur) return 0;
         return composite::kernel(s.brush.radius,view,true);
     };
     // Include the transition into a neighboring tile or navigation strip.
     Rect visible{0,0,w,h}, domain{};
     int narrowest=512;
     for (size_t i=0;i<strokes.size();) {
-        if (radius(i)<64) { ++i; continue; }
+        int first_radius=radius(i);
+        if (first_radius<16) { ++i; continue; }
+        // Keep narrower chains separate so their finer grid requirement
+        // cannot disqualify an adjacent run of broad kernels.
+        bool wide=first_radius>=64;
         size_t start=i;
-        Rect box=bounds[i];
-        int low=512,high=0;
+        Rect box=bounds[i], overlap=box;
+        const auto* layer=scene.scene->find(strokes[i]->layer);
+        if (!layer || !layer->visible || !layer->opacity || i<layer->first || i>=layer->end(strokes.size())) {
+            ++i;
+            continue;
+        }
+        int low=512,high=0,reach=0;
+        double squares=0;
         do {
             int r=radius(i);
+            if (reach<2048) reach+=r;
+            squares+=double(r)*r;
             if (r<low) low=r;
             if (r>high) high=r;
+            overlap=overlap.intersect(bounds[i]);
             box.extend(bounds[i++]);
-        } while (i<strokes.size() && radius(i)>=64);
-        if (i-start<4 || box.intersect(visible.grow(512)).empty()) continue;
+        } while (i<layer->end(strokes.size()) && strokes[i]->layer==layer->id
+                 && radius(i)>=16 && (radius(i)>=64)==wide);
+        // A kernel spans three sigma. Switch to a shared field when
+        // four combined sigmas would exceed the local narrow halo.
+        // A long sequence spread over separate areas is inexpensive
+        // locally. Only promote narrow kernels with a common footprint.
+        bool share=wide ? i-start>=4 || reach>512 : !overlap.empty() && squares>240.*240.;
+        if (!share || box.intersect(visible.grow(928)).empty()) continue;
         // Retain the whole stroke footprint plus its source taps whenever
         // possible. Limit the offscreen extent at extreme magnification.
         Rect input=box.grow(high+48).intersect(visible.grow(2048));
-        if (runs.empty()) domain=input;
-        else domain.extend(input);
-        runs.push_back({start,i,box});
+        // Narrow brushes need a finer grid. Keep them local if their
+        // footprint would force lower quality or displace a broad field.
+        Rect combined=runs.empty() ? input : domain;
+        combined.extend(input);
+        if (!wide && std::int64_t(combined.r-combined.l+5)*(combined.b-combined.t+5)>750000)
+            continue;
+        domain=combined;
+        // A grid interpolates color and replacement weight. Break at
+        // mask changes so each replacement can still be clipped exactly
+        // at native resolution, even along a one-pixel selection edge.
+        auto key=[&](size_t k) {
+            return MaskKey{&strokes[k]->masks,strokes[k]->centered_mask};
+        };
+        while (start<i) {
+            size_t end=start+1;
+            Rect part=bounds[start];
+            while (end<i && key(start)==key(end)) part.extend(bounds[end++]);
+            runs.push_back({start,end,part});
+            start=end;
+        }
         if (low<narrowest) narrowest=low;
     }
     if (runs.empty()) return false;
@@ -93,7 +137,7 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
 
     // Keep at least four samples across the narrowest tap radius. The field buffer
     // and replay scratch are separate storage bindings, each below 128 MiB.
-    spacing=4;
+    spacing=narrowest<64 ? 1 : 4;
     int cols,rows;
     std::uint64_t bytes;
     for (;;) {
@@ -102,7 +146,7 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
         rows=(domain.b-domain.t)/spacing+5;
         bytes=std::uint64_t(cols)*rows*32*runs.size();
         if (bytes<=96*1024*1024 && std::int64_t(cols)*rows<=750000) break;
-        spacing+=2;
+        spacing=spacing==1 ? 2 : spacing+2;
     }
     Viewport reduced=view;
     reduced.units_per_pixel*=spacing;
@@ -122,7 +166,20 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
     TileReport info{TileFailure::geometry,reduced,{},scene.revision,0,0,cols,rows};
     auto started=SDL_GetTicksNS();
     building=true;
-    bool ok=dispatch(tile,scene,reduced,0,clips,info,cancel);
+    // Each root starts with transparent paint. Preserve its native
+    // opacity and layer effects for final composition, never bake a lower
+    // layer into the next layer's field.
+    bool ok=true;
+    for (field_layer=0;field_layer<scene.scene->layers.size();++field_layer) {
+        auto& layer=scene.scene->layers[field_layer];
+        field_end=0;
+        for (auto& run:runs)
+            if (strokes[run.first]->layer==layer.id) field_end=run.end;
+        if (field_end && !dispatch(tile,scene,reduced,0,clips,info,cancel)) {
+            ok=false;
+            break;
+        }
+    }
     if (!ok) {
         if (cancel && cancel->load()) info.reason=TileFailure::cancelled;
         report(info,started,"native_replay");

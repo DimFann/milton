@@ -25,10 +25,11 @@ gui_perf_stats(Milton* milton)
     }
     char lines[4][96];
     int n = 0;
+    const char* backend=mlt::backend_name(milton->gui->backend.active);
     if ( stats.gpu_percent >= 0 ) {
-        snprintf(lines[n++], 96, loc(TXT_usage_gpu), stats.gpu_percent, stats.gpu_app_percent);
+        snprintf(lines[n++], 96, loc(TXT_usage_gpu), backend, stats.gpu_percent, stats.gpu_app_percent);
     } else {
-        snprintf(lines[n++], 96, "%s", loc(TXT_gpu_na));
+        snprintf(lines[n++], 96, loc(TXT_gpu_na), backend);
     }
     if ( stats.vram_total_mb > 0 ) {
         char used[24];
@@ -50,7 +51,7 @@ gui_perf_stats(Milton* milton)
                  stats.ram_system_used_mb, stats.ram_total_mb);
     }
     // One compact line at the bottom centre, on a faint backing so it reads on any canvas colour.
-    char text[400] = "";
+    char text[416] = "";
     for ( int i = 0; i < n; ++i ) {
         if ( i ) { strcat(text, "   |   "); }
         strcat(text, lines[i]);

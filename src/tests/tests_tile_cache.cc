@@ -257,6 +257,10 @@ test_tile_cache()
     add(upper, StrokeFlag_ERASER, {1, 1, 1}, 0.8f, 20, {350, 325}, {415, 450}, 1, 1);
     add(upper, StrokeFlag_BLUR, {1, 1, 1}, 0.9f, 48, {280, 390}, {490, 390}, 1, 1);
 
+    test_tile_core=128;
+    aligned("split output with full blur halo");
+    test_tile_core=CANVAS_TILE_SIZE;
+    gpu_clear_tile_cache(r);
     if ( draw_tiles("cold render") ) {
         check(r->tile_builds > 0 && r->tile_composites > 0, "cold render must build and composite tiles");
         check(!gpu_tile_cache_pending(r), "unlimited cold render must finish rebuilding");

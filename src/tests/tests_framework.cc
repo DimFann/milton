@@ -163,7 +163,14 @@ static bool test_framework()
     init_localization();
     MiltonBindings bindings = {};
     set_default_bindings(&bindings);
-    set_language(Language::Spanish, false);
+    for (auto language:{Language::English,Language::Spanish}) {
+        set_language(language,false);
+        char line[96];
+        snprintf(line,sizeof(line),loc(TXT_usage_gpu),mlt::backend_name(mlt::GraphicsBackend::Vulkan),42.,10.);
+        if (!strstr(line,"GPU (Vulkan) 42%")) return false;
+        snprintf(line,sizeof(line),loc(TXT_gpu_na),mlt::backend_name(mlt::GraphicsBackend::OpenGL));
+        if (!strstr(line,"GPU (OpenGL)")) return false;
+    }
     localization_bindings(&bindings);
     if (!strstr(loc(TXT_undo), "Deshacer") || !strstr(loc(TXT_undo), "Ctrl+Z")) return false;
     binding(&bindings, Modifier_ALT, 'u', Action_UNDO);

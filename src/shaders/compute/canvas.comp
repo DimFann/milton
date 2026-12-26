@@ -413,7 +413,10 @@ void main() {
     for (int i=0;i<9;i++) stack[i]=vec4(0);
     ivec2 outPixel=p+area.zw-pad;
     bool core=all(greaterThanEqual(p,ivec2(pad))) && all(lessThan(p,area.xy-pad));
-    if (phase==0 && checkpoint==1 && core) stack[1]=paint[outPixel.y*pitch+outPixel.x];
+    // A filter can read across tile boundaries. Only writes are core-only.
+    if (phase==0 && checkpoint==1 && all(greaterThanEqual(outPixel,ivec2(0)))
+        && all(lessThan(outPixel,imageSize(canvas))))
+        stack[1]=paint[outPixel.y*pitch+outPixel.x];
     uint consumed=0;
     float coverage=0;
     if (phase==4) {
@@ -483,17 +486,20 @@ void main() {
             } else {
                 Spectrum base=encode(old,false);
                 if (spectral) base=Spectrum(pigment[local+2*size],pigment[local+3*size],pigment[local+4*size]);
-                // For a run of ordinary Gaussian strokes accumulate
-                // C_out = C_native * (1 - weight) + contribution.
-                // Never downsample the unfiltered part of the artwork.
-                if ((flags&256)!=0) {
-                    stack[0]=mix(stack[0],sum.color,state.z);
-                    stack[2].x=mix(stack[2].x,1.,state.z);
-                }
                 sum.lo=mix(base.lo,sum.lo,state.z);
                 sum.hi=mix(base.hi,sum.hi,state.z);
                 sum.color=mix(base.color,sum.color,state.z);
-                old=decode(sum,spectral);
+                vec4 result=decode(sum,spectral);
+                // Pigment decoding is nonlinear. Store the change in
+                // premultiplied paint after decoding, retaining the native
+                // part of the input for partially covered pixels.
+                if ((flags&256)!=0) {
+                    vec4 before=vec4(old.rgb*old.a,old.a);
+                    vec4 after=vec4(result.rgb*result.a,result.a);
+                    stack[0]=after-(before-stack[0])*(1.-state.z);
+                    stack[2].x=mix(stack[2].x,1.,state.z);
+                }
+                old=result;
             }
             storeLayer(depth,n,pos,old);
         }
@@ -514,6 +520,8 @@ void main() {
             field[(plane+1)*n+pos]=stack[2];
             stack[0]=stack[2]=vec4(0);
         } else if (depth==258) {
+            uint mask=data[index+2];
+            if (mask!=0 && !selected(mask,p)) continue;
             vec2 q=vec2(p+area.zw-pad-grid.zw)/float(spacing);
             if (all(greaterThanEqual(q,vec2(0))) && all(lessThan(q,vec2(grid.xy-1)))) {
                 int plane=2*int(data[index+1]);

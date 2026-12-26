@@ -14,6 +14,7 @@
 #include "tests_tile_cache.cc"
 #include "bristle_profile_tests.cc"
 #include "open_preview_tests.cc"
+#include "blur_zoom_profile.cc"
 #include "canvas_profile_tests.cc"
 #include "tests_input.cc"
 #include "tests_precision.cc"

@@ -3,6 +3,9 @@
 // Included by renderer.cc: tile jobs reuse the reference stroke/effect renderer.
 
 static const int CANVAS_TILE_SIZE = 256;
+#if defined(TESTING)
+static int test_tile_core = CANVAS_TILE_SIZE;
+#endif
 static const int CANVAS_TILE_TEXTURE_SIZE = CANVAS_TILE_SIZE + 2;
 static const u64 CANVAS_TILE_BUDGET = 128ULL * 1024 * 1024;
 static const u64 CANVAS_TILE_WORKSPACE_BUDGET = 128ULL * 1024 * 1024;
@@ -518,15 +521,16 @@ tile_find(RenderBackend* r, Layer* layer, i64 x, i64 y, i64 scale)
 static i64 tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale);
 
 static bool
-tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int padding, bool lower_paint,
+tile_render_piece(RenderBackend* r, i64 index, i64 layer_index, int dx, int dy, int side, bool lower_paint,
                   const DArray<TileStrokeKey>& keys, const DArray<TileDependency>& dependencies)
 {
     CanvasTileCache* cache = r->tiles;
     CanvasTile& tile = cache->entries[index];
     RenderBackend* w = &cache->worker;
-    int size = CANVAS_TILE_SIZE + 2 * padding;
-    i64 origin_x = tile.x * CANVAS_TILE_SIZE - padding;
-    i64 origin_y = tile.y * CANVAS_TILE_SIZE - padding;
+    int size = w->width;
+    int padding = (size-side)/2;
+    i64 origin_x = tile.x * CANVAS_TILE_SIZE + dx - padding;
+    i64 origin_y = tile.y * CANVAS_TILE_SIZE + dy - padding;
     w->render_center = r->render_center;
     w->background_color = r->background_color;
     CanvasView view = {};
@@ -577,13 +581,30 @@ tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int padding, boo
     if (tile_interrupted(cache)) return false;
     glBindFramebufferEXT(GL_FRAMEBUFFER, cache->fbo);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile.paint, 0);
-    glViewport(0, 0, CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE);
-    glScissor(0, 0, CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE);
+    // Adjacent pieces overlap by their guard texels. Only write the
+    // outside guards and the disjoint interiors into the persistent tile.
+    int bottom=CANVAS_TILE_SIZE-dy-side;
+    glViewport(dx,bottom,side+2,side+2);
+    glScissor(dx+(dx!=0),bottom+(bottom!=0),
+              side+(dx==0)+(dx+side==CANVAS_TILE_SIZE),
+              side+(bottom==0)+(bottom+side==CANVAS_TILE_SIZE));
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     float a = (float)(padding - 1) / size;
-    float b = (float)(padding + CANVAS_TILE_SIZE + 1) / size;
+    float b = (float)(padding + side + 1) / size;
     tile_quad(r, layer->groups ? w->canvas_texture : w->tile_paint_texture, -1, 1, 1, -1, a, 1 - a, b, 1 - b);
+    return true;
+}
+
+static bool
+tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int side, bool lower_paint,
+                  const DArray<TileStrokeKey>& keys, const DArray<TileDependency>& dependencies)
+{
+    auto& tile=r->tiles->entries[index];
+    tile.paint_valid=false;
+    for (int y=0;y<CANVAS_TILE_SIZE;y+=side)
+        for (int x=0;x<CANVAS_TILE_SIZE;x+=side)
+            if (!tile_render_piece(r,index,layer_index,x,y,side,lower_paint,keys,dependencies)) return false;
     tile.paint_valid = true;
 #if defined(TESTING)
     ++r->tile_builds;
@@ -694,14 +715,25 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
 #endif
     } else if ( dependencies_ready && !cache->failed && tile_time_available(cache) ) {
         int padding = (int)min(expansion + 2, (i64)1000000);
-        if ( tile_workspace(r, CANVAS_TILE_SIZE + 2 * padding,scene.live_slots) ) {
+        // Preserve the read halo while reducing only the output core.
+        int side=CANVAS_TILE_SIZE;
+#if defined(TESTING)
+        side=test_tile_core;
+#endif
+        auto bytes=gl::color_texture_bytes_per_pixel(cache->worker.color_format);
+        while (side>64) {
+            u64 edge=side+2*padding;
+            if (edge<=u64(r->viewport_limits[0]) && edge<=u64(r->viewport_limits[1])
+                && edge*edge*bytes*(10+3*scene.live_slots)<=CANVAS_TILE_WORKSPACE_BUDGET) break;
+            side/=2;
+        }
+        if ( tile_workspace(r, side + 2 * padding,scene.live_slots) ) {
             if ( !tile.texture ) {
                 tile.texture = gl::new_color_texture(CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE, r->color_format);
                 tile.paint = gl::new_color_texture(CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE, r->color_format);
             }
             if ( !paint_matches ) {
-                padding = (cache->worker.width - CANVAS_TILE_SIZE) / 2;
-                if (!tile_render_paint(r,index,layer_index,padding,lower_paint,keys,dependencies)) {
+                if (!tile_render_paint(r,index,layer_index,side,lower_paint,keys,dependencies)) {
                     release(&keys);
                     release(&dependencies);
                     return -1;

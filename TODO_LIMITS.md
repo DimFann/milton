@@ -169,12 +169,13 @@ bounds, input margin, elapsed time, command bytes, peak per-bin references,
 encoded mask points and filter count. The log records the action taken.
 A frame-wide allocation failure can still require CPU replay.
 
-For a single visible root layer with brush filters and no layer effects,
-Vulkan can save the uncomposited paint in a full-precision GPU buffer
-(up to 64 MiB). Subsequent pen and eraser edits replay only the suffix
-after the saved strokes. A changed prefix, a new filter or a different
-view requires normal replay. Only a completed render without CPU recovery
-can replace the saved paint.
+For a single visible root layer without layer effects, Vulkan can save
+uncomposited paint in a full-precision GPU buffer (up to 64 MiB) when
+filters are present or the scene has at least 256 strokes. Subsequent
+edits replay the suffix. Brush filters can reuse this snapshot when all
+their taps fit inside the viewport. Otherwise the dirty area replays
+normally. A changed prefix or camera invalidates the snapshot. Only
+a completed render without CPU recovery can replace the saved paint.
 
 ### Mask coverage and fill bounds
 
@@ -203,28 +204,39 @@ export before panning, zoom, undo, redo and reload on both backends.
 
 Vulkan and CPU [kernels](src/brushes/composite.h) reach 512 pixels.
 [Sampling margins](src/canvas/raster.h) follow the longest layer path.
-Local brush chains budget 320 pixels or the widest single kernel, whichever
-is larger. The combined margin stops at 512 and Vulkan can reduce it to
-fit scratch space. OpenGL walks intersecting blur footprints backwards.
-Very wide or stacked filters outside the shared Vulkan path can still
-differ across zooms and tile edges.
-A radius-300 regression checks a source beyond the old 256-pixel boundary.
+The Vulkan planner follows layer effects and nested dependencies up to
+928 pixels where the workspace permits. Each layer reserves a separate
+320-pixel margin for local brush history and expands it where an individual
+kernel needs more input. Long chains outside the shared pass can still
+approximate distant contributions. Tiles fit by padded pixel area, allowing
+rectangular cores to share the buffer budget across both axes. Spectral
+filters already on the shared grid do not reduce native tile capacity.
+The CPU reference retains a 512-pixel
+combined margin. OpenGL walks intersecting footprints backwards and
+can split a 256-pixel output tile into 128- or 64-pixel pieces with
+the same input padding before falling back to synchronous replay.
 
-**Vulkan shared blur fields.** One visible root layer with no other layers
-can use a [shared compute pass](src/integration/sdl3/compute_blur.inl)
-for runs of four or more consecutive unmasked Gaussian brush strokes with
-at least 64 pixels of kernel support each. Repeated filtering can propagate
-far beyond the halo for any individual stroke. Replaying a truncated chain
-per tile produces discontinuities at the tile boundaries.
+**Vulkan shared blur fields.** Independent root layers can use a
+[shared compute pass](src/integration/sdl3/compute_blur.inl) for mixed
+Gaussian and spectral brush runs. With kernel support of at least 64
+pixels the threshold is four strokes or over 512 pixels of combined
+support. Runs with 16 to 63 pixels of support qualify when their projected
+bounds share an overlap, their estimated four-sigma spread exceeds 320
+pixels and their input fits the 750,000-pixel grid at native resolution.
+A mask change separates fields.
+The final pass reapplies the mask in native coordinates. Pigment changes
+are accumulated after spectral decoding. Each root builds its own
+contribution before native layer effects, opacity and compositing.
 
-The pass evaluates the ordered strokes on a common lower-resolution grid.
+The pass evaluates the ordered strokes on a shared grid. Compact narrow
+runs start at native resolution. Broad runs use a lower resolution.
 It records the filtered premultiplied color and the fraction of the original
 input replaced by each run. Tiles reconstruct that contribution over their
 native-resolution paint. The field can be reused across pan strips and
 edits after the run. It is rebuilt on zoom or when its input changes.
 The grid is approximate, with a 96 MiB storage budget and up to 2,048
-offscreen pixels per side. Unsupported scenes, including masked runs and
-multi-layer compositions, use the normal tile path.
+offscreen pixels per side. Nested or retained layer stacks and grids
+that cannot fit their storage budget use the normal tile path.
 
 **Tile workspace.** Spectral brushes reserve five pigment planes for the
 largest active filter rectangle including its taps. Conversion runs just
@@ -246,15 +258,29 @@ applies to export. Spectral filters, layer effects and the shared blur
 field pass retain their original sampling. Compare against a full
 convolution at tile boundaries and partial workgroups when changing it.
 
-- [ ] Extend backward dependency tracking beyond the current tile margins
-  for masked, mixed and multi-layer filter chains. Share intermediate
-  results across neighboring tiles. Split work before exceeding the
-  OpenGL workspace or Vulkan buffer limits. Check settled views and
-  exports against wide-margin references on both sides of 512 pixels.
-- [ ] Compare cascaded and multiresolution filters with OpenGL's large
-  kernels. Check spectral and repeated Gaussian blur across tile seams,
-  zoom changes and translated crops. Keep preview tolerances separate
-  from final output.
+**Checks and remaining cases**
+
+The Vulkan tests compare stacked box filters of 480 and 640 pixels of
+combined support with the analytical convolution. They also compare
+translated exports of masked, mixed and repeated filters at different
+scales. The OpenGL tile test compares split pieces with full replay.
+Use settled images for these checks. Measure navigation previews separately.
+
+For the dense blur regression, run `milton_tests --profile-blur-zoom vulkan <path>`
+and repeat with `opengl`. Use a local copy of `20261205_221204.mlt` saved
+at scale 14,915 with a 2560 ? 1369 viewport. The read-only benchmark uses
+the saved camera, high precision and a 2 GiB navigation budget. It times
+each zoom after the previous redraw settles. The final return to the
+saved view measures cache reuse separately. These timings exclude the
+opening animation. Compare medians across three runs. The synthetic
+interleaved-filter test in `--vulkan-only` also checks padded pixel work
+independently of hardware speed.
+
+- [ ] Extend shared intermediate storage to deeply nested or retained
+  layer stacks and chains that exceed the field budget. These can still
+  run out of input margin when a single padded core exceeds the workspace.
+- [ ] Compare OpenGL cascades and Vulkan fields on matching extreme
+  crops, including fractional export grids and preview-to-settled transitions.
 
 ### P4 — Split oversized strokes across command pages
 

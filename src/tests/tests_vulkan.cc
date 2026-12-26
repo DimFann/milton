@@ -387,6 +387,57 @@ static bool test_vulkan_tiles()
             }
         }
     }
+    // Dense, unfiltered paint should survive live filters across a tile
+    // seam. An edge filter must replay offscreen ink without losing the base.
+    {
+        PortableCanvas cached, reference;
+        if (!cached.init_compute(false) || !reference.init_compute(false)) return false;
+        auto base=std::make_shared<mlt::Scene>();
+        auto outside=std::make_shared<mlt::Stroke>(*ink);
+        outside->samples[0].point.x=view.center.x-3;
+        if (!outside->prepare()) return false;
+        base->strokes.assign(255,outside);
+        base->strokes.push_back(ink);
+        auto& gpu=cached.compute;
+        if (!gpu.prepare({base,0,base},view,0xff0000ff,w,h,nullptr)) return false;
+        mlt::Snapshot last_edit{};
+        for (auto mode:{mlt::PaintMode::blur,mlt::PaintMode::spectral_blur,mlt::PaintMode::smooth_opacity}) {
+            // Radius 8 gives four pixels of support plus one guard pixel.
+            constexpr int seam=1024-2*(4+1);
+            for (int x:{seam,1,1024}) {
+                auto edit=std::make_shared<mlt::Scene>(*base);
+                auto filter=std::make_shared<mlt::Stroke>(*soft);
+                filter->brush.mode=mode;
+                filter->brush.radius=8;
+                filter->samples[0].point.x=view.center.x+x;
+                if (!filter->prepare()) return false;
+                edit->strokes.push_back(filter);
+                mlt::Snapshot snap{edit,0,edit};
+                last_edit=snap;
+                if (!gpu.prepare(snap,view,0xff0000ff,w,h,nullptr,true)
+                    || gpu.reused_paint()!=(x!=1) || gpu.recovered_tiles || !gpu.read(actual.data())
+                    || !reference.compute.export_pixels(expected.data(),snap,view,0xff0000ff,w,h)
+                    || reference.compute.recovered_tiles || actual!=expected) {
+                    fprintf(stderr,"Paint checkpoint mismatch at x=%d mode=%d\n",x,int(mode));
+                    return false;
+                }
+            }
+        }
+        // Cancel after writing a different working stroke. Reverting to
+        // the previous scene has no new dirty bounds but must repair it.
+        auto last=actual;
+        auto interrupted=std::make_shared<mlt::Scene>(*base);
+        auto pen=std::make_shared<mlt::Stroke>(*ink);
+        pen->samples[0].point.x=view.center.x+1750;
+        if (!pen->prepare()) return false;
+        interrupted->strokes.push_back(pen);
+        gpu.cancel_after_draw=true;
+        if (gpu.prepare({interrupted,0,interrupted},view,0xff0000ff,w,h,nullptr,true)
+            || gpu.last_failure.reason!=mlt::TileFailure::cancelled) return false;
+        gpu.cancel_after_draw=false;
+        if (!gpu.prepare(last_edit,view,0xff0000ff,w,h,nullptr,true)
+            || !gpu.reused_paint() || !gpu.read(actual.data()) || actual!=last) return false;
+    }
     // Cross the old 256-filter limit and keep live ink across a submission
     // boundary. The first 383 filters see empty pixels, so the CPU reference
     // only needs the final two filters on either side of that boundary.
@@ -658,6 +709,28 @@ static bool test_vulkan_blur_scale()
             if (std::abs(pixels[4*(6*cols+x)]-255*expected)>2) return false;
         }
     }
+    // Two box filters have triangular support. Check every column
+    // against the analytic convolution on both sides of 512 pixels.
+    for (int radius:{240,320}) {
+        auto boxes=std::make_shared<mlt::Scene>();
+        boxes->layers.front().blur=radius;
+        boxes->layers.front().extra_blurs={radius};
+        boxes->strokes={fill};
+        constexpr int cols=517,rows=7;
+        view.anchor={256,3};
+        std::vector<u8> pixels(cols*rows*4);
+        if (!offscreen.compute.export_pixels(pixels.data(),{boxes,0,boxes},view,255,cols,rows)
+            || offscreen.compute.recovered_tiles) return false;
+        int taps=2*radius+1;
+        for (int x=0;x<cols;++x) {
+            int mass=0;
+            for (int j=1-taps;j<taps;++j) if (x+j<256) mass+=taps-abs(j);
+            if (std::abs(pixels[4*(3*cols+x)]-255.*mass/(taps*taps))>1) {
+                fprintf(stderr,"Box chain radius %d at column %d\n",radius,x);
+                return false;
+            }
+        }
+    }
     // A long Gaussian chain reaches past the native tile margin. Check
     // the slope across tile edges, a shifted crop, and an edit under it.
     constexpr int width=1280,height=32;
@@ -685,6 +758,97 @@ static bool test_vulkan_blur_scale()
     dark->brush.rgba=255;
     edited->strokes[0]=dark;
     if (!draw(edited,shifted) || offscreen.compute.reused_blur || value(shifted,603)!=0) return false;
+
+    // Interleaved ink breaks up shared runs. Replaying six separate
+    // 128px kernels must not multiply the halo cost on every native tile.
+    auto local=std::make_shared<mlt::Scene>();
+    auto tip=std::make_shared<mlt::Stroke>(*blur);
+    tip->brush.radius=256;
+    auto distant=std::make_shared<mlt::Stroke>();
+    distant->samples.push_back({{8192,8192}});
+    distant->brush.radius=5;
+    if (!tip->prepare() || !distant->prepare()) return false;
+    local->strokes.push_back(fill);
+    for (int i=0;i<6;++i) {
+        local->strokes.push_back(tip);
+        local->strokes.push_back(distant);
+    }
+    // Reuse the surface from the preceding smaller export. A stale grid
+    // would split this crop into several short strips.
+    auto replay_local=[&](std::vector<u8>& pixels) {
+        auto& gpu=offscreen.compute;
+        if (!gpu.export_pixels(pixels.data(),{local,0,local},view,255,width,height)) return false;
+        fprintf(stderr,"Interleaved blur at %lld: %llu padded pixels, %u fields, center %d\n",
+            (long long)view.anchor.x,(unsigned long long)gpu.native_pixels.load(),gpu.blur_runs,
+            value(pixels,int(view.anchor.x)));
+        return !gpu.blur_runs && !gpu.recovered_tiles && gpu.native_pixels>0
+            && gpu.native_pixels<=2ull*(1024+640)*(height+640);
+    };
+    view.anchor={640,16};
+    if (!replay_local(base) || abs(value(base,640)-128)>5) return false;
+    view.anchor.x-=37;
+    if (!replay_local(shifted)) return false;
+    for (int x=0;x<width-37;++x)
+        if (abs(value(shifted,x)-value(base,x+37))>2) {
+            fprintf(stderr,"Interleaved blur crop mismatch at %d: %d vs %d\n",
+                    x,value(shifted,x),value(base,x+37));
+            return false;
+        }
+
+    // Repeated small kernels can diffuse farther than the local halo.
+    // The shared grid must give the same pixels after a translated crop.
+    auto narrow=std::make_shared<mlt::Scene>();
+    auto narrow_tip=std::make_shared<mlt::Stroke>(*blur);
+    narrow_tip->brush.radius=96;
+    if (!narrow_tip->prepare()) return false;
+    narrow->strokes.push_back(fill);
+    narrow->strokes.insert(narrow->strokes.end(),32,narrow_tip);
+    view.anchor={640,16};
+    if (!draw(narrow,base) || abs(value(base,640)-128)>10) return false;
+    view.anchor.x-=37;
+    if (!draw(narrow,shifted)) return false;
+    for (int x=0;x<width-37;++x)
+        if (abs(value(shifted,x)-value(base,x+37))>1) return false;
+
+    // Two independent layers, each with a masked Gaussian and spectral
+    // chain. Translate a fresh export so a cached view cannot hide seams.
+    auto mixed=std::make_shared<mlt::Scene>();
+    mixed->layers.emplace_back();
+    mixed->layers.back().id=1;
+    mixed->layers.back().opacity=0.5f;
+    for (unsigned id:{0u,1u}) {
+        auto source=std::make_shared<mlt::Stroke>(*fill);
+        source->layer=id;
+        source->brush.rgba=id ? 0xff0000ff : 0x00ff00ff;
+        mixed->strokes.push_back(source);
+        for (int j=0;j<4;++j) {
+            auto filter=std::make_shared<mlt::Stroke>(*blur);
+            filter->layer=id;
+            if (j%2) filter->brush.mode=mlt::PaintMode::spectral_blur;
+            int edge=j==3 ? 81 : 107;
+            filter->masks.push_back({{{-300,-500},{edge,-500},{edge,500},{-300,500}}});
+            if (!filter->prepare()) return false;
+            mixed->strokes.push_back(filter);
+        }
+    }
+    for (int zoom:{1,2}) {
+        view.units_per_pixel=zoom;
+        view.anchor={640,16};
+        PortableCanvas fresh;
+        if (!fresh.init_compute(false)) return false;
+        auto export_mixed=[&](mlt::ComputeCanvas& gpu,std::vector<u8>& result) {
+            return gpu.export_pixels(result.data(),{mixed,0,mixed},view,255,width,height)
+                && gpu.blur_runs==4 && !gpu.recovered_tiles;
+        };
+        if (!export_mixed(offscreen.compute,base)) return false;
+        view.anchor.x-=37;
+        if (!export_mixed(fresh.compute,shifted)) return false;
+        for (int x=0;x<width-37;++x) for (int c=0;c<4;++c) {
+            int i=4*(16*width+x)+c;
+            if (abs(int(shifted[i])-base[i+37*4])>2) return false;
+        }
+        if (value(base,640)<20 || base[4*(16*width+640)+1]<20 || value(base,640+108/zoom)>0) return false;
+    }
     return true;
 }
 

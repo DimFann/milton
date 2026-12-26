@@ -196,7 +196,7 @@ deep_zoom_drawing_round_trip(Milton* milton, SDL_Window* window, PATH_CHAR* file
 static bool
 test_profile_canvas(const char* path, bool merge = false, bool migrate = false, bool bristle_breakdown = false,
                     bool bristle_latency = false, const char* comparison_output = nullptr, double sample_error = 0,
-                    bool bristle_zoom = false, const char* preview_output = nullptr)
+                    bool bristle_zoom = false, const char* preview_output = nullptr, const char* blur_backend = nullptr)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     PATH_CHAR filename[MAX_PATH] = {};
@@ -227,6 +227,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
         fprintf(stderr, "Profiling requires a readable current-version canvas with a valid saved viewport\n");
         return false;
     }
+    if (blur_backend) return profile_blur_zoom(filename,saved,blur_backend);
     if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Cannot initialize profiling video: %s\n", SDL_GetError());
         return false;

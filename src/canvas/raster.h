@@ -63,9 +63,8 @@ inline bool changes(const Scene& a, const Scene& b, Bounds& dirty)
     return true;
 }
 
-inline int padding(const Scene& scene, const Viewport& view)
+inline int padding(const Scene& scene, const Viewport& view, int limit=composite::filter_support)
 {
-    constexpr int limit=composite::filter_support;
     // An upper bound for layer effects is the longest path from any
     // child to the root. Siblings never sample one another's blur.
     int children[66]{};
@@ -80,21 +79,19 @@ inline int padding(const Scene& scene, const Viewport& view)
             effects+=composite::kernel(radius,view);
             if (effects>=limit) return limit;
         }
-        int sum=0,largest=0;
+        int sum=0;
         for (size_t i=layer.first;i<layer.end(scene.strokes.size());++i) {
             const auto& s=scene.strokes[i];
             if (s->layer==layer.id &&
                 (s->brush.mode==PaintMode::blur || s->brush.mode==PaintMode::spectral_blur
                  || s->brush.mode==PaintMode::smooth_opacity)) {
                 int radius=composite::kernel(s->brush.radius,view,true);
-                if (radius>largest) largest=radius;
                 if (sum<limit) sum+=radius;
             }
         }
-        // Keep long local brush histories from forcing the widest workspace
-        // on every tile. Always retain at least one full brush kernel.
-        int allowance=largest>320 ? largest : 320;
-        int reach=nested+effects+(sum<allowance ? sum : allowance);
+        // The kernel limit applies per filter. Consecutive filters may
+        // consume each other's outputs across the entire working surface.
+        int reach=nested+effects+sum;
         if (reach>=limit) return limit;
         auto& output = children[layer.depth + (layer.keep ? 1 : 0)];
         if (reach>output) output=reach;
