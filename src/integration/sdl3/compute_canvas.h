@@ -22,6 +22,13 @@ class ComputeCanvas {
     ComputeFinish* resolve = nullptr;
     SDL_GPUBuffer* scratch = nullptr;
     Word scratch_bytes = 0;
+    SDL_GPUBuffer* pigments = nullptr;
+    Word pigment_bytes = 0;
+    SDL_GPUBuffer* paint=nullptr;
+    Word paint_bytes=0;
+    Frame checkpoint;
+    size_t skip_strokes=0;
+    bool save_paint=false;
     SDL_GPUBuffer* storage = nullptr;
     SDL_GPUTransferBuffer* staging = nullptr;
     Word capacity = 0, width = 0, height = 0;
@@ -39,6 +46,10 @@ class ComputeCanvas {
     };
 
     struct Region { int x,y,w,h; };
+    struct Filter {
+        Region rect;
+        bool spectral=false;
+    };
 
     // Half-open screen rectangles. Work backwards through the paint order:
     // a filter needs its input under its mask plus its own kernel. Sibling
@@ -115,7 +126,7 @@ class ComputeCanvas {
             if (layer.blur) input=input.grow(composite::kernel(layer.blur,view)).intersect(outer);
             for (auto radius : layer.extra_blurs)
                 input=input.grow(composite::kernel(radius,view)).intersect(outer);
-            for (size_t j=scene.strokes.size();j>0;--j) {
+            for (size_t j=scene.strokes.size();j>skip_strokes;--j) {
                 auto& s=*scene.strokes[j-1];
                 if (s.layer!=layer.id) continue;
                 if (!building && !runs.empty() && run_ids[j-1]>=0) {
@@ -137,285 +148,7 @@ class ComputeCanvas {
                                          std::fmax(total.r-core.r,total.b-core.b))));
     }
 
-    struct Page { size_t first=0,end=SIZE_MAX; };
-    bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
-                       Word background, std::vector<Word>& data, std::vector<Region>& filters,
-                       bool& spectral, int cell, bool& dense, bool& overflow,
-                       const std::vector<Rect>& clips,int ox,int oy,
-                       const std::atomic_bool* cancel,Page page)
-    {
-        // Offsets are word indices. Each bin references shared brush and dab
-        // records, so a large brush crossing many bins stores its geometry once.
-        size_t op=0;
-        const int cols = (w+cell-1)/cell, rows = (h+cell-1)/cell;
-        std::vector<Bin> bins(cols*rows);
-        // Work in canvas units relative to the camera, normalized to pixels.
-        // Pigment tables come from the same source as the CPU implementation.
-        data = {background,bits(float(view.anchor.x)),bits(float(view.anchor.y)),
-                bits(float(std::cos(view.rotation))),bits(float(std::sin(view.rotation))),
-                bits(float(view.units_per_pixel)),bits(view.mirrored ? -1.f : 1.f)};
-        for (auto& row : pigment::basis) for (float v : row) data.push_back(bits(v));
-        for (auto& row : pigment::match) for (float v : row) data.push_back(bits(v));
-        constexpr Word header = 77;
-        data.resize(header+1+bins.size());
-        size_t commands = 0;
-        auto exhausted = [&]() {
-            overflow = commands+data.size()>command_words;
-            return overflow;
-        };
-        auto filter_table = [&](Word op,std::int64_t radius,bool brush) {
-            auto weights = composite::weights(radius,view,brush);
-            data[op+5] = Word(data.size());
-            data.push_back(Word(weights.size()-1));
-            for (float tap : weights) data.push_back(bits(tap));
-        };
-        // Adjacent strokes made through one selection often carry copies
-        // of the same chain. Share one page-local record and one coverage
-        // evaluation per pixel until a different chain is encountered.
-        const std::vector<Mask>* previous_masks=nullptr;
-        Word mask_offset=0;
-        auto matches=[&](const std::vector<Mask>& masks) {
-            if (!previous_masks || previous_masks->size()!=masks.size()) return false;
-            for (size_t i=0;i<masks.size();++i) {
-                auto& a=masks[i];
-                auto& b=(*previous_masks)[i];
-                if (a.inverted!=b.inverted || a.points.size()!=b.points.size()
-                    || a.points.empty() || std::memcmp(a.points.data(),b.points.data(),
-                                                      a.points.size()*sizeof(Point))) return false;
-            }
-            return true;
-        };
-        for (const auto& layer : snapshot.scene->layers) {
-            if (layer.depth>64) return false;
-            auto field_op=[&](Word type,Word id) {
-                Word index=Word(data.size());
-                data.insert(data.end(),{type,id});
-                for (auto& bin:bins) bin.words.push_back(index);
-                commands+=bins.size();
-            };
-            if (layer.visible && layer.opacity) for (size_t i=0;i<=clips.size();++i) {
-                if (building && i && run_ids[i-1]>=0 && runs[run_ids[i-1]].end==i) {
-                    field_op(257,Word(run_ids[i-1]));
-                    if (i==runs.back().end) break;
-                }
-                if (i==clips.size()) break;
-                const auto& ref=snapshot.scene->strokes[i];
-                auto clip=clips[i];
-                if (ref->layer!=layer.id || clip.empty()) continue;
-                if (op++<page.first || op>page.end) continue;
-                if (!building && !runs.empty() && run_ids[i]>=0) {
-                    field_op(258,Word(run_ids[i]));
-                    continue;
-                }
-                clip.l-=ox; clip.r-=ox; clip.t-=oy; clip.b-=oy;
-                if (cancel && cancel->load()) return false;
-                const auto& b = ref->brush;
-                const bool filter = b.mode==PaintMode::blur || b.mode==PaintMode::spectral_blur
-                                 || b.mode==PaintMode::smooth_opacity;
-                if (filter && b.mode!=PaintMode::smooth_opacity && !composite::kernel(b.radius,view,true)) continue;
-                const Word brush = Word(data.size());
-                const Word flags = (b.tip==Tip::rectangle ? 1u : 0u) | (b.mode==PaintMode::erase ? 2u : 0u)
-                                 | (b.preserve_opacity ? 4u : 0u) | (b.mode==PaintMode::fill ? 8u : 0u)
-                                 | (b.mode==PaintMode::cut ? 16u : 0u) | (filter ? 32u : 0u)
-                                 | (b.mode==PaintMode::spectral_blur ? 64u : 0u)
-                                 | (b.mode==PaintMode::smooth_opacity ? 128u : 0u)
-                                 | (building && run_ids[i]>=0 ? 256u : 0u);
-                data.insert(data.end(),{129+layer.depth,b.rgba,flags,bits(b.hardness),bits(b.corner),
-                                        0,0});
-                bool write_masks=false;
-                if (!ref->masks.empty()) {
-                    if (matches(ref->masks)) data[brush+6]=mask_offset;
-                    else {
-                        write_masks=true;
-                        previous_masks=&ref->masks;
-                        data[brush+6]=mask_offset=Word(data.size());
-                        data.push_back(Word(ref->masks.size()));
-                    }
-                }
-                if (write_masks) for (auto& mask : ref->masks) {
-                    if (mask.points.size()<3) return false;
-                    // Only clip the raster request. The document keeps the
-                    // complete polygon for offscreen fill, pan and export.
-                    double extent=std::abs(double(view.anchor.x))+std::abs(double(view.anchor.y))+w+h+4;
-                    std::vector<ClipVertex> poly;
-                    poly.reserve(mask.points.size());
-                    bool outside=false;
-                    for (auto p:mask.points) {
-                        double x=distance_axis(p.x,view.center.x)/view.units_per_pixel;
-                        double y=distance_axis(p.y,view.center.y)/view.units_per_pixel;
-                        outside |= std::abs(x)>extent || std::abs(y)>extent;
-                        poly.push_back({x,y});
-                    }
-                    if (outside) clip_polygon(poly,-extent,-extent,extent,extent);
-                    data.push_back(Word(poly.size()));
-                    data.push_back(mask.inverted);
-                    if (poly.empty()) continue;
-                    float previous_y=float(poly.back().y);
-                    for (size_t start=0;start<poly.size();start+=16) {
-                        size_t block=data.size();
-                        data.resize(block+2);
-                        float low=previous_y, high=previous_y;
-                        for (size_t j=start;j<start+16 && j<poly.size();++j) {
-                            double x=poly[j].x;
-                            previous_y=float(poly[j].y);
-                            if (previous_y<low) low=previous_y;
-                            if (previous_y>high) high=previous_y;
-                            data.insert(data.end(),{bits(float(x)),bits(previous_y)});
-                        }
-                        data[block]=bits(low);
-                        data[block+1]=bits(high);
-                    }
-                }
-                if (exhausted()) return false;
-                if (b.mode==PaintMode::fill) {
-                    for (int y=clip.t/cell;y<=(clip.b-1)/cell;++y)
-                        for (int x=clip.l/cell;x<=(clip.r-1)/cell;++x) {
-                            auto& bin=bins[y*cols+x];
-                            bin.words.insert(bin.words.end(),{brush,0});
-                            commands+=2;
-                        }
-                    continue;
-                }
-                auto before = commands;
-                int x0 = cols, x1 = -1, y0 = rows, y1 = -1;
-                Dab last{};
-                bool have_last = false;
-                auto emit = [&](const Dab& d) {
-                    // Projected samples can coincide at low zoom. Coverage is
-                    // the maximum over dabs, so exact repetitions add nothing.
-                    if (have_last && last.x==d.x && last.y==d.y && last.radius==d.radius &&
-                        last.angle==d.angle && last.aspect==d.aspect && last.opacity==d.opacity) return true;
-                    last = d;
-                    have_last = true;
-                    float c=std::cos(d.angle), s=std::sin(d.angle);
-                    float mx=d.radius*1.5f+1, my=mx;
-                    if (d.tip==Tip::rectangle) {
-                        // Bound the actual rotated tip and antialias fringe.
-                        mx=d.radius*(std::abs(c)+b.aspect*std::abs(s))+0.5f;
-                        my=d.radius*(std::abs(s)+b.aspect*std::abs(c))+0.5f;
-                    } else if (d.aspect==1) mx=my=d.radius+0.5f;
-                    if (d.x+mx<clip.l || d.x-mx>=clip.r || d.y+my<clip.t || d.y-my>=clip.b)
-                        return true;
-                    int left = (d.x-mx<clip.l ? clip.l : int(d.x-mx))/cell;
-                    int right = (d.x+mx>=clip.r ? clip.r-1 : int(d.x+mx))/cell;
-                    int top = (d.y-my<clip.t ? clip.t : int(d.y-my))/cell;
-                    int bottom = (d.y+my>=clip.b ? clip.b-1 : int(d.y+my))/cell;
-                    if (filter) {
-                        if (left<x0) x0=left;
-                        if (right>x1) x1=right;
-                        if (top<y0) y0=top;
-                        if (bottom>y1) y1=bottom;
-                    }
-                    Word index = Word(data.size());
-                    float aspect = d.tip==Tip::rectangle ? b.aspect : d.aspect;
-                    data.insert(data.end(),{bits(d.x),bits(d.y),bits(d.radius),bits(aspect),
-                                            bits(c),bits(s),bits(d.opacity)});
-                    for (int y=top;y<=bottom;++y) for (int x=left;x<=right;++x) {
-                        auto& bin = bins[y*cols+x];
-                        if (bin.last!=brush) {
-                            bin.last = brush;
-                            bin.words.push_back(brush);
-                            bin.count = Word(bin.words.size());
-                            bin.words.push_back(0);
-                            commands += 2;
-                        }
-                        ++bin.words[bin.count];
-                        bin.words.push_back(index);
-                        ++commands;
-                        if (exhausted()) return false;
-                        // Only the inner per-stroke loop traverses this many
-                        // dabs. Unrelated strokes must not trigger a retry.
-                        auto count=bin.words[bin.count];
-                        if (count>32768u && cell>8) { dense = true; return false; }
-                        // A negative width marks a coverage continuation. Each
-                        // bin resumes only its own stroke, before any blur pass.
-                        if (count>8192 && (count-1)%8192==0)
-                            filters.push_back({x*cell,y*cell,-cell,cell});
-                    }
-                    return true;
-                };
-                // At far zoom, many samples project onto one texel. A
-                // centered half-pixel tip can reach only its center and four
-                // axis neighbors. Opposite neighbors have equal coverage.
-                // Keep the winning dabs, preserving max coverage exactly.
-                Dab best[3]{};
-                float score[3]{};
-                int run=0;
-                auto flush = [&]() {
-                    if (run && !emit(best[0])) return false;
-                    if (run>1) for (int i=1;i<3;++i)
-                        if (score[i]>0 && !emit(best[i])) return false;
-                    run=0;
-                    return true;
-                };
-                auto rank = [&](const Dab& d) {
-                    for (int i=0;i<3;++i) {
-                        float a=composite::coverage(d,b,float(i==1),float(i==2));
-                        if (a>score[i]) { score[i]=a; best[i]=d; }
-                    }
-                };
-                if (!sample_stroke(*ref,view,w,h,[&](const Dab& d) {
-                    if (cancel && cancel->load()) return false;
-                    if (run && (d.x!=best[0].x || d.y!=best[0].y || d.radius!=0.5f) && !flush()) return false;
-                    if (d.radius!=0.5f || d.x!=std::trunc(d.x) || d.y!=std::trunc(d.y)) return emit(d);
-                    if (!run) { best[0]=d; run=1; return true; }
-                    if (d.angle==best[0].angle && d.aspect==best[0].aspect && d.opacity<=best[0].opacity) return true;
-                    if (run==1) {
-                        score[0]=score[1]=score[2]=0;
-                        rank(best[0]);
-                        run=2;
-                    }
-                    rank(d);
-                    return true;
-                }) || !flush()) return false;
-                if (filter && commands!=before) {
-                    filter_table(brush,b.radius,true);
-                    // Only pixels in the footprint plus the read halo need
-                    // to suspend their stack. Other bins keep replaying.
-                    int halo = (int(data[data[brush+5]])+cell-1)/cell;
-                    x0 = x0>halo ? x0-halo : 0;
-                    y0 = y0>halo ? y0-halo : 0;
-                    x1 = x1+halo<cols ? x1+halo : cols-1;
-                    y1 = y1+halo<rows ? y1+halo : rows-1;
-                    for (int y=y0;y<=y1;++y) for (int x=x0;x<=x1;++x) {
-                        auto& bin = bins[y*cols+x];
-                        if (bin.last!=brush) {
-                            bin.words.insert(bin.words.end(),{brush,0});
-                            commands += 2;
-                        }
-                    }
-                    if (b.mode==PaintMode::spectral_blur) spectral = true;
-                    filters.push_back({x0*cell,y0*cell,(x1-x0+1)*cell,(y1-y0+1)*cell});
-                }
-            }
-            if (building) break;
-            if (op++<page.first || op>page.end) continue;
-            auto blur = [&](std::int64_t radius) {
-                Word op = Word(data.size());
-                data.insert(data.end(),{129+layer.depth,255,8|32,0,0,0,0});
-                filter_table(op,radius,false);
-                for (auto& bin : bins) bin.words.insert(bin.words.end(),{op,0});
-                commands += bins.size()*2;
-                filters.push_back({0,0,w,h});
-            };
-            if (layer.visible && layer.opacity) {
-                if (layer.blur) blur(layer.blur);
-                for (auto radius : layer.extra_blurs) blur(radius);
-            }
-            const Word finish = Word(data.size());
-            data.insert(data.end(),{1+layer.depth,bits(layer.visible ? layer.opacity : 0.f)});
-            commands += bins.size();
-            if (exhausted()) return false;
-            for (auto& bin : bins) bin.words.push_back(finish);
-        }
-        data.reserve(data.size()+commands);
-        for (size_t i=0;i<bins.size();++i) {
-            data[header+i] = Word(data.size());
-            data.insert(data.end(),bins[i].words.begin(),bins[i].words.end());
-        }
-        data[header+bins.size()] = Word(data.size());
-        return true;
-    }
+    #include "compute_encode.inl"
 
     bool allocate(Word w, Word h, Word bytes)
     {
@@ -455,6 +188,7 @@ class ComputeCanvas {
     }
 
 public:
+    bool reused_paint() const { return skip_strokes!=0; }
     unsigned blur_runs=0;
     bool reused_blur=false;
     std::atomic<unsigned> recovered_tiles{0}, split_tiles{0}, command_pages{0};
@@ -466,12 +200,14 @@ public:
     Word command_words=16*1024*1024;
 #endif
 #if defined(TESTING)
-    bool force_first_recovery=false;
+    bool force_first_recovery=false,force_expanded=false;
 #endif
     ComputeCanvas() = default;
     ComputeCanvas(const ComputeCanvas&) = delete;
     ComputeCanvas& operator=(const ComputeCanvas&) = delete;
     ~ComputeCanvas() {
+        if (paint) SDL_ReleaseGPUBuffer(device,paint);
+        if (pigments) SDL_ReleaseGPUBuffer(device,pigments);
         if (fields) SDL_ReleaseGPUBuffer(device,fields);
         if (scratch) SDL_ReleaseGPUBuffer(device,scratch);
         if (precise) SDL_ReleaseGPUTexture(device,precise);
@@ -500,7 +236,7 @@ public:
         info.entrypoint = "main";
         info.format = SDL_GPU_SHADERFORMAT_SPIRV;
         info.num_uniform_buffers = 1;
-        info.num_readwrite_storage_buffers = 2;
+        info.num_readwrite_storage_buffers = 4;
         info.num_readonly_storage_buffers = info.num_readwrite_storage_textures = 1;
         info.threadcount_x = info.threadcount_y = 8;
         info.threadcount_z = 1;
@@ -514,7 +250,7 @@ private:
         Region range{};
         int partial=0, building=0,reserved[2]{};
         FieldGrid grid{};
-        int spacing=1,padding[3]{};
+        int spacing=1,checkpoint=0,pitch=0,expanded=0;
     };
     SDL_GPUFence* outstanding = nullptr;
     bool drain() {
@@ -530,135 +266,60 @@ private:
     Viewport grid{};
     bool grid_valid = false;
 
-    bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word background,const std::vector<Rect>& clips,
-                  bool& overflow,const std::atomic_bool* cancel) {
-        std::vector<Word> data;
-        std::vector<Region> filters;
-        bool spectral = false;
-        // Subdivide only overcrowded tiles. Stop at an 8x8 workgroup,
-        // bounding both the per-pixel loop and total command storage.
-        for (;;) {
-            bool dense = false;
-            if (encode(scene,view,tile.w,tile.h,background,data,filters,spectral,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{})) break;
-            if (overflow) {
-                if (building) return false;
-                // Split the paint stream at operation boundaries. A whole
-                // layer may span many uploads but is composited only once.
-                size_t count=scene.scene->layers.size();
-                for (const auto& l:scene.scene->layers) if (l.visible && l.opacity)
-                    for (size_t j=0;j<clips.size();++j)
-                        if (scene.scene->strokes[j]->layer==l.id && !clips[j].empty()) ++count;
-                if (count<2) return false;
-                bool pigment=false;
-                for (const auto& stroke:scene.scene->strokes)
-                    if (stroke->brush.mode==PaintMode::spectral_blur) { pigment=true; break; }
-                // Scratch must stay alive across all pages of this tile.
-                std::lock_guard<std::mutex> lock(submission);
-                auto send=[&](auto&& self,Page page) -> bool {
-                    if (cancel && cancel->load()) return false;
-                    data.clear();
-                    filters.clear();
-                    overflow=dense=false;
-                    if (!encode(scene,view,tile.w,tile.h,background,data,filters,pigment,
-                                tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page)) {
-                        if (page.end-page.first<=1 || !overflow) return false;
-                        size_t mid=page.first+(page.end-page.first)/2;
-                        return self(self,{page.first,mid}) && self(self,{mid,page.end});
-                    }
-                    tile.partial=page.end!=count;
-                    ++command_pages;
-                    return upload(tile,data,filters,pigment,overflow,cancel,page.first!=0);
-                };
-                if (send(send,{0,count/2}) && send(send,{count/2,count})) return true;
-                overflow=true;
-                return false;
-            }
-            if (!dense) return false;
-            if (tile.cell<=8) { overflow = true; return false; }
-            tile.cell /= 2;
-            filters.clear();
-            spectral = false;
-        }
-        // Workers share only the upload buffers and GPU scratch planes.
-        // Serialize submission so the next tile can safely reuse both.
-        std::lock_guard<std::mutex> lock(submission);
-        return upload(tile,data,filters,spectral,overflow,cancel,false);
-    }
-
-    bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Region>& filters,
-                bool spectral,bool& overflow,const std::atomic_bool* cancel,bool resume) {
-        if (cancel && cancel->load()) return false;
-        Word bytes = Word(data.size()*sizeof(Word));
-        if (!allocate(width,height,bytes)) { overflow=true; return false; }
-        Word required = (resume || tile.partial || !filters.empty() || tile.levels>9)
-            ? Word(tile.w*tile.h*(tile.levels+(spectral ? 7 : 2))*16) : 16;
-        if (required>121*1024*1024) { overflow=true; return false; }
-        if (scratch_bytes<required) {
-            if (scratch) SDL_ReleaseGPUBuffer(device,scratch);
-            SDL_GPUBufferCreateInfo b{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,required};
-            scratch = SDL_CreateGPUBuffer(device,&b);
-            scratch_bytes = scratch ? required : 0;
-            if (!scratch) { overflow=true; return false; }
-        }
-        auto* ptr = SDL_MapGPUTransferBuffer(device,staging,true);
-        if (!ptr) return false;
-        std::memcpy(ptr,data.data(),bytes);
-        SDL_UnmapGPUTransferBuffer(device,staging);
-        auto* cmd = SDL_AcquireGPUCommandBuffer(device);
-        if (!cmd) return false;
-        auto* copy = SDL_BeginGPUCopyPass(cmd);
-        SDL_GPUTransferBufferLocation src{staging,0};
-        SDL_GPUBufferRegion dst{storage,0,bytes};
-        SDL_UploadToGPUBuffer(copy,&src,&dst,true);
-        SDL_EndGPUCopyPass(copy);
-        SDL_GPUStorageTextureReadWriteBinding binding{resolve ? precise : output,0,0,false};
-        SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{fields,false}};
-        tile.building=building;
-        tile.grid=field_grid;
-        tile.spacing=spacing;
-        // Each filter suspends the stream, gathers horizontal sums, then
-        // applies the vertical pass before continuing the remaining commands.
-        // Keep the stream cursor and layer stack in scratch across submissions.
-        // Split only between complete filters so presentation can interleave.
-        constexpr Word batch = 64;
-        for (Word i=0;i<=filters.size()*2;++i) {
-            if (i>1 && (i-1)%(2*batch)==0) {
-                if (!submit(cmd,true) || (cancel && cancel->load())) return false;
-                cmd=SDL_AcquireGPUCommandBuffer(device);
-                if (!cmd) return false;
-            }
-            tile.phase = i==0 ? (resume ? 4 : 0) : (i%2 ? 1 : 2);
-            tile.range = i ? filters[(i-1)/2] : Region{0,0,tile.w,tile.h};
-            if (tile.range.w<0) {
-                if (tile.phase==1) continue;
-                tile.phase=3;
-                tile.range.w=-tile.range.w;
-            }
-            SDL_PushGPUComputeUniformData(cmd,0,&tile,sizeof(tile));
-            auto* pass = SDL_BeginGPUComputePass(cmd,&binding,1,work,2);
-            SDL_BindGPUComputePipeline(pass,pipeline);
-            SDL_BindGPUComputeStorageBuffers(pass,0,&storage,1);
-            SDL_DispatchGPUCompute(pass,(tile.range.w+7)/8,(tile.range.h+7)/8,1);
-            SDL_EndGPUComputePass(pass);
-        }
-        return submit(cmd,cancel || resume || tile.partial || filters.size()>batch);
-    }
-
-    bool submit(SDL_GPUCommandBuffer* cmd,bool throttle) {
-        if (!throttle) return SDL_SubmitGPUCommandBuffer(cmd);
-        // Leave room in the shared queue for presentation. Overlap the
-        // current submission with the preceding one, then wait on the worker.
-        auto* fence=SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-        if (!fence) return false;
-        bool ready=drain();
-        outstanding=fence;
-        return ready;
-    }
+    #include "compute_submit.inl"
 
     #include "compute_blur.inl"
 
+    // Checkpoint one expensive editable layer in full precision. Restore
+    // only for a matching camera and immutable stroke prefix. A later
+    // filter may sample outside the viewport and requires normal replay.
+    bool prepare_paint(const Snapshot& snapshot,const Viewport& view,int w,int h,
+                       bool incremental,bool capture) {
+        skip_strokes=0;
+        save_paint=false;
+        auto& scene=*snapshot.scene;
+        bool eligible=scene.layers.size()==1 && scene.layers[0].depth==0
+            && scene.layers[0].visible && scene.layers[0].opacity>0
+            && !scene.layers[0].blur && scene.layers[0].extra_blurs.empty();
+        if (eligible && checkpoint.source.scene && checkpoint.same_view(view,w,h)
+            && checkpoint.source.scene->layers.front().id==scene.layers.front().id) {
+            auto& saved=checkpoint.source.scene->strokes;
+            bool match=saved.size()<=scene.strokes.size();
+            for (size_t i=0;match && i<scene.strokes.size();++i) {
+                if (i<saved.size()) match=saved[i]==scene.strokes[i];
+                else {
+                    auto mode=scene.strokes[i]->brush.mode;
+                    match=mode!=PaintMode::blur && mode!=PaintMode::spectral_blur
+                        && mode!=PaintMode::smooth_opacity;
+                }
+            }
+            if (match) {
+                skip_strokes=saved.size();
+                return true;
+            }
+        }
+        checkpoint={};
+        if (eligible && capture && !incremental && std::uint64_t(w)*h<=4194304) {
+            Word bytes=Word(w*h)*16;
+            if (paint_bytes<bytes) {
+                SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,bytes};
+                if (auto* next=SDL_CreateGPUBuffer(device,&info)) {
+                    if (paint) SDL_ReleaseGPUBuffer(device,paint);
+                    paint=next;
+                    paint_bytes=bytes;
+                }
+            }
+            save_paint=paint_bytes>=bytes;
+        }
+        if (!paint) {
+            SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,16};
+            paint=SDL_CreateGPUBuffer(device,&info);
+        }
+        return paint!=nullptr;
+    }
+
     bool rasterize(const Snapshot& scene,const Viewport& view,Word background,int w,int h,
-                   const std::atomic_bool* cancel = nullptr, Rect covered = {}) {
+                   const std::atomic_bool* cancel = nullptr, Rect covered = {},bool capture=false) {
         if (!pipeline || !scene.scene || view.units_per_pixel<=0 || w<=0 || h<=0
             || Word(w)*std::uint64_t(h)>(1ull<<26)) return false;
         recovered_tiles=0;
@@ -684,13 +345,14 @@ private:
             if (dirty.low.x>dirty.high.x) update = {};
             else update = update.intersect(Rect::project(dirty,view,update).grow(margin));
         }
-        std::vector<Rect> bounds;
-        bounds.reserve(scene.scene->strokes.size());
-        for (auto& ref : scene.scene->strokes)
-            bounds.push_back(Rect::project(ref->bounds,view,{-border,-border,w+border,h+border}));
+        if (!prepare_paint(scene,view,w,h,reuse,capture && border>1)) return false;
+        if (skip_strokes) border=1;
+        std::vector<Rect> bounds(scene.scene->strokes.size());
+        for (size_t i=skip_strokes;i<bounds.size();++i)
+            bounds[i]=Rect::project(scene.scene->strokes[i]->bounds,view,{-border,-border,w+border,h+border});
         runs.clear();
         reused_blur=false;
-        if (!update.empty()) {
+        if (!skip_strokes && !update.empty()) {
             bool eligible=border>=256 && levels==2 && scene.scene->layers.size()==1
                 && scene.scene->layers.front().visible && scene.scene->layers.front().opacity;
             reused_blur=eligible && reuse_blur(*scene.scene,view,w,h);
@@ -709,15 +371,13 @@ private:
         if (!fields && !reserve_fields(16)) return false;
         // Use larger tiles when the actual stack and filter planes fit.
         // This avoids replaying the same wide blur margins many times.
-        // Pigment scratch is needed only for tiles that actually execute
-        // a spectral brush. Offscreen pigment strokes must not shrink
-        // every tile and multiply work on the same blur margins.
-        auto scratch_edge=[&](int planes) {
-            int size=border>256 ? 1408 : 1024;
-            while (size*size*(levels+planes)*16>121*1024*1024) size-=32;
-            return size;
-        };
-        int edge=scratch_edge(2), spectral_edge=scratch_edge(7);
+        // Keep nested layer stacks at full precision. With no shared
+        // fields or pigment passes, use their bindings for two planes each.
+        bool expanded=border>320 && levels>=3 && levels<=4 && runs.empty() && !cached.scene;
+        if (expanded) for (auto& ref:scene.scene->strokes)
+            if (ref->brush.mode==PaintMode::spectral_blur) { expanded=false; break; }
+        int edge=expanded ? 1984 : border>256 ? 1408 : 1024;
+        while (edge*edge*(expanded ? 2 : levels+2)*16>121*1024*1024) edge-=32;
         // Deep groups use additional scratch planes. Keep the full halo
         // whenever it fits, including tiles with no filter commands.
         int max_pad=(edge-128)/2;
@@ -730,29 +390,26 @@ private:
             if (cancel && cancel->load()) return false;
             std::vector<Rect> clips;
             int pad=plan(*scene.scene,view,bounds,{x,y,x+tw,y+th},border,clips);
-            int limit=edge;
-            if (pad>1 && (tw+2*pad>spectral_edge || th+2*pad>spectral_edge)) {
-                for (size_t i=0;i<clips.size();++i) {
-                    if (clips[i].empty() || scene.scene->strokes[i]->brush.mode!=PaintMode::spectral_blur) continue;
-                    limit=spectral_edge;
-                    int available=(limit-128)/2;
-                    if (pad>available)
-                        pad=plan(*scene.scene,view,bounds,{x,y,x+tw,y+th},available,clips);
-                    break;
-                }
-            }
-            if (border>1 && (tw+2*pad>limit || th+2*pad>limit)) {
+            if (border>1 && (tw+2*pad>edge || th+2*pad>edge)) {
                 if (tw>=th) return self(self,x,y,tw/2,th) && self(self,x+tw/2,y,tw-tw/2,th);
                 return self(self,x,y,tw,th/2) && self(self,x,y+th/2,tw,th-th/2);
             }
             Tile tile{tw+2*pad,th+2*pad,x,y,pad,levels};
+            tile.expanded=expanded && tile.w*tile.h*(levels+2)*16>121*1024*1024;
+#if defined(TESTING)
+            if (force_expanded && levels>=3 && levels<=4 && runs.empty()) tile.expanded=true;
+#endif
             // At overview scales many whole strokes occupy only a handful
             // of pixels. Keep their dab lists local to a single workgroup.
             size_t tiny_samples = 0;
             for (size_t i=0;i<clips.size();++i)
                 if (!clips[i].empty() && bounds[i].r-bounds[i].l<=32 && bounds[i].b-bounds[i].t<=32)
                     tiny_samples+=scene.scene->strokes[i]->samples.size();
-            if (tiny_samples>50000) tile.cell=8;
+            // Eight-pixel bins can overflow the command budget on a
+            // two-megapixel core plus wide filter margins. Use a 2x2
+            // workgroup bin there to avoid replaying the stack in pages.
+            if (expanded) tile.cell=16;
+            else if (tiny_samples>50000) tile.cell=8;
             Viewport local = view;
             if (!translate(view.anchor.x,pad-x,local.anchor.x) || !translate(view.anchor.y,pad-y,local.anchor.y))
                 return false;
@@ -823,6 +480,7 @@ private:
         for (auto* helper : helpers) if (helper) SDL_WaitThread(helper,nullptr);
         if (!drain() || failed.load()) return false;
         previous = {w,h,{},scene,view};
+        if (save_paint && !recovered_tiles) checkpoint=previous;
         previous_bg = background;
         return true;
     }
@@ -855,8 +513,8 @@ public:
     // After init, a worker with exclusive ownership can replay a snapshot
     // without touching the SDL renderer. Publish on the window thread.
     bool prepare(const Snapshot& scene,const Viewport& view,Word background,int w,int h,
-                 const std::atomic_bool* cancel) {
-        return rasterize(scene,view,background,w,h,cancel);
+                 const std::atomic_bool* cancel,bool live=false) {
+        return rasterize(scene,view,background,w,h,cancel,{},!live);
     }
 
     bool draw(SDL_Texture* target, const Snapshot& scene, const Viewport& view, Word background) {
@@ -875,6 +533,8 @@ public:
         grid_valid=owner.grid_valid;
         auto exchange = [&]() {
             std::swap(pipeline,owner.pipeline);
+            std::swap(pigments,owner.pigments);
+            std::swap(pigment_bytes,owner.pigment_bytes);
             std::swap(scratch,owner.scratch);
             std::swap(scratch_bytes,owner.scratch_bytes);
             std::swap(cached,owner.cached);

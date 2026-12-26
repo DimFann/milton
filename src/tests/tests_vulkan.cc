@@ -78,6 +78,49 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
+    // Two disjoint pigment regions can suspend at the same time. Reuse
+    // the workspace only after both passes, and verify the editable paint
+    // checkpoint across pen, eraser, undo and an earlier stroke change.
+    {
+        PortableCanvas cached;
+        if (!cached.init_compute(false)) return false;
+        auto base=std::make_shared<mlt::Scene>();
+        base->layers[0].opacity=0.72f;
+        for (int x:{40,192,210}) {
+            auto mark=std::make_shared<mlt::Stroke>(*ink);
+            mark->samples[0].point.x=view.center.x+x;
+            mark->brush.rgba=0x40bd99ef;
+            mark->brush.radius=12;
+            auto pigment=std::make_shared<mlt::Stroke>(*soft);
+            pigment->brush.mode=mlt::PaintMode::spectral_blur;
+            pigment->samples[0].point.x=view.center.x+x+6;
+            if (!mark->prepare() || !pigment->prepare()) return false;
+            base->strokes.push_back(mark);
+            base->strokes.push_back(pigment);
+        }
+        constexpr int width=257;
+        for (int i=0;i<5;++i) {
+            auto edit=std::make_shared<mlt::Scene>(*base);
+            if (i==1 || i==2) {
+                auto pen=std::make_shared<mlt::Stroke>(*ink);
+                pen->samples[0].point.x=view.center.x+40;
+                pen->brush.mode=i==1 ? mlt::PaintMode::paint : mlt::PaintMode::erase;
+                if (!pen->prepare()) return false;
+                edit->strokes.push_back(pen);
+            } else if (i==4) edit->strokes.erase(edit->strokes.begin());
+            mlt::Snapshot snap{edit,0,edit};
+            mlt::Frame cpu;
+            auto& gpu=cached.compute;
+            if (!gpu.prepare(snap,view,0xff0000ff,width,h,nullptr,i==1 || i==2)
+                || gpu.reused_paint()!=(i>0 && i<4) || gpu.recovered_tiles || !gpu.read(actual.data())
+                || !mlt::render(snap,view,width,h,cpu)) return false;
+            portable_composite(cpu,expected.data(),{1,0,0},1,{0,0,width,h});
+            for (int j=0;j<width*h*4;++j) if (abs(int(actual[j])-int(expected[j]))>2) {
+                fprintf(stderr,"Pigment replay %d pixel %d: %d vs %d\n",i,j,actual[j],expected[j]);
+                return false;
+            }
+        }
+    }
     // Cross the old 256-filter limit and keep live ink across a submission
     // boundary. The first 383 filters see empty pixels, so the CPU reference
     // only needs the final two filters on either side of that boundary.
@@ -141,7 +184,8 @@ static bool test_vulkan_tiles()
     }
     // A nested eraser/opacity scope used to reject the whole scene
     // before culling. Exercise both local and spilled filter state.
-    for (int depth : {7,8,9,64}) {
+    for (int depth : {1,2,7,8,9,64}) {
+        offscreen.compute.force_expanded=depth<=2;
         auto nested=std::make_shared<mlt::Scene>();
         nested->layers.clear();
         for (int d=depth;d>=0;--d) {

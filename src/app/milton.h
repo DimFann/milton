@@ -264,6 +264,13 @@ struct RenderSettings
     bool have_previous_view;
     bool navigation_preview;
     u32 navigation_changed_at;
+    // Integer division and multiplication do not invert one another.
+    // Keep the actual wheel path so backtracking revisits exact scales.
+    struct WheelZoom {
+        i64 scales[128];
+        i64 last;
+        int count, direction;
+    } wheel;
     bool brush_resize_pending;
     u32 brush_resize_changed_at;
 };

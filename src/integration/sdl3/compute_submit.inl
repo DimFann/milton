@@ -1,0 +1,154 @@
+// Private ComputeCanvas implementation. Schedule GPU replay, bounding upload size and outstanding submissions.
+bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word background,const std::vector<Rect>& clips,
+              bool& overflow,const std::atomic_bool* cancel) {
+    std::vector<Word> data;
+    std::vector<Filter> filters;
+    // Subdivide only overcrowded tiles. Stop at an 8x8 workgroup,
+    // bounding both the per-pixel loop and total command storage.
+    for (;;) {
+        bool dense = false;
+        if (encode(scene,view,tile.w,tile.h,background,data,filters,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{})) break;
+        if (overflow) {
+            if (building) return false;
+            // Split the paint stream at operation boundaries. A whole
+            // layer may span many uploads but is composited only once.
+            size_t count=scene.scene->layers.size();
+            for (const auto& l:scene.scene->layers) if (l.visible && l.opacity)
+                for (size_t j=0;j<clips.size();++j)
+                    if (scene.scene->strokes[j]->layer==l.id && !clips[j].empty()) ++count;
+            if (count<2) return false;
+            // Scratch must stay alive across all pages of this tile.
+            std::lock_guard<std::mutex> lock(submission);
+            auto send=[&](auto&& self,Page page) -> bool {
+                if (cancel && cancel->load()) return false;
+                data.clear();
+                filters.clear();
+                overflow=dense=false;
+                if (!encode(scene,view,tile.w,tile.h,background,data,filters,
+                            tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page)) {
+                    if (page.end-page.first<=1 || !overflow) return false;
+                    size_t mid=page.first+(page.end-page.first)/2;
+                    return self(self,{page.first,mid}) && self(self,{mid,page.end});
+                }
+                tile.partial=page.end!=count;
+                ++command_pages;
+                return upload(tile,data,filters,overflow,cancel,page.first!=0);
+            };
+            if (send(send,{0,count/2}) && send(send,{count/2,count})) return true;
+            overflow=true;
+            return false;
+        }
+        if (!dense) return false;
+        if (tile.cell<=8) { overflow = true; return false; }
+        tile.cell /= 2;
+        filters.clear();
+    }
+    // Workers share only the upload buffers and GPU scratch planes.
+    // Serialize submission so the next tile can safely reuse both.
+    std::lock_guard<std::mutex> lock(submission);
+    return upload(tile,data,filters,overflow,cancel,false);
+}
+
+bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& filters,
+            bool& overflow,const std::atomic_bool* cancel,bool resume) {
+    if (cancel && cancel->load()) return false;
+    Word bytes = Word(data.size()*sizeof(Word));
+    if (!allocate(width,height,bytes)) { overflow=true; return false; }
+    Word pair=Word(tile.w*tile.h)*32;
+    if (tile.expanded) {
+        if (pair>121*1024*1024 || !reserve_fields(pair)) { overflow=true; return false; }
+    }
+    Word required = (resume || tile.partial || !filters.empty() || tile.levels>9)
+        ? (tile.expanded ? pair : Word(tile.w*tile.h*(tile.levels+2)*16)) : 16;
+    // The layer stack persists across command pages. Pigment planes
+    // only live between the three passes for a single filter.
+    Word footprint=tile.expanded ? pair : 16;
+    for (const auto& f:filters) if (f.spectral) {
+        Word size=Word(f.rect.w*f.rect.h)*5*16;
+        if (size>footprint) footprint=size;
+    }
+    if (required>121*1024*1024 || footprint>121*1024*1024) { overflow=true; return false; }
+    if (pigment_bytes<footprint) {
+        SDL_GPUBufferCreateInfo b{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,footprint};
+        auto* next=SDL_CreateGPUBuffer(device,&b);
+        if (!next) { overflow=true; return false; }
+        if (pigments) SDL_ReleaseGPUBuffer(device,pigments);
+        pigments=next;
+        pigment_bytes=footprint;
+    }
+    if (scratch_bytes<required) {
+        if (scratch) SDL_ReleaseGPUBuffer(device,scratch);
+        SDL_GPUBufferCreateInfo b{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,required};
+        scratch = SDL_CreateGPUBuffer(device,&b);
+        scratch_bytes = scratch ? required : 0;
+        if (!scratch) { overflow=true; return false; }
+    }
+    auto* ptr = SDL_MapGPUTransferBuffer(device,staging,true);
+    if (!ptr) return false;
+    std::memcpy(ptr,data.data(),bytes);
+    SDL_UnmapGPUTransferBuffer(device,staging);
+    auto* cmd = SDL_AcquireGPUCommandBuffer(device);
+    if (!cmd) return false;
+    auto* copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation src{staging,0};
+    SDL_GPUBufferRegion dst{storage,0,bytes};
+    SDL_UploadToGPUBuffer(copy,&src,&dst,true);
+    SDL_EndGPUCopyPass(copy);
+    SDL_GPUStorageTextureReadWriteBinding binding{resolve ? precise : output,0,0,false};
+    SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{fields,false},{pigments,false},{paint,false}};
+    tile.checkpoint=building ? 0 : save_paint ? 2 : skip_strokes ? 1 : 0;
+    tile.pitch=int(width);
+    tile.building=building;
+    tile.grid=field_grid;
+    tile.spacing=spacing;
+    // Each filter suspends the stream, gathers horizontal sums, then
+    // applies the vertical pass before continuing the remaining commands.
+    // Keep the stream cursor and layer stack in scratch across submissions.
+    // Split only between complete filters so presentation can interleave.
+    auto pass=[&](int phase) {
+        tile.phase=phase;
+        SDL_PushGPUComputeUniformData(cmd,0,&tile,sizeof(tile));
+        auto* compute=SDL_BeginGPUComputePass(cmd,&binding,1,work,4);
+        SDL_BindGPUComputePipeline(compute,pipeline);
+        SDL_BindGPUComputeStorageBuffers(compute,0,&storage,1);
+        SDL_DispatchGPUCompute(compute,(tile.range.w+7)/8,(tile.range.h+7)/8,1);
+        SDL_EndGPUComputePass(compute);
+    };
+    constexpr Word batch = 64;
+    for (Word i=0;i<=filters.size()*2;++i) {
+        if (i>1 && (i-1)%(2*batch)==0) {
+            if (!submit(cmd,true) || (cancel && cancel->load())) return false;
+            cmd=SDL_AcquireGPUCommandBuffer(device);
+            if (!cmd) return false;
+        }
+        if (!i) {
+            tile.range={0,0,tile.w,tile.h};
+            pass(resume ? 4 : 0);
+            continue;
+        }
+        const auto& filter=filters[(i-1)/2];
+        tile.range=filter.rect;
+        if (tile.range.w<0) {
+            if (i%2) continue;
+            tile.range.w=-tile.range.w;
+            pass(3);
+        } else if (i%2) {
+            // Deferred conversion keeps unrelated pending brushes from
+            // overwriting one another in the compact workspace.
+            if (filter.spectral) pass(5);
+            pass(1);
+        } else pass(2);
+    }
+    return submit(cmd,cancel || resume || tile.partial || filters.size()>batch);
+}
+
+bool submit(SDL_GPUCommandBuffer* cmd,bool throttle) {
+    if (!throttle) return SDL_SubmitGPUCommandBuffer(cmd);
+    // Leave room in the shared queue for presentation. Overlap the
+    // current submission with the preceding one, then wait on the worker.
+    auto* fence=SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if (!fence) return false;
+    bool ready=drain();
+    outstanding=fence;
+    return ready;
+}

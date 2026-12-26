@@ -37,6 +37,23 @@ test_navigation_drawing()
     auto check = [&](bool condition, const char* message) {
         if ( !condition ) { fprintf(stderr, "Navigation drawing FAILED: %s\n", message); passed = false; }
     };
+    {
+        RenderSettings::WheelZoom path{};
+        i64 scale=151097;
+        for (int direction : {1,-1}) {
+            i64 steps[8];
+            for (int i=0;i<8;++i) {
+                steps[i]=scale;
+                scale=wheel_zoom_scale(path,scale,direction,1,INT32_MAX);
+            }
+            for (int i=7;i>=0;--i) {
+                scale=wheel_zoom_scale(path,scale,-direction,1,INT32_MAX);
+                check(scale==steps[i],"wheel reversal restores each exact cached scale");
+            }
+        }
+        wheel_zoom_scale(path,scale,1,1,INT32_MAX);
+        check(wheel_zoom_scale(path,2,-1,1,100)<10,"external zoom resets the wheel path");
+    }
     if ( passed ) {
         gpu_resize(r, milton.view);
         gpu_update_canvas(r, milton.canvas, milton.view);

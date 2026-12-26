@@ -178,6 +178,17 @@ A forced failure test checks the recovery count. Whole-view failures can
 still require CPU replay. OpenGL can revert to full GPU replay when its
 tile workspace or dependency limits are exceeded.
 
+Wheel navigation now retraces exact integer scales on both backends.
+Vulkan can restore a completed image after the pivot moves if the
+projection, dimensions, document and background still match.
+
+For a single visible root layer with brush filters and no layer effects,
+Vulkan can save the uncomposited paint in a full-precision GPU buffer
+(up to 64 MiB). Subsequent pen and eraser edits replay only the suffix
+after the saved strokes. A changed prefix, a new filter or a different
+view requires normal replay. Only a completed render without CPU recovery
+can replace the saved paint.
+
 - [ ] Extract the common tile requests from P0. Track world bounds, required
   input margins, edit revision and camera. Prioritize live input and visible
   tiles over background margins. Reuse OpenGL's completed-tile publication
@@ -250,8 +261,18 @@ native-resolution paint. The field can be reused across pan strips and
 edits after the run. It is rebuilt on zoom or when its input changes.
 The grid is approximate, with a 96 MiB storage budget and up to 2,048
 offscreen pixels per side. Unsupported scenes, including masked runs and
-multi-layer compositions, use the normal tile path. Spectral workspace
-is sized only for tiles executing spectral filters.
+multi-layer compositions, use the normal tile path.
+
+**Tile workspace.** Spectral brushes reserve five pigment planes for the
+largest active filter rectangle including its taps. Conversion runs just
+before horizontal filtering so pending brushes can share those planes.
+For wide halos on one or two levels of nested groups without spectral
+brushes or shared fields, Vulkan can distribute full-precision layer
+state across the idle field and pigment buffers. This keeps more output
+pixels per tile and reduces repeated reads across the margins. Each of
+the three work buffers can retain up to 121 MiB. Allocation failures
+trigger subdivision before local recovery. Deeper stacks still use the
+single-buffer layout and may have less room for margins.
 
 The reported single-layer view at scale 21,610 contained 94 consecutive
 wide blurs. A Windows GPU readback measured a mean red-channel jump of

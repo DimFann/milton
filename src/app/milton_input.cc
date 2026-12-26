@@ -40,6 +40,27 @@ block_drawing_for_interaction(Milton* milton, MiltonInput const* input)
     return blocked;
 }
 
+static i64
+wheel_zoom_scale(RenderSettings::WheelZoom& path, i64 scale, int direction, i64 minimum, i64 maximum)
+{
+    if (path.last != scale) path.count = 0;
+    if ((direction > 0 && scale <= minimum) || (direction < 0 && scale >= maximum)) return scale;
+    if (path.count && path.direction != direction) {
+        i64 back = path.scales[--path.count];
+        if (back >= minimum && back <= maximum) return path.last = back;
+        path.count = 0;
+    }
+    // 128 entries cover the full 32-bit scale range at the wheel ratio.
+    if (path.count == array_count(path.scales)) path.count = 0;
+    path.direction = direction;
+    path.scales[path.count++] = scale;
+    if (direction > 0) {
+        i64 next = (i64)ceil(double(scale) / SCALE_FACTOR);
+        return path.last = max(minimum, min(next, scale - 1));
+    }
+    return path.last = min(maximum, (i64)(double(scale) * SCALE_FACTOR) + 1);
+}
+
 static bool
 update_navigation_preview(RenderSettings* settings, const CanvasView& view, i64 scale,
                           bool navigating, bool drawing, u32 now)
@@ -333,20 +354,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( input->scale ) {
         milton->render_settings.do_full_redraw = true;
 
-        f32 scale_factor = SCALE_FACTOR;
-        i64 view_scale_limit = milton_max_scale(milton);
-
-        i64 min_scale = milton_min_scale(milton);
-
-        if ( input->scale > 0 && milton->view->scale > min_scale ) {
-            // At small scales the ratio alone can round back to the same value, so always step by at least 1.
-            i64 next = (i64)(ceil((double)milton->view->scale / scale_factor));
-            if ( next >= milton->view->scale ) { next = milton->view->scale - 1; }
-            milton->view->scale = max(next, min_scale);
-        }
-        else if ( input->scale < 0 && milton->view->scale < view_scale_limit ) {
-            milton->view->scale = (i64)((double)milton->view->scale * scale_factor) + 1;
-        }
+        milton->view->scale = wheel_zoom_scale(milton->render_settings.wheel,
+            milton->view->scale, input->scale > 0 ? 1 : -1, milton_min_scale(milton), milton_max_scale(milton));
 
         milton_update_brushes(milton);
         gpu_update_scale(milton->renderer, milton->view->scale);

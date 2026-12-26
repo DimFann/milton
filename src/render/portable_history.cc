@@ -32,13 +32,25 @@ struct PortableHistory {
             && mlt::raster::changes(*frame.source.scene,*scene.scene,ignored);
     }
 
+    // Changing the wheel pivot rebases the same image around another
+    // canvas point. Accept only an exactly identical pixel transform.
+    static bool same_pixels(const mlt::Frame& frame,const mlt::Viewport& view,int w,int h) {
+        if (frame.same_view(view,w,h)) return true;
+        auto& old=frame.view;
+        if (frame.width!=w || frame.height!=h || old.rotation!=view.rotation ||
+            old.mirrored!=view.mirrored || old.units_per_pixel!=view.units_per_pixel) return false;
+        double x,y;
+        return old.project(view.center,x,y) && x==view.anchor.x && y==view.anchor.y;
+    }
+
     std::unique_ptr<Image> take(const mlt::Snapshot& scene,const mlt::Viewport& view,v3f bg,int w,int h) {
         for (size_t i=images.size();i>0;--i) {
             const auto& image = *images[i-1];
-            if (image.background!=bg || !image.frame.same_view(view,w,h) || !same_scene(image.frame,scene)) continue;
+            if (image.background!=bg || !same_pixels(image.frame,view,w,h) || !same_scene(image.frame,scene)) continue;
             bytes -= image.bytes();
             auto found = std::move(images[i-1]);
             images.erase(images.begin()+i-1);
+            found->frame.view=view;
             ++hits;
             return found;
         }

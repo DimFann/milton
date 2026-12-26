@@ -80,7 +80,7 @@ struct PortableCanvas {
             auto bg = job.bg;
             job.gpu = job.device && job.owner->init_compute(job.precision,false,job.device)
                 && job.owner->compute.prepare(scene,view,
-                framework_rgba(bg.r,bg.g,bg.b,1),w,h,&job.stop);
+                framework_rgba(bg.r,bg.g,bg.b,1),w,h,&job.stop,bool(job.working.value));
             if (!job.gpu) f = {};
             job.success = job.gpu || mlt::render(scene,view,w,h,f,&job.stop,128,job.precision);
             job.done.store(true);
