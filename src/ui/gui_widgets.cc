@@ -8,7 +8,7 @@ static void update_button_bounds(ColorPicker* picker, f32 ui_scale);
 extern "C" {
 #include "stb_image.h"
 }
-#include "icons.gen.h"
+
 #if defined(_WIN32)
 #pragma warning(pop)
 #endif

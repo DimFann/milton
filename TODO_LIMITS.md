@@ -60,6 +60,12 @@ Extreme coordinates beyond the float projection budget still use the sampled
 clipper. Rotating elliptical tips interpolate the axis locally, so exact edge
 agreement with OpenGL's subdivided rotation is not guaranteed.
 
+Both editor backends run FXAA after composition. Compare display captures
+or exports to assess final edge quality. Eyedropper readback is unfiltered.
+Vulkan also checks other channels when green misses a color or alpha edge.
+At high precision, dithering before the Vulkan edge pass can move a pixel
+across a contrast threshold when cached strips have different origins.
+
 #### Dense bristle baseline
 
 On an RTX 5080, a 779-stroke scene with 49,796 tips produced these RGBA8

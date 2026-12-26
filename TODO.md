@@ -113,6 +113,7 @@ The custom callback replaces built-in compositing and owns any effect logic.
 | Brush blur and opacity smoothing | Use Gaussian weights with the OpenGL brush sigma (one sixth of the projected radius). Only bins under the brush and its sampling margin pause for filtering. |
 | Layer blur | Use separable box weights with fractional outer taps. |
 | Spectral blur | Encode seven pigment bands per filter footprint using the CPU model's tables. Filter and decode on the GPU. |
+| Canvas antialiasing | Run FXAA on textured canvas draws before the UI. Filter native export pixels before scaling, with a 28-pixel margin at internal tile borders. |
 | Eyedropper, membrane and save preview | Read the completed GPU image on demand or reuse the CPU pixels. |
 | Image and video export | Render an independent snapshot offscreen. For fractional crops, resample the integer zoom on the GPU before readback. Final lasso clipping and file encoding remain on the CPU. |
 | Navigation cache | Reproject recent views during motion, then restore or redraw the settled view. |
@@ -134,12 +135,14 @@ See [rendering limits](TODO_LIMITS.md) for filter approximations, GPU
 recovery and export limits.
 
 The normal build embeds the checked-in shaders through shadergen.
+Changes to edge.glsl require rebuilding both finish.spv and present.spv.
 Regenerate them from the repository root with these commands.
 
 ```sh
 glslangValidator -V -Os src/shaders/compute/canvas.comp -o src/shaders/compute/canvas.spv
 glslangValidator -V -Os -DHIGH_PRECISION src/shaders/compute/canvas.comp -o src/shaders/compute/canvas16.spv
 glslangValidator -V -Os src/shaders/compute/finish.comp -o src/shaders/compute/finish.spv
+glslangValidator -V -Os src/shaders/compute/present.frag -o src/shaders/compute/present.spv
 ```
 
 ## Validation reference

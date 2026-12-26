@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "edge.glsl"
 // Resolve a floating point canvas or deform the last presented image.
 // Coordinates are top-down, matching the SDL renderer and pointer events.
 layout(local_size_x=8,local_size_y=8) in;
@@ -27,7 +29,10 @@ void main() {
     vec2 uv=samplePoint/vec2(size);
     // Fractional exports sample a centered subrectangle of the integer zoom.
     if (options.x==0 && options.z!=0) uv=(uv-0.5)*motion[0].xy+0.5+motion[0].zw;
-    vec4 color=textureLod(source,uv,0);
+    vec4 color;
+    if (options.x==0 && options.w==1) color=smoothCanvas(source,uv);
+    else if (options.x==0 && options.w==2) color=sampleStraight(source,uv);
+    else color=textureLod(source,uv,0);
     vec3 rgb=color.rgb;
     if (options.y!=0) {
         float noise=fract(52.982*fract(dot(vec2(p),vec2(0.06711056,0.00583715))));

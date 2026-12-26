@@ -678,9 +678,34 @@ static bool test_portable_effects(Milton* m,int size)
         m->view->pan_center.x=step;
         VK_CHECK(render() && !state.replay && !r->portable_pending && sample());
         VK_CHECK(sampled[4*((size/2)*size+size+3-step)+1]>5);
-        VK_CHECK(portable_export(m,reference.data(),*m->view,1));
+        // Check both stages independently. Sampling reads unfiltered paint.
+        // The displayed crop and exported image include the edge pass.
+        PortableCanvas raw;
+        auto bg=m->view->background_color;
+        VK_CHECK(raw.init_compute(r->portable_precision)
+            && raw.compute.export_pixels(reference.data(),raw.snapshot(m),canvas_viewport(*m->view,1),
+                framework_rgba(bg.r,bg.g,bg.b,1),size,size));
         for (size_t i=0;i<reference.size();++i)
             VK_CHECK(abs(int(sampled[i])-reference[i])<=2);
+        // Use identical inputs for the two FXAA implementations. The
+        // high-precision cache dithers relative to each strip's origin,
+        // which can change which side of a contrast threshold wins.
+        VK_CHECK(SDL_UpdateTexture(v.canvas,nullptr,reference.data(),size*4));
+        v.show_computed=false;
+        bool drawn=v.draw_canvas();
+        v.show_computed=true;
+        VK_CHECK(drawn && portable_export(m,reference.data(),*m->view,1));
+        auto* surface=SDL_RenderReadPixels(v.renderer,nullptr);
+        VK_CHECK(surface);
+        bool match=SDL_ConvertPixels(size,size,surface->format,surface->pixels,surface->pitch,
+                                     SDL_PIXELFORMAT_RGBA32,export_pixels.data(),size*4);
+        SDL_DestroySurface(surface);
+        VK_CHECK(match);
+        for (size_t i=0;i<reference.size();++i)
+            if(abs(int(export_pixels[i])-reference[i])>2) {
+                fprintf(stderr,"Pan %d size %d at %zu raw %d draw %d export %d\n",step,size,i,sampled[i],export_pixels[i],reference[i]);
+                return false;
+            }
         VK_CHECK(warm());
     }
     VK_CHECK(render() && !state.margin.job && !state.margin.due);
@@ -843,6 +868,52 @@ static bool test_portable_effects(Milton* m,int size)
     return true;
 }
 
+// An opaque blue fill on black has no green contrast. Its sloped edge
+// must still receive fractional coverage on screen and in a transparent
+// export. Keep interior samples sharp and straight-alpha colors saturated.
+static bool test_vulkan_edges(int size)
+{
+    auto& v=vulkan_presenter;
+    auto scene=std::make_shared<mlt::Scene>();
+    auto fill=std::make_shared<mlt::Stroke>();
+    fill->brush.mode=mlt::PaintMode::fill;
+    fill->brush.rgba=0x0000ffff;
+    fill->centered_mask=true;
+    fill->samples.push_back({{0,0}});
+    fill->masks.push_back({{{0,0},{size,0},{size,90},{0,26}}});
+    if (!fill->prepare()) return false;
+    scene->strokes.push_back(fill);
+    mlt::Snapshot snap{scene,0,scene};
+    mlt::Viewport view{};
+    view.units_per_pixel=1;
+    PortableCanvas state;
+    std::vector<u8> pixels(size*size*4);
+    if (!state.init_compute(false,true)
+        || !state.compute.export_pixels(pixels.data(),snap,view,255,size,size)
+        || !SDL_UpdateTexture(v.canvas,nullptr,pixels.data(),4*size)
+        || !v.draw_canvas()) return false;
+    auto* surface=SDL_RenderReadPixels(v.renderer,nullptr);
+    if (!surface) return false;
+    int partial=0;
+    bool ok=true;
+    for (int x=8;x<size-8;++x) for (int y=0;y<size;++y) {
+        u8 c[4];
+        if (!SDL_ReadSurfacePixel(surface,x,y,c,c+1,c+2,c+3)) { ok=false; continue; }
+        if (y<20 && c[2]!=255) ok=false;
+        if (y>95 && c[2]!=0) ok=false;
+        if (c[2]>0 && c[2]<255) ++partial;
+    }
+    SDL_DestroySurface(surface);
+    if (!ok || partial<32 || !state.compute.export_pixels(pixels.data(),snap,view,0,size,size,
+        &state.finish,size,size,size,size,0,0,true) || state.compute.recovered_tiles) return false;
+    partial=0;
+    for (size_t i=0;i<pixels.size();i+=4) if (pixels[i+3] && pixels[i+3]<255) {
+        if (pixels[i+2]!=255) return false;
+        ++partial;
+    }
+    return partial>=32;
+}
+
 // Exercise Vulkan without a GL context independently of user files and settings.
 static bool test_vulkan_presenter(bool check_gl_restart = true)
 {
@@ -863,6 +934,7 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         auto* target = SDL_CreateTexture(v.renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_TARGET,size,size);
         ok = target && SDL_SetRenderTarget(v.renderer,target);
         if (!ok) break;
+        if (size==128 && !test_vulkan_edges(size)) { fprintf(stderr,"Vulkan edge filter failed\n"); return false; }
         auto backend = std::make_unique<RenderBackend>();
         auto layer = std::make_unique<Layer>();
         auto editor = std::make_unique<Milton>();
@@ -946,10 +1018,15 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         if (ok) {
             v2i out{2*size+5,2*size+1};
             std::vector<u8> scaled(out.w*out.h*4), expected(scaled.size());
+            // The native export includes the final canvas edge filter.
+            // The eyedropper data above intentionally precedes that pass.
+            if (!portable_export(editor.get(),data.data(),view,1)) return false;
             gpu_resample_export(data.data(),{size,size},size,size,expected.data(),out);
             ok = gpu_render_image_to_buffer(editor.get(),scaled.data(),rect_from_xywh(0,0,size,size),out,1,nullptr);
-            for (size_t i=0;ok && i<scaled.size();++i)
-                ok = abs(int(scaled[i])-int(expected[i]))<=3;
+            for (size_t i=0;ok && i<scaled.size();++i) if (abs(int(scaled[i])-int(expected[i]))>3) {
+                fprintf(stderr,"Native crop mismatch at %zu: GPU %u CPU %u\n",i,scaled[i],expected[i]);
+                ok=false;
+            }
             if (!ok) fprintf(stderr,"Image resolution export failed\n");
             ImageTiles plan;
             ok=ok && plan.init(editor.get(),rect_from_xywh(0,0,size,size),out,73);

@@ -1,7 +1,10 @@
 #include "imgui_impl_sdlrenderer3.h"
+#include "icons.gen.h"
 
 struct VulkanPresenter {
     SDL_Renderer* renderer = nullptr;
+    SDL_GPUShader* edge_shader = nullptr;
+    SDL_GPURenderState* edge_state = nullptr;
     unsigned next_icon = 1;
     SDL_Texture* canvas = nullptr;
     // SDL may defer uploads to its next renderer submission. Keep those
@@ -112,7 +115,21 @@ struct VulkanPresenter {
     {
         if (!window) return false;
         renderer = mlt::create_renderer(window,mlt::GraphicsBackend::Vulkan);
-        return renderer != nullptr;
+        if (!renderer) return false;
+        SDL_GPUShaderCreateInfo shader{};
+        shader.code=g_compute_present_spv;
+        shader.code_size=sizeof(g_compute_present_spv);
+        shader.entrypoint="main";
+        shader.format=SDL_GPU_SHADERFORMAT_SPIRV;
+        shader.stage=SDL_GPU_SHADERSTAGE_FRAGMENT;
+        shader.num_samplers=1;
+        edge_shader=SDL_CreateGPUShader(device(),&shader);
+        SDL_GPURenderStateCreateInfo state{};
+        state.fragment_shader=edge_shader;
+        if (edge_shader) edge_state=SDL_CreateGPURenderState(renderer,&state);
+        if (edge_state) return true;
+        close();
+        return false;
     }
 
     void close()
@@ -121,6 +138,10 @@ struct VulkanPresenter {
         projections.clear();
         opening = logo = warp = moving = nullptr;
         show_warp = false;
+        if (edge_state) SDL_DestroyGPURenderState(edge_state);
+        if (edge_shader) SDL_ReleaseGPUShader(device(),edge_shader);
+        edge_state=nullptr;
+        edge_shader=nullptr;
         if (renderer) SDL_DestroyRenderer(renderer);
         renderer = nullptr;
         next_icon = 1;
@@ -183,7 +204,7 @@ struct VulkanPresenter {
         }
     }
 
-    bool draw_canvas()
+    bool draw_artwork()
     {
         if (!SDL_SetRenderDrawColor(renderer,0,0,0,255) || !SDL_RenderClear(renderer)) return false;
         if (!projections.empty()) {
@@ -196,6 +217,16 @@ struct VulkanPresenter {
             return false;
         if (moving && projections.empty() && !opening && !SDL_RenderTexture(renderer,moving,nullptr,nullptr))
             return false;
+        return true;
+    }
+
+    bool draw_canvas()
+    {
+        // Filter only the final textured draws. Keep history, cached
+        // projections and eyedropper samples free of repeated filtering.
+        if (!SDL_SetGPURenderState(renderer,edge_state)) return false;
+        bool ok=draw_artwork();
+        if (!SDL_SetGPURenderState(renderer,nullptr) || !ok) return false;
         if (opening) overlay_opening();
         return true;
     }

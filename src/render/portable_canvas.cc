@@ -305,9 +305,14 @@ static bool portable_export(Milton* m, u8* dst, const CanvasView& view, float al
     bool precise = m->renderer->portable_precision;
     bool scaling = resolution.w>0;
     auto bg = view.background_color;
-    if (state.init_compute(precise,scaling)
+    if (!scaling) {
+        resolution=size;
+        crop_w=size.w;
+        crop_h=size.h;
+    }
+    if (state.init_compute(precise,true)
         && state.compute.export_pixels(dst,scene,viewport,framework_rgba(bg.r,bg.g,bg.b,alpha),
-            size.w,size.h,scaling ? &state.finish : nullptr,resolution.w,resolution.h,crop_w,crop_h,ox,oy))
+            size.w,size.h,&state.finish,resolution.w,resolution.h,crop_w,crop_h,ox,oy,true))
         return true;
     // The image exporter retries at native resolution before CPU resampling.
     if (scaling || !mlt::render(scene,viewport,size.w,size.h,state.frame,nullptr,128,precise))

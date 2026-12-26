@@ -250,9 +250,9 @@ struct ImageTiles {
         double sx=source_w/resolution.w,sy=source_h/resolution.h;
         double u=(output.screen_size.w-source_w)*0.5+x*sx;
         double v=(output.screen_size.h-source_h)*0.5+y*sy;
-        // Vulkan derives its own filter halo in compute. GL needs input
-        // pixels beyond each internal border for filters and antialiasing.
-        int pad=m->renderer->portable_canvas ? 1 : margin;
+        // Vulkan computes blur halos internally. FXAA preset 39 can
+        // search 26.5 source pixels plus the linear sampling footprint.
+        int pad=m->renderer->portable_canvas ? 28 : margin;
         int left=max(0,int(floor(u))-pad), top=max(0,int(floor(v))-pad);
         int right=min(output.screen_size.w,int(ceil(u+sx*size.w))+pad);
         int bottom=min(output.screen_size.h,int(ceil(v+sy*size.h))+pad);

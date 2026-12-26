@@ -646,9 +646,10 @@ public:
     // crosses the GPU/CPU boundary, even for fractional crops.
     bool export_pixels(void* pixels,const Snapshot& scene,const Viewport& view,Word background,
                        int w,int h,ComputeFinish* scaler=nullptr,int out_w=0,int out_h=0,
-                       double crop_w=0,double crop_h=0,double offset_x=0,double offset_y=0) {
+                       double crop_w=0,double crop_h=0,double offset_x=0,double offset_y=0,bool antialias=false) {
         if (!pixels || !rasterize(scene,view,background,w,h)) return false;
         SDL_GPUTexture* scaled = nullptr;
+        SDL_GPUTexture* filtered = nullptr;
         if (scaler) {
             if (out_w<=0 || out_h<=0 || std::uint64_t(out_w)*out_h>(1ull<<26)) return false;
             SDL_GPUTextureCreateInfo info{};
@@ -660,22 +661,38 @@ public:
             info.num_levels = info.layer_count_or_depth = 1;
             scaled = SDL_CreateGPUTexture(device,&info);
             if (!scaled) return false;
+            // Search along the native pixel grid. Running the edge search
+            // at fractional output positions makes its decisions depend on
+            // crop phase and can introduce bands across smooth gradients.
+            if (antialias && (out_w!=w || out_h!=h || crop_w!=w || crop_h!=h || offset_x || offset_y)) {
+                info.width=w;
+                info.height=h;
+                info.usage|=SDL_GPU_TEXTUREUSAGE_SAMPLER;
+                filtered=SDL_CreateGPUTexture(device,&info);
+                if (!filtered) { SDL_ReleaseGPUTexture(device,scaled); return false; }
+            }
         }
         bool ok = false;
         if (auto* cmd = SDL_AcquireGPUCommandBuffer(device)) {
             resolve_color(cmd);
             if (scaled) {
                 ComputeFinish::Params params{};
+                if (filtered) {
+                    params.reserved[1]=1;
+                    scaler->dispatch(cmd,output,filtered,w,h,params);
+                }
                 params.reserved[0] = 1;
+                params.reserved[1] = filtered ? 2 : int(antialias);
                 params.motion[0][0] = float(crop_w/w);
                 params.motion[0][1] = float(crop_h/h);
                 params.motion[0][2] = float(offset_x/w);
                 params.motion[0][3] = float(offset_y/h);
-                scaler->dispatch(cmd,output,scaled,out_w,out_h,params);
+                scaler->dispatch(cmd,filtered ? filtered : output,scaled,out_w,out_h,params);
             }
             ok = SDL_SubmitGPUCommandBuffer(cmd) && (scaled ? download(pixels,scaled,out_w,out_h)
                                                            : download(pixels,output,width,height));
         }
+        if (filtered) SDL_ReleaseGPUTexture(device,filtered);
         if (scaled) SDL_ReleaseGPUTexture(device,scaled);
         return ok;
     }
