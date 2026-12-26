@@ -30,13 +30,13 @@ selection_export_bounds(CanvasView* view, const StrokeMask* region, Rect* bounds
 
 void
 selection_clip_export(CanvasView* view, const StrokeMask* region, Rect bounds,
-                      v2i resolution, u8* pixels, v4f background)
+                      v2i resolution, u8* pixels, v4f background, i32 first_row, i32 rows)
 {
     std::vector<SelOverlayPoint> polygon(region->count);
     i32 width = resolution.w;
-    i32 height = resolution.h;
+    i32 height = rows<0 ? resolution.h : rows;
     double scale_x = width / (double)(bounds.right - bounds.left);
-    double scale_y = height / (double)(bounds.bottom - bounds.top);
+    double scale_y = resolution.h / (double)(bounds.bottom - bounds.top);
     u8 rgba[4];
     for ( int channel = 0; channel < 4; ++channel ) {
         rgba[channel] = (u8)lroundf(clamp(background.d[channel], 0.0f, 1.0f) * 255.0f);
@@ -61,7 +61,7 @@ selection_clip_export(CanvasView* view, const StrokeMask* region, Rect bounds,
     std::vector<double> crossings;
     crossings.reserve(polygon.size());
     for ( i32 y = 0; y < height; ++y ) {
-        double sample_y = y + 0.5;
+        double sample_y = first_row + y + 0.5;
         crossings.clear();
         for ( i32 i = 0, j = region->count - 1; i < region->count; j = i++ ) {
             const SelOverlayPoint& a = polygon[j];

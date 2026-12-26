@@ -68,7 +68,7 @@ enum StrokeFlag
 };
 
 static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
-enum { STROKE_MASK_MAX_DEPTH = 8 };  // One stencil bit per chain level.
+enum { STROKE_MASK_MAX_DEPTH = 1024 };  // Bound recursion in legacy editing and persistence.
 
 // Immutable canvas-space selection polygon that clips a stroke's pixels (even-odd fill).
 // A pixel passes when it is inside the polygon (outside when inverted) and passes the parent chain.

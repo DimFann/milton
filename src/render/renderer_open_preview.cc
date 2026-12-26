@@ -163,6 +163,10 @@ gpu_draw_open_preview(RenderBackend* r, u32 now)
 {
     auto& p = r->opening;
     if ( !gpu_open_preview_active(r) ) { return; }
+    // The window manager can clamp a restored window before the first
+    // presentation. Accept that size without cancelling asynchronous replay.
+    // Camera movement, edits and later resizes still invalidate the preview.
+    if (!p.visible && !p.presented) p.view.screen_size=r->tile_view.screen_size;
     if ( (r->tile_working && r->tile_working->num_points) || r->preview_background
          || r->liquefy_preview_valid || memcmp(&p.view, &r->tile_view, sizeof(CanvasView))
          || (r->flags & (RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_SELECTION_TRANSFORMING

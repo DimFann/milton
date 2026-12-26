@@ -559,6 +559,7 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
     cache->entries[index].ready = false;
     TileBounds bounds = {(x * CANVAS_TILE_SIZE - 1) * scale, (y * CANVAS_TILE_SIZE - 1) * scale,
                          ((x + 1) * CANVAS_TILE_SIZE + 1) * scale, ((y + 1) * CANVAS_TILE_SIZE + 1) * scale};
+    const TileBounds core=bounds;
     i64 expansion = 0;
     for ( const ReplayCacheEffect& effect : scene.effects ) {
         if ( effect.enabled && effect.type == LayerEffectType_BLUR ) {
@@ -577,11 +578,18 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
         lower_paint |= (key.flags & StrokeFlag_ERASER) != 0;
         if ( key.flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH) ) {
             i64 halo = (i64)ceil(0.6 * key.brush.radius / scale) + 3;
-            expansion += halo;
-            bounds.left -= halo * scale; bounds.right += halo * scale;
-            bounds.top -= halo * scale; bounds.bottom += halo * scale;
+            // Only pixels actually touched by this brush read the previous
+            // image. Repeated local blur must not expand every side forever.
+            i64 reach=halo*scale;
+            bounds.left=min(bounds.left,max(bounds.left,key.bounds.left)-reach);
+            bounds.top=min(bounds.top,max(bounds.top,key.bounds.top)-reach);
+            bounds.right=max(bounds.right,min(bounds.right,key.bounds.right)+reach);
+            bounds.bottom=max(bounds.bottom,min(bounds.bottom,key.bounds.bottom)+reach);
         }
     }
+    i64 extent=max(max(core.left-bounds.left,core.top-bounds.top),
+                   max(bounds.right-core.right,bounds.bottom-core.bottom));
+    expansion=extent/scale+(extent%scale!=0);
     for ( i64 a = 0, b = keys.count - 1; a < b; ++a, --b ) { swap(keys[a], keys[b]); }
     bool paint_matches = cache->entries[index].paint_valid;
     CanvasTile& previous = cache->entries[index];

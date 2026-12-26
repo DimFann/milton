@@ -234,7 +234,7 @@ milton_write_canvas(Milton* milton)
                               ++stroke_i ) {
                             Stroke* stroke = get(&layer->strokes, stroke_i);
                             mlt_assert(stroke->num_points > 0);
-                            if ( stroke->num_points > 0 && stroke->num_points <= STROKE_MAX_POINTS ) {
+                            if ( stroke->num_points > 0 && stroke->num_points <= STROKE_EDIT_POINTS ) {
                                 if ( !write_brushes(&stroke->brush, 1, fd, milton_binary_version) ||
                                      !write_data(&stroke->flags, sizeof(stroke->flags), 1, fd) ||
                                      !write_data(&stroke->num_points, sizeof(i32), 1, fd) ||
@@ -612,83 +612,6 @@ write_func(void* context, void* data, int size)
     }
 }
 
-void
-milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h)
-{
-    int len = 0;
-    {
-        size_t sz = PATH_STRLEN(fname);
-        if ( sz > ((1u << 31) -1) ) {
-            milton_die_gracefully(loc(TXT_fatal_path_length));
-        }
-        len = (int)sz;
-    }
-    size_t ext_sz = ( len+1 ) * sizeof(PATH_CHAR);
-    PATH_CHAR* fname_copy = (PATH_CHAR*)mlt_calloc(ext_sz, 1, "Strings");
-    fname_copy[0] = '\0';
-    PATH_STRCPY(fname_copy, fname);
-
-    // NOTE: This should work with unicode.
-    int ext_len = 0;
-    PATH_CHAR* ext = fname_copy + len;
-    b32 found = false;
-    {
-        int safety = len;
-        while ( *--ext != '.' ) {
-            if( safety-- == 0 ) {
-                break;
-            }
-        }
-        if ( safety > 0 ) {
-            found = true;
-            ext_len = len - safety;
-            ++ext;
-        }
-    }
-
-    if ( found ) {
-        for ( int i = 0; i < ext_len; ++i ) {
-            PATH_CHAR c = ext[i];
-            ext[i] = PATH_TOLOWER(c);
-        }
-
-        FILE* fd = NULL;
-
-        fd = platform_fopen(fname, TO_PATH_STR("wb"));
-
-        if ( fd ) {
-            if ( !PATH_STRCMP(ext, TO_PATH_STR("png")) ) {
-                stbi_write_png_to_func(write_func, &fd, w, h, 4, buffer, 0);
-            }
-            else if ( !PATH_STRCMP(ext, TO_PATH_STR("jpg")) || !PATH_STRCMP(ext, TO_PATH_STR("jpeg")) ) {
-                tje_encode_with_func(write_func, &fd, 3, w, h, 4, buffer);
-            }
-            else {
-                platform_dialog(loc(TXT_dialog_file_extension_not_handled_by_milton_n), loc(TXT_ui_info));
-            }
-
-            // !! fd might have been set to NULL if write_func failed.
-            if ( fd ) {
-                if ( ferror(fd) ) {
-                    platform_dialog(loc(TXT_dialog_unknown_error_when_writing_to_file), loc(TXT_dialog_unknown_error));
-                }
-                else {
-                    platform_dialog(loc(TXT_dialog_image_exported_successfully), loc(TXT_dialog_success_message));
-                }
-                fclose(fd);
-            }
-            else {
-                platform_dialog(loc(TXT_dialog_file_created_but_there_was_an_error_writing), loc(TXT_error));
-            }
-        }
-        else {
-            platform_dialog ( loc(TXT_dialog_could_not_open_file), loc(TXT_error) );
-        }
-    }
-    else {
-        platform_dialog(loc(TXT_dialog_file_name_missing_extension_n), loc(TXT_error));
-    }
-    mlt_free(fname_copy, "Strings");
-}
+#include "image_writer.cc"
 
 b32

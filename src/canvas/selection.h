@@ -46,7 +46,7 @@ StrokeMask* selection_region(Milton* milton);
 const StrokeMask* selection_export_region(const Milton* milton);
 bool        selection_export_bounds(CanvasView* view, const StrokeMask* region, Rect* bounds);
 void        selection_clip_export(CanvasView* view, const StrokeMask* region, Rect bounds,
-                                  v2i resolution, u8* pixels, v4f background);
+                                  v2i resolution, u8* pixels, v4f background, i32 first_row=0, i32 rows=-1);
 void        selection_disarm_lasso(Milton* milton);  // Called when another tool is activated
 // Cursor the selection wants at the pointer: 0 = none (normal tool cursor), 1 = lasso, 2 = regular arrow.
 i32         selection_cursor(Milton* milton);

@@ -56,7 +56,7 @@ struct Stroke {
 
     bool prepare()
     {
-        if (samples.empty() || !brush.valid() || masks.size() > 8) return false;
+        if (samples.empty() || !brush.valid()) return false;
         for (const auto& mask : masks) if (mask.points.size() < 3) return false;
         bounds = {samples[0].point, samples[0].point};
         for (const auto& s : samples) {

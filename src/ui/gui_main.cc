@@ -550,10 +550,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
             if ( has_bounds ) {
                 i64 raster_w = bounds.right - bounds.left;
                 i64 raster_h = bounds.bottom - bounds.top;
-                float viewport_limits[2] = {};
-                gpu_get_viewport_limits(milton->renderer, viewport_limits);
                 v2l extent = {raster_w, raster_h};
-                v2i limits = {(i32)viewport_limits[0], (i32)viewport_limits[1]};
+                v2i limits = {65535,65535};
                 ImGui::Text("%s: %lldx%lld", loc(TXT_current_selection),
                             (long long)raster_w, (long long)raster_h);
                 if ( !gui_export_resolution(exporter, extent, limits) ) {
@@ -567,22 +565,9 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     ImGui::RadioButton(loc(TXT_transparent_background), &radio_v, 1);
 
                     if ( ImGui::Button(loc(TXT_export_selection_to_image_DOTS)) ) {
-                        u8* buffer = (u8*)mlt_calloc(1, (size_t)w * h * 4, "Bitmap");
-                        if ( buffer ) {
-                            if ( gpu_render_image_to_buffer(milton, buffer, bounds, exporter->resolution,
-                                                            radio_v == 1 ? 0.0f : 1.0f, selection) ) {
-                                opened = false;
-                                PATH_CHAR* fname = platform_save_dialog(FileKind_IMAGE);
-                                if ( fname ) {
-                                    milton_save_buffer_to_file(fname, buffer, w, h);
-                                }
-                            } else {
-                                platform_dialog(loc(TXT_dialog_cannot_export_this_selection_invalid_dimensions_or_canvas),
-                                                loc(TXT_dialog_export_error));
-                            }
-                            mlt_free(buffer, "Bitmap");
-                        } else {
-                            platform_dialog(loc(TXT_MSG_memerr_did_not_write), loc(TXT_error));
+                        if (PATH_CHAR* path=platform_save_dialog(FileKind_IMAGE)) {
+                            pending_image={path,bounds,{w,h},radio_v ? 0.f : 1.f,selection};
+                            opened=false;
                         }
                     }
                 }

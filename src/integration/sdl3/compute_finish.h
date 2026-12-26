@@ -1,5 +1,6 @@
 #pragma once
 #include <SDL3/SDL.h>
+#include <cmath>
 
 namespace mlt {
 
@@ -82,10 +83,38 @@ public:
         }
         auto* cmd = SDL_AcquireGPUCommandBuffer(device);
         if (!cmd) return false;
-        dispatch(cmd,src,scratch,width,height,params);
+        // Initialize a new preview once. Subsequent batches only sample
+        // and copy the union of the displaced footprints, including the
+        // bilinear fringe. The shader still samples the full source.
+        if (src!=dest) {
+            auto* copy=SDL_BeginGPUCopyPass(cmd);
+            SDL_GPUTextureLocation from{src},to{dest};
+            SDL_CopyGPUTextureToTexture(copy,&from,&to,width,height,1,false);
+            SDL_EndGPUCopyPass(copy);
+        }
+        double left=width,top=height,right=0,bottom=0;
+        for (int i=0;i<params.count;++i) {
+            const auto& m=params.motion[i];
+            double reach=params.radius[i][0]+std::hypot(double(m[2]),double(m[3]))+1;
+            left=std::fmin(left,m[0]-reach);
+            top=std::fmin(top,m[1]-reach);
+            right=std::fmax(right,m[0]+reach);
+            bottom=std::fmax(bottom,m[1]+reach);
+        }
+        if (right<=0 || bottom<=0 || left>=width || top>=height)
+            return SDL_SubmitGPUCommandBuffer(cmd);
+        Uint32 x=Uint32(std::fmax(left,0)),y=Uint32(std::fmax(top,0));
+        Uint32 w=Uint32(std::fmin(std::ceil(right),width))-x;
+        Uint32 h=Uint32(std::fmin(std::ceil(bottom),height))-y;
+        Params local=params;
+        local.reserved[0]=x;
+        local.reserved[1]=y;
+        dispatch(cmd,src,scratch,w,h,local);
         auto* copy = SDL_BeginGPUCopyPass(cmd);
         SDL_GPUTextureLocation from{scratch}, to{dest};
-        SDL_CopyGPUTextureToTexture(copy,&from,&to,width,height,1,false);
+        from.x=to.x=x;
+        from.y=to.y=y;
+        SDL_CopyGPUTextureToTexture(copy,&from,&to,w,h,1,false);
         SDL_EndGPUCopyPass(copy);
         return SDL_SubmitGPUCommandBuffer(cmd);
     }

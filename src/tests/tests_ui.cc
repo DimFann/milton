@@ -1014,8 +1014,51 @@ test_brush_resize_priority()
 
 
 static bool
+test_image_writer()
+{
+    PATH_CHAR dir[MAX_PATH]{},path[MAX_PATH]{};
+    if (!platform_create_temp_directory(TO_PATH_STR("export"),dir,MAX_PATH)) return false;
+    int length=PATH_SNPRINTF(path,MAX_PATH,TO_PATH_STR("%s/output.png"),dir);
+    bool ok=length>0 && length<MAX_PATH;
+    // A scanline spanning several deflate blocks, followed by another band.
+    v2i size{17000,3};
+    std::vector<u8> pixels(size.w*size.h*4);
+    for (size_t i=0;i<pixels.size();++i) pixels[i]=u8(i*31);
+    for (bool stream:{false,true}) {
+        ImageWriter writer;
+        ok=ok && writer.open(path,size)==TXT_Count;
+        if (!ok) break;
+        if (stream) {
+            writer.stream=true;
+            ok=writer.header() && writer.rows(pixels.data(),1)
+                && writer.rows(pixels.data()+size.w*4,2);
+        } else ok=writer.rows(pixels.data(),size.h);
+        ok=ok && writer.finish();
+        if (!ok) break;
+        // A failed replacement must leave the previous complete file intact.
+        {
+            ImageWriter interrupted;
+            ok=interrupted.open(path,size)==TXT_Count && !interrupted.finish();
+        }
+        FILE* file=platform_fopen(path,TO_PATH_STR("rb"));
+        if (!file) { ok=false; break; }
+        std::vector<u8> encoded(pixels.size()+4096);
+        int bytes=(int)fread(encoded.data(),1,encoded.size(),file);
+        fclose(file);
+        int w=0,h=0,c=0;
+        auto* decoded=stbi_load_from_memory(encoded.data(),bytes,&w,&h,&c,4);
+        ok=ok && decoded && w==size.w && h==size.h && !memcmp(decoded,pixels.data(),pixels.size());
+        stbi_image_free(decoded);
+    }
+    if (length>0 && length<MAX_PATH) persist_remove_file(path);
+    platform_remove_temp_directory(dir);
+    return ok;
+}
+
+static bool
 test_export_resolution()
 {
+    if (!test_image_writer()) { fprintf(stderr,"Image writer failed\n"); return false; }
     v2l landscape = {3, 2};
     v2i limits = {4096, 4096};
     auto matches = [](v2i size, i32 width, i32 height) {

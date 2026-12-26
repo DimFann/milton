@@ -16,6 +16,7 @@ layout(set=2,binding=0,std140) uniform Tile {
     ivec4 area; // padded width, height, output origin x,y
     int pad, levels, phase, cellSize;
     ivec4 region;
+    int partial;
 };
 float number(uint i) { return uintBitsToFloat(data[i]); }
 vec4 over(vec4 dst,vec4 src,bool preserve) {
@@ -41,13 +42,11 @@ float dab(uint i,vec2 p,float hardness,float corner,bool rect) {
     return number(i+6)*clamp((0.5-dist)/max(1.0,minor*(1-hardness)),0,1);
 }
 
-bool selected(uint index,vec2 pixel) {
-    uint masks=data[index+6];
-    if (masks==0) return true;
+bool selected(uint i,vec2 pixel) {
+    uint masks=data[i++];
     vec2 q=(pixel-vec2(number(1),number(2)))*vec2(number(6),1);
     vec2 p=mat2(number(3),number(4),-number(4),number(3))*q;
     p=round(p*number(5))/number(5);
-    uint i=index+7;
     for (uint m=0;m<masks;++m) {
         uint count=data[i++];
         bool inside=data[i++]!=0;
@@ -132,7 +131,17 @@ void main() {
     uint cursor=data[77+cell], end=data[78+cell];
     if (phase==0) for (int i=9;i<levels;i++) work[i*n+pos]=vec4(0);
     for (int i=0;i<9;i++) stack[i]=vec4(0);
-    if (phase!=0) {
+    uint consumed=0;
+    float coverage=0;
+    if (phase==4) {
+        for (int i=0;i<min(9,levels);i++) stack[i]=work[i*n+pos];
+    } else if (phase==3) {
+        vec4 state=work[meta];
+        cursor=uint(state.x);
+        consumed=uint(state.y);
+        coverage=state.z;
+        for (int i=0;i<min(9,levels);i++) stack[i]=work[i*n+pos];
+    } else if (phase!=0) {
         vec4 state=work[meta];
         cursor=uint(state.x);
         uint index=uint(state.y), flags=data[index+2];
@@ -178,6 +187,8 @@ void main() {
             storeLayer(depth,n,pos,old);
         }
     }
+    uint lastMask=0;
+    bool inMask=false;
     while (cursor<end) {
         uint index=data[cursor++];
         int depth=int(data[index]);
@@ -189,13 +200,30 @@ void main() {
         } else {
             depth-=128;
             uint flags=data[index+2];
-            float a=(flags&8)!=0 ? 1 : 0;
+            float a=(flags&8)!=0 ? 1 : coverage;
             uint count=data[cursor++];
-            for (uint j=0;j<count && a<1;j++)
+            uint stop=min(consumed+8192u,count);
+            for (uint j=consumed;j<stop && a<1;j++)
                 a=max(a,dab(data[cursor+j],vec2(p),number(index+3),number(index+4),(flags&1)!=0));
+            // Even a fully covered pixel must consume every scheduled
+            // continuation so that a later filter sees the right state.
+            if (stop<count) {
+                for (int i=0;i<min(9,levels);i++) work[i*n+pos]=stack[i];
+                work[meta]=vec4(cursor-2,stop,a,0);
+                return;
+            }
+            coverage=0;
+            consumed=0;
             cursor+=count;
             vec4 ink=unpackUnorm4x8(data[index+1]).abgr;
-            if (a>0 && !selected(index,vec2(p))) a=0;
+            uint mask=data[index+6];
+            if (a>0 && mask!=0) {
+                if (mask!=lastMask) {
+                    inMask=selected(mask,vec2(p));
+                    lastMask=mask;
+                }
+                if (!inMask) a=0;
+            }
             ink.a*=a;
             if ((flags&32)!=0) {
                 for (int i=0;i<min(9,levels);i++) work[i*n+pos]=stack[i];
@@ -215,6 +243,10 @@ void main() {
             else dst=over(dst,ink,(flags&4)!=0);
             storeLayer(depth,n,pos,dst);
         }
+    }
+    if (partial!=0) {
+        for (int i=0;i<min(9,levels);i++) work[i*n+pos]=stack[i];
+        return;
     }
     if (any(lessThan(p,ivec2(pad))) || any(greaterThanEqual(p,area.xy-pad))) return;
     vec4 bg=unpackUnorm4x8(data[0]).abgr;

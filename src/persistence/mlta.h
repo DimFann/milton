@@ -223,7 +223,7 @@ inline bool decode(const Bytes& data, Document& output, Presentation* presentati
                 b.bristles = map;
             }
             auto count = in.read();
-            if (count > 8) return false;
+            if (count > (end - in.cursor)/56) return false;
             masks.resize(count);
             for (auto& mask : masks) {
                 if (end - in.cursor < 8) return false;

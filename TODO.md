@@ -43,7 +43,8 @@ Keep one frame per viewport to reuse unchanged tiles. For synchronous
 drawing, `SDLCanvas::draw` retains the composited texture and uploads
 the bounding rectangle of changed tiles. Call `release()` on renderer
 reset and before destroying the renderer. The CPU and Vulkan renderers cap
-individual kernel radii and cumulative tile margins at 256 pixels.
+individual kernel radii and cumulative tile margins at 512 pixels.
+See [filter limits](TODO_LIMITS.md) for workspace and chain budgets.
 Very long blur chains can approximate contributions beyond this margin.
 The custom callback replaces built-in compositing and owns any effect logic.
 
@@ -134,14 +135,14 @@ The custom callback replaces built-in compositing and owns any effect logic.
   600 ms at rest, render up to 256 pixels per side using the normal filter
   dependencies and a grid anchored to the drawing. Keep the overlap and
   refill exposed strips after moving more than half the margin. Limit the
-  retained texture to half the navigation budget and at most 64 MiB.
+  four retained edge strips to half the navigation budget and at most 64 MiB.
   Verify rotated and mirrored drags, edge pixels against fresh export,
   cancellation, sampling, scene changes and zoom invalidation.
 - [ ] Reduce synchronous work for initial frames without an embedded
   preview, resize and background changes. Retain a synchronous fallback
   for failed worker launches.
 - [ ] Measure long filter chains and video export on the local GPU. Test
-  against untiled reference images around the 256-pixel sampling limit.
+  against untiled reference images around the 512-pixel sampling limit.
 - [ ] Replace the separate editable model and close the remaining fidelity
   gaps in brush spacing, pressure, smoothing and blur.
 - [x] Retire bitmap tips, presets and their stroke history on both backends.
@@ -178,16 +179,13 @@ shares a scratch buffer of at most 121 MiB and limits background rendering
 to two outstanding tiles. Dense areas can use 8-pixel cells. Bound the
 inner loop per stroke so unrelated overlapping strokes can share a cell.
 
-Vulkan and CPU rendering share filter weights and a 256-pixel sampling
-margin. Very large kernels and long filter chains are approximated at that
-limit. OpenGL uses cascaded filters, so the results can differ slightly.
+Vulkan and CPU rendering share filter weights. See [rendering limits](TODO_LIMITS.md)
+for sampling margins and differences from OpenGL cascaded filters.
 
-Vulkan submits up to 64 filters at a time, preserving the tile's stroke
-cursor and layer stack across batches. CPU fallback covers unavailable
-GPU resources, deeper layer trees, masks over 16,384 vertices or far
-outside local precision, and tiles exceeding the 64 MiB command budget.
-Both paths limit a render to 64 megapixels. If GPU scaling fails,
-resample the source on the CPU.
+Vulkan submits up to 64 filters at a time and pages commands while retaining
+the layer stack. Deeper layers use scratch planes. A failed tile can fall
+back independently. Single surfaces remain bounded at 64 megapixels.
+Image exports use GPU-scaled tiles and localized progress on both backends.
 
 The normal build embeds the checked-in shaders through shadergen.
 Regenerate them from the repository root with these commands.

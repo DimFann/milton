@@ -40,7 +40,6 @@ PATH_CHAR* milton_get_last_canvas_fname();
 void milton_load(Milton* milton, b32 confirm_upgrade = true, b32 upgrade_resolution = true);
 u64 milton_save(Milton* milton);
 
-void milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h);
 
 b32  platform_settings_load(PlatformSettings* prefs);
 void platform_settings_save(PlatformSettings* prefs);

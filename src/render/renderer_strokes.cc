@@ -190,49 +190,8 @@ gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
     return false;
 }
 
-// Clips a mask polygon to the window [lo, hi] (relative to render_center). Returns the vertex count; *out is malloc'd.
-static i64
-gpu_clip_mask_polygon(RenderBackend* r, const StrokeMask* mask, double lo_x, double hi_x, double lo_y, double hi_y,
-                      double** out_points)
-{
-    i64 n = mask->count;
-    double* in = (double*)malloc((size_t)n * 2 * sizeof(double));
-    if ( !in ) { milton_die_gracefully(loc(TXT_fatal_mask_geometry)); }
-    for ( i64 i = 0; i < n; ++i ) {
-        in[2*i] = canvas_coordinate_difference(mask->points[i].x, r->render_center.x);
-        in[2*i + 1] = canvas_coordinate_difference(mask->points[i].y, r->render_center.y);
-    }
-    // Sutherland-Hodgman against a convex window preserves the even-odd fill inside the window.
-    for ( int edge = 0; edge < 4 && n > 0; ++edge ) {
-        int axis = edge / 2;
-        double bound = edge == 0 ? lo_x : edge == 1 ? hi_x : edge == 2 ? lo_y : hi_y;
-        double sign = (edge % 2 == 0) ? 1.0 : -1.0;
-        double* out = (double*)malloc((size_t)n * 4 * sizeof(double));  // At most two outputs per input.
-        if ( !out ) { milton_die_gracefully(loc(TXT_fatal_mask_geometry)); }
-        i64 m = 0;
-        for ( i64 i = 0; i < n; ++i ) {
-            double* a = &in[2*i];
-            double* b = &in[2*((i + 1) % n)];
-            double da = (a[axis] - bound) * sign;
-            double db = (b[axis] - bound) * sign;
-            if ( da >= 0 ) { out[2*m] = a[0]; out[2*m + 1] = a[1]; ++m; }
-            if ( (da >= 0) != (db >= 0) ) {
-                double t = da / (da - db);
-                out[2*m] = a[0] + (b[0] - a[0]) * t;
-                out[2*m + 1] = a[1] + (b[1] - a[1]) * t;
-                ++m;
-            }
-        }
-        free(in);
-        in = out;
-        n = m;
-    }
-    *out_points = in;
-    return n;
-}
-
 static void
-gpu_cook_stroke_mask(RenderBackend* r, Stroke* stroke, RenderMask* re, GLenum hint)
+gpu_cook_stroke_mask(Arena* arena, RenderBackend* r, Stroke* stroke, RenderMask* re, GLenum hint)
 {
     StrokeMask* mask = stroke->mask;
     re->enabled = mask != NULL;
@@ -254,21 +213,35 @@ gpu_cook_stroke_mask(RenderBackend* r, Stroke* stroke, RenderMask* re, GLenum hi
         lo_x = max(lo_x, -limit); hi_x = min(hi_x, limit);
         lo_y = max(lo_y, -limit); hi_y = min(hi_y, limit);
     }
+    int levels=0;
+    for (auto* level=mask;level;level=level->parent) ++levels;
+    if (levels>re->capacity) {
+        re->capacity=levels;
+        re->fans=arena_alloc_array(arena,levels,RenderMask::Fan);
+    }
     DArray<v3f> fan = {};
-    for ( StrokeMask* level = mask; level && !re->hidden; level = level->parent ) {
-        double* points = NULL;
-        i64 n = gpu_clip_mask_polygon(r, level, lo_x, hi_x, lo_y, hi_y, &points);
-        if ( n < 3 ) {
-            // The window misses the polygon: an inverted level passes everything, a normal one nothing.
-            if ( !level->inverted ) { re->hidden = true; }
-        } else if ( re->levels < STROKE_MASK_MAX_DEPTH ) {
-            i32 k = re->levels++;
-            re->first[k] = (i32)fan.count;
-            re->count[k] = (i32)n;
-            if ( !level->inverted ) { re->ref |= 1 << k; }
-            for ( i64 i = 0; i < n; ++i ) { push(&fan, v3f{ (f32)points[2*i], (f32)points[2*i + 1], 0.0f }); }
+    std::vector<mlt::ClipVertex> points;
+    for (auto* level=mask;level && !re->hidden;level=level->parent) {
+        points.clear();
+        for (i32 i=0;i<level->count;++i)
+            points.push_back({canvas_coordinate_difference(level->points[i].x,r->render_center.x),
+                              canvas_coordinate_difference(level->points[i].y,r->render_center.y)});
+        mlt::clip_polygon(points,lo_x,lo_y,hi_x,hi_y);
+        if (points.size()<3) {
+            if (!level->inverted) re->hidden=true;
+            continue;
         }
-        free(points);
+        int k=re->levels++;
+        re->fans[k]={(i32)fan.count,(i32)points.size(),!!level->inverted};
+        if (k<8 && !level->inverted) re->ref |= 1<<k;
+        for (auto pt:points) push(&fan,v3f{(f32)pt.x,(f32)pt.y,0});
+    }
+    // For a long chain an inverted fan toggles the entire clip first.
+    if (re->levels>8) {
+        push(&fan,v3f{(f32)lo_x,(f32)lo_y,0});
+        push(&fan,v3f{(f32)hi_x,(f32)lo_y,0});
+        push(&fan,v3f{(f32)hi_x,(f32)hi_y,0});
+        push(&fan,v3f{(f32)lo_x,(f32)hi_y,0});
     }
     if ( !re->hidden && fan.count ) {
         if ( !re->vbo ) { glGenBuffers(1, &re->vbo); }
@@ -327,7 +300,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             }
             first->precision_uncut_max_distance = extent;
             gpu_set_bristle_tips(r, stroke, render_element);
-            gpu_cook_stroke_mask(r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
+            gpu_cook_stroke_mask(arena, r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
             render_element->revision = ++r->stroke_revision;
             return;
         }
@@ -359,7 +332,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             return;
         }
         // The selection clips the whole stroke. All tips use the same stencil fans.
-        gpu_cook_stroke_mask(r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
+        gpu_cook_stroke_mask(arena, r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
         render_element->revision = ++r->stroke_revision;
         return;
     }
@@ -602,7 +575,6 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
 #endif
             }
             re->count = (i64)(indices_i);
-            gpu_cook_stroke_mask(r, stroke, &re->mask, hint);
             re->padding_scale = padding_scale;
             re->precision_clip_extent = precision_clip_extent;
             re->precision_tested_extent = r->precision_view_extent;
@@ -652,6 +624,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             mlt_assert(re->count > 1);
 
             arena_pop(&scratch_arena);
+            gpu_cook_stroke_mask(arena, r, stroke, &re->mask, hint);
         }
     }
 }

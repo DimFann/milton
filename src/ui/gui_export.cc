@@ -1,3 +1,13 @@
+// The main loop starts the job after the current ImGui frame is presented.
+struct PendingImageExport {
+    PATH_CHAR* path;
+    Rect bounds;
+    v2i size;
+    float alpha;
+    const StrokeMask* selection;
+};
+static PendingImageExport pending_image;
+
 static v2i
 export_linked_resolution(v2l extent, v2i limits, i32 axis, i64 requested)
 {

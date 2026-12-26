@@ -1,9 +1,10 @@
 # Rendering limits and priorities
 
-**First priority — make Merge Down independent of merge history.** A drawing
-with one visible layer can currently cross a Vulkan performance threshold and
-eventually reach an editor refusal. Both thresholds depend on how the layer
-was built. The changes below are proposed work.
+**Current priority** is removing the remaining dependency on merge history
+for isolated effects. Plain paint now compacts into a single editable layer.
+The sections below distinguish implemented behavior from open work.
+Keep copies when sharing edits with older builds. Extended mask chains and
+strokes with more than 2,048 points can exceed their MLT reader limits.
 
 ## GPU-first plan
 
@@ -16,7 +17,7 @@ extensions until profiling identifies a need.
 
 | Order | Deliverable | Why now |
 | --- | --- | --- |
-| P0 | Compact merges and render existing merged files efficiently | Even one merge can bypass OpenGL tile caching. Deep merges disable Vulkan compute. |
+| P0 | Compact merges and render existing merged files efficiently | OpenGL still bypasses tile caching for isolated groups. |
 | P1 | Share tile planning, invalidation and GPU recovery | Keep a single expensive tile from stalling opening, drawing or navigation. |
 | P2 | Preserve complete masks and fills at any zoom | Fix selection correctness and remove the stencil limit from the document. |
 | P3 | Resolve blur dependencies across tiles | Both renderers need this for accurate previews and seamless tiled exports. |
@@ -46,6 +47,21 @@ difference with a pixel comparison and a timing or memory measurement.
 
 ### Measure from P0 onward
 
+An instrumented Windows startup run used the two reported MLT drawings at
+2,528 × 1,337 and standard precision. The desktop reduced the requested
+window size before first presentation. Previously that cancelled the preview
+and Vulkan took 1,893 and 698 ms respectively from the first update to
+presentation. Accepting the initial size change kept replay asynchronous.
+Across three repeats the largest observed **subsequent** Vulkan frame gap
+during opening was 33 ms and neither document used CPU tile recovery.
+Do not infer GPU throughput from the fade duration.
+
+The 8,200 × 2,052 streamed export of the second drawing decoded successfully
+on each backend. Mean absolute channel differences between the two exports
+were 1.56 red, 1.05 green, 1.50 blue and zero alpha in 8-bit units. This is
+a comparison on one crop. A wider range of filters and transparent edges
+still needs reference coverage.
+
 - [ ] Record both backends on the same hardware, drawings, camera path and
   precision. Include the two reported MLT workloads when available and
   portable synthetic fixtures for regression tests. Keep private files out
@@ -61,24 +77,18 @@ difference with a pixel comparison and a timing or memory measurement.
 
 ## Merge Down today
 
-[Merge Down](src/canvas/selection/selection_erase.cc) moves the strokes onto
-the lower layer and wraps each input in an isolated group. This preserves
-eraser scope, layer opacity and effects. The resulting layer has full opacity
-and no layer effects. New strokes act on the entire combined image. Each merge
-adds two groups and sets depth to one plus the deeper input's depth. Saving
-and reopening preserves that structure.
+[Merge Down](src/canvas/selection/selection_erase.cc) appends compatible
+upper paint directly. Loading MLT also collapses ordered plain groups and
+removes redundant neutral wrappers. The existing undo reset remains.
+Tests cover 1,000 plain merges and compare isolated erasers, effects,
+opacity, nested merges, export and reopened files against reference pixels.
 
-| Trigger | What the user sees | Reason |
-| --- | --- | --- |
-| The first merge leaves a visible grouped layer | OpenGL can redraw more work on every edit. | The [tile cache](src/render/tile_renderer.cc) bypasses grouped layers. [Full GPU replay](src/render/renderer_frame.cc) allocates three render-size textures per active group depth. |
-| The same result participates in eight successive merges, starting from plain layers | Merge succeeds. Opening, drawing and exporting can become much slower in Vulkan. | The root is depth 0. The [GPU planner](src/integration/sdl3/compute_canvas.h) rejects depth 8 before tile culling. The [shader](src/shaders/compute/canvas.comp) has nine stack entries including the destination. Even an offscreen group in a visible layer can affect the whole view. |
-| A merge would produce depth 65 | The editor refuses the merge. The 64th successive merge still fits. | The [document model](src/canvas/canvas.h) bounds recursive group processing. The [MLT reader](src/persistence/persist_legacy.cc) also validates depth. |
-| The combined inputs already contain more than 4,094 groups | The editor refuses the merge even if the tree is shallow. | A layer can store 4,096 groups. The reader also bounds group IDs. Merging previously merged pairs can reach this independently of depth. |
-
-These are per-result limits. Eight ordinary sibling layers do not trigger
-the depth threshold. The current confirmation warns that merging clears
-undo history. It does not warn about the Vulkan threshold. The refusal
-dialog combines depth and count into one message.
+| Trigger | Behavior |
+| --- | --- |
+| Ordinary full-opacity source-over paint without effects | No new group or extra surface. Further compatible merges remain flat. |
+| An operation needs isolated input | The result keeps groups. OpenGL uses GPU replay with three temporary textures per active depth. Keep this path until grouped tile rendering matches pen, eraser and blur previews exactly. |
+| More than nine live Vulkan stack entries | Additional layers spill to GPU scratch planes. Small cores preserve space for deeper stacks. Depths 7, 8, 9 and 64 are tested. |
+| A non-append merge would exceed depth 64 or 4,096 groups before compaction | The editor still refuses it. The current recursive reader and renderer need bounds. A flat operation format is still needed to remove both checks safely. |
 
 ## P0 — Compact Merge Down into one editable layer
 
@@ -161,10 +171,12 @@ stroke list cannot preserve these cases in general.
 
 ### P1 — Share tile planning and recover on the GPU
 
-The [portable renderer](src/render/portable_canvas.cc) can retry the entire
-view on the CPU after one GPU tile fails. During opening this can leave the
-preview visible for a long time. OpenGL can abandon tile caching for full
-GPU replay when dependencies exceed its workspace. Both lose locality.
+Vulkan pages commands and subdivides overflowing tiles down to 32 pixels
+per axis. [Local recovery](src/integration/sdl3/tile_recovery.h) rasterizes
+only a failed region on the CPU and uploads it to the existing GPU image.
+A forced failure test checks the recovery count. Whole-view failures can
+still require CPU replay. OpenGL can revert to full GPU replay when its
+tile workspace or dependency limits are exceeded.
 
 - [ ] Extract the common tile requests from P0. Track world bounds, required
   input margins, edit revision and camera. Prioritize live input and visible
@@ -185,21 +197,20 @@ GPU replay when dependencies exceed its workspace. Both lose locality.
 
 ### P2 — Rasterize complex masks once
 
-[GPU encoding](src/integration/sdl3/compute_canvas.h) rejects an intersecting
-stroke if any mask exceeds 16,384 vertices or any vertex lies more than
-8,388,608 projected pixels from the camera on either axis. The first guard
-bounds per-pixel polygon work. The second protects floating-point precision.
-Detailed lassos, membrane outlines, deformed masks and zooming into large
-fills can trigger them. MLT accepts up to 16,777,216 points per mask.
+[Shared clipping](src/canvas/clip_polygon.h) retains the full source
+polygon. Vulkan clips in double precision before float conversion. Adjacent
+strokes sharing a mask reuse its encoded geometry and GPU coverage within
+a pass. OpenGL alternates stencil bits for long chains. The editor and MLT
+reader guard chains at 1,024 levels. An individual polygon can still
+exhaust a command page.
 
-- [ ] Reuse [OpenGL's clipping](src/render/renderer_strokes.cc) in shared
-  geometry preparation. Keep its fast stencil path for shallow masks.
-  The [shared chain cap](src/canvas/stroke.h) of eight levels comes from
-  one stencil bit per mask. Beyond that, lasso can switch to cutting geometry.
-  Resolve longer chains through reusable GPU coverage textures on both
-  backends. Update editing and persistence together, keeping bounded file
-  validation. Test 7, 8, 9 and many chained cuts through save and reload.
-- [ ] **Fill the entire mask, including offscreen areas.** Preserve the
+- [x] Exercise an enclosing mask with over 17,000 vertices and a hole,
+  including another view 50 million units away. Exercise a 12-level GL
+  mask chain.
+- [ ] Cache coverage across dispatches and stream oversized contours.
+  Verify long chain editing through save and reload.
+
+- [x] **Fill the entire mask, including offscreen areas.** Preserve the
   [fill stroke's full canvas-space mask and bounds](src/canvas/selection/selection_transform.cc).
   Clip only temporary raster work to each requested tile. Generate coverage
   on demand for newly visible tiles and exports, even if the tile lies
@@ -216,12 +227,13 @@ fills can trigger them. MLT accepts up to 16,777,216 points per mask.
 
 ### P3 — Bound blur cost without clipping wide dependencies
 
-The Vulkan and CPU [kernel](src/brushes/composite.h) and [tile sampling margin](src/canvas/raster.h)
-are separately capped at 256 pixels to limit work and scratch memory.
-Layer radii over 256 projected pixels, brush radii over 512 projected pixels
-or overlapping chains reaching beyond the margin can change results across
-tiles or zoom levels. This affects regular blur, spectral blur and opacity
-smoothing. These are quality limits independent of filter count.
+Vulkan and CPU [kernels](src/brushes/composite.h) reach 512 pixels.
+[Sampling margins](src/canvas/raster.h) follow the longest layer path.
+Local brush chains budget 320 pixels or the widest single kernel, whichever
+is larger. The combined margin stops at 512 and Vulkan can reduce it to
+fit scratch space. OpenGL walks intersecting blur footprints backwards.
+Very wide or stacked filters can still differ across zooms and tile edges.
+A radius-300 regression checks a source beyond the old 256-pixel boundary.
 
 - [ ] Plan required input regions backwards through each effect. Reuse
   intermediate tiles across adjacent outputs. Split long chains at operation
@@ -232,17 +244,17 @@ smoothing. These are quality limits independent of filter count.
   multiresolution compute against a wide-margin reference. Keep pigment data
   during spectral filtering. Qualify approximations separately for previews.
   Test dense blur across slight pans, settled zooms and tiled exports.
-- [ ] Keep Vulkan's 64-filter submission batches. The former 256-filter
+- [x] Keep Vulkan's 64-filter submission batches. The former 256-filter
   rejection is gone. Retain the long-chain [regression test](src/tests/tests_vulkan.cc).
 
 ### P4 — Stream dense stroke commands
 
-In Vulkan, one stroke contributing over 32,768 dabs in a cell can exhaust
-the shader loop budget. A tile exceeding 64 MiB of encoded commands exceeds
-the budget for storage and exact float cursor indexing. Dense bristles, large
-overlapping marks, repeated masks and zoomed-out artwork can trigger retries.
-Cells can shrink to 8 pixels. Overflow can split tiles until both core
-dimensions are at most 192 pixels. Persistent overflow currently fails GPU replay.
+Vulkan processes dense cells in 8,192-dab continuations. Maximum
+coverage survives each continuation so translucent paint blends once.
+The 64 MiB transfer limit applies per page. Page boundaries retain the
+layer stack and preserve filter order. Tests include 40,000 dabs and a
+reduced page budget. A single indivisible operation can still overflow
+after spatial subdivision and require local recovery.
 
 - [ ] Retain [OpenGL geometry batching](src/render/renderer_strokes.cc).
   Share conservative bounds and brush semantics. Keep Vulkan's adaptive
@@ -253,12 +265,14 @@ dimensions are at most 192 pixels. Persistent overflow currently fails GPU repla
 
 ### P5 — Stream large exports
 
-[Vulkan advertises](src/render/renderer_init.cc) at most 8,192 pixels per
-export axis. CPU and GPU rasterization cap a surface at 67,108,864 pixels.
-These guards bound allocations. CPU resampling cannot bypass a rejected
-source surface or an earlier export dimension check. OpenGL already queries
-texture and viewport limits. Use backend capabilities to size work tiles
-independently of the requested image dimensions.
+[Both backends](src/render/renderer_export.cc) scale overlapping tiles on
+the GPU with a shared crop and sampling phase. Output dimensions can reach
+65,535 per axis. PNGs above 16,777,216 pixels stream row bands using stored
+DEFLATE blocks, so allow about four bytes per pixel on disk. JPEG still
+requires full-image storage and caps area at 134,217,728 pixels. The
+[writer](src/persistence/image_writer.cc) replaces the destination after
+successful finalization. Selection clipping still runs on CPU per band.
+OpenGL includes 256 source pixels at internal tile borders.
 
 - [ ] Share crop coordinates, tile order, encoder handoff and progress.
   Use an independent full-quality snapshot on both GPUs. Keep Vulkan compute
@@ -267,7 +281,7 @@ independently of the requested image dimensions.
   resample at a consistent global phase and
   stream completed rows to encoders where supported. Test long narrow images,
   both sides of 8,192 and the area cap, fractional crops and transparent edges.
-- [ ] **Show a localized export progress bar** with the active stage and
+- [x] **Show a localized export progress bar** with the active stage and
   current output tile, for example “Rendering tile 7 of 24” or “Exporting
   tile 7 of 24”. Keep the UI responsive. Advance the bar by completed output
   tiles, counting each once even if it is subdivided or retried.
@@ -279,10 +293,11 @@ independently of the requested image dimensions.
 
 ### P6 — Limit navigation and liquefy preview work to changed pixels
 
-The Vulkan [navigation margin](src/render/portable_margin.cc) is at most 256 pixels
-or one fifth of the shorter dimension. After 600 ms of stability, the padded
-RGBA image must fit both 64 MiB and half the navigation budget. Large windows
-can lose the margin entirely, making pans require more redraw.
+The Vulkan [navigation margin](src/render/portable_margin.cc) stores four
+edge strips including corners and reuses the existing center. Padding
+shrinks to fit the budget. Rotated and mirrored samples are checked against
+fresh renders. Liquefy dispatches and copies the affected region per
+32-dab batch after initializing the destination.
 
 - [ ] Retain OpenGL tile reuse and Vulkan's immediate reprojection. Cache
   independent Vulkan edge strips, including corners and filter overlap.
@@ -290,20 +305,18 @@ can lose the margin entirely, making pans require more redraw.
   around each budget threshold. Recheck OpenGL's maximum zoom-out to detail
   frame gap with P1 scheduling.
 - [ ] Use [OpenGL's scissored warp](src/render/renderer_frame.cc) as the
-  locality baseline. [Vulkan](src/integration/sdl3/compute_finish.h) currently
-  dispatches and copies the whole preview per batch. Keep its 32-dab batches
-  and restrict dispatch and copy to affected regions, including displacement
-  and sampling reach. Compare overlapping dabs across batch boundaries and
+  locality baseline. Compare [Vulkan](src/integration/sdl3/compute_finish.h)
+  with overlapping dabs across batch boundaries and
   verify untouched pixels stay unchanged throughout the drag.
 
 ### P7 — Preserve detail in extreme stroke and liquefy edits
 
-[Stroke sampling](src/brushes/sampler.h) increases spacing beyond roughly
-32,768 interpolation intervals on a clipped segment. [Liquefy](src/canvas/selection/selection_liquefy.cc)
-caps interpolation at 256 steps per input segment and stops adding ordinary
-stroke points at 2,048. These bound work and storage but can reduce detail
-on fast drags or saturated strokes. The fast preview already batches 32
-dabs at a time and continues through the remaining dabs.
+[Stroke sampling](src/brushes/sampler.h) subdivides long segments into
+blocks using local pressure and tip spacing. The extreme projection guard
+allows about 262,144 intervals. [Liquefy](src/canvas/selection/selection_liquefy.cc)
+can add detail beyond the ordinary 2,048-point input budget, up to 16,384
+points in one edited stroke. Sparse moves allow up to 16,384 steps.
+These guards can still reduce detail in exceptionally large deformations.
 
 - [ ] Subdivide by geometric error, process large moves incrementally and
   split saturated stroke storage while retaining one logical stroke. Compare

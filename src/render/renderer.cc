@@ -1,4 +1,5 @@
 // Unity fragment group; keep includes in this order.
+#include "canvas/clip_polygon.h"
 #include "renderer_resources.cc"
 #include "renderer_outline.cc"
 #include "renderer_bristle_geometry.cc"

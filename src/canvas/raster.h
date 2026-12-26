@@ -64,25 +64,36 @@ inline bool changes(const Scene& a, const Scene& b, Bounds& dirty)
 
 inline int padding(const Scene& scene, const Viewport& view)
 {
-    int border = 1, nested = 0;
-    for (const auto& layer : scene.layers) {
+    constexpr int limit=composite::filter_support;
+    // An upper bound for layer effects is the longest path from any
+    // child to the root. Siblings never sample one another's blur.
+    int children[66]{};
+    int border=1;
+    for (const auto& layer:scene.layers) {
+        if (layer.depth>64) return limit;
+        int nested=children[layer.depth+1];
+        children[layer.depth+1]=0;
         if (!layer.visible || !layer.opacity) continue;
-        int size = 1 + (layer.blur ? composite::kernel(layer.blur,view) : 0);
-        for (auto radius : layer.extra_blurs) {
-            size += composite::kernel(radius,view);
-            if (size >= 256) return 256;
+        int effects=layer.blur ? composite::kernel(layer.blur,view) : 0;
+        for (auto radius:layer.extra_blurs) {
+            effects+=composite::kernel(radius,view);
+            if (effects>=limit) return limit;
         }
-        for (const auto& s : scene.strokes) if (s->layer == layer.id &&
-            (s->brush.mode == PaintMode::blur || s->brush.mode == PaintMode::spectral_blur
-             || s->brush.mode == PaintMode::smooth_opacity)) {
-            size += composite::kernel(s->brush.radius,view,true);
-            // Bound the halo for long chains of blur strokes. Dependencies
-            // further than 256 pixels outside this tile are approximated.
-            if (size >= 256) return 256;
+        int sum=0,largest=0;
+        for (const auto& s:scene.strokes) if (s->layer==layer.id &&
+            (s->brush.mode==PaintMode::blur || s->brush.mode==PaintMode::spectral_blur
+             || s->brush.mode==PaintMode::smooth_opacity)) {
+            int radius=composite::kernel(s->brush.radius,view,true);
+            if (radius>largest) largest=radius;
+            if (sum<limit) sum+=radius;
         }
-        if (layer.depth) { nested += size; if (nested >= 256) return 256; }
-        else { size += nested; nested = 0; if (size >= 256) return 256; }
-        if (size > border) border = size;
+        // Keep long local brush histories from forcing the widest workspace
+        // on every tile. Always retain at least one full brush kernel.
+        int allowance=largest>320 ? largest : 320;
+        int reach=nested+effects+(sum<allowance ? sum : allowance);
+        if (reach>=limit) return limit;
+        if (reach>children[layer.depth]) children[layer.depth]=reach;
+        if (reach+1>border) border=reach+1;
     }
     return border;
 }

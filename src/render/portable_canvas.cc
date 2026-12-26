@@ -110,6 +110,8 @@ struct PortableCanvas {
         job->working = working;
         job->owner = this;
         job->device = vulkan_presenter.device();
+        // The center used by cached edge strips belongs to this surface.
+        margin.image.reset();
         job->thread = SDL_CreateThread(Replay::run,"Canvas replay",job.get());
         if (!job->thread) return false;
         replay = std::move(job);
@@ -288,7 +290,8 @@ static void portable_composite(const mlt::Frame& frame, u8* dst, v3f bg, float a
 }
 
 static bool portable_export(Milton* m, u8* dst, const CanvasView& view, float alpha,
-                            v2i resolution = {},double crop_w = 0,double crop_h = 0)
+                            v2i resolution = {},double crop_w = 0,double crop_h = 0,
+                            double ox = 0,double oy = 0)
 {
     PortableCanvas state;
     auto scene = state.snapshot(m);
@@ -300,7 +303,7 @@ static bool portable_export(Milton* m, u8* dst, const CanvasView& view, float al
     auto bg = view.background_color;
     if (state.init_compute(precise,scaling)
         && state.compute.export_pixels(dst,scene,viewport,framework_rgba(bg.r,bg.g,bg.b,alpha),
-            size.w,size.h,scaling ? &state.finish : nullptr,resolution.w,resolution.h,crop_w,crop_h))
+            size.w,size.h,scaling ? &state.finish : nullptr,resolution.w,resolution.h,crop_w,crop_h,ox,oy))
         return true;
     // The image exporter retries at native resolution before CPU resampling.
     if (scaling || !mlt::render(scene,viewport,size.w,size.h,state.frame,nullptr,128,precise))
@@ -360,8 +363,8 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     }
     const bool liquefy = (r->flags & RenderBackendFlags_LIQUEFY_EDIT)!=0;
     auto& margin=state.margin;
-    int pad=PortableMargin::padding(w,h);
-    u64 cost=u64(w+2*pad)*(h+2*pad)*4;
+    int pad=PortableMargin::fit(w,h,min(u64(64*1024*1024),r->navigation_cache_budget/2));
+    u64 cost=PortableMargin::bytes(w,h,pad);
     bool enabled=m->platform && pad>0 && cost<=r->navigation_cache_budget/2
         && cost<=64*1024*1024 && !presenter.opening && !r->moving && !liquefy;
     u64 budget=r->navigation_cache_budget;
@@ -377,7 +380,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     gpu_clear_liquefy_preview(r);
     auto scene = state.snapshot(m,r->moving);
     if (margin.job) {
-        bool discard=!enabled || !frame.matches(scene,view,w,h) || state.background!=bg
+        bool discard=!enabled || margin.job->pad!=pad || !frame.matches(scene,view,w,h) || state.background!=bg
             || m->working_stroke.num_points || r->preview_background || state.incomplete
             || (r->flags & RenderBackendFlags_LIQUEFY_DRAG);
         if (!margin.poll(discard) && (discard || margin.job->stop.load())) {
@@ -436,7 +439,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         && state.background==bg && scene.scene==frame.source.scene;
     int mx=0,my=0;
     bool covered=navigating && margin.covers(view,w,h,mx,my);
-    if (margin.image && (!stable || !state.gpu || resized || state.background!=bg
+    if (margin.image && (margin.image->pad!=pad || !stable || !state.gpu || resized || state.background!=bg
         || frame.source.scene.get()!=scene.scene.get() || frame.view.units_per_pixel!=view.units_per_pixel
         || frame.view.rotation!=view.rotation || frame.view.mirrored!=view.mirrored)) {
         margin.image.reset();
@@ -448,7 +451,13 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         for (const auto& image : state.navigation.images)
             if (image->background==bg && PortableHistory::same_scene(image->frame,scene))
                 PortableHistory::project(image->frame,image->texture,view);
-        if (margin.image) PortableHistory::project(margin.image->frame,margin.image->texture,view);
+        if (margin.image) for (int i=0;i<4;++i) {
+            const auto& a=margin.image->areas[i];
+            mlt::Frame strip{a.w,a.h,{},margin.image->frame.source,margin.image->frame.view};
+            strip.view.anchor.x-=a.x;
+            strip.view.anchor.y-=a.y;
+            PortableHistory::project(strip,margin.image->textures[i],view);
+        }
         PortableHistory::project(frame,presenter.current(),view);
         r->tile_root = nullptr;
     };
@@ -494,7 +503,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             state.replay.reset();
         }
     }
-    if (covered && state.compute.crop(presenter.computed,margin.image->texture,mx,my)) {
+    if (covered && margin.image->crop(state.compute,presenter.computed,mx,my)) {
         frame={w,h,{},scene,view};
         state.sample_pending=state.restored_gpu=true;
     } else if (full || changed) {
@@ -557,7 +566,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         r->moving_visible=true;
     } else if (state.piece) portable_clear_selection(r);
     if (enabled && stable && state.gpu && !intermediate && !(r->flags & RenderBackendFlags_LIQUEFY_DRAG)) {
-        margin.idle(m,state.compute,frame,bg,changed || full || !state.stable);
+        margin.idle(m,state.compute,frame,bg,changed || full || !state.stable,pad);
         if (margin.job) state.navigation.trim(r->navigation_cache_budget-cost);
     }
     // A cut background is a transient presentation surface, never an undo

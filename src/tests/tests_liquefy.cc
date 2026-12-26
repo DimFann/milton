@@ -47,6 +47,17 @@ test_liquefy()
     f32 pressure[] = {0.25f, 0.75f};
     f32 angles[] = {3.0f, -3.0f};
     Stroke line = {};
+    {
+        std::vector<v2l> saturated(STROKE_MAX_POINTS,points[0]);
+        saturated.back()=points[1];
+        Stroke full{};
+        full.num_points=STROKE_MAX_POINTS;
+        full.points=saturated.data();
+        std::vector<LiquefySample> refined;
+        check(liquefy_deform(full,{origin,origin},160,0,40,refined)
+              && refined.size()>STROKE_MAX_POINTS && refined.size()<=STROKE_EDIT_POINTS,
+              "a saturated input stroke still bends between its last two samples");
+    }
     line.id = 1;
     line.layer_id = active->id;
     line.brush = default_brush();

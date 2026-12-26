@@ -115,7 +115,7 @@ public:
 
     bool begin(const Brush& brush, Sample first, std::vector<Mask> masks = {})
     {
-        if (painting() || !brush.valid() || !first.valid() || masks.size() > 8
+        if (painting() || !brush.valid() || !first.valid()
             || (brush.mode == PaintMode::fill && masks.empty())) return false;
         for (const auto& mask : masks) if (mask.points.size() < 3) return false;
         preview_ = {brush, {first}, active_layer(), std::move(masks)};

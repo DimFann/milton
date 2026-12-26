@@ -346,27 +346,10 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 
                     READ(&stroke.num_points, sizeof(i32), 1, fd);
 
-                    if ( stroke.num_points > STROKE_MAX_POINTS || stroke.num_points <= 0 ) {
-                        milton_log("ERROR: File has a stroke with %d points\n",
-                                   stroke.num_points);
-                        // Older versions have a possible off-by-one bug here.
-                        if (stroke.num_points == STROKE_MAX_POINTS)  {
-                            stroke.points = arena_alloc_array(&canvas->arena, stroke.num_points, v2l);
-                            READ(stroke.points, sizeof(v2l), (size_t)stroke.num_points, fd);
-                            stroke.pressures = arena_alloc_array(&canvas->arena, stroke.num_points, f32);
-                            READ(stroke.pressures, sizeof(f32), (size_t)stroke.num_points, fd);
-                            READ(&stroke.layer_id, sizeof(i32), 1, fd);
-#if STROKE_DEBUG_VIZ
-                            stroke.debug_flags = arena_alloc_array(&canvas->arena, stroke.num_points, int);
-#endif
-
-                            stroke.bounding_rect = bounding_box_for_stroke(&stroke);
-
-                            layer::layer_push_stroke(layer, stroke);
-                        } else {
-                            ok = false;
-                            goto END;
-                        }
+                    if (stroke.num_points<=0 || stroke.num_points>STROKE_EDIT_POINTS) {
+                        milton_log("Invalid stroke point count %d\n",stroke.num_points);
+                        ok=false;
+                        goto END;
                     } else {
                         if ( milton_binary_version >= 4 ) {
                             stroke.points = arena_alloc_array(&canvas->arena, stroke.num_points, v2l);

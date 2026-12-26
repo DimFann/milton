@@ -193,6 +193,10 @@ test_optimize()
         push(&milton.canvas->masks, chains[c]);
         Stroke* line = get(&milton.canvas->working_layer->strokes, 0);
         line->mask = chains[c];
+        if (c==2) for (int k=0;k<10;++k) {
+            line->mask=stroke_mask_chain(clip,false,line->mask);
+            push(&milton.canvas->masks,line->mask);
+        }
         gpu_free_strokes(line, 1, renderer);
         render();
         for ( int p = 0; p < 3; ++p ) {

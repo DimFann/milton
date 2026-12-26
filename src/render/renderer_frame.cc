@@ -85,7 +85,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         if ( re->mask.enabled ) {
             if ( re->mask.hidden ) { return; }
             // Even-odd fill of each clip level into its own stencil bit, then draw only where all levels pass.
-            GLuint bits = (1u << re->mask.levels) - 1u;
+            const bool rolling = re->mask.levels>8;
+            GLuint bits = rolling ? 1u<<((re->mask.levels-1)&1) : (1u<<re->mask.levels)-1u;
             glEnable(GL_STENCIL_TEST);
             // Passes for a master share its scissor and leave stencil bits intact.
             if ( !re->mask.vbo || stencil_source != re->mask.vbo ) {
@@ -112,15 +113,27 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                         glVertexAttribPointer(attr, 3, GL_FLOAT, GL_FALSE, 0, 0);
                     }
                     for ( i32 k = 0; k < re->mask.levels; ++k ) {
-                        glStencilMask(1u << k);
-                        glDrawArrays(GL_TRIANGLE_FAN, re->mask.first[k], re->mask.count[k]);
+                        const auto& fan=re->mask.fans[k];
+                        if (rolling) {
+                            // Alternate two bits. Toggle parity only for pixels
+                            // passing every preceding mask, including holes.
+                            GLuint prior=1u<<((k+1)&1);
+                            glStencilMask(1u<<(k&1));
+                            glClear(GL_STENCIL_BUFFER_BIT);
+                            glStencilFunc(k ? GL_EQUAL : GL_ALWAYS,prior,prior);
+                            if (fan.inverted) {
+                                const auto& last=re->mask.fans[re->mask.levels-1];
+                                glDrawArrays(GL_TRIANGLE_FAN,last.first+last.count,4);
+                            }
+                        } else glStencilMask(1u<<k);
+                        glDrawArrays(GL_TRIANGLE_FAN,fan.first,fan.count);
                     }
                     glStencilMask(0xFF);
                     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
                     if ( depth_test ) { glEnable(GL_DEPTH_TEST); }
                 }
             }
-            glStencilFunc(GL_EQUAL, re->mask.ref, bits);
+            glStencilFunc(GL_EQUAL, rolling ? bits : re->mask.ref, bits);
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         }
     };

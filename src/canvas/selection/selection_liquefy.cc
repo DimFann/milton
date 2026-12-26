@@ -99,8 +99,10 @@ liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, doubl
     samples.clear();
     if ( radius <= 0 || (dx == 0 && dy == 0) ) { return false; }
     const double radius_sq = radius * radius;
-    const double spacing = max(1.0, radius * 0.25);
-    i32 available = (closed ? MAX_STROKE_MASK_POINTS : STROKE_MAX_POINTS) - stroke.num_points;
+    // Refine large displacements more finely. The smooth falloff's
+    // interpolation error scales with displacement times spacing squared.
+    const double spacing = max(1.0, radius * min(0.25,sqrt(0.01*radius/hypot(dx,dy))));
+    i32 available = (closed ? MAX_STROKE_MASK_POINTS : STROKE_EDIT_POINTS) - stroke.num_points;
     bool moved = false;
 
     auto add_sample = [&](i32 index, i32 next, double t, double x, double y) {
@@ -211,7 +213,7 @@ liquefy_dab(Milton* milton, Layer* layer, v2l center, double radius, double dx, 
         LiquefyEdit* edit = liquefy_record_edit(milton, layer, i, *stroke);
         const i32 count = (i32)samples.size();
         if ( count > edit->capacity ) {
-            edit->capacity = min(STROKE_MAX_POINTS, max(count, edit->capacity * 2));
+            edit->capacity = min(STROKE_EDIT_POINTS, max(count, edit->capacity * 2));
             stroke->points = arena_alloc_array(arena, edit->capacity, v2l);
             stroke->pressures = arena_alloc_array(arena, edit->capacity, f32);
             if ( stroke->angles ) { stroke->angles = arena_alloc_array(arena, edit->capacity, f32); }
@@ -383,7 +385,9 @@ liquefy_input(Milton* milton, const MiltonInput* input)
         const double dy = canvas_coordinate_difference(point.y, previous.y);
         const double distance = hypot(dx, dy);
         if ( distance == 0 || strength == 0 ) { continue; }
-        const i32 steps = (i32)min(256.0, ceil(distance / max(1.0, radius * 0.25)));
+        // Preserve quarter-radius spacing across fast drags, including
+        // sparsely sampled pen packets. Bound anomalous coordinate jumps.
+        const i32 steps = (i32)min(16384.0, ceil(distance / max(1.0, radius * 0.25)));
         v2l raster_previous = {};
         const bool preview = milton->renderer && milton->settings->liquefy_fast_preview
                              && try_canvas_to_raster_with_scale(milton->view, previous, scale, &raster_previous);

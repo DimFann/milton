@@ -720,6 +720,13 @@ milton_main(bool is_fullscreen, char* file_to_open)
         PROFILE_GRAPH_BEGIN(system);
         presentation.present(milton->settings->vsync_off ? 0 : 1);
         gpu_open_preview_presented(milton->renderer);
+        if (pending_image.path) {
+            run_image_export(milton,presentation,pending_image);
+            mlt_free(pending_image.path,"Strings");
+            pending_image={};
+            platform.force_next_frame=true;
+            milton->render_settings.do_full_redraw=true;
+        }
 
         platform_event_tick();
 

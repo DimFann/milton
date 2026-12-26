@@ -40,6 +40,18 @@ static bool test_scene()
 #define SCENE_CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "Scene check failed at %d\n", __LINE__); return false; } } while (0)
     SCENE_CHECK(test_editor_scene());
     {
+        mlt::Viewport camera{};
+        camera.units_per_pixel=1;
+        mlt::Stroke line;
+        line.brush.radius=1;
+        line.samples={{{0,1}},{{20000,1}}};
+        int dabs=0;
+        SCENE_CHECK(mlt::sample_stroke(line,camera,20001,3,[&](const mlt::Dab& d) {
+            return d.x==0.5f*dabs++;
+        }));
+        SCENE_CHECK(dabs==40001);
+    }
+    {
         // Preserve the fractional center across mirrored views and tile
         // origins even when the absolute coordinates exceed double precision.
         mlt::Viewport camera{};

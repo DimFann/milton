@@ -28,13 +28,16 @@ struct Pixel {
 
 namespace composite {
 
+// Keep tap support separate from the per-submission scratch budget.
+constexpr int filter_support=512;
+
 // Match the editor's brush sigma of one sixth of the tip radius.
 // Layer effects retain box weights, including fractional edge taps.
 inline int kernel(std::int64_t radius, const Viewport& view, bool brush = false)
 {
     double pixels = double(radius)/view.units_per_pixel;
     if (brush && pixels<0.9) return 0; // adjacent Gaussian weight below 1e-9
-    return int(std::ceil(std::fmin(256.,pixels*(brush ? 0.5 : 1.))));
+    return int(std::ceil(std::fmin(double(filter_support),pixels*(brush ? 0.5 : 1.))));
 }
 
 inline std::vector<float> weights(std::int64_t radius,const Viewport& view,bool brush)

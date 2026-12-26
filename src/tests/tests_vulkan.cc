@@ -30,6 +30,19 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
+    // A single failed tile must leave the other GPU submissions intact.
+    offscreen.compute.force_first_recovery=true;
+    auto shifted=view;
+    shifted.center.x+=4;
+    mlt::Frame mixed;
+    mlt::Snapshot fallback{scene,0,scene};
+    if (!offscreen.compute.export_pixels(actual.data(),fallback,shifted,0xff0000ff,w,h)
+        || offscreen.compute.recovered_tiles!=1
+        || !mlt::render(fallback,shifted,w,h,mixed)) return false;
+    portable_composite(mixed,expected.data(),{1,0,0},1,{0,0,w,h});
+    for (size_t i=0;i<actual.size();++i)
+        if (abs(int(actual[i])-int(expected[i]))>2) return false;
+    offscreen.compute.force_first_recovery=false;
     // Put a blur before the live edit and a second one after it. Adding,
     // replacing and removing ink must update the later filter's footprint,
     // even when it crosses the workgroup boundary and the ink does not.
@@ -84,6 +97,48 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
+    // Force real uploads across a filter and a layer boundary without
+    // needing a 64 MiB fixture. Transparent ink must blend exactly once.
+    {
+        auto paged=std::make_shared<mlt::Scene>();
+        paged->layers.front().opacity=0.6f;
+        paged->layers.push_back({1});
+        auto local=view;
+        local.center.x+=992;
+        auto paint=std::make_shared<mlt::Stroke>(*ink);
+        paint->brush.rgba=0xffffff10;
+        paged->strokes.assign(48,paint);
+        paged->strokes.insert(paged->strokes.begin()+13,soft);
+        auto upper=std::make_shared<mlt::Stroke>(*paint);
+        upper->layer=1;
+        paged->strokes.push_back(upper);
+        mlt::Snapshot snap{paged,0,paged};
+        mlt::Frame cpu;
+        offscreen.compute.command_words=512;
+        bool ok=offscreen.compute.export_pixels(actual.data(),snap,local,0xff0000ff,64,64);
+        offscreen.compute.command_words=16*1024*1024;
+        if (!ok || offscreen.compute.command_pages<2 || offscreen.compute.recovered_tiles
+            || !mlt::render(snap,local,64,64,cpu)) return false;
+        portable_composite(cpu,expected.data(),{1,0,0},1,{0,0,64,64});
+        for (int i=0;i<64*64*4;++i)
+            if (abs(int(actual[i])-int(expected[i]))>2) return false;
+    }
+    // A 300-pixel layer blur must see ink beyond the old 256-pixel halo.
+    {
+        auto wide=std::make_shared<mlt::Scene>();
+        wide->layers[0].blur=300;
+        auto stripe=std::make_shared<mlt::Stroke>();
+        stripe->brush.mode=mlt::PaintMode::fill;
+        stripe->brush.rgba=0xffffffff;
+        stripe->samples={{{0,0}}};
+        stripe->masks.push_back({{{260,-512},{310,-512},{310,512},{260,512}}});
+        if (!stripe->prepare()) return false;
+        wide->strokes={stripe};
+        mlt::Viewport local{};
+        local.units_per_pixel=1;
+        if (!offscreen.compute.export_pixels(actual.data(),{wide,0,wide},local,0xff0000ff,32,16)
+            || offscreen.compute.recovered_tiles || abs(actual[1]-17)>1) return false;
+    }
     // A nested eraser/opacity scope used to reject the whole scene
     // before culling. Exercise both local and spilled filter state.
     for (int depth : {7,8,9,64}) {
@@ -102,10 +157,36 @@ static bool test_vulkan_tiles()
         mlt::Snapshot test{nested,0,nested};
         mlt::Frame cpu;
         if (!offscreen.compute.export_pixels(actual.data(),test,local,0xff0000ff,64,64)
+            || offscreen.compute.recovered_tiles
             || !mlt::render(test,local,64,64,cpu)) return false;
         portable_composite(cpu,expected.data(),{1,0,0},1,{0,0,64,64});
         for (int i=0;i<64*64*4;++i)
             if (abs(int(actual[i])-int(expected[i]))>2) return false;
+    }
+    // Enclosing masks have no visible edges. Keep the hole through a
+    // long chain and check two different views of the same fill.
+    {
+        auto fill=std::make_shared<mlt::Stroke>();
+        fill->brush.mode=mlt::PaintMode::fill;
+        fill->brush.rgba=0x00ff00ff;
+        fill->samples.push_back({{0,0}});
+        mlt::Mask box{{{-100000000,-100000000},{100000000,-100000000},
+                       {100000000,100000000},{-100000000,100000000}}};
+        fill->masks.assign(10,box);
+        fill->masks[0].points.insert(fill->masks[0].points.begin(),17000,box.points.front());
+        fill->masks.push_back({{{4,4},{16,4},{16,16},{4,16}},true});
+        if (!fill->prepare()) return false;
+        auto masks=std::make_shared<mlt::Scene>();
+        auto under=std::make_shared<mlt::Stroke>(*fill);
+        under->brush.rgba=0x0000ffff;
+        masks->strokes={under,fill};
+        for (int x : {0,50000000}) {
+            mlt::Viewport local{};
+            local.units_per_pixel=1;
+            local.center.x=x;
+            if (!offscreen.compute.export_pixels(actual.data(),{masks,0,masks},local,0xff0000ff,64,64)
+                || offscreen.compute.recovered_tiles || actual[1]!=255 || actual[4*(64*8+8)+1]!=(x ? 255 : 0)) return false;
+        }
     }
     // More than 16K commands in one 32-pixel cell used to force the
     // entire view to CPU replay. Keep the repeated samples nonidentical.
@@ -113,7 +194,7 @@ static bool test_vulkan_tiles()
     auto mark = std::make_shared<mlt::Stroke>();
     mark->brush.radius = 1;
     mark->brush.rgba = 0x0000ffff;
-    for (int i=0;i<18000;++i)
+    for (int i=0;i<40000;++i)
         mark->samples.push_back({{view.center.x+5+i%20,5+i/20%20}});
     if (!mark->prepare()) return false;
     dense->strokes.push_back(mark);
@@ -318,6 +399,9 @@ static bool test_portable_effects(Milton* m,int size)
     };
     VK_CHECK(settle(1) && platform.wake_after_ms && warm());
     int distance=PortableMargin::padding(size,size);
+    VK_CHECK(PortableMargin::fit(7680,4320,64ull<<20)==256);
+    int reduced=PortableMargin::fit(3840,2160,4ull<<20);
+    VK_CHECK(reduced>0 && reduced<256 && PortableMargin::bytes(3840,2160,reduced)<=(4ull<<20));
     std::vector<u8> reference(size*size*4);
     for (int step : {distance-1,distance+6}) {
         m->view->pan_center.x=step;
@@ -455,7 +539,9 @@ static bool test_portable_effects(Milton* m,int size)
     const u8 stripe[] = {255,0,0,255,0,0,255,255};
     for (int attempt=0;attempt<2;++attempt) {
         gpu_clear_tile_cache(r);
-        gpu_begin_open_preview(r,*m->view,{size,size},{2,1},stripe);
+        CanvasView restored=*m->view;
+        if (!attempt) restored.screen_size.w+=32;
+        gpu_begin_open_preview(r,restored,{size,size},{2,1},stripe);
         VK_CHECK(render() && r->opening.replay_pending && v.draw_canvas());
         auto* surface = SDL_RenderReadPixels(v.renderer,nullptr);
         Uint8 c[4]{};
@@ -594,6 +680,19 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
             for (size_t i=0;ok && i<scaled.size();++i)
                 ok = abs(int(scaled[i])-int(expected[i]))<=3;
             if (!ok) fprintf(stderr,"Image resolution export failed\n");
+            ImageTiles plan;
+            ok=ok && plan.init(editor.get(),rect_from_xywh(0,0,size,size),out,73);
+            std::vector<u8> parts(scaled.size());
+            for (int t=0;ok && t<plan.rows*plan.cols;++t) {
+                int start=((t/plan.cols)*out.w+t%plan.cols)*plan.edge;
+                ok=plan.render(editor.get(),t,parts.data()+start*4,out.w,1);
+            }
+            for (size_t i=0;ok && i<parts.size();++i) {
+                if (abs(int(parts[i])-int(scaled[i]))>2) {
+                    fprintf(stderr,"Export tile seam at %zu: %d vs %d\n",i,parts[i],scaled[i]);
+                    ok=false;
+                }
+            }
             gpu_resample_export(data.data(),{size,size},size-0.25,size-0.75,expected.data(),out);
             ok = ok && portable_export(editor.get(),scaled.data(),view,1,out,size-0.25,size-0.75);
             for (size_t i=0;ok && i<scaled.size();++i) if (abs(int(scaled[i])-int(expected[i]))>3) {
@@ -626,9 +725,9 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         stroke.mask = &mask;
         stroke.flags = StrokeFlag_FILL;
         ok = ok && compare(true);
-        // Deliberately exceed the GPU mask coordinate range, then recover.
+        // The far vertex must be clipped without leaving the GPU.
         outer[0].x = -(1ll<<35);
-        ok = ok && compare(false);
+        ok = ok && compare(true);
         outer[0].x = 25;
         ok = ok && compare(true);
         stroke.flags = 0;

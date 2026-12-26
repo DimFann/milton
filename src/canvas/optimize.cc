@@ -400,7 +400,7 @@ opt_evaluate(Milton* milton, OptLayer* plan, i64 index)
         opt_store_piece(plan, (i32)index, source, &keep);
         b32 valid = true;
         for ( i64 i = first_piece; i < plan->pieces.count; ++i ) {
-            if ( plan->pieces[i].stroke.num_points > STROKE_MAX_POINTS ) { valid = false; }
+            if ( plan->pieces[i].stroke.num_points > STROKE_EDIT_POINTS ) { valid = false; }
         }
         if ( valid ) {
             plan->dead[index] = plan->pieces.count == first_piece ? 1 : 2;
