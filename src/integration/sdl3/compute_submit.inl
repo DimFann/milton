@@ -1,6 +1,7 @@
 // Private ComputeCanvas implementation. Schedule GPU replay, bounding upload size and outstanding submissions.
 bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word background,const std::vector<Rect>& clips,
               TileReport& info,const std::atomic_bool* cancel) {
+    MaskPage masks,mask_cache;
     bool overflow=false;
     std::vector<Word> data;
     std::vector<Filter> filters;
@@ -8,7 +9,7 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
     // bounding both the per-pixel loop and total command storage.
     for (;;) {
         bool dense = false;
-        if (encode(scene,view,tile.w,tile.h,background,data,filters,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{},info)) break;
+        if (encode(scene,view,tile.w,tile.h,background,data,filters,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{},info,masks)) break;
         if (overflow) {
             info.reason=TileFailure::commands;
             if (building) return false;
@@ -27,7 +28,7 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                 filters.clear();
                 overflow=dense=false;
                 if (!encode(scene,view,tile.w,tile.h,background,data,filters,
-                            tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page,info)) {
+                            tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page,info,masks)) {
                     info.reason=overflow ? TileFailure::commands :
                                 dense ? TileFailure::density : TileFailure::geometry;
                     if (page.end-page.first<=1 || !overflow) return false;
@@ -36,7 +37,7 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                 }
                 tile.partial=page.end!=count;
                 ++command_pages;
-                return upload(tile,data,filters,info,cancel,page.first!=0);
+                return upload(tile,data,filters,info,cancel,view,masks,mask_cache,page.first!=0);
             };
             return send(send,{0,count/2}) && send(send,{count/2,count});
         }
@@ -48,11 +49,29 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
     // Workers share only the upload buffers and GPU scratch planes.
     // Serialize submission so the next tile can safely reuse both.
     std::lock_guard<std::mutex> lock(submission);
-    return upload(tile,data,filters,info,cancel,false);
+    return upload(tile,data,filters,info,cancel,view,masks,mask_cache,false);
+}
+
+SDL_GPUCommandBuffer* copy_commands(const std::vector<Word>& data,TileReport& stats) {
+    Word bytes=Word(data.size()*sizeof(Word));
+    auto* ptr = SDL_MapGPUTransferBuffer(device,staging,true);
+    if (!ptr) { stats.reason=TileFailure::transfer; return nullptr; }
+    stats.reason=TileFailure::submission;
+    std::memcpy(ptr,data.data(),bytes);
+    SDL_UnmapGPUTransferBuffer(device,staging);
+    auto* cmd = SDL_AcquireGPUCommandBuffer(device);
+    if (!cmd) return nullptr;
+    auto* copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation src{staging,0};
+    SDL_GPUBufferRegion dst{storage,0,bytes};
+    SDL_UploadToGPUBuffer(copy,&src,&dst,true);
+    SDL_EndGPUCopyPass(copy);
+    return cmd;
 }
 
 bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& filters,
-            TileReport& stats,const std::atomic_bool* cancel,bool resume) {
+            TileReport& stats,const std::atomic_bool* cancel,const Viewport& view,
+            const MaskPage& masks,MaskPage& mask_cache,bool resume) {
     if (cancel && cancel->load()) return false;
     Word bytes = Word(data.size()*sizeof(Word));
     stats.reason=TileFailure::allocation;
@@ -103,20 +122,20 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         scratch_bytes = scratch ? required : 0;
         if (!scratch) return false;
     }
-    auto* ptr = SDL_MapGPUTransferBuffer(device,staging,true);
-    if (!ptr) { stats.reason=TileFailure::transfer; return false; }
-    stats.reason=TileFailure::submission;
-    std::memcpy(ptr,data.data(),bytes);
-    SDL_UnmapGPUTransferBuffer(device,staging);
-    auto* cmd = SDL_AcquireGPUCommandBuffer(device);
+    Word need=masks.empty() ? 4 : Word(tile.w*tile.h)*4;
+    if (coverage_bytes<need) {
+        SDL_GPUBufferCreateInfo b{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,need};
+        auto* next=SDL_CreateGPUBuffer(device,&b);
+        if (!next) return false;
+        if (coverage) SDL_ReleaseGPUBuffer(device,coverage);
+        coverage=next;
+        coverage_bytes=need;
+    }
+    if (!raster_masks(tile,view,data,masks,mask_cache,stats,cancel)) return false;
+    auto* cmd=copy_commands(data,stats);
     if (!cmd) return false;
-    auto* copy = SDL_BeginGPUCopyPass(cmd);
-    SDL_GPUTransferBufferLocation src{staging,0};
-    SDL_GPUBufferRegion dst{storage,0,bytes};
-    SDL_UploadToGPUBuffer(copy,&src,&dst,true);
-    SDL_EndGPUCopyPass(copy);
     SDL_GPUStorageTextureReadWriteBinding binding{resolve ? precise : output,0,0,false};
-    SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{fields,false},{pigments,false},{paint,false}};
+    SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{fields,false},{pigments,false},{paint,false},{coverage,false}};
     tile.checkpoint=building ? 0 : save_paint ? 2 : skip_strokes ? 1 : 0;
     tile.pitch=int(width);
     tile.building=building;
@@ -129,7 +148,7 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
     auto pass=[&](int phase) {
         tile.phase=phase;
         SDL_PushGPUComputeUniformData(cmd,0,&tile,sizeof(tile));
-        auto* compute=SDL_BeginGPUComputePass(cmd,&binding,1,work,4);
+        auto* compute=SDL_BeginGPUComputePass(cmd,&binding,1,work,5);
         SDL_BindGPUComputePipeline(compute,pipeline);
         SDL_BindGPUComputeStorageBuffers(compute,0,&storage,1);
         int w=tile.range.w,h=tile.range.h;

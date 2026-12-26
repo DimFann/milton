@@ -1,6 +1,6 @@
 # Rendering limits and priorities
 
-**Current priority** is P2, streaming oversized contours and caching mask coverage.
+**Current priority** is P3, resolving blur dependencies across tiles.
 Isolated merges now use MLT version 20. Keep a copy when sharing drawings
 with older builds. Extended mask chains and strokes with more than 2,048
 points can also exceed older reader limits.
@@ -16,7 +16,6 @@ extensions until profiling identifies a need.
 
 | Order | Deliverable | Why now |
 | --- | --- | --- |
-| P2 | Stream oversized masks and cache coverage | One contour can still exhaust a command page. |
 | P3 | Resolve blur dependencies across tiles | Both renderers need this for accurate previews and seamless tiled exports. |
 | P4 | Split a single oversized stroke across GPU pages | Existing paging splits between operations. |
 | P5 | Apply export masks on the GPU and test failure handling | Lasso clipping still runs on the CPU. |
@@ -49,7 +48,7 @@ difference with a pixel comparison and a timing or memory measurement.
 | Round pen, primitive outlines and eraser | Segment distance, pressure extended into caps, feathered opacity ceiling | Evaluate the same quantities in compute, then apply color or attenuate alpha once per stroke. |
 | Bristle and speckle maps | Batch tips, blend each strand separately, resolve isolated strokes once | Upload one master path and tip table. Bin runs of up to four segments per tip. Small brushes share master bins and expand tips in the shader. Circular and elliptical tips use four subpixel samples. |
 | Rectangle and rounded rectangle | Sweep the tip, apply feathering and a corner distance | Keep the continuous sweep, pressure ramp and rotated bin rejection. Use the sampled path for tiny rectangles and double-precision clipping for extreme projections. |
-| Solid fill, selection fill and masked strokes | Stencil parity at fragment centers, reused across passes | Reuse adjacent mask chains. Compare rectangular bounds directly and reject polygon edge blocks by height. Clip only the raster request. Inversion and parent masks still apply. |
+| Solid fill, selection fill and masked strokes | Stencil parity at fragment centers, reused across passes | Cache complex coverage across filters and paint pages. Test small contours inline, compare rectangles directly and skip edge blocks by height. Clip only the raster request. Inversion and parent masks still apply. |
 | Cut | Editor vector edits remove geometry before drawing | Replay the edited scene. The framework's separate raster cut clears covered pixels. |
 | Gaussian blur, pigment blur and opacity smoothing | Draw a pressure mask before the filter pass | Reuse stroke coverage, including the round cap profile. Suspend the affected bins and their read margin. Preserve the separate pigment calculation. |
 
@@ -164,26 +163,28 @@ after the saved strokes. A changed prefix, a new filter or a different
 view requires normal replay. Only a completed render without CPU recovery
 can replace the saved paint.
 
+### Mask coverage and fill bounds
+
+[OpenGL](src/render/renderer_strokes.cc) splits stencil fans into pages of
+65,536 vertices. Each continuation repeats the origin and previous rim
+vertex so the original triangles toggle parity exactly once. Chains over
+eight levels alternate stencil bits.
+
+[Vulkan](src/integration/sdl3/compute_masks.inl) streams up to 8,192 edges
+per compute pass. One 32-bit word per padded tile pixel holds 31 chain
+results and one unfinished parity bit. A full set of slots starts another
+paint page with the layer stack intact. Identical chains reuse their slot
+through filter dispatches and compatible subsequent pages. The cache lasts
+one tile replay. A single short contour can stay inline. Both paths still
+prepare the clipped polygon in host memory.
+
+Keep [fill geometry](src/canvas/selection/selection_transform.cc) in canvas
+coordinates. Clipping during rendering must preserve enclosing polygons,
+offscreen holes and self-intersections. The editor and MLT support up to
+1,024 mask levels. [Full-mask tests](src/tests/tests_mask_fill.cc) compare
+export before panning, zoom, undo, redo and reload on both backends.
+
 ## Remaining work in priority order
-
-### P2 — Rasterize complex masks once
-
-[Shared clipping](src/canvas/clip_polygon.h) retains the full source
-polygon. Vulkan clips in double precision before float conversion. Adjacent
-strokes sharing a mask reuse its encoded geometry and GPU coverage within
-a pass. OpenGL alternates stencil bits for long chains. The editor and MLT
-reader guard chains at 1,024 levels. An individual polygon can still
-exhaust a command page.
-
-- [ ] Stream oversized contours in bounded batches and cache coverage
-  across dispatches. Verify even-odd parity, inverted chains, holes,
-  self-intersections and enclosing masks with no visible edges. Check
-  chain limits during editing, save and reload.
-- [ ] Add an end-to-end test for full-mask fill. Fill while zoomed into a
-  small interior region, export before panning, then pan, zoom out, undo,
-  redo and reopen. Compare with a fill made with the whole mask visible,
-  including offscreen holes and preserve-opacity behavior. Keep the full
-  [canvas-space mask and bounds](src/canvas/selection/selection_transform.cc).
 
 ### P3 — Bound blur cost without clipping wide dependencies
 

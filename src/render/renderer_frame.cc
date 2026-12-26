@@ -89,8 +89,9 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             GLuint bits = rolling ? 1u<<((re->mask.levels-1)&1) : (1u<<re->mask.levels)-1u;
             glEnable(GL_STENCIL_TEST);
             // Passes for a master share its scissor and leave stencil bits intact.
-            if ( !re->mask.vbo || stencil_source != re->mask.vbo ) {
-                stencil_source = re->mask.vbo;
+            GLuint first_page=re->mask.page_count ? re->mask.pages[0] : 0;
+            if ( !first_page || stencil_source != first_page ) {
+                stencil_source = first_page;
                 glStencilMask(0xFF);
                 glClearStencil(0);
                 glClear(GL_STENCIL_BUFFER_BIT);
@@ -106,12 +107,15 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     glUniform4fv(r->stroke_clear_locations.u_tip, 1, no_tip.d);
                     // Arrays left enabled by stroke programs are shorter than the fans; disable them all.
                     for ( GLuint loc = 0; loc < 8; ++loc ) { glDisableVertexAttribArray(loc); }
-                    if ( r->stroke_clear_locations.a_position >= 0 ) {
-                        GLuint attr = (GLuint)r->stroke_clear_locations.a_position;
-                        glBindBuffer(GL_ARRAY_BUFFER, re->mask.vbo);
+                    int bound=-1;
+                    auto bind_page=[&](int page) {
+                        if (page==bound || r->stroke_clear_locations.a_position<0) return;
+                        bound=page;
+                        GLuint attr=(GLuint)r->stroke_clear_locations.a_position;
+                        glBindBuffer(GL_ARRAY_BUFFER,re->mask.pages[page]);
                         glEnableVertexAttribArray(attr);
                         glVertexAttribPointer(attr, 3, GL_FLOAT, GL_FALSE, 0, 0);
-                    }
+                    };
                     for ( i32 k = 0; k < re->mask.levels; ++k ) {
                         const auto& fan=re->mask.fans[k];
                         if (rolling) {
@@ -122,11 +126,18 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                             glClear(GL_STENCIL_BUFFER_BIT);
                             glStencilFunc(k ? GL_EQUAL : GL_ALWAYS,prior,prior);
                             if (fan.inverted) {
-                                const auto& last=re->mask.fans[re->mask.levels-1];
-                                glDrawArrays(GL_TRIANGLE_FAN,last.first+last.count,4);
+                                bind_page(re->mask.page_count-1);
+                                glDrawArrays(GL_TRIANGLE_FAN,re->mask.inverse_start,4);
                             }
                         } else glStencilMask(1u<<k);
-                        glDrawArrays(GL_TRIANGLE_FAN,fan.first,fan.count);
+                        int page=fan.page,first=fan.first;
+                        for (int triangles=fan.count-2;triangles>0;) {
+                            int n=min(triangles,RenderMask::page_size-first-2);
+                            bind_page(page++);
+                            glDrawArrays(GL_TRIANGLE_FAN,first,n+2);
+                            triangles-=n;
+                            first=0;
+                        }
                     }
                     glStencilMask(0xFF);
                     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

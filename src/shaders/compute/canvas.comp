@@ -18,6 +18,7 @@ layout(set=1,binding=2,std430) buffer BlurFields { vec4 field[]; };
 layout(set=1,binding=3,std430) buffer Pigments { vec4 pigment[]; };
 // Saved straight-alpha paint before layer opacity and background.
 layout(set=1,binding=4,std430) buffer Paint { vec4 paint[]; };
+layout(set=1,binding=5,std430) buffer Coverage { uint coverage[]; };
 layout(set=2,binding=0,std140) uniform Tile {
     ivec4 area; // padded width, height, output origin x,y
     int pad, levels, phase, cellSize;
@@ -208,7 +209,7 @@ vec4 drawSegments(vec4 dst,uint index,uint cursor,uint count,vec2 p,uint flags) 
     return isolated ? over(dst,result,false) : result;
 }
 
-bool selected(uint i,vec2 pixel) {
+bool intersectMasks(uint i,vec2 pixel,inout bool parity) {
     uint header=data[i++];
     uint masks=header&0x7fffffffu;
     bool centered=(header>>31)!=0;
@@ -218,14 +219,16 @@ bool selected(uint i,vec2 pixel) {
     if (!centered) p=round(p*number(5))/number(5);
     for (uint m=0;m<masks;++m) {
         uint count=data[i++];
-        bool inside=data[i++]!=0;
+        uint flags=data[i++];
+        bool inside=(flags&2)!=0 ? parity : (flags&1)!=0;
         if (count==0xffffffffu) {
             vec2 low=vec2(number(i),number(i+1)),high=vec2(number(i+2),number(i+3));
             if (inside==(all(greaterThanEqual(p,low)) && all(lessThan(p,high)))) return false;
             i+=4;
             continue;
         }
-        uint last=i+2*count+2*((count+15)/16)-2;
+        uint last=i;
+        if (count>0) i+=2;
         for (uint j=0;j<count;j+=16) {
             uint end=i+2+2*min(16u,count-j);
             if (p.y>=number(i) && p.y<number(i+1)) {
@@ -240,9 +243,16 @@ bool selected(uint i,vec2 pixel) {
             last=end-2;
             i=end;
         }
-        if (!inside) return false;
+        if ((flags&4)!=0) parity=inside;
+        else if (!inside) return false;
     }
     return true;
+}
+
+bool selected(uint mask,ivec2 pixel) {
+    if ((mask>>31)!=0) return (coverage[pixel.y*area.x+pixel.x] & (mask&0x7fffffffu))!=0;
+    bool parity=false;
+    return intersectMasks(mask,vec2(pixel),parity);
 }
 
 // Seven pigment bands, luminance weight, RGB correction and alpha.
@@ -324,6 +334,18 @@ vec4 sampleField(int plane,vec2 q) {
 void main() {
     ivec2 id=ivec2(gl_GlobalInvocationID.xy);
     ivec2 p=region.xy+id;
+    if (phase==8) {
+        if (any(greaterThanEqual(p,area.xy))) return;
+        int index=p.y*area.x+p.x;
+        uint bit=data[7];
+        uint state=data[8]==2 ? 0 : coverage[index];
+        bool parity=(state>>31)!=0;
+        bool accepted=data[8]!=1 || (state&bit)!=0;
+        if (accepted) accepted=intersectMasks(9,vec2(p),parity);
+        coverage[index]=(state&~(bit|0x80000000u)) | (accepted ? bit : 0u)
+                        | (parity ? 0x80000000u : 0u);
+        return;
+    }
     // Pack horizontal samples and vertical results side by side in the
     // horizontal plane. Include both ends even on clipped edge tiles.
     if (stride>1 && (phase==6 || phase==7)) {
@@ -487,7 +509,7 @@ void main() {
             if ((flags&512)!=0) {
                 uint mask=data[index+6];
                 if (mask!=0 && mask!=lastMask) {
-                    inMask=selected(mask,vec2(p));
+                    inMask=selected(mask,p);
                     lastMask=mask;
                 }
                 bool filterMask=(flags&32)!=0;
@@ -523,7 +545,7 @@ void main() {
             uint mask=data[index+6];
             if (a>0 && mask!=0) {
                 if (mask!=lastMask) {
-                    inMask=selected(mask,vec2(p));
+                    inMask=selected(mask,p);
                     lastMask=mask;
                 }
                 if (!inMask) a=0;

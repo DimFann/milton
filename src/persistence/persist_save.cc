@@ -39,13 +39,26 @@ write_layer_groups(LayerGroup* groups, FILE* fd)
     return true;
 }
 
-static void
+static bool
 stroke_masks_add_unique(DArray<StrokeMask*>* unique, StrokeMask* mask)
 {
-    for ( i64 u = 0; u < unique->count; ++u ) { if ( (*unique)[u] == mask ) { return; } }
-    // Parents come first so the reader can resolve them by index.
-    if ( mask->parent ) { stroke_masks_add_unique(unique, mask->parent); }
-    push(unique, mask);
+    // Validate the actual links before writing. A stale depth field or
+    // cycle must never produce an MLT the reader cannot reopen.
+    StrokeMask* chain[STROKE_MASK_MAX_DEPTH];
+    int levels=0;
+    for (;mask;mask=mask->parent) {
+        if (levels==STROKE_MASK_MAX_DEPTH || mask->count<3 ||
+            mask->count>MAX_STROKE_MASK_POINTS || !mask->points) return false;
+        chain[levels++]=mask;
+    }
+    for (int i=0;i<levels;++i) {
+        for (i64 u=0;u<unique->count;++u) {
+            if ((*unique)[u]==chain[i]) { levels=i; break; }
+        }
+    }
+    if (unique->count+levels>(1<<20)) return false;
+    while (levels) push(unique,chain[--levels]);
+    return true;
 }
 
 static i32
@@ -71,7 +84,10 @@ write_stroke_masks_footer(CanvasState* canvas, FILE* fd)
             ++entry_count;
             if ( mask == last ) { continue; }
             last = mask;
-            stroke_masks_add_unique(&unique, mask);
+            if (!stroke_masks_add_unique(&unique, mask)) {
+                release(&unique);
+                return false;
+            }
         }
     }
     bool ok = true;

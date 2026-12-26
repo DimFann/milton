@@ -54,10 +54,17 @@ enum RenderElementFlags
 
 struct RenderMask
 {
-    GLuint  vbo;     // Triangle fans of the stroke's clip chain, relative to render_center.
+    static constexpr i32 page_size=65536;
+    GLuint* pages;
+    i32 page_count,page_capacity;
+    void release_pages() {
+        if (page_count) glDeleteBuffers(page_count,pages);
+        page_count=0;
+    }
     i32     enabled; // Non-zero: pixels are limited by the clip chain.
     i32     hidden;  // The clip chain excludes the whole stroke.
-    struct Fan { i32 first,count; bool inverted; };
+    struct Fan { i32 page,first,count; bool inverted; };
+    i32 inverse_start;
     i32 levels, capacity;
     Fan* fans;  // Owned by the render element arena.
     i32 ref;    // Expected stencil value for short chains.

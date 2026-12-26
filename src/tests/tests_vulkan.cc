@@ -454,6 +454,66 @@ static bool test_vulkan_tiles()
                 || offscreen.compute.recovered_tiles || actual[1]!=255 || actual[4*(64*8+8)+1]!=(x ? 255 : 0)) return false;
         }
     }
+    // A self-intersecting contour crosses multiple uploads, followed
+    // by an inverted hole. Shared coverage must outlive paint pages.
+    {
+        auto scene=std::make_shared<mlt::Scene>();
+        auto fill=std::make_shared<mlt::Stroke>();
+        fill->brush.mode=mlt::PaintMode::fill;
+        fill->brush.rgba=0x00ff0040;
+        fill->samples.push_back({{0,0}});
+        fill->centered_mask=true;
+        mlt::Mask bow;
+        for (auto p : {mlt::Point{2,3},{61,59},{4,59},{58,2}})
+            bow.points.insert(bow.points.end(),319,p);
+        fill->masks={bow,{{{20,8},{40,8},{40,17},{20,17}},true}};
+        if (!fill->prepare()) return false;
+        scene->strokes.assign(24,fill);
+        mlt::Viewport local{};
+        local.units_per_pixel=1;
+        mlt::Snapshot snapshot{scene,0,scene};
+        mlt::Frame reference;
+        if (!mlt::render(snapshot,local,64,64,reference)) return false;
+        portable_composite(reference,expected.data(),{1,0,0},1,{0,0,64,64});
+        auto& gpu=offscreen.compute;
+        auto budget=gpu.command_words;
+        gpu.command_words=256;
+        bool ok=gpu.export_pixels(actual.data(),snapshot,local,0xff0000ff,64,64);
+        gpu.command_words=budget;
+        if (!ok || gpu.recovered_tiles || gpu.mask_chains!=1 || gpu.mask_batches<3
+            || gpu.command_pages<2) {
+            fprintf(stderr,"Masked pages %u chains %u batches %u\n",gpu.command_pages.load(),
+                    gpu.mask_chains.load(),gpu.mask_batches.load());
+            return false;
+        }
+        for (int i=0;i<64*64*4;++i) if (abs(int(actual[i])-int(expected[i]))>2) {
+            fprintf(stderr,"Mask parity at %d: %d vs %d\n",i,actual[i],expected[i]);
+            return false;
+        }
+    }
+    // A 32nd distinct intersection needs a new command page, with
+    // the preceding colors preserved and all reused coverage bits replaced.
+    {
+        auto scene=std::make_shared<mlt::Scene>();
+        for (int i=0;i<36;++i) {
+            auto fill=std::make_shared<mlt::Stroke>();
+            fill->brush.mode=mlt::PaintMode::fill;
+            fill->brush.rgba=(i&1) ? 0x00ff00ff : 0x0000ffff;
+            fill->samples.push_back({{0,0}});
+            fill->centered_mask=true;
+            fill->masks={{{{i,0},{i+1,0},{i+1,64},{i,64}}},
+                         {{{0,10},{64,10},{64,20},{0,20}},true}};
+            if (!fill->prepare()) return false;
+            scene->strokes.push_back(fill);
+        }
+        mlt::Viewport local{};
+        local.units_per_pixel=1;
+        auto& gpu=offscreen.compute;
+        if (!gpu.export_pixels(actual.data(),{scene,0,scene},local,0xff0000ff,64,64)
+            || gpu.recovered_tiles || gpu.mask_chains!=36 || gpu.command_pages<2) return false;
+        for (int i=0;i<36;++i)
+            if (actual[4*i+((i&1) ? 1 : 2)]!=255 || actual[4*(64*12+i)]!=255) return false;
+    }
     // More than 16K commands in one 32-pixel cell used to force the
     // entire view to CPU replay. Keep the repeated samples nonidentical.
     auto dense = std::make_shared<mlt::Scene>();
@@ -1196,6 +1256,7 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         SDL_DestroyTexture(target);
         if (ok) ok = SDL_RenderPresent(v.renderer);
     }
+    if (ok) ok=test_mask_fill(window);
     if (!ok) std::fprintf(stderr,"Vulkan presentation check failed: %s\n",SDL_GetError());
     display.close();
     if (ok && check_gl_restart) {

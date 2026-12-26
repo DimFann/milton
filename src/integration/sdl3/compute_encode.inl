@@ -4,7 +4,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                    Word background, std::vector<Word>& data, std::vector<Filter>& filters,
                    int cell, bool& dense, bool& overflow,
                    const std::vector<Rect>& clips,int ox,int oy,
-                   const std::atomic_bool* cancel,Page page,TileReport& stats)
+                   const std::atomic_bool* cancel,Page page,TileReport& stats,MaskPage& masks)
 {
     // Offsets are word indices. Each bin references shared brush and dab
     // records, so a large brush crossing many bins stores its geometry once.
@@ -48,23 +48,9 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
         data.push_back(Word(weights.size()-1));
         for (float tap : weights) data.push_back(bits(tap));
     };
-    // Adjacent strokes made through one selection often carry copies
-    // of the same chain. Share one page-local record and one coverage
-    // evaluation per pixel until a different chain is encountered.
-    const std::vector<Mask>* previous_masks=nullptr;
-    bool centered=false;
-    Word mask_offset=0;
-    auto matches=[&](const std::vector<Mask>& masks) {
-        if (!previous_masks || previous_masks->size()!=masks.size()) return false;
-        for (size_t i=0;i<masks.size();++i) {
-            auto& a=masks[i];
-            auto& b=(*previous_masks)[i];
-            if (a.inverted!=b.inverted || a.points.size()!=b.points.size()
-                || a.points.empty() || std::memcmp(a.points.data(),b.points.data(),
-                                                  a.points.size()*sizeof(Point))) return false;
-        }
-        return true;
-    };
+    masks.clear();
+    MaskKey last_inline{};
+    Word inline_offset=0;
     // A page can resume with populated accumulators. Only elide empty
     // finishes when we own the complete stream from transparent black.
     const bool sparse = !building && !page.first && page.end==SIZE_MAX
@@ -107,63 +93,30 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                              | (building && run_ids[i]>=0 ? 256u : 0u);
             data.insert(data.end(),{129+layer.depth,b.rgba,flags,bits(b.hardness),bits(b.corner),
                                     0,0});
-            bool write_masks=false;
             if (!ref->masks.empty()) {
-                if (centered==ref->centered_mask && matches(ref->masks)) data[brush+6]=mask_offset;
-                else {
-                    write_masks=true;
-                    previous_masks=&ref->masks;
-                    data[brush+6]=mask_offset=Word(data.size());
-                    centered=ref->centered_mask;
-                    data.push_back(Word(ref->masks.size()) | (centered ? 0x80000000u : 0u));
+                const auto& chain=ref->masks;
+                MaskKey key{&chain,ref->centered_mask};
+                for (auto& mask:chain) {
+                    measure.points+=mask.points.size();
+                    if (mask.points.size()<3) return false;
                 }
-            }
-            if (write_masks) for (auto& mask : ref->masks) {
-                measure.points+=mask.points.size();
-                if (mask.points.size()<3) return false;
-                // Only clip the raster request. The document keeps the
-                // complete polygon for offscreen fill, pan and export.
-                double extent=std::abs(double(view.anchor.x))+std::abs(double(view.anchor.y))+w+h+4;
-                std::vector<ClipVertex> poly;
-                poly.reserve(mask.points.size());
-                bool outside=false;
-                for (auto p:mask.points) {
-                    if ((poly.size()&4095)==0 && cancel && cancel->load()) return false;
-                    double x=distance_axis(p.x,view.center.x)/view.units_per_pixel;
-                    double y=distance_axis(p.y,view.center.y)/view.units_per_pixel;
-                    outside |= std::abs(x)>extent || std::abs(y)>extent;
-                    poly.push_back({x,y});
-                }
-                if (outside) clip_polygon(poly,-extent,-extent,extent,extent);
-                // Axis-aligned selections use the same half-open test as the
-                // winding loop. Keep the comparison in canvas coordinates.
-                if (poly.size()==4) {
-                    auto a=poly[0],b=poly[1],c=poly[2],d=poly[3];
-                    if ((a.x==b.x && b.y==c.y && c.x==d.x && d.y==a.y)
-                        || (a.y==b.y && b.x==c.x && c.y==d.y && d.x==a.x)) {
-                        data.insert(data.end(),{0xffffffffu,Word(mask.inverted),
-                            bits(float(std::fmin(a.x,c.x))),bits(float(std::fmin(a.y,c.y))),
-                            bits(float(std::fmax(a.x,c.x))),bits(float(std::fmax(a.y,c.y)))});
-                        continue;
+                // A short isolated contour costs less inline than a full tile pass.
+                if (chain.size()==1 && chain.front().points.size()<=32 && command_words>=1024) {
+                    if (!inline_offset || !(last_inline==key)) {
+                        std::vector<ClipVertex> poly;
+                        if (!project_mask(chain.front(),view,w,h,poly,cancel)) return false;
+                        last_inline=key;
+                        inline_offset=Word(data.size());
+                        data.push_back(1u | (key.centered ? 0x80000000u : 0u));
+                        mask_record(data,chain.front(),poly,0,poly.size());
                     }
-                }
-                data.push_back(Word(poly.size()));
-                data.push_back(mask.inverted);
-                if (poly.empty()) continue;
-                float previous_y=float(poly.back().y);
-                for (size_t start=0;start<poly.size();start+=16) {
-                    size_t block=data.size();
-                    data.resize(block+2);
-                    float low=previous_y, high=previous_y;
-                    for (size_t j=start;j<start+16 && j<poly.size();++j) {
-                        double x=poly[j].x;
-                        previous_y=float(poly[j].y);
-                        if (previous_y<low) low=previous_y;
-                        if (previous_y>high) high=previous_y;
-                        data.insert(data.end(),{bits(float(x)),bits(previous_y)});
-                    }
-                    data[block]=bits(low);
-                    data[block+1]=bits(high);
+                    data[brush+6]=inline_offset;
+                } else {
+                    size_t bit=0;
+                    while (bit<masks.size() && !(masks[bit]==key)) ++bit;
+                    if (bit==31) { overflow=true; return false; }
+                    if (bit==masks.size()) masks.push_back(key);
+                    data[brush+6]=0x80000000u | (1u<<bit);
                 }
             }
             if (exhausted()) return false;

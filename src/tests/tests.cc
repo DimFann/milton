@@ -23,6 +23,7 @@
 #include "tests_documents.cc"
 #include "tests_bitmap.cc"
 #include "tests_bristle.cc"
+#include "tests_mask_fill.cc"
 #include "tests_vulkan.cc"
 #include "tests_scene.cc"
 #include "tests_framework.cc"

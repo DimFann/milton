@@ -156,7 +156,6 @@ class ComputeCanvas {
                                          std::fmax(total.r-core.r,total.b-core.b))));
     }
 
-    #include "compute_encode.inl"
 
     bool allocate(Word w, Word h, Word bytes)
     {
@@ -200,6 +199,7 @@ public:
     TileReport last_failure{};
     std::atomic<unsigned> gpu_retries{0};
     bool reused_paint() const { return skip_strokes!=0; }
+    std::atomic<unsigned> mask_batches{0},mask_chains{0};
     unsigned blur_runs=0;
     bool reused_blur=false;
     std::atomic<unsigned> recovered_tiles{0}, split_tiles{0}, command_pages{0};
@@ -218,6 +218,7 @@ public:
     ComputeCanvas(const ComputeCanvas&) = delete;
     ComputeCanvas& operator=(const ComputeCanvas&) = delete;
     ~ComputeCanvas() {
+        if (coverage) SDL_ReleaseGPUBuffer(device,coverage);
         if (paint) SDL_ReleaseGPUBuffer(device,paint);
         if (pigments) SDL_ReleaseGPUBuffer(device,pigments);
         if (fields) SDL_ReleaseGPUBuffer(device,fields);
@@ -248,7 +249,7 @@ public:
         info.entrypoint = "main";
         info.format = SDL_GPU_SHADERFORMAT_SPIRV;
         info.num_uniform_buffers = 1;
-        info.num_readwrite_storage_buffers = 4;
+        info.num_readwrite_storage_buffers = 5;
         info.num_readonly_storage_buffers = info.num_readwrite_storage_textures = 1;
         info.threadcount_x = info.threadcount_y = 8;
         info.threadcount_z = 1;
@@ -290,6 +291,8 @@ private:
     Viewport grid{};
     bool grid_valid = false;
 
+    #include "compute_masks.inl"
+    #include "compute_encode.inl"
     #include "compute_submit.inl"
 
     #include "compute_blur.inl"
@@ -350,7 +353,7 @@ private:
         gpu_retries=0;
         recovered_tiles=0;
         split_tiles=0;
-        command_pages=0;
+        command_pages=0; mask_batches=0; mask_chains=0;
         if (cancel && cancel->load()) {
             last_failure={TileFailure::cancelled,view,{},scene.revision,0,0,w,h};
             return false;

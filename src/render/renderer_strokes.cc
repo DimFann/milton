@@ -199,7 +199,7 @@ gpu_cook_stroke_mask(Arena* arena, RenderBackend* r, Stroke* stroke, RenderMask*
     re->levels = 0;
     re->ref = 0;
     if ( !mask ) {
-        if ( re->vbo ) { glDeleteBuffers(1, &re->vbo); re->vbo = 0; }
+        re->release_pages();
         return;
     }
     // Clip to the stroke footprint (and the precise view window) so the f32 fans stay accurate.
@@ -219,7 +219,23 @@ gpu_cook_stroke_mask(Arena* arena, RenderBackend* r, Stroke* stroke, RenderMask*
         re->capacity=levels;
         re->fans=arena_alloc_array(arena,levels,RenderMask::Fan);
     }
-    DArray<v3f> fan = {};
+    // Keep the origin and last rim vertex across page boundaries.
+    // This partitions the original triangles without closing a sub-polygon.
+    std::vector<v3f> fan;
+    int page=0;
+    auto flush=[&] {
+        if (fan.empty()) return;
+        if (page==re->page_capacity) {
+            re->page_capacity=page ? page*2 : 1;
+            auto* ids=arena_alloc_array(arena,re->page_capacity,GLuint);
+            if (page) memcpy(ids,re->pages,page*sizeof(GLuint));
+            re->pages=ids;
+        }
+        if (page==re->page_count) glGenBuffers(1,&re->pages[re->page_count++]);
+        glBindBuffer(GL_ARRAY_BUFFER,re->pages[page++]);
+        glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(fan.size()*sizeof(v3f)),fan.data(),hint);
+        fan.clear();
+    };
     std::vector<mlt::ClipVertex> points;
     for (auto* level=mask;level && !re->hidden;level=level->parent) {
         points.clear();
@@ -232,23 +248,31 @@ gpu_cook_stroke_mask(Arena* arena, RenderBackend* r, Stroke* stroke, RenderMask*
             continue;
         }
         int k=re->levels++;
-        re->fans[k]={(i32)fan.count,(i32)points.size(),!!level->inverted};
+        if (fan.size()+3>RenderMask::page_size) flush();
+        re->fans[k]={page,(i32)fan.size(),(i32)points.size(),!!level->inverted};
         if (k<8 && !level->inverted) re->ref |= 1<<k;
-        for (auto pt:points) push(&fan,v3f{(f32)pt.x,(f32)pt.y,0});
+        for (auto pt:points) {
+            if (fan.size()==RenderMask::page_size) {
+                v3f prior=fan.back();
+                flush();
+                fan.push_back(v3f{(f32)points.front().x,(f32)points.front().y,0});
+                fan.push_back(prior);
+            }
+            fan.push_back(v3f{(f32)pt.x,(f32)pt.y,0});
+        }
     }
     // For a long chain an inverted fan toggles the entire clip first.
     if (re->levels>8) {
-        push(&fan,v3f{(f32)lo_x,(f32)lo_y,0});
-        push(&fan,v3f{(f32)hi_x,(f32)lo_y,0});
-        push(&fan,v3f{(f32)hi_x,(f32)hi_y,0});
-        push(&fan,v3f{(f32)lo_x,(f32)hi_y,0});
+        if (fan.size()+4>RenderMask::page_size) flush();
+        re->inverse_start=(i32)fan.size();
+        fan.push_back(v3f{(f32)lo_x,(f32)lo_y,0});
+        fan.push_back(v3f{(f32)hi_x,(f32)lo_y,0});
+        fan.push_back(v3f{(f32)hi_x,(f32)hi_y,0});
+        fan.push_back(v3f{(f32)lo_x,(f32)hi_y,0});
     }
-    if ( !re->hidden && fan.count ) {
-        if ( !re->vbo ) { glGenBuffers(1, &re->vbo); }
-        glBindBuffer(GL_ARRAY_BUFFER, re->vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(fan.count * sizeof(v3f)), fan.data, hint);
-    }
-    release(&fan);
+    if (!re->hidden) flush();
+    if (page<re->page_count) glDeleteBuffers(re->page_count-page,re->pages+page);
+    re->page_count=page;
 }
 
 // Tip paths have identical topology. Keep their independent draws and depth values,
@@ -656,8 +680,8 @@ gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* r, bool content_chan
             }
         }
         u64 content_revision = re ? re->content_revision + (content_changed ? 1 : 0) : 0;
-        if ( re && re->mask.vbo ) {
-            glDeleteBuffers(1, &re->mask.vbo);
+        if ( re && re->mask.page_count ) {
+            re->mask.release_pages();
             re->mask = {};
         }
         if ( re && re->vbo_stroke && !re->borrows_buffers ) {

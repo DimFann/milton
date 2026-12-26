@@ -197,6 +197,16 @@ test_optimize()
             line->mask=stroke_mask_chain(clip,false,line->mask);
             push(&milton.canvas->masks,line->mask);
         }
+        if (c==2) {
+            // Put a real diagonal of the fan across the GPU page break.
+            std::vector<v2l> large(RenderMask::page_size-1,clip->points[0]);
+            large.insert(large.end(),clip->points+1,clip->points+clip->count);
+            auto* head=stroke_mask_create(large.data(),(i32)large.size());
+            head->parent=line->mask;
+            head->depth=head->parent->depth+1;
+            push(&milton.canvas->masks,head);
+            line->mask=head;
+        }
         gpu_free_strokes(line, 1, renderer);
         render();
         for ( int p = 0; p < 3; ++p ) {
@@ -747,6 +757,7 @@ test_optimize()
     gpu_free_strokes(renderer, milton.canvas);
     gpu_release_data(renderer);
     arena_free(&milton.root_arena);
+    passed=passed && test_mask_fill(window);
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
