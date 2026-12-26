@@ -10,17 +10,46 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
     // bounding both the per-pixel loop and total command storage.
     for (;;) {
         bool dense = false;
-        if (encode(scene,view,tile.w,tile.h,background,data,filters,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{},info,masks,tasks)) break;
+        bool paged=!runs.empty() && !extra_fields.empty();
+        overflow=paged;
+        if (!paged && encode(scene,view,tile.w,tile.h,background,data,filters,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{},info,masks,tasks)) break;
         if (overflow) {
             info.reason=TileFailure::commands;
-            if (building) return false;
-            // Split the paint stream at operation boundaries. A whole
-            // layer may span many uploads but is composited only once.
-            size_t count=scene.scene->layers.size();
-            for (const auto& l:scene.scene->layers) if (l.visible && l.opacity)
-                for (size_t j=l.first;j<l.end(clips.size());++j)
-                    if (scene.scene->strokes[j]->layer==l.id && !clips[j].empty()) ++count;
-            if (count<2) return false;
+            // Follow encode's operation order, including captures after
+            // each run. A page binds one field buffer. Layers can resume
+            // across bindings without reapplying their compositing.
+            std::vector<Page> pages(1);
+            size_t count=0;
+            bool bound=false;
+            auto bind=[&](int id) {
+                size_t bank=size_t(id)/runs_per_page;
+                if (bound && pages.back().bank!=bank) {
+                    pages.back().end=count;
+                    pages.push_back({count});
+                }
+                pages.back().bank=bank;
+                bound=true;
+            };
+            auto& layers=scene.scene->layers;
+            for (size_t k=building ? field_start : 0;k<layers.size();++k) {
+                auto& l=layers[k];
+                size_t end=building && k==field_layer ? field_end : l.end(clips.size());
+                if (l.visible && l.opacity) for (size_t j=l.first;j<end;++j) {
+                    if (scene.scene->strokes[j]->layer!=l.id) continue;
+                    int id=runs.empty() ? -1 : run_ids[j];
+                    if (!clips[j].empty()) {
+                        if (!building && id>=0) bind(id);
+                        ++count;
+                    }
+                    if (building && id>=0 && runs[id].end==j+1) {
+                        bind(id);
+                        ++count;
+                    }
+                }
+                if (building && k==field_layer) break;
+                ++count;
+            }
+            pages.back().end=count;
             // Scratch must stay alive across all pages of this tile.
             std::lock_guard<std::mutex> lock(submission);
             auto send=[&](auto&& self,Page page) -> bool {
@@ -32,15 +61,20 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                             tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page,info,masks,tasks)) {
                     info.reason=overflow ? TileFailure::commands :
                                 dense ? TileFailure::density : TileFailure::geometry;
+                    if (dense && tile.cell>8) {
+                        tile.cell/=2;
+                        return self(self,page);
+                    }
                     if (page.end-page.first<=1 || !overflow) return false;
                     size_t mid=page.first+(page.end-page.first)/2;
-                    return self(self,{page.first,mid}) && self(self,{mid,page.end});
+                    return self(self,{page.first,mid,page.bank}) && self(self,{mid,page.end,page.bank});
                 }
                 tile.partial=page.end!=count;
                 ++command_pages;
-                return upload(tile,data,filters,info,cancel,view,masks,mask_cache,tasks,page.first!=0);
+                return upload(tile,data,filters,info,cancel,view,masks,mask_cache,tasks,page.first!=0,page.bank);
             };
-            return send(send,{0,count/2}) && send(send,{count/2,count});
+            for (auto page:pages) if (page.bank>extra_fields.size() || !send(send,page)) return false;
+            return true;
         }
         if (!dense) return false;
         if (tile.cell<=8) { info.reason=TileFailure::density; return false; }
@@ -72,7 +106,7 @@ SDL_GPUCommandBuffer* copy_commands(const std::vector<Word>& data,TileReport& st
 
 bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& filters,
             TileReport& stats,const std::atomic_bool* cancel,const Viewport& view,
-            const MaskPage& masks,MaskPage& mask_cache,Word tasks,bool resume) {
+            const MaskPage& masks,MaskPage& mask_cache,Word tasks,bool resume,size_t bank=0) {
     if (cancel && cancel->load()) return false;
     Word bytes = Word(data.size()*sizeof(Word));
     stats.reason=TileFailure::allocation;
@@ -98,7 +132,7 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         paint=next;
         paint_bytes=pair;
     }
-    Word required = (resume || tile.partial || !filters.empty() || tile.levels>9)
+    Word required = (building || resume || tile.partial || !filters.empty() || tile.levels>9)
         ? (tile.expanded ? pair : Word(tile.w*tile.h*(tile.levels+2)*16)) : 16;
     // The layer stack persists across command pages. Pigment planes
     // only live between the three passes for a single filter.
@@ -149,7 +183,8 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
     auto* cmd=copy_commands(data,stats);
     if (!cmd) return false;
     SDL_GPUStorageTextureReadWriteBinding binding{resolve ? precise : output,0,0,false};
-    SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{fields,false},{pigments,false},{paint,false},{coverage,false}};
+    auto* field_buffer=bank ? extra_fields[bank-1].buffer : fields;
+    SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{field_buffer,false},{pigments,false},{paint,false},{coverage,false}};
     tile.checkpoint=building ? 0 : save_paint ? 2 : skip_strokes ? 1 : 0;
     tile.pitch=int(width);
     tile.building=building;

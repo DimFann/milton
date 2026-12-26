@@ -764,6 +764,34 @@ static bool test_vulkan_blur_scale()
         || merged_gpu.blur_runs!=2 || merged_gpu.recovered_tiles) return false;
     for (int x=0;x<width;++x)
         if (abs(value(shifted,x)-value(base,x))>2) return false;
+    // Move both runs past the shader's register stack and force a
+    // field binding change between the child and its retained parent.
+    auto deep=std::make_shared<mlt::Scene>(*retained);
+    for (auto& l:deep->layers) l.depth+=9;
+    for (int depth=8;depth>=0;--depth) {
+        deep->layers.emplace_back();
+        deep->layers.back().id=unsigned(12-depth);
+        deep->layers.back().depth=depth;
+    }
+    merged_gpu.field_page_limit=1;
+    auto deep_draw=[&](int offset) {
+        view.anchor.x=640-offset;
+        if (!merged_gpu.export_pixels(shifted.data(),{deep,0,deep},view,255,width,height)
+            || merged_gpu.blur_runs!=2 || merged_gpu.recovered_tiles || merged_gpu.command_pages<2) return false;
+        for (int x=0;x<width-offset;++x)
+            if (abs(value(shifted,x)-value(base,x+offset))>2) return false;
+        return true;
+    };
+    if (!deep_draw(0) || !deep_draw(37) || !merged_gpu.reused_blur) return false;
+    merged_gpu.field_page_limit=0;
+    view.anchor={640,16};
+    // The deepest child cannot fit a single 512px halo in native scratch.
+    auto lone=std::make_shared<mlt::Scene>(*deep);
+    auto huge=std::make_shared<mlt::Stroke>(*blur);
+    huge->brush.radius=1024;
+    if (!huge->prepare()) return false;
+    lone->strokes={fill,huge};
+    if (!draw(lone,shifted) || abs(value(shifted,640)-128)>6) return false;
     if (!draw(chain,base)) return false;
     view.anchor.x-=37;
     if (!draw(chain,shifted) || !offscreen.compute.reused_blur) return false;
@@ -901,8 +929,9 @@ static bool test_vulkan_blur_scale()
                 && gpu.blur_runs==4 && !gpu.recovered_tiles;
         };
         if (!export_mixed(offscreen.compute,base)) return false;
+        fresh.compute.field_page_limit=1;
         view.anchor.x-=37;
-        if (!export_mixed(fresh.compute,shifted)) return false;
+        if (!export_mixed(fresh.compute,shifted) || fresh.compute.command_pages<4) return false;
         for (int x=0;x<width-37;++x) for (int c=0;c<4;++c) {
             int i=4*(16*width+x)+c;
             if (abs(int(shifted[i])-base[i+37*4])>2) return false;

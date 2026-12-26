@@ -69,7 +69,7 @@ bool reserve_fields(Word bytes) {
 
 bool plan_fields(const Snapshot& scene,const Viewport& view,const std::vector<Rect>& bounds,
                  int w,int h,int minimum,const std::vector<Rect>& demand,
-                 Rect& domain,int& cols,int& rows,Word& bytes) {
+                 Rect& domain,int& cols,int& rows,int levels) {
     runs.clear();
     auto& strokes=scene.scene->strokes;
     auto radius=[&](size_t i) {
@@ -80,6 +80,7 @@ bool plan_fields(const Snapshot& scene,const Viewport& view,const std::vector<Re
     // Include the transition into a neighboring tile or navigation strip.
     Rect visible{0,0,w,h};
     int narrowest=512;
+    int local=local_margin(levels);
     for (size_t i=0;i<strokes.size();) {
         int first_radius=radius(i);
         if (first_radius<minimum) { ++i; continue; }
@@ -114,7 +115,7 @@ bool plan_fields(const Snapshot& scene,const Viewport& view,const std::vector<Re
         bool dense=low>=32 && reach>brush_halo;
         bool share=wide ? i-start>=4 || reach>512 || high>brush_halo
                         : !overlap.empty() && (dense || squares>240.*240.);
-        if (!share || box.intersect(visible.grow(928)).empty()) continue;
+        if ((!share && high<=local) || box.intersect(visible.grow(928)).empty()) continue;
         // A merged parent should only replay its subtree for a field
         // that contributes to native pixels or a neighboring pan strip.
         if (!demand.empty()) {
@@ -155,6 +156,12 @@ bool plan_fields(const Snapshot& scene,const Viewport& view,const std::vector<Re
         if (low<narrowest) narrowest=low;
     }
     if (runs.empty()) return false;
+    // A single native convolution is preferable whenever its taps fit.
+    if (runs.size()==1 && runs.front().end==runs.front().first+1 &&
+        radius(runs.front().first)<=local) {
+        runs.clear();
+        return false;
+    }
     // Keep at least four samples across the narrowest tap radius. The field buffer
     // and replay scratch are separate storage bindings, each below 128 MiB.
     spacing=narrowest<64 ? 1 : 4;
@@ -163,8 +170,34 @@ bool plan_fields(const Snapshot& scene,const Viewport& view,const std::vector<Re
         cols=(domain.r-domain.l)/spacing+5;
         rows=(domain.b-domain.t)/spacing+5;
         auto samples=std::uint64_t(cols)*rows;
-        if (samples<=750000 && runs.size()<=96*1024*1024/(32*samples)) {
-            bytes=Word(samples*32*runs.size());
+        // The field pass also suspends the replacement weight, cursor
+        // and horizontal taps. Deeper stacks need a smaller grid.
+        if (samples<=750000 && samples*(levels+3)*16<=121*1024*1024) {
+            Word stride=Word(samples*32);
+            runs_per_page=96*1024*1024/stride;
+            // Preserve the usual single-buffer plan while four samples
+            // per kernel remain possible. Page before losing that detail.
+            int next=spacing==1 ? 2 : spacing+2;
+            if (runs.size()>runs_per_page && next<=narrowest/4 && view.units_per_pixel<=INT32_MAX/next) {
+                spacing=next;
+                continue;
+            }
+#if defined(TESTING)
+            if (field_page_limit && runs_per_page>field_page_limit) runs_per_page=field_page_limit;
+#endif
+            auto size=[&](size_t first) {
+                return Word((std::min)(runs_per_page,runs.size()-first)*stride);
+            };
+            if (!reserve_fields(size(0))) return false;
+            for (size_t first=runs_per_page;first<runs.size();first+=runs_per_page) {
+                SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,size(first)};
+                auto* buffer=SDL_CreateGPUBuffer(device,&info);
+                if (!buffer) {
+                    release_extra_fields();
+                    return false;
+                }
+                extra_fields.push_back({buffer});
+            }
             return true;
         }
         spacing=spacing==1 ? 2 : spacing+2;
@@ -183,14 +216,15 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
         plan(*scene.scene,view,bounds,Rect{0,0,w,h}.grow(256),928,demand,cancel)<0) return false;
     Rect domain{};
     int cols=0,rows=0;
-    Word bytes=0;
+    bool ready=false;
     for (int minimum:{16,64,128,256,brush_halo+1}) {
-        if (plan_fields(scene,view,bounds,w,h,minimum,demand,domain,cols,rows,bytes)) break;
+        if (plan_fields(scene,view,bounds,w,h,minimum,demand,domain,cols,rows,levels)) {
+            ready=true;
+            break;
+        }
         if (runs.empty() || (cancel && cancel->load())) return false;
     }
-    // Keep a lone filter on the native convolution path.
-    if (runs.size()==1 && runs.front().end==runs.front().first+1) return false;
-    if (!bytes || !reserve_fields(bytes)) return false;
+    if (!ready) return false;
     auto& strokes=scene.scene->strokes;
     run_ids.assign(strokes.size(),-1);
     for (size_t id=0;id<runs.size();++id)
@@ -207,7 +241,7 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
     Rect full{0,0,cols,rows};
     for (size_t i=0;i<strokes.size();++i)
         projected[i]=full.intersect(Rect::project(strokes[i]->bounds,reduced,full));
-    // Slot zero accumulates the run delta, the last slot its weight.
+    // Reserve the two lowest slots for the run delta and its weight.
     // Replay each root's postfix subtree including retained accumulators.
     // Stop after its last field, before compositing into slot zero.
     Tile tile{cols,rows,0,0,0,levels+1};
@@ -233,6 +267,7 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
         field_end=0;
     }
     if (!ok) {
+        release_extra_fields();
         if (cancel && cancel->load()) info.reason=TileFailure::cancelled;
         report(info,started,"native_replay");
     }

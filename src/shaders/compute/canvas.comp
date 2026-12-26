@@ -497,7 +497,7 @@ void main() {
                     vec4 before=vec4(old.rgb*old.a,old.a);
                     vec4 after=vec4(result.rgb*result.a,result.a);
                     stack[0]=after-(before-stack[0])*(1.-state.z);
-                    stack[levels-1].x=mix(stack[levels-1].x,1.,state.z);
+                    stack[1].x=mix(stack[1].x,1.,state.z);
                 }
                 old=result;
             }
@@ -517,8 +517,8 @@ void main() {
         if (depth==257) {
             int plane=2*int(data[index+1]);
             field[plane*n+pos]=stack[0];
-            field[(plane+1)*n+pos]=stack[levels-1];
-            stack[0]=stack[levels-1]=vec4(0);
+            field[(plane+1)*n+pos]=stack[1];
+            stack[0]=stack[1]=vec4(0);
         } else if (depth>=258) {
             int target=depth-257;
             uint mask=data[index+2];
@@ -607,11 +607,11 @@ void main() {
             storeLayer(depth,n,pos,dst);
         }
     }
-    if (building!=0) return;
     if (partial!=0) {
         suspendLayers(n,pos);
         return;
     }
+    if (building!=0) return;
     if (any(lessThan(p,ivec2(pad))) || any(greaterThanEqual(p,area.xy-pad))) return;
     vec4 bg=unpackUnorm4x8(data[0]).abgr;
     vec4 result=over(bg,stack[0],false);

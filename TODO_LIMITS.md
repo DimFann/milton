@@ -1,6 +1,6 @@
 # Rendering limits and priorities
 
-**Current priority** is P3, resolving blur dependencies across tiles.
+**Current priority** is P4, splitting oversized individual strokes across GPU pages.
 Isolated merges now use MLT version 20. Keep a copy when sharing drawings
 with older builds. Extended mask chains and strokes with more than 2,048
 points can also exceed older reader limits.
@@ -16,7 +16,6 @@ extensions until profiling identifies a need.
 
 | Order | Deliverable | Why now |
 | --- | --- | --- |
-| P3 | Resolve blur dependencies across tiles | Both renderers need this for accurate previews and seamless tiled exports. |
 | P4 | Split a single oversized stroke across GPU pages | Existing paging splits between operations. |
 | P5 | Apply export masks on the GPU and test failure handling | Lasso clipping still runs on the CPU. |
 | P6 | Investigate navigation stalls and preview quality | Check extreme zoom transitions, memory pressure and warp boundaries. |
@@ -198,9 +197,7 @@ offscreen holes and self-intersections. The editor and MLT support up to
 1,024 mask levels. [Full-mask tests](src/tests/tests_mask_fill.cc) compare
 export before panning, zoom, undo, redo and reload on both backends.
 
-## Remaining work in priority order
-
-### P3 — Bound blur cost without clipping wide dependencies
+## Blur dependencies across tiles
 
 Vulkan and CPU [kernels](src/brushes/composite.h) reach 512 pixels.
 [Sampling margins](src/canvas/raster.h) follow the longest layer path.
@@ -221,7 +218,8 @@ the same input padding before falling back to synchronous replay.
 Gaussian and spectral brush runs. With kernel support of at least 64
 pixels the threshold is four strokes, over 512 pixels of combined
 support or a kernel wider than the local 320-pixel margin. A lone
-qualifying stroke stays on the native path.
+qualifying stroke stays on the native path when its taps fit the available
+margin. Deep stacks can use a field even for one oversized brush.
 Runs with 16 to 63 pixels of support qualify when their projected
 bounds share an overlap, their estimated four-sigma spread exceeds 320
 pixels and the combined domain fits the 750,000-pixel grid at native
@@ -241,12 +239,17 @@ It records the filtered premultiplied color and the fraction of the original
 input replaced by each run. Tiles reconstruct that contribution over their
 native-resolution paint. The field can be reused across pan strips and
 edits after the run. It is rebuilt on zoom or when its input changes.
-The grid is approximate, with a 96 MiB storage budget and up to 2,048
+The grid is approximate, with 96 MiB per field buffer and up to 2,048
 offscreen pixels per side. If the grid cannot keep four samples per
 kernel radius, the planner retries with minimum support of 64, 128, 256
 and finally 321 pixels. Finer strokes return to local replay and still
-contribute to subsequent fields in paint order. Stacks with more than eight
-live slots (including the background) and grids that still exceed the budget use the normal tile path.
+contribute to subsequent fields in paint order. Field construction reserves
+two local slots for color and weight. Deep accumulators spill into the
+same GPU scratch storage as ordinary layer replay. The planner accounts
+for that storage when choosing the grid. When the runs need multiple
+buffers, construction and replay resume at binding boundaries with the
+stack intact. The buffers remain resident together for reuse. Allocation
+pressure can still return a chain to native replay.
 
 **Tile workspace.** Spectral brushes reserve five pigment planes for the
 largest active filter rectangle including its taps. Conversion runs just
@@ -310,12 +313,29 @@ progressive bristle preview before finishing geometry on filtered scenes.
 This avoids replaying the filter stack for each batch of tips. Median
 first replay fell from 2,862 to 283 ms across three runs on the same GPU.
 
-- [ ] Extend shared storage beyond eight live stack slots and page chains
-  that still exceed the field budget. A single padded core can still
-  run out of input margin. Use the [replay fixtures](tests/benchmark/README.md)
-  to compare equivalent merged and separate layers.
-- [ ] Compare OpenGL cascades and Vulkan fields on matching extreme
-  crops, including fractional export grids and preview-to-settled transitions.
+The Vulkan-only suite forces one run per page across a retained parent,
+a deep child and masked spectral filters. It compares translated crops
+with single-buffer results. For visual checks use the [replay fixtures](tests/benchmark/README.md)
+at 2× and 4×, then 0.8× and 0.5×. A jump from 4× to 0.8× exposes
+uncached pixels on both renderers. Compare the same 937 × 505 crop at
+1053 × 563 output with 512 and 2048 pixel tile edges to isolate fractional
+sampling seams from differences between the two blur kernels.
+
+On the development GPU the 512-pixel tiled export of the merged effects
+scene matched the separate layers exactly on OpenGL and within one
+8-bit level on Vulkan. The two backends still differ in blur falloff.
+Across the tested fractional crops, 99% of Vulkan samples along internal
+tile edges were within two levels of a single tile. Isolated pixels on
+the mixed scene differed by up to 21 levels near the joins.
+
+With the same checked-in cameras before and after field paging, parallel
+tip jobs reduced the farthest Vulkan overview from 91 to 18 ms on
+`TEST_bristles.mlt` and 78 to 28 ms on `TEST_nightmare.mlt`.[^bristle-half-zoom]
+
+[^bristle-half-zoom]: At half zoom, median Vulkan replay on `TEST_bristles.mlt`
+    rose from 43 to 46 ms across seven runs on the development GPU.
+
+## Remaining work in priority order
 
 ### P4 — Split oversized strokes across command pages
 

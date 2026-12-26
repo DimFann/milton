@@ -1,5 +1,5 @@
 // Private ComputeCanvas implementation. Build ordered brush, layer and filter commands for one tile or page.
-struct Page { size_t first=0,end=SIZE_MAX; };
+struct Page { size_t first=0,end=SIZE_MAX,bank=0; };
 bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                    Word background, std::vector<Word>& data, std::vector<Filter>& filters,
                    int cell, bool& dense, bool& overflow,
@@ -62,10 +62,13 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
     for (size_t k=building ? field_start : 0;k<layers.size();++k) {
         const auto& layer=layers[k];
         if (layer.depth>64) return false;
+        // Field construction keeps delta and replacement weight in
+        // slots 0 and 1. Only actual layers spill to the deep stack.
+        Word depth=layer.depth+Word(building);
         const auto slot = layer.depth<64 ? std::uint64_t(1)<<layer.depth : 0;
         auto field_op=[&](Word type,Word id,Word mask,Rect region) {
             Word index=Word(data.size());
-            data.insert(data.end(),{type,id,mask});
+            data.insert(data.end(),{type,Word(id-page.bank*runs_per_page),mask});
             for (int y=region.t/cell;y<=(region.b-1)/cell;++y)
                 for (int x=region.l/cell;x<=(region.r-1)/cell;++x) {
                     bins[y*cols+x].occupied |= slot;
@@ -75,7 +78,11 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
         };
         if (layer.visible && layer.opacity) for (size_t i=layer.first;i<=layer.end(clips.size());++i) {
             if (building && i && snapshot.scene->strokes[i-1]->layer==layer.id && run_ids[i-1]>=0 && runs[run_ids[i-1]].end==i) {
-                field_op(257,Word(run_ids[i-1]),0,{0,0,w,h});
+                if (op++>=page.first && op<=page.end) {
+                    if (size_t(run_ids[i-1])/runs_per_page!=page.bank) return false;
+                    field_op(257,Word(run_ids[i-1]),0,{0,0,w,h});
+                    if (exhausted()) return false;
+                }
                 if (k==field_layer && i==field_end) break;
             }
             if (i==layer.end(clips.size())) break;
@@ -96,7 +103,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                              | (b.mode==PaintMode::spectral_blur ? 64u : 0u)
                              | (b.mode==PaintMode::smooth_opacity ? 128u : 0u)
                              | (building && run_ids[i]>=0 ? 256u : 0u);
-            data.insert(data.end(),{129+layer.depth,b.rgba,flags,bits(b.hardness),bits(b.corner),
+            data.insert(data.end(),{129+depth,b.rgba,flags,bits(b.hardness),bits(b.corner),
                                     0,0});
             if (!ref->masks.empty()) {
                 const auto& chain=ref->masks;
@@ -131,6 +138,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 }
             }
             if (!building && !runs.empty() && run_ids[i]>=0) {
+                if (size_t(run_ids[i])/runs_per_page!=page.bank) return false;
                 field_op(258+layer.depth,Word(run_ids[i]),data[brush+6],clip);
                 if (exhausted()) return false;
                 continue;
@@ -329,7 +337,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
         if (op++<page.first || op>page.end) continue;
         auto blur = [&](std::int64_t radius) {
             Word op = Word(data.size());
-            data.insert(data.end(),{129+layer.depth,255,8|32,0,0,0,0});
+            data.insert(data.end(),{129+depth,255,8|32,0,0,0,0});
             filter_table(op,radius,false);
             for (auto& bin : bins) {
                 bin.occupied |= slot;
@@ -343,7 +351,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
             for (auto radius : layer.extra_blurs) blur(radius);
         }
         const Word finish = Word(data.size());
-        data.insert(data.end(),{1+layer.depth,bits(layer.visible ? layer.opacity : 0.f),layer.keep ? 1u : layer.under ? 2u : 0u});
+        data.insert(data.end(),{1+depth,bits(layer.visible ? layer.opacity : 0.f),layer.keep ? 1u : layer.under ? 2u : 0u});
         for (auto& bin : bins) {
             if (sparse && slot && !(bin.occupied & slot)) continue;
             bin.words.push_back(finish);

@@ -1,9 +1,10 @@
 # Milton canvas replay benchmarks
 
-All scenes use a 1600 by 900 viewport and start at scale 16,384. They are
-synthetic drawings. The generator uses the editor's brush records, merge
-operation and MLT writer. Open a copy for hand editing so the saved camera
-stays reproducible.
+The generator creates synthetic drawings at 1600 by 900 and scale 16,384
+using the editor's brush records, merge operation and MLT writer. Replay
+uses the camera stored in each file. The checked-in nightmare scene starts
+at scale 16,940. Open a copy for hand editing so the saved camera stays
+reproducible.
 
 | Fixture | What to inspect |
 | --- | --- |

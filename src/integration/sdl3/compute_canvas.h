@@ -117,6 +117,13 @@ class ComputeCanvas {
     std::vector<BlurRun> runs;
     std::vector<int> run_ids;
     SDL_GPUBuffer* fields=nullptr;
+    struct FieldPage { SDL_GPUBuffer* buffer; };
+    std::vector<FieldPage> extra_fields;
+    size_t runs_per_page=1;
+    void release_extra_fields() {
+        for (auto page:extra_fields) SDL_ReleaseGPUBuffer(device,page.buffer);
+        extra_fields.clear();
+    }
     Word field_bytes=0;
     struct FieldGrid { int width,height,x,y; };
     FieldGrid field_grid{};
@@ -125,6 +132,13 @@ class ComputeCanvas {
     size_t field_start=0, field_layer=0, field_end=0;
 
     static constexpr int brush_halo=320;
+    static int workspace_edge(int edge,int planes) {
+        while (std::int64_t(edge)*edge*planes*16>121*1024*1024) edge-=32;
+        return edge;
+    }
+    static int local_margin(int levels) {
+        return (workspace_edge(1408,levels+2)-128)/2;
+    }
 
     // Stroke bounds include twice the maximum radius. A wide round filter
     // can miss a tile entirely even when that conservative box covers it.
@@ -260,6 +274,7 @@ public:
     Word command_words=16*1024*1024;
 #endif
 #if defined(TESTING)
+    unsigned field_page_limit=0;
     bool force_first_recovery=false,force_expanded=false,force_overview=false;
     unsigned strand_limit=3072;
     unsigned fail_allocations=0;
@@ -270,6 +285,7 @@ public:
     ComputeCanvas(const ComputeCanvas&) = delete;
     ComputeCanvas& operator=(const ComputeCanvas&) = delete;
     ~ComputeCanvas() {
+        release_extra_fields();
         if (coverage) SDL_ReleaseGPUBuffer(device,coverage);
         if (paint) SDL_ReleaseGPUBuffer(device,paint);
         if (pigments) SDL_ReleaseGPUBuffer(device,pigments);
@@ -484,12 +500,12 @@ private:
         runs.clear();
         reused_blur=false;
         if (!skip_strokes && !update.empty()) {
-            // The field builder needs one extra local slot for replacement weight.
-            bool eligible=border>=256 && levels<9;
+            bool eligible=border>=256 || border>local_margin(levels);
             reused_blur=eligible && reuse_blur(*scene.scene,view,w,h);
             if (!reused_blur) {
                 bool had_fields=bool(cached.scene);
                 cached={};
+                release_extra_fields();
                 if (eligible && !prepare_blur(scene,view,bounds,w,h,levels,cancel)) runs.clear();
                 // An earlier edit can propagate through the entire field.
                 if (reuse && (had_fields || !runs.empty())) {
@@ -520,7 +536,7 @@ private:
                 break;
             }
         }
-        while (edge*edge*(expanded ? 2 : levels+2)*16>121*1024*1024) edge-=32;
+        edge=workspace_edge(edge,expanded ? 2 : levels+2);
         // Deep groups use additional scratch planes. Keep the full halo
         // whenever it fits, including tiles with no filter commands.
         int max_pad=(edge-128)/2;
@@ -534,7 +550,6 @@ private:
         // Smaller cores let the bin builders feed the GPU concurrently
         // and keep each tile's strand work list within its scratch budget.
         constexpr size_t overview_samples=45000;
-        size_t bin_threshold=overview_samples;
         if (border<=1 && side==1024 && scene.scene->strokes.size()>=256) {
             size_t samples=0;
             for (size_t i=skip_strokes;i<bounds.size();++i) {
@@ -543,7 +558,6 @@ private:
                     && !bounds[i].intersect(update).empty()) samples+=stroke.samples.size();
                 if (samples>overview_samples) {
                     side=512;
-                    bin_threshold=overview_samples/4; // same density at one quarter area
                     break;
                 }
             }
@@ -595,7 +609,10 @@ private:
             // Deep zoom can put thousands of spans across most of the
             // tile. Doubling bin width quarters the repeated references.
             // Dense per-pixel loops still retry with finer bins in dispatch.
-            if (smallStrands>bin_threshold || tiny_samples>50000) tile.cell=8;
+            // Compact masters can concentrate in a small part of a
+            // large tile. Start parallel tip jobs at the same threshold
+            // as a 512px tile, independently of the outer tile size.
+            if (smallStrands>overview_samples/4 || tiny_samples>50000) tile.cell=8;
             else if (broad_samples>=1024) tile.cell=64;
             else if (expanded) tile.cell=levels>4 ? 32 : 16;
 #if defined(TESTING)
@@ -800,6 +817,8 @@ public:
             std::swap(scratch_bytes,owner.scratch_bytes);
             std::swap(cached,owner.cached);
             std::swap(fields,owner.fields);
+            std::swap(extra_fields,owner.extra_fields);
+            std::swap(runs_per_page,owner.runs_per_page);
             std::swap(field_bytes,owner.field_bytes);
             std::swap(storage,owner.storage);
             std::swap(staging,owner.staging);
