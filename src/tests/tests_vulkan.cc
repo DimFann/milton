@@ -113,6 +113,31 @@ static bool test_vulkan_tiles()
                 || abs(int(actual[i])-int(actual[i-4]))>1) return false;
         }
     }
+    // At deep zoom the same pressure-sensitive tip covers many bins.
+    // The budget fits the geometry but cannot hold a reference to every
+    // span in every bin. Keep the strongest interior sample across turns.
+    {
+        auto source=std::make_shared<mlt::Scene>();
+        auto sky=std::make_shared<mlt::Stroke>();
+        sky->brush.tip=mlt::Tip::rectangle;
+        sky->brush.radius=900;
+        sky->brush.pressure_size=false;
+        sky->brush.minimum_opacity=0;
+        sky->brush.hardness=0.875f;
+        sky->brush.rgba=0xffffffff;
+        for (int i=0;i<1025;++i)
+            sky->samples.push_back({{view.center.x+128+i%2,5},i==512 ? 0.9f : 0.4f,0.3f});
+        if (!sky->prepare()) return false;
+        source->strokes={sky};
+        auto& gpu=offscreen.compute;
+        auto budget=gpu.command_words;
+        gpu.command_words=14000;
+        bool ok=gpu.export_pixels(actual.data(),{source,0,source},view,255,256,11);
+        gpu.command_words=budget;
+        if (!ok || gpu.recovered_tiles || gpu.command_pages || gpu.split_tiles) return false;
+        for (int i=0;i<256*11;++i)
+            if (std::abs(actual[4*i]-229.5f)>1) return false;
+    }
     // A single failed tile must leave the other GPU submissions intact.
     offscreen.compute.force_first_recovery=true;
     auto shifted=view;

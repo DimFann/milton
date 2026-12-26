@@ -172,17 +172,52 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 float aspect = d.tip==Tip::rectangle ? b.aspect : d.aspect;
                 data.insert(data.end(),{bits(d.x),bits(d.y),bits(d.radius),bits(aspect),
                                         bits(c),bits(s),bits(d.opacity)});
+                const float hx=c*d.hx+s*d.hy, hy=c*d.hy-s*d.hx;
                 if (d.tip==Tip::rectangle)
-                    data.insert(data.end(),{bits(c*d.hx+s*d.hy),bits(c*d.hy-s*d.hx),bits(d.dr),bits(d.da)});
+                    data.insert(data.end(),{bits(hx),bits(hy),bits(d.dr),bits(d.da)});
+                // Project the entire bin onto both tip axes. Include a
+                // rounding allowance for large camera-relative positions.
+                const bool wide=d.tip==Tip::rectangle && d.radius>=cell*2;
+                const float peak=d.opacity+std::abs(d.da);
+                const float radius=d.radius+std::abs(d.dr);
+                const float error=0.01f+0.000002f*(radius+std::abs(d.x)+std::abs(d.y));
+                const float reach=(std::abs(c)+std::abs(s))*(cell-1)*0.5f+error;
+                const float dir=d.da<0 ? -1.f : 1.f;
+                const float r=d.radius+dir*d.dr;
+                const float core=std::fmin(r*b.hardness*b.hardness,r-0.5f/aspect);
                 for (int y=top;y<=bottom;++y) for (int x=left;x<=right;++x) {
                     auto& bin = bins[y*cols+x];
+                    if (bin.last==brush && peak<=bin.floor_alpha) continue;
+                    float guaranteed=0;
+                    if (wide) {
+                        float dx=x*cell+(cell-1)*0.5f-d.x, dy=y*cell+(cell-1)*0.5f-d.y;
+                        float u=dx*c+dy*s,v=dy*c-dx*s;
+                        if (std::abs(u)>radius+std::abs(hx)+reach+0.5f ||
+                            std::abs(v)>radius*aspect+std::abs(hy)+reach+0.5f) continue;
+                        // The more opaque endpoint alone covers every
+                        // pixel at full strength inside its unfeathered core.
+                        if (!b.corner && std::abs(u-dir*hx)+reach<core
+                            && std::abs(v-dir*hy)+reach<core*aspect)
+                            guaranteed=peak;
+                    }
                     if (bin.last!=brush) {
+                        bin.floor_alpha=bin.peak_alpha=0;
                         bin.last = brush;
                         bin.words.push_back(brush);
                         bin.count = Word(bin.words.size());
                         bin.words.push_back(0);
                         commands += 2;
                     }
+                    // Coverage is a maximum within one stroke. Drop
+                    // dominated references only before a continuation
+                    // has been scheduled for this bin.
+                    if (guaranteed>0 && guaranteed>=bin.peak_alpha && bin.words[bin.count]<=8192) {
+                        commands-=bin.words[bin.count];
+                        bin.words.resize(bin.count+1);
+                        bin.words[bin.count]=0;
+                    }
+                    if (guaranteed>bin.floor_alpha) bin.floor_alpha=guaranteed;
+                    if (peak>bin.peak_alpha) bin.peak_alpha=peak;
                     ++bin.words[bin.count];
                     bin.words.push_back(index);
                     ++commands;

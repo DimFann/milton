@@ -43,6 +43,7 @@ class ComputeCanvas {
     struct Bin {
         std::vector<Word> words;
         Word last = 0, count = 0;
+        float floor_alpha=0,peak_alpha=0;
     };
 
     struct Region { int x,y,w,h; };
@@ -402,14 +403,20 @@ private:
 #endif
             // At overview scales many whole strokes occupy only a handful
             // of pixels. Keep their dab lists local to a single workgroup.
-            size_t tiny_samples = 0;
-            for (size_t i=0;i<clips.size();++i)
-                if (!clips[i].empty() && bounds[i].r-bounds[i].l<=32 && bounds[i].b-bounds[i].t<=32)
-                    tiny_samples+=scene.scene->strokes[i]->samples.size();
-            // Deep stacks with wide brushes duplicate millions of dab
-            // references in small bins. Retain 32px bins there, but use
-            // finer bins for dense overview marks and shallower groups.
-            if (expanded) tile.cell=levels>4 && tiny_samples<=50000 ? 32 : 16;
+            size_t tiny_samples=0, broad_samples=0;
+            for (size_t i=0;i<clips.size();++i) {
+                if (clips[i].empty()) continue;
+                const auto& stroke=*scene.scene->strokes[i];
+                if (bounds[i].r-bounds[i].l<=32 && bounds[i].b-bounds[i].t<=32)
+                    tiny_samples+=stroke.samples.size();
+                if (stroke.brush.tip==Tip::rectangle && stroke.brush.radius/view.units_per_pixel>=768)
+                    broad_samples+=stroke.samples.size();
+            }
+            // Deep zoom can put thousands of spans across most of the
+            // tile. Doubling bin width quarters the repeated references.
+            // Dense per-pixel loops still retry with finer bins in dispatch.
+            if (broad_samples>=1024) tile.cell=64;
+            else if (expanded) tile.cell=levels>4 && tiny_samples<=50000 ? 32 : 16;
             else if (tiny_samples>50000) tile.cell=8;
             Viewport local = view;
             if (!translate(view.anchor.x,pad-x,local.anchor.x) || !translate(view.anchor.y,pad-y,local.anchor.y))
