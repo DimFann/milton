@@ -12,11 +12,16 @@ layout(set=1,binding=0,rgba8) uniform writeonly image2D canvas;
 // Scratch planes hold suspended layer stacks, continuation and horizontal sums.
 // Each dispatch ends before another workgroup reads its output.
 layout(set=1,binding=1,std430) buffer Scratch { vec4 work[]; };
+// Per-run premultiplied contribution and accumulated replacement weight.
+layout(set=1,binding=2,std430) buffer BlurFields { vec4 field[]; };
 layout(set=2,binding=0,std140) uniform Tile {
     ivec4 area; // padded width, height, output origin x,y
     int pad, levels, phase, cellSize;
     ivec4 region;
     int partial;
+    int building;
+    ivec4 grid; // coarse field width, height, native origin
+    int spacing;
 };
 float number(uint i) { return uintBitsToFloat(data[i]); }
 vec4 over(vec4 dst,vec4 src,bool preserve) {
@@ -122,6 +127,14 @@ void storeLayer(int d,int n,int pos,vec4 v) {
     else work[d*n+pos]=v;
 }
 
+vec4 sampleField(int plane,vec2 q) {
+    ivec2 a=ivec2(floor(q));
+    vec2 f=fract(q);
+    int k=plane*grid.x*grid.y+a.y*grid.x+a.x;
+    return mix(mix(field[k],field[k+1],f.x),
+               mix(field[k+grid.x],field[k+grid.x+1],f.x),f.y);
+}
+
 void main() {
     ivec2 p=region.xy+ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p,area.xy))) return;
@@ -179,6 +192,13 @@ void main() {
             } else {
                 Spectrum base=encode(old,false);
                 if (spectral) base=Spectrum(work[horizontal+3*n],work[horizontal+4*n],work[horizontal+5*n]);
+                // For a run of ordinary Gaussian strokes accumulate
+                // C_out = C_native * (1 - weight) + contribution.
+                // Never downsample the unfiltered part of the artwork.
+                if ((flags&256)!=0) {
+                    stack[0]=mix(stack[0],sum.color,state.z);
+                    stack[2].x=mix(stack[2].x,1.,state.z);
+                }
                 sum.lo=mix(base.lo,sum.lo,state.z);
                 sum.hi=mix(base.hi,sum.hi,state.z);
                 sum.color=mix(base.color,sum.color,state.z);
@@ -192,7 +212,23 @@ void main() {
     while (cursor<end) {
         uint index=data[cursor++];
         int depth=int(data[index]);
-        if (depth<=128) {
+        if (depth==257) {
+            int plane=2*int(data[index+1]);
+            field[plane*n+pos]=stack[0];
+            field[(plane+1)*n+pos]=stack[2];
+            stack[0]=stack[2]=vec4(0);
+        } else if (depth==258) {
+            vec2 q=vec2(p+area.zw-pad-grid.zw)/float(spacing);
+            if (all(greaterThanEqual(q,vec2(0))) && all(lessThan(q,vec2(grid.xy-1)))) {
+                int plane=2*int(data[index+1]);
+                float weight=sampleField(plane+1,q).x;
+                if (weight>0.) {
+                    vec4 v=stack[1];
+                    v=vec4(v.rgb*v.a,v.a)*(1.-weight)+sampleField(plane,q);
+                    stack[1]=v.a>0.000001 ? vec4(clamp(v.rgb/v.a,0,1),clamp(v.a,0,1)) : vec4(0);
+                }
+            }
+        } else if (depth<=128) {
             vec4 layer=loadLayer(depth,n,pos);
             layer.a*=number(index+1);
             storeLayer(depth-1,n,pos,over(loadLayer(depth-1,n,pos),layer,false));
@@ -244,6 +280,7 @@ void main() {
             storeLayer(depth,n,pos,dst);
         }
     }
+    if (building!=0) return;
     if (partial!=0) {
         for (int i=0;i<min(9,levels);i++) work[i*n+pos]=stack[i];
         return;

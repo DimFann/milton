@@ -95,7 +95,17 @@ class ComputeCanvas {
         return margin<limit ? margin : limit;
     }
 
-    static int plan(const Scene& scene,const Viewport& view,const std::vector<Rect>& bounds,
+    struct BlurRun { size_t first,end; Rect bounds; };
+    std::vector<BlurRun> runs;
+    std::vector<int> run_ids;
+    SDL_GPUBuffer* fields=nullptr;
+    Word field_bytes=0;
+    struct FieldGrid { int width,height,x,y; };
+    FieldGrid field_grid{};
+    int spacing=1;
+    bool building=false;
+
+    int plan(const Scene& scene,const Viewport& view,const std::vector<Rect>& bounds,
                     Rect core,int limit,std::vector<Rect>& clips) {
         Rect reads[66]{core}, total=core, outer=core.grow(limit);
         clips.resize(bounds.size());
@@ -108,6 +118,11 @@ class ComputeCanvas {
             for (size_t j=scene.strokes.size();j>0;--j) {
                 auto& s=*scene.strokes[j-1];
                 if (s.layer!=layer.id) continue;
+                if (!building && !runs.empty() && run_ids[j-1]>=0) {
+                    auto& run=runs[run_ids[j-1]];
+                    if (j-1==run.first) clips[j-1]=input.intersect(run.bounds.grow(2*spacing));
+                    continue;
+                }
                 auto& clip=clips[j-1];
                 clip=input.intersect(bounds[j-1]);
                 if (clip.empty()) continue;
@@ -172,11 +187,26 @@ class ComputeCanvas {
         };
         for (const auto& layer : snapshot.scene->layers) {
             if (layer.depth>64) return false;
-            if (layer.visible && layer.opacity) for (size_t i=0;i<clips.size();++i) {
+            auto field_op=[&](Word type,Word id) {
+                Word index=Word(data.size());
+                data.insert(data.end(),{type,id});
+                for (auto& bin:bins) bin.words.push_back(index);
+                commands+=bins.size();
+            };
+            if (layer.visible && layer.opacity) for (size_t i=0;i<=clips.size();++i) {
+                if (building && i && run_ids[i-1]>=0 && runs[run_ids[i-1]].end==i) {
+                    field_op(257,Word(run_ids[i-1]));
+                    if (i==runs.back().end) break;
+                }
+                if (i==clips.size()) break;
                 const auto& ref=snapshot.scene->strokes[i];
                 auto clip=clips[i];
                 if (ref->layer!=layer.id || clip.empty()) continue;
                 if (op++<page.first || op>page.end) continue;
+                if (!building && !runs.empty() && run_ids[i]>=0) {
+                    field_op(258,Word(run_ids[i]));
+                    continue;
+                }
                 clip.l-=ox; clip.r-=ox; clip.t-=oy; clip.b-=oy;
                 if (cancel && cancel->load()) return false;
                 const auto& b = ref->brush;
@@ -188,7 +218,8 @@ class ComputeCanvas {
                                  | (b.preserve_opacity ? 4u : 0u) | (b.mode==PaintMode::fill ? 8u : 0u)
                                  | (b.mode==PaintMode::cut ? 16u : 0u) | (filter ? 32u : 0u)
                                  | (b.mode==PaintMode::spectral_blur ? 64u : 0u)
-                                 | (b.mode==PaintMode::smooth_opacity ? 128u : 0u);
+                                 | (b.mode==PaintMode::smooth_opacity ? 128u : 0u)
+                                 | (building && run_ids[i]>=0 ? 256u : 0u);
                 data.insert(data.end(),{129+layer.depth,b.rgba,flags,bits(b.hardness),bits(b.corner),
                                         0,0});
                 bool write_masks=false;
@@ -357,6 +388,7 @@ class ComputeCanvas {
                     filters.push_back({x0*cell,y0*cell,(x1-x0+1)*cell,(y1-y0+1)*cell});
                 }
             }
+            if (building) break;
             if (op++<page.first || op>page.end) continue;
             auto blur = [&](std::int64_t radius) {
                 Word op = Word(data.size());
@@ -423,6 +455,8 @@ class ComputeCanvas {
     }
 
 public:
+    unsigned blur_runs=0;
+    bool reused_blur=false;
     std::atomic<unsigned> recovered_tiles{0}, split_tiles{0}, command_pages{0};
 #if !defined(TESTING)
 private:
@@ -438,6 +472,7 @@ public:
     ComputeCanvas(const ComputeCanvas&) = delete;
     ComputeCanvas& operator=(const ComputeCanvas&) = delete;
     ~ComputeCanvas() {
+        if (fields) SDL_ReleaseGPUBuffer(device,fields);
         if (scratch) SDL_ReleaseGPUBuffer(device,scratch);
         if (precise) SDL_ReleaseGPUTexture(device,precise);
         if (output) SDL_ReleaseGPUTexture(device,output);
@@ -464,7 +499,8 @@ public:
         info.code_size = bytes;
         info.entrypoint = "main";
         info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-        info.num_uniform_buffers = info.num_readwrite_storage_buffers = 1;
+        info.num_uniform_buffers = 1;
+        info.num_readwrite_storage_buffers = 2;
         info.num_readonly_storage_buffers = info.num_readwrite_storage_textures = 1;
         info.threadcount_x = info.threadcount_y = 8;
         info.threadcount_z = 1;
@@ -476,7 +512,9 @@ private:
     struct Tile {
         int w,h,left,top,pad,levels,phase = 0,cell = 32;
         Region range{};
-        int partial=0,reserved[3]{};
+        int partial=0, building=0,reserved[2]{};
+        FieldGrid grid{};
+        int spacing=1,padding[3]{};
     };
     SDL_GPUFence* outstanding = nullptr;
     bool drain() {
@@ -503,6 +541,7 @@ private:
             bool dense = false;
             if (encode(scene,view,tile.w,tile.h,background,data,filters,spectral,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{})) break;
             if (overflow) {
+                if (building) return false;
                 // Split the paint stream at operation boundaries. A whole
                 // layer may span many uploads but is composited only once.
                 size_t count=scene.scene->layers.size();
@@ -573,7 +612,10 @@ private:
         SDL_UploadToGPUBuffer(copy,&src,&dst,true);
         SDL_EndGPUCopyPass(copy);
         SDL_GPUStorageTextureReadWriteBinding binding{resolve ? precise : output,0,0,false};
-        SDL_GPUStorageBufferReadWriteBinding work{scratch,false};
+        SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{fields,false}};
+        tile.building=building;
+        tile.grid=field_grid;
+        tile.spacing=spacing;
         // Each filter suspends the stream, gathers horizontal sums, then
         // applies the vertical pass before continuing the remaining commands.
         // Keep the stream cursor and layer stack in scratch across submissions.
@@ -593,7 +635,7 @@ private:
                 tile.range.w=-tile.range.w;
             }
             SDL_PushGPUComputeUniformData(cmd,0,&tile,sizeof(tile));
-            auto* pass = SDL_BeginGPUComputePass(cmd,&binding,1,&work,1);
+            auto* pass = SDL_BeginGPUComputePass(cmd,&binding,1,work,2);
             SDL_BindGPUComputePipeline(pass,pipeline);
             SDL_BindGPUComputeStorageBuffers(pass,0,&storage,1);
             SDL_DispatchGPUCompute(pass,(tile.range.w+7)/8,(tile.range.h+7)/8,1);
@@ -612,6 +654,8 @@ private:
         outstanding=fence;
         return ready;
     }
+
+    #include "compute_blur.inl"
 
     bool rasterize(const Snapshot& scene,const Viewport& view,Word background,int w,int h,
                    const std::atomic_bool* cancel = nullptr, Rect covered = {}) {
@@ -644,15 +688,36 @@ private:
         bounds.reserve(scene.scene->strokes.size());
         for (auto& ref : scene.scene->strokes)
             bounds.push_back(Rect::project(ref->bounds,view,{-border,-border,w+border,h+border}));
+        runs.clear();
+        reused_blur=false;
+        if (!update.empty()) {
+            bool eligible=border>=256 && levels==2 && scene.scene->layers.size()==1
+                && scene.scene->layers.front().visible && scene.scene->layers.front().opacity;
+            reused_blur=eligible && reuse_blur(*scene.scene,view,w,h);
+            if (!reused_blur) {
+                bool had_fields=bool(cached.scene);
+                cached={};
+                if (eligible && !prepare_blur(scene,view,bounds,w,h,cancel)) runs.clear();
+                // An earlier edit can propagate through the entire field.
+                if (reuse && (had_fields || !runs.empty())) {
+                    update={0,0,w,h};
+                    reuse=false;
+                }
+            }
+        }
+        blur_runs=unsigned(runs.size());
+        if (!fields && !reserve_fields(16)) return false;
         // Use larger tiles when the actual stack and filter planes fit.
         // This avoids replaying the same wide blur margins many times.
-        bool spectral = false;
-        for (const auto& s : scene.scene->strokes)
-            if (s->brush.mode==PaintMode::spectral_blur) { spectral = true; break; }
-        // Spend extra scratch only for wide dependencies. Narrow brushes
-        // keep the original partition and the same working set.
-        int edge = border>256 ? 1408 : 1024;
-        while (edge*edge*(levels+(spectral ? 7 : 2))*16>121*1024*1024) edge -= 32;
+        // Pigment scratch is needed only for tiles that actually execute
+        // a spectral brush. Offscreen pigment strokes must not shrink
+        // every tile and multiply work on the same blur margins.
+        auto scratch_edge=[&](int planes) {
+            int size=border>256 ? 1408 : 1024;
+            while (size*size*(levels+planes)*16>121*1024*1024) size-=32;
+            return size;
+        };
+        int edge=scratch_edge(2), spectral_edge=scratch_edge(7);
         // Deep groups use additional scratch planes. Keep the full halo
         // whenever it fits, including tiles with no filter commands.
         int max_pad=(edge-128)/2;
@@ -665,7 +730,18 @@ private:
             if (cancel && cancel->load()) return false;
             std::vector<Rect> clips;
             int pad=plan(*scene.scene,view,bounds,{x,y,x+tw,y+th},border,clips);
-            if (border>1 && (tw+2*pad>edge || th+2*pad>edge)) {
+            int limit=edge;
+            if (pad>1 && (tw+2*pad>spectral_edge || th+2*pad>spectral_edge)) {
+                for (size_t i=0;i<clips.size();++i) {
+                    if (clips[i].empty() || scene.scene->strokes[i]->brush.mode!=PaintMode::spectral_blur) continue;
+                    limit=spectral_edge;
+                    int available=(limit-128)/2;
+                    if (pad>available)
+                        pad=plan(*scene.scene,view,bounds,{x,y,x+tw,y+th},available,clips);
+                    break;
+                }
+            }
+            if (border>1 && (tw+2*pad>limit || th+2*pad>limit)) {
                 if (tw>=th) return self(self,x,y,tw/2,th) && self(self,x+tw/2,y,tw-tw/2,th);
                 return self(self,x,y,tw,th/2) && self(self,x,y+th/2,tw,th-th/2);
             }
@@ -801,6 +877,9 @@ public:
             std::swap(pipeline,owner.pipeline);
             std::swap(scratch,owner.scratch);
             std::swap(scratch_bytes,owner.scratch_bytes);
+            std::swap(cached,owner.cached);
+            std::swap(fields,owner.fields);
+            std::swap(field_bytes,owner.field_bytes);
             std::swap(storage,owner.storage);
             std::swap(staging,owner.staging);
             std::swap(capacity,owner.capacity);

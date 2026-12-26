@@ -266,6 +266,33 @@ static bool test_vulkan_blur_scale()
             return false;
         }
     }
+    // A long Gaussian chain reaches past the native tile margin. Check
+    // the slope across tile edges, a shifted crop, and an edit under it.
+    constexpr int width=1280,height=32;
+    auto chain=std::make_shared<mlt::Scene>();
+    chain->strokes.push_back(fill);
+    for (int i=0;i<24;++i) chain->strokes.push_back(blur);
+    view.anchor={640,16};
+    view.units_per_pixel=1;
+    std::vector<u8> base(width*height*4), shifted(base.size());
+    auto draw=[&](auto& source,auto& pixels) {
+        return offscreen.compute.export_pixels(pixels.data(),{source,0,source},view,255,width,height)
+            && offscreen.compute.blur_runs==1 && !offscreen.compute.recovered_tiles;
+    };
+    if (!draw(chain,base)) return false;
+    auto value=[&](auto& a,int x) { return int(a[4*(16*width+x)]); };
+    if (abs(value(base,640)-128)>6 || value(base,490)<=value(base,790)) return false;
+    for (int x=360;x<920;++x)
+        if (abs(value(base,x)-value(base,x+1))>2) return false;
+    view.anchor.x-=37;
+    if (!draw(chain,shifted) || !offscreen.compute.reused_blur) return false;
+    for (int x=0;x<width-37;++x)
+        if (abs(value(shifted,x)-value(base,x+37))>1) return false;
+    auto edited=std::make_shared<mlt::Scene>(*chain);
+    auto dark=std::make_shared<mlt::Stroke>(*fill);
+    dark->brush.rgba=255;
+    edited->strokes[0]=dark;
+    if (!draw(edited,shifted) || offscreen.compute.reused_blur || value(shifted,603)!=0) return false;
     return true;
 }
 

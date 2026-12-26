@@ -232,8 +232,35 @@ Vulkan and CPU [kernels](src/brushes/composite.h) reach 512 pixels.
 Local brush chains budget 320 pixels or the widest single kernel, whichever
 is larger. The combined margin stops at 512 and Vulkan can reduce it to
 fit scratch space. OpenGL walks intersecting blur footprints backwards.
-Very wide or stacked filters can still differ across zooms and tile edges.
+Very wide or stacked filters outside the shared Vulkan path can still
+differ across zooms and tile edges.
 A radius-300 regression checks a source beyond the old 256-pixel boundary.
+
+**Vulkan shared blur fields.** One visible root layer with no other layers
+can use a [shared compute pass](src/integration/sdl3/compute_blur.inl)
+for runs of four or more consecutive unmasked Gaussian brush strokes with
+at least 64 pixels of kernel support each. Repeated filtering can propagate
+far beyond the halo for any individual stroke. Replaying a truncated chain
+per tile produces discontinuities at the tile boundaries.
+
+The pass evaluates the ordered strokes on a common lower-resolution grid.
+It records the filtered premultiplied color and the fraction of the original
+input replaced by each run. Tiles reconstruct that contribution over their
+native-resolution paint. The field can be reused across pan strips and
+edits after the run. It is rebuilt on zoom or when its input changes.
+The grid is approximate, with a 96 MiB storage budget and up to 2,048
+offscreen pixels per side. Unsupported scenes, including masked runs and
+multi-layer compositions, use the normal tile path. Spectral workspace
+is sized only for tiles executing spectral filters.
+
+The reported single-layer view at scale 21,610 contained 94 consecutive
+wide blurs. A Windows GPU readback measured a mean red-channel jump of
+9.6 levels across row 512 before the change and under 0.1 afterward.
+Opening through the end of the fade dropped from about 4.2 s to 1.8 s
+in a large desktop window. Overlapping pixels in 37-pixel horizontal and
+51-pixel vertical pan checks differed by at most one 8-bit level. Retain
+the synthetic repeated half-plane blur and edit invalidation checks in
+[the Vulkan tests](src/tests/tests_vulkan.cc).
 
 - [ ] Plan required input regions backwards through each effect. Reuse
   intermediate tiles across adjacent outputs. Split long chains at operation
