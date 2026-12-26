@@ -11,8 +11,6 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
     MiltonGui* gui = milton->gui;
     CanvasState* canvas = milton->canvas;
 
-    // TODO: translate
-
     if ( gui->menu_visible ) {
         if ( ImGui::BeginMainMenuBar() ) {
             if ( ImGui::BeginMenu(loc(TXT_file)) ) {
@@ -274,7 +272,6 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
             char msg[1024];
             WallTime lst = milton->persist->last_save_time;
 
-            // TODO: Translate!
             snprintf(msg, 1024, loc(TXT_ui_t_s_last_saved_2d_2d_2d),
                      (milton->flags & MiltonStateFlags_DEFAULT_CANVAS) ? loc(TXT_OPENBRACKET_default_canvas_CLOSE_BRACKET):
                      file_name,
