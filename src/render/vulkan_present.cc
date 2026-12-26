@@ -1,8 +1,13 @@
 #include "imgui_impl_sdlrenderer3.h"
 #include "icons.gen.h"
+#include "integration/sdl3/compute_pipelines.h"
 
 struct VulkanPresenter {
     SDL_Renderer* renderer = nullptr;
+    mlt::ComputePipelines pipelines;
+    SDL_Thread* warmer=nullptr;
+    bool warm_precision=false;
+    void prewarm(bool precision);
     SDL_GPUShader* edge_shader = nullptr;
     SDL_GPURenderState* edge_state = nullptr;
     unsigned next_icon = 1;
@@ -117,6 +122,7 @@ struct VulkanPresenter {
         if (!window) return false;
         renderer = mlt::create_renderer(window,mlt::GraphicsBackend::Vulkan);
         if (!renderer) return false;
+        pipelines.device=device();
         SDL_GPUShaderCreateInfo shader{};
         shader.code=g_compute_present_spv;
         shader.code_size=sizeof(g_compute_present_spv);
@@ -135,6 +141,9 @@ struct VulkanPresenter {
 
     void close()
     {
+        if (warmer) SDL_WaitThread(warmer,nullptr);
+        warmer=nullptr;
+        pipelines.release();
         icons.clear();
         projections.clear();
         opening = logo = warp = moving = nullptr;

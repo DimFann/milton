@@ -66,25 +66,38 @@ across a contrast threshold when cached strips have different origins.
 
 #### Dense bristle baseline
 
-On an RTX 5080, a 779-stroke scene with 49,796 tips produced these RGBA8
-times at 2560 × 1369. Both paths rendered the same camera to completion
-and included readback. The previous Vulkan column is one baseline run.
-The current columns are medians of three runs. No tile needed CPU recovery.
+A 779-stroke scene with 603 masked strokes and 49,796 tips at 2560 × 1369
+on an RTX 5080 produced these five-run medians in milliseconds. The saved
+camera scale is 381261. Vulkan includes completion of the first replay
+at each camera, OpenGL uses direct rendering through glFinish. Both use
+high precision. The saved view excludes device setup and the preview fade.
 
-| Zoom relative to saved view | Previous Vulkan | Vulkan | OpenGL |
+| Zoom relative to saved view | Vulkan before tuning | Vulkan | OpenGL |
 | --- | ---: | ---: | ---: |
-| Saved | 9,044 ms | 132 ms | 215 ms |
-| 1.36× | 13,827 ms | 123 ms | 248 ms |
-| 2× | 15,596 ms | 109 ms | 324 ms |
-| 0.5× | 6,658 ms | 156 ms | 115 ms |
-| 0.056× | 17,346 ms | 188 ms | 97 ms |
+| 10.36× | 370 | 64 | 375 |
+| 1.64× | 400 | 96 | 322 |
+| Saved | 375 | 110 | 254 |
+| 0.39× | 270 | 110 | 119 |
+| 0.19× | 323 | 77 | 92 |
+| 0.044× | 442 | 51 | 77 |
+| Maximum zoom out | 771 | 47 | 73 |
 
-The saved view went from 672,604 to 113 pixels with an absolute difference
-above 10 in any RGB channel. In a separate Vulkan presenter run with OpenGL
-disabled, submitting a projected zoom preview took 0–1 ms. This measures
-foreground submission, excluding display latency. The widest view still
-concentrates many ordered blends in a few workgroups. Keep those two
-zoomed-out views in the navigation benchmarks.
+At overview scales, [binning](src/integration/sdl3/compute_segments.inl)
+can schedule each tip of a dense stroke in its own workgroup. Keep the
+two full-precision coverage values per pixel and tip through the ordered
+blend, including the opacity ceiling. Scratch is capped at 96 MiB per
+compute canvas for these jobs. Overflow stays in the inline GPU path.
+Dense unfiltered views use 512-pixel cores so multiple workers can prepare
+the same viewport concurrently. Changing the tile origin affected at most
+167 of 14,018,560 channel values per comparison, by at most 3 out of 255.
+
+The presenter shares [compute pipelines](src/integration/sdl3/compute_pipelines.h)
+across replay and export on its device. Initialization starts alongside
+file loading. The driver controls reuse across processes. On the first
+instrumented launch the saved preview appeared at 607 ms and the live
+canvas was ready at 1,487 ms. Subsequent fresh processes reached the live
+canvas at a median of 599 ms. With minimum animation enabled, allow 600 ms
+from preview presentation before the 200 ms fade.
 
 ### Cross-backend validation
 
@@ -175,7 +188,7 @@ per compute pass. One 32-bit word per padded tile pixel holds 31 chain
 results and one unfinished parity bit. A full set of slots starts another
 paint page with the layer stack intact. Identical chains reuse their slot
 through filter dispatches and compatible subsequent pages. The cache lasts
-one tile replay. A single short contour can stay inline. Both paths still
+one tile replay. Ordinary chains up to 2,048 total points stay inline when the command budget permits. Page retries can stream smaller chains too. Both paths still
 prepare the clipped polygon in host memory.
 
 Keep [fill geometry](src/canvas/selection/selection_transform.cc) in canvas

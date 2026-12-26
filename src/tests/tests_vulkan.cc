@@ -78,6 +78,50 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
+    // Compare the ordered inline reference with full, partial and
+    // unavailable strand scratch. Cross a tile edge with an inverted
+    // mask, rotating tips, preserve opacity and a preceding blur pass.
+    {
+        auto scene=std::make_shared<mlt::Scene>();
+        auto x=view.center.x+1024;
+        for (int i=0;i<5;++i) {
+            auto stroke=std::make_shared<mlt::Stroke>();
+            auto& b=stroke->brush;
+            b.radius=8;
+            b.continuous=true;
+            b.rgba=i ? 0x33aa55ae : 0xff2277ff;
+            if (i==1) b.mode=mlt::PaintMode::blur;
+            if (i>1) {
+                b.tip=mlt::Tip::bristle;
+                b.isolated=i==2;
+                b.preserve_opacity=i==3;
+                if (i==4) b.mode=mlt::PaintMode::erase;
+                mlt::SpeckleMap map={4,{{-110,0,310,155,35},{100,0,310},{100,0,310},{0,500,42}}};
+                b.bristles=std::make_shared<const mlt::SpeckleMap>(map);
+                stroke->masks={{{{x-8,0},{x-8,52},{x+8,52},{x+8,0}}},
+                               {{{x,24},{x,28},{x+4,28},{x+4,24}},true}};
+            }
+            for (int j=0;j<70;++j)
+                stroke->samples.push_back({{x+j%7-3,17+i*2+j%4},0.4f+0.05f*(j%9),j*0.1f});
+            if (!stroke->prepare()) return false;
+            scene->strokes.push_back(stroke);
+        }
+        for (unsigned limit:{0u,1u,3072u}) {
+            PortableCanvas state;
+            if (!state.init_compute(false)) return false;
+            auto& gpu=state.compute;
+            gpu.force_overview=true;
+            gpu.strand_limit=limit;
+            if (!gpu.export_pixels(actual.data(),{scene,0,scene},view,255,w,h)
+                || gpu.recovered_tiles || gpu.mask_batches || (limit && !gpu.strand_jobs)
+                || (!limit && gpu.strand_jobs)) return false;
+            if (!limit) expected=actual;
+            else if (actual!=expected) {
+                fprintf(stderr,"Strand replay changed at limit %u\n",limit);
+                return false;
+            }
+        }
+    }
     // A contour starting a quarter pixel past the sample origin includes
     // the center of that pixel. The far edge excludes the next center.
     {
@@ -503,6 +547,7 @@ static bool test_vulkan_tiles()
             fill->centered_mask=true;
             fill->masks={{{{i,0},{i+1,0},{i+1,64},{i,64}}},
                          {{{0,10},{64,10},{64,20},{0,20}},true}};
+            fill->masks[0].points.insert(fill->masks[0].points.begin(),2050,mlt::Point{i,0});
             if (!fill->prepare()) return false;
             scene->strokes.push_back(fill);
         }
@@ -1027,6 +1072,14 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
     auto& v = vulkan_presenter;
     ok = ok && !display.context && !display.drawable && !SDL_GL_GetCurrentContext();
     if (ok) ImGui::GetIO().IniFilename = nullptr;
+    if (ok) {
+        // Two independent canvases borrow the same precision-specific
+        // pipelines but own their work buffers and textures.
+        v.prewarm(true);
+        PortableCanvas first,second;
+        ok=first.init_compute(true) && second.init_compute(true)
+            && v.pipelines.creations==2;
+    }
     if (ok) ok = test_vulkan_tiles() && test_vulkan_blur_scale();
     for (int size : {128,192}) {
         if (!ok) break;
@@ -1259,6 +1312,7 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
     if (ok) ok=test_mask_fill(window);
     if (!ok) std::fprintf(stderr,"Vulkan presentation check failed: %s\n",SDL_GetError());
     display.close();
+    if (v.pipelines.device || v.warmer || v.pipelines.creations) return false;
     if (ok && check_gl_restart) {
         ok = display.try_open(mlt::GraphicsBackend::OpenGL,128,128,SDL_WINDOW_HIDDEN) == TXT_Count
             && !display.vulkan && !v.renderer && display.context && v.icons.empty();

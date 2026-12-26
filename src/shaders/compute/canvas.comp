@@ -18,7 +18,7 @@ layout(set=1,binding=2,std430) buffer BlurFields { vec4 field[]; };
 layout(set=1,binding=3,std430) buffer Pigments { vec4 pigment[]; };
 // Saved straight-alpha paint before layer opacity and background.
 layout(set=1,binding=4,std430) buffer Paint { vec4 paint[]; };
-layout(set=1,binding=5,std430) buffer Coverage { uint coverage[]; };
+layout(set=1,binding=5,std430) buffer Coverage { uint maskBits[]; };
 layout(set=2,binding=0,std140) uniform Tile {
     ivec4 area; // padded width, height, output origin x,y
     int pad, levels, phase, cellSize;
@@ -26,6 +26,7 @@ layout(set=2,binding=0,std140) uniform Tile {
     int partial;
     int building;
     int stride;
+    int strandJobs;
     ivec4 grid; // coarse field width, height, native origin
     int spacing;
     int checkpoint;
@@ -170,40 +171,54 @@ vec4 segmentInfo(uint i,vec2 p,vec3 tip,float aspect,float angle,float h,
     return vec4(sum,limit,sum.y*weight);
 }
 
-vec4 drawSegments(vec4 dst,uint index,uint cursor,uint count,vec2 p,uint flags) {
+vec2 tipCoverage(uint index,uint flags,uint k,inout uint cursor,uint end,vec2 p) {
+    uint table=data[index+4]+1;
+    uint sharedTips=flags>>16;
+    uint t=table+1+k*5;
+    vec3 tip=vec3(number(t),number(t+1),number(t+2));
+    vec4 info=vec4(0);
+    do {
+        uint refWord=data[cursor++];
+        uint i=refWord&0xffffffu;
+        uint last=i+6*((refWord>>24)&3);
+        for (;i<=last;i+=6) {
+            vec4 v=segmentInfo(i,p,tip,number(t+3),number(t+4),number(index+3),
+                               number(table-1),number(table),(flags&1024)!=0);
+            info.rgb=max(info.rgb,v.rgb);
+            info.a+=v.a;
+        }
+    } while (cursor<end && (sharedTips>0 || (data[cursor]>>26)==k));
+    return vec2(max(info.g,min(info.r,info.a)),info.b);
+}
+
+vec4 drawSegments(vec4 dst,uint index,uint cursor,uint count,vec2 p,uint flags,uint job) {
     vec4 ink=unpackUnorm4x8(data[index+1]).abgr;
     bool filterMask=(flags&32)!=0;
     if (filterMask) ink.a=1.;
     bool isolated=(flags&2048)!=0;
     bool preserve=!filterMask && (isolated || (flags&4)!=0);
     vec4 result=isolated ? vec4(0) : dst;
-    uint table=data[index+4]+1;
     uint first=cursor,end=cursor+count;
     uint sharedTips=flags>>16,tipIndex=0;
     while (cursor<end) {
         uint k=sharedTips>0 ? tipIndex : data[cursor]>>26;
-        uint t=table+1+k*5;
-        vec3 tip=vec3(number(t),number(t+1),number(t+2));
-        vec4 info=vec4(0);
-        do {
-            uint refWord=data[cursor++];
-            uint i=refWord&0xffffffu;
-            uint last=i+6*((refWord>>24)&3);
-            for (;i<=last;i+=6) {
-                vec4 v=segmentInfo(i,p,tip,number(t+3),number(t+4),number(index+3),
-                                   number(table-1),number(table),(flags&1024)!=0);
-                info.rgb=max(info.rgb,v.rgb);
-                info.a+=v.a;
-            }
-        } while (cursor<end && (sharedTips>0 || (data[cursor]>>26)==k));
+        vec2 contribution;
+        if (job<uint(strandJobs)) {
+            // Replay can resume inside a filter rectangle with a different
+            // workgroup origin. Use the original tile pixel within the bin.
+            uvec2 local=uvec2(p)%8u;
+            uint addr=uint(area.x*area.y)+(job*64+k)*128+2*(local.y*8+local.x);
+            contribution=vec2(uintBitsToFloat(maskBits[addr]),uintBitsToFloat(maskBits[addr+1]));
+            cursor=end;
+        } else contribution=tipCoverage(index,flags,k,cursor,end,p);
         if (++tipIndex<sharedTips) cursor=first;
-        float alpha=ink.a*max(info.g,min(info.r,info.a));
+        float alpha=ink.a*contribution.x;
         if (alpha<=0.) continue;
         if ((flags&2)!=0) result.a*=1.-alpha;
         else {
             float total=alpha+result.a*(1.-alpha);
             result=over(result,vec4(ink.rgb,alpha),preserve);
-            if (preserve) result.a+=0.625*max(0.,min(total,info.b*ink.a)-result.a);
+            if (preserve) result.a+=0.625*max(0.,min(total,contribution.y*ink.a)-result.a);
         }
     }
     return isolated ? over(dst,result,false) : result;
@@ -250,7 +265,7 @@ bool intersectMasks(uint i,vec2 pixel,inout bool parity) {
 }
 
 bool selected(uint mask,ivec2 pixel) {
-    if ((mask>>31)!=0) return (coverage[pixel.y*area.x+pixel.x] & (mask&0x7fffffffu))!=0;
+    if ((mask>>31)!=0) return (maskBits[pixel.y*area.x+pixel.x] & (mask&0x7fffffffu))!=0;
     bool parity=false;
     return intersectMasks(mask,vec2(pixel),parity);
 }
@@ -334,15 +349,30 @@ vec4 sampleField(int plane,vec2 q) {
 void main() {
     ivec2 id=ivec2(gl_GlobalInvocationID.xy);
     ivec2 p=region.xy+id;
+    if (phase==9) {
+        uint job=gl_WorkGroupID.y,k=gl_WorkGroupID.x;
+        int cols=(area.x+7)/8;
+        uint table=data[77+cols*((area.y+7)/8)]+2*job;
+        uint start=data[table],brush=data[start]&0x7fffffffu;
+        int bin=int(data[table+1]);
+        ivec2 pixel=8*ivec2(bin%cols,bin/cols)+ivec2(gl_LocalInvocationID.xy);
+        uint flags=data[brush+2],cursor=start+3;
+        if (k>=(flags>>16)) return;
+        vec2 result=tipCoverage(brush,flags,k,cursor,start+3+data[start+2],vec2(pixel));
+        uint addr=uint(area.x*area.y)+(job*64+k)*128+2*gl_LocalInvocationIndex;
+        maskBits[addr]=floatBitsToUint(result.x);
+        maskBits[addr+1]=floatBitsToUint(result.y);
+        return;
+    }
     if (phase==8) {
         if (any(greaterThanEqual(p,area.xy))) return;
         int index=p.y*area.x+p.x;
         uint bit=data[7];
-        uint state=data[8]==2 ? 0 : coverage[index];
+        uint state=data[8]==2 ? 0 : maskBits[index];
         bool parity=(state>>31)!=0;
         bool accepted=data[8]!=1 || (state&bit)!=0;
         if (accepted) accepted=intersectMasks(9,vec2(p),parity);
-        coverage[index]=(state&~(bit|0x80000000u)) | (accepted ? bit : 0u)
+        maskBits[index]=(state&~(bit|0x80000000u)) | (accepted ? bit : 0u)
                         | (parity ? 0x80000000u : 0u);
         return;
     }
@@ -472,6 +502,11 @@ void main() {
     bool inMask=false;
     while (cursor<end) {
         uint index=data[cursor++];
+        uint job=0xffffffffu;
+        if ((index>>31)!=0) {
+            index&=0x7fffffffu;
+            job=data[cursor++];
+        }
         int depth=int(data[index]);
         if (depth==257) {
             int plane=2*int(data[index+1]);
@@ -517,7 +552,7 @@ void main() {
                 vec4 result=vec4(0);
                 if (accepted) {
                     if (!filterMask) result=loadLayer(depth,n,pos);
-                    result=drawSegments(result,index,cursor,count,vec2(p),flags);
+                    result=drawSegments(result,index,cursor,count,vec2(p),flags,job);
                 }
                 if (filterMask) {
                     suspendLayers(n,pos);

@@ -1,4 +1,6 @@
 #pragma once
+#include "compute_pipelines.h"
+#include <algorithm>
 
 #include "canvas/raster.h"
 #include "canvas/clip_polygon.h"
@@ -18,6 +20,7 @@ class ComputeCanvas {
     using Word = std::uint32_t;
     SDL_GPUDevice* device = nullptr;
     SDL_GPUComputePipeline* pipeline = nullptr;
+    bool borrowed=false;
     SDL_GPUTexture* output = nullptr;
     SDL_GPUTexture* precise = nullptr;
     ComputeFinish* resolve = nullptr;
@@ -199,7 +202,7 @@ public:
     TileReport last_failure{};
     std::atomic<unsigned> gpu_retries{0};
     bool reused_paint() const { return skip_strokes!=0; }
-    std::atomic<unsigned> mask_batches{0},mask_chains{0};
+    std::atomic<unsigned> mask_batches{0},mask_chains{0},strand_jobs{0};
     unsigned blur_runs=0;
     bool reused_blur=false;
     std::atomic<unsigned> recovered_tiles{0}, split_tiles{0}, command_pages{0};
@@ -211,7 +214,8 @@ public:
     Word command_words=16*1024*1024;
 #endif
 #if defined(TESTING)
-    bool force_first_recovery=false,force_expanded=false;
+    bool force_first_recovery=false,force_expanded=false,force_overview=false;
+    unsigned strand_limit=3072;
     unsigned fail_allocations=0;
 #endif
     ComputeCanvas() = default;
@@ -227,7 +231,7 @@ public:
         if (output) SDL_ReleaseGPUTexture(device,output);
         if (storage) SDL_ReleaseGPUBuffer(device,storage);
         if (staging) SDL_ReleaseGPUTransferBuffer(device,staging);
-        if (pipeline) SDL_ReleaseGPUComputePipeline(device,pipeline);
+        if (pipeline && !borrowed) SDL_ReleaseGPUComputePipeline(device,pipeline);
     }
 
     // The optional resolve pass consumes a matching rgba16f canvas shader.
@@ -237,7 +241,8 @@ public:
         return init_device(gpu,code,bytes,finish);
     }
 
-    bool init_device(SDL_GPUDevice* gpu,const Uint8* code,size_t bytes,ComputeFinish* finish = nullptr) {
+    bool init_device(SDL_GPUDevice* gpu,const Uint8* code,size_t bytes,ComputeFinish* finish = nullptr,
+                     ComputePipelines* cache=nullptr) {
         if (attempted) return pipeline!=nullptr;
         attempted = true;
         resolve = finish;
@@ -253,7 +258,9 @@ public:
         info.num_readonly_storage_buffers = info.num_readwrite_storage_textures = 1;
         info.threadcount_x = info.threadcount_y = 8;
         info.threadcount_z = 1;
-        pipeline = SDL_CreateGPUComputePipeline(device,&info);
+        borrowed=cache && cache->device==device;
+        pipeline=borrowed ? cache->acquire(resolve ? ComputePipelines::canvas16 : ComputePipelines::canvas8,info)
+                          : SDL_CreateGPUComputePipeline(device,&info);
         return pipeline!=nullptr;
     }
 
@@ -261,7 +268,7 @@ private:
     struct Tile {
         int w,h,left,top,pad,levels,phase = 0,cell = 32;
         Region range{};
-        int partial=0, building=0,stride=1,reserved=0;
+        int partial=0, building=0,stride=1,strand_jobs=0;
         FieldGrid grid{};
         int spacing=1,checkpoint=0,pitch=0,expanded=0;
     };
@@ -353,7 +360,7 @@ private:
         gpu_retries=0;
         recovered_tiles=0;
         split_tiles=0;
-        command_pages=0; mask_batches=0; mask_chains=0;
+        command_pages=0; mask_batches=0; mask_chains=0; strand_jobs=0;
         if (cancel && cancel->load()) {
             last_failure={TileFailure::cancelled,view,{},scene.revision,0,0,w,h};
             return false;
@@ -434,6 +441,24 @@ private:
         // Avoid forcing tiny cores on the entire scene when only a few
         // tiles actually need the maximum halo. Split those before upload.
         if (side<512 && edge>=512) side=512;
+        // In a dense overview most tips can fall into one 1024px tile.
+        // Smaller cores let the bin builders feed the GPU concurrently
+        // and keep each tile's strand work list within its scratch budget.
+        constexpr size_t overview_samples=45000;
+        size_t bin_threshold=overview_samples;
+        if (border<=1 && side==1024 && scene.scene->strokes.size()>=256) {
+            size_t samples=0;
+            for (size_t i=skip_strokes;i<bounds.size();++i) {
+                const auto& stroke=*scene.scene->strokes[i];
+                if (stroke.brush.bristles && stroke.brush.radius/view.units_per_pixel<=12
+                    && !bounds[i].intersect(update).empty()) samples+=stroke.samples.size();
+                if (samples>overview_samples) {
+                    side=512;
+                    bin_threshold=overview_samples/4; // same density at one quarter area
+                    break;
+                }
+            }
+        }
         auto visit = [&](auto&& self,int x,int y,int tw,int th,int pressure=0) -> bool {
             if (cancel && cancel->load()) return false;
             std::vector<Rect> clips;
@@ -465,10 +490,13 @@ private:
             // Deep zoom can put thousands of spans across most of the
             // tile. Doubling bin width quarters the repeated references.
             // Dense per-pixel loops still retry with finer bins in dispatch.
-            if (smallStrands>45000) tile.cell=8;
+            if (smallStrands>bin_threshold) tile.cell=8;
             else if (broad_samples>=1024) tile.cell=64;
             else if (expanded) tile.cell=levels>4 && tiny_samples<=50000 ? 32 : 16;
             else if (tiny_samples>50000) tile.cell=8;
+#if defined(TESTING)
+            if (force_overview) tile.cell=8;
+#endif
             Viewport local = view;
             if (!translate(view.anchor.x,pad-x,local.anchor.x) || !translate(view.anchor.y,pad-y,local.anchor.y))
                 return false;
@@ -624,6 +652,8 @@ public:
         grid_valid=owner.grid_valid;
         auto exchange = [&]() {
             std::swap(pipeline,owner.pipeline);
+            std::swap(coverage,owner.coverage);
+            std::swap(coverage_bytes,owner.coverage_bytes);
             std::swap(pigments,owner.pigments);
             std::swap(pigment_bytes,owner.pigment_bytes);
             // Nested scenes have no editable-layer checkpoint. Borrow

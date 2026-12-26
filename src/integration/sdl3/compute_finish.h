@@ -1,4 +1,5 @@
 #pragma once
+#include "compute_pipelines.h"
 #include <SDL3/SDL.h>
 #include <cmath>
 
@@ -9,6 +10,7 @@ namespace mlt {
 class ComputeFinish {
     SDL_GPUDevice* device = nullptr;
     SDL_GPUComputePipeline* pipeline = nullptr;
+    bool borrowed=false;
     SDL_GPUSampler* sampler = nullptr;
     SDL_GPUTexture* scratch = nullptr;
     Uint32 width = 0, height = 0;
@@ -24,10 +26,10 @@ public:
     ~ComputeFinish() {
         if (scratch) SDL_ReleaseGPUTexture(device,scratch);
         if (sampler) SDL_ReleaseGPUSampler(device,sampler);
-        if (pipeline) SDL_ReleaseGPUComputePipeline(device,pipeline);
+        if (pipeline && !borrowed) SDL_ReleaseGPUComputePipeline(device,pipeline);
     }
 
-    bool init(SDL_GPUDevice* gpu,const Uint8* code,size_t bytes) {
+    bool init(SDL_GPUDevice* gpu,const Uint8* code,size_t bytes,ComputePipelines* cache=nullptr) {
         if (device) return pipeline && sampler;
         if (!gpu || !(SDL_GetGPUShaderFormats(gpu)&SDL_GPU_SHADERFORMAT_SPIRV)) return false;
         device = gpu;
@@ -39,7 +41,9 @@ public:
         info.num_samplers = info.num_readwrite_storage_textures = info.num_uniform_buffers = 1;
         info.threadcount_x = info.threadcount_y = 8;
         info.threadcount_z = 1;
-        pipeline = SDL_CreateGPUComputePipeline(device,&info);
+        borrowed=cache && cache->device==device;
+        pipeline=borrowed ? cache->acquire(ComputePipelines::finish,info)
+                          : SDL_CreateGPUComputePipeline(device,&info);
         SDL_GPUSamplerCreateInfo desc{};
         desc.min_filter = desc.mag_filter = SDL_GPU_FILTER_LINEAR;
         desc.address_mode_u = desc.address_mode_v = desc.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;

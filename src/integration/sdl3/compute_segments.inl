@@ -73,6 +73,15 @@ for (int k=0;k<(sharedTips ? 1 : path.count);++k) {
                 commands+=2;
             }
             auto count=++bin.words[bin.count];
+            // At sixteen references, tag this stroke for parallel tip
+            // evaluation. Insert the job slot before its reference count.
+            if (sharedTips && !filter && cell==8 && count==16) {
+                strands.push_back({Word(y*cols+x),bin.count-1});
+                bin.words[bin.count-1]|=0x80000000u;
+                bin.words.insert(bin.words.begin()+bin.count,0xffffffffu);
+                ++bin.count;
+                commands+=3;
+            }
             if (count>stats.peak_dabs) stats.peak_dabs=count;
             bin.words.push_back(refIndex);
             ++commands;

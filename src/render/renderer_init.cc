@@ -32,6 +32,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
             SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_SAMPLER);
         if (high_precision_canvas && !r->portable_precision && picker)
             platform_dialog(loc(TXT_precision_warning),loc(TXT_render_error));
+        vulkan_presenter.prewarm(r->portable_precision);
         r->viewport_limits[0] = r->viewport_limits[1] = 8192;
         gpu_resize(r,view);
         return true;

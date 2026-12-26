@@ -55,11 +55,12 @@ struct PortableCanvas {
 
     bool init_compute(bool precision,bool scaling = false,SDL_GPUDevice* device = nullptr) {
         if (!device) device = vulkan_presenter.device();
-        if ((precision || scaling) && !finish.init(device,g_compute_finish_spv,sizeof(g_compute_finish_spv)))
+        auto* cache=&vulkan_presenter.pipelines;
+        if ((precision || scaling) && !finish.init(device,g_compute_finish_spv,sizeof(g_compute_finish_spv),cache))
             return false;
         return precision
-            ? compute.init_device(device,g_compute_canvas16_spv,sizeof(g_compute_canvas16_spv),&finish)
-            : compute.init_device(device,g_compute_canvas_spv,sizeof(g_compute_canvas_spv));
+            ? compute.init_device(device,g_compute_canvas16_spv,sizeof(g_compute_canvas16_spv),&finish,cache)
+            : compute.init_device(device,g_compute_canvas_spv,sizeof(g_compute_canvas_spv),nullptr,cache);
     }
     // The worker owns compute until joined. Its snapshot contains no MLT
     // arena pointers and it never touches the presenter's SDL textures.
@@ -136,7 +137,7 @@ struct PortableCanvas {
 
     bool warp(RenderBackend* r) {
         auto& v = vulkan_presenter;
-        if (!finish.init(v.device(),g_compute_finish_spv,sizeof(g_compute_finish_spv))) return false;
+        if (!finish.init(v.device(),g_compute_finish_spv,sizeof(g_compute_finish_spv),&v.pipelines)) return false;
         if (!v.warp) {
             v.warp = SDL_CreateTexture(v.renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,v.width,v.height);
             if (!v.warp) return false;
@@ -610,4 +611,17 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         return render_portable_canvas(m,scale);
     }
     return true;
+}
+
+// Overlap pipeline creation with file I/O and the saved preview. A failed
+// launch or compile leaves the normal on-demand initialization available.
+void VulkanPresenter::prewarm(bool precision)
+{
+    if (warmer || !pipelines.device) return;
+    warm_precision=precision;
+    warmer=SDL_CreateThread([](void* ptr) -> int {
+        auto* v=static_cast<VulkanPresenter*>(ptr);
+        PortableCanvas temp;
+        return temp.init_compute(v->warm_precision,true,v->pipelines.device) ? 0 : 1;
+    },"Canvas pipelines",this);
 }

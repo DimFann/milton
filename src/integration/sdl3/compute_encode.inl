@@ -4,7 +4,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                    Word background, std::vector<Word>& data, std::vector<Filter>& filters,
                    int cell, bool& dense, bool& overflow,
                    const std::vector<Rect>& clips,int ox,int oy,
-                   const std::atomic_bool* cancel,Page page,TileReport& stats,MaskPage& masks)
+                   const std::atomic_bool* cancel,Page page,TileReport& stats,MaskPage& masks,Word& tasks)
 {
     // Offsets are word indices. Each bin references shared brush and dab
     // records, so a large brush crossing many bins stores its geometry once.
@@ -49,6 +49,9 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
         for (float tap : weights) data.push_back(bits(tap));
     };
     masks.clear();
+    tasks=0;
+    struct StrandTask { Word bin,offset; };
+    std::vector<StrandTask> strands;
     MaskKey last_inline{};
     Word inline_offset=0;
     // A page can resume with populated accumulators. Only elide empty
@@ -96,19 +99,25 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
             if (!ref->masks.empty()) {
                 const auto& chain=ref->masks;
                 MaskKey key{&chain,ref->centered_mask};
+                size_t points=0;
                 for (auto& mask:chain) {
+                    points+=mask.points.size();
                     measure.points+=mask.points.size();
                     if (mask.points.size()<3) return false;
                 }
-                // A short isolated contour costs less inline than a full tile pass.
-                if (chain.size()==1 && chain.front().points.size()<=32 && command_words>=1024) {
+                // Inline ordinary chains to avoid a full-tile dispatch per
+                // selection. Stream large contours and page retries so a
+                // single mask can never force paint off the GPU.
+                if (points<=2048 && page.end==SIZE_MAX && points*8+128<command_words) {
                     if (!inline_offset || !(last_inline==key)) {
                         std::vector<ClipVertex> poly;
-                        if (!project_mask(chain.front(),view,w,h,poly,cancel)) return false;
                         last_inline=key;
                         inline_offset=Word(data.size());
-                        data.push_back(1u | (key.centered ? 0x80000000u : 0u));
-                        mask_record(data,chain.front(),poly,0,poly.size());
+                        data.push_back(Word(chain.size()) | (key.centered ? 0x80000000u : 0u));
+                        for (auto& mask:chain) {
+                            if (!project_mask(mask,view,w,h,poly,cancel)) return false;
+                            mask_record(data,mask,poly,0,poly.size());
+                        }
                     }
                     data[brush+6]=inline_offset;
                 } else {
@@ -332,6 +341,25 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
         data.insert(data.end(),bins[i].words.begin(),bins[i].words.end());
     }
     data[header+bins.size()] = Word(data.size());
+    // Append a compact work list after the last bin. Each entry points
+    // to an independent 8x8 stroke intersection in the ordered stream.
+    // Two full-precision values per pixel and tip, 32 KiB per job.
+    // Keep the heaviest jobs within 96 MiB. Unassigned entries retain
+    // the sentinel and evaluate the original segments during composition.
+    constexpr size_t capacity_jobs=3072;
+    if (strands.size()>capacity_jobs) {
+        auto weight=[&](StrandTask a){return bins[a.bin].words[a.offset+2];};
+        std::nth_element(strands.begin(),strands.begin()+capacity_jobs,strands.end(),
+            [&](StrandTask a,StrandTask b){return weight(a)>weight(b);});
+        strands.resize(capacity_jobs);
+    }
+    Word job=0;
+    for (auto task:strands) {
+        data[data[header+task.bin]+task.offset+1]=job++;
+        data.push_back(data[header+task.bin]+task.offset);
+        data.push_back(task.bin);
+    }
+    tasks=Word(strands.size());
     commands=0; // bin words are now part of data
     return true;
 }

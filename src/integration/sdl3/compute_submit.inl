@@ -2,6 +2,7 @@
 bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word background,const std::vector<Rect>& clips,
               TileReport& info,const std::atomic_bool* cancel) {
     MaskPage masks,mask_cache;
+    Word tasks=0;
     bool overflow=false;
     std::vector<Word> data;
     std::vector<Filter> filters;
@@ -9,7 +10,7 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
     // bounding both the per-pixel loop and total command storage.
     for (;;) {
         bool dense = false;
-        if (encode(scene,view,tile.w,tile.h,background,data,filters,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{},info,masks)) break;
+        if (encode(scene,view,tile.w,tile.h,background,data,filters,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{},info,masks,tasks)) break;
         if (overflow) {
             info.reason=TileFailure::commands;
             if (building) return false;
@@ -28,7 +29,7 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                 filters.clear();
                 overflow=dense=false;
                 if (!encode(scene,view,tile.w,tile.h,background,data,filters,
-                            tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page,info,masks)) {
+                            tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page,info,masks,tasks)) {
                     info.reason=overflow ? TileFailure::commands :
                                 dense ? TileFailure::density : TileFailure::geometry;
                     if (page.end-page.first<=1 || !overflow) return false;
@@ -37,7 +38,7 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                 }
                 tile.partial=page.end!=count;
                 ++command_pages;
-                return upload(tile,data,filters,info,cancel,view,masks,mask_cache,page.first!=0);
+                return upload(tile,data,filters,info,cancel,view,masks,mask_cache,tasks,page.first!=0);
             };
             return send(send,{0,count/2}) && send(send,{count/2,count});
         }
@@ -49,7 +50,7 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
     // Workers share only the upload buffers and GPU scratch planes.
     // Serialize submission so the next tile can safely reuse both.
     std::lock_guard<std::mutex> lock(submission);
-    return upload(tile,data,filters,info,cancel,view,masks,mask_cache,false);
+    return upload(tile,data,filters,info,cancel,view,masks,mask_cache,tasks,false);
 }
 
 SDL_GPUCommandBuffer* copy_commands(const std::vector<Word>& data,TileReport& stats) {
@@ -71,7 +72,7 @@ SDL_GPUCommandBuffer* copy_commands(const std::vector<Word>& data,TileReport& st
 
 bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& filters,
             TileReport& stats,const std::atomic_bool* cancel,const Viewport& view,
-            const MaskPage& masks,MaskPage& mask_cache,bool resume) {
+            const MaskPage& masks,MaskPage& mask_cache,Word tasks,bool resume) {
     if (cancel && cancel->load()) return false;
     Word bytes = Word(data.size()*sizeof(Word));
     stats.reason=TileFailure::allocation;
@@ -122,15 +123,28 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         scratch_bytes = scratch ? required : 0;
         if (!scratch) return false;
     }
-    Word need=masks.empty() ? 4 : Word(tile.w*tile.h)*4;
-    if (coverage_bytes<need) {
+    // Use the space after the tile's mask bits. If growth fails, use
+    // whatever fits and let the main pass handle the other jobs inline.
+    Word area=Word(tile.w*tile.h)*4;
+    auto reserve_coverage=[&](Word need) {
+        if (coverage_bytes>=need) return true;
         SDL_GPUBufferCreateInfo b{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,need};
         auto* next=SDL_CreateGPUBuffer(device,&b);
         if (!next) return false;
         if (coverage) SDL_ReleaseGPUBuffer(device,coverage);
         coverage=next;
         coverage_bytes=need;
-    }
+        mask_cache.clear();
+        return true;
+    };
+#if defined(TESTING)
+    if (tasks>strand_limit) tasks=strand_limit;
+#endif
+    if (tasks && !reserve_coverage(area+tasks*32768))
+        tasks=coverage_bytes>area ? (coverage_bytes-area)/32768 : 0;
+    if (!reserve_coverage(masks.empty() ? 4 : area)) return false;
+    strand_jobs+=tasks;
+    tile.strand_jobs=int(tasks);
     if (!raster_masks(tile,view,data,masks,mask_cache,stats,cancel)) return false;
     auto* cmd=copy_commands(data,stats);
     if (!cmd) return false;
@@ -157,6 +171,10 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         SDL_DispatchGPUCompute(compute,(w+7)/8,(h+7)/8,1);
         SDL_EndGPUComputePass(compute);
     };
+    if (tasks) {
+        tile.range={0,0,512,int(tasks)*8};
+        pass(9);
+    }
     constexpr Word batch = 64;
     for (Word i=0;i<=filters.size()*2;++i) {
         if (i>1 && (i-1)%(2*batch)==0) {
