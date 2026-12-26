@@ -23,6 +23,8 @@ static bool framework_stroke(mlt::Stroke& out, const Stroke& s)
     if (s.flags & StrokeFlag_DISTANCE_TO_OPACITY) b.hardness = mlt::unit(brush.hardness/k_max_hardness);
     if (s.bristles) {
         b.tip = mlt::Tip::bristle;
+        b.aspect = brush.shape_aspect>0 ? brush.shape_aspect : 1;
+        b.isolated = (s.flags & StrokeFlag_BRISTLE_ISOLATED) != 0 && !b.preserve_opacity;
         b.bristles = std::make_shared<const mlt::SpeckleMap>(*s.bristles);
     } else if (brush.shape == BrushShape_RECTANGLE) {
         b.tip = mlt::Tip::rectangle;
@@ -49,7 +51,11 @@ static bool framework_stroke(mlt::Stroke& out, const Stroke& s)
         for (int i=0; i<m->count; ++i) mask.points.push_back({m->points[i].x,m->points[i].y});
         masks.push_back(std::move(mask));
     }
+    b.continuous = b.mode!=mlt::PaintMode::fill && (b.bristles || b.tip==mlt::Tip::round);
+    if (b.continuous && (s.flags & StrokeFlag_DISTANCE_TO_OPACITY))
+        b.hardness = mlt::unit((brush.hardness-1.f)/(k_max_hardness-1.f));
     out.brush = std::move(b);
+    out.centered_mask=true;
     out.masks = std::move(masks);
     out.samples.reserve(s.num_points);
     const float angle = std::atan2(brush.shape_axis_y,brush.shape_axis_x);

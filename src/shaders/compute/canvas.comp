@@ -108,14 +108,123 @@ float dab(uint i,vec2 p,float hardness,float corner,bool rect) {
     return number(i+6)*clamp((0.5-dist)/max(1.0,minor*(1-hardness)),0,1);
 }
 
+// The endpoint table is shared across the brush. Rotate and scale each
+// tip in registers instead of uploading a dense sequence of stamps.
+vec4 strandPoint(uint i,vec3 tip) {
+    vec2 axis=vec2(number(i+2),number(i+3));
+    vec2 p=vec2(number(i),number(i+1))+axis*tip.x+vec2(-axis.y,axis.x)*tip.y;
+    return vec4(p,number(i+4)*tip.z,number(i+5));
+}
+
+float profile(float x,float h) {
+    if (h>=1) return 1;
+    float u=clamp((x-h*h)/max(1.-h*h,0.0001),0.,1.);
+    return (exp(-4.*u*u)-0.018315639)/0.981684361;
+}
+
+vec4 segmentInfo(uint i,vec2 p,vec3 tip,float aspect,float angle,float h,
+                 float minimum,float mean,bool strand) {
+    vec4 a=strandPoint(i,tip),b=strandPoint(i+6,tip);
+    vec2 ab=b.xy-a.xy,q=p-a.xy;
+    if (any(greaterThan(abs(q-ab*0.5),abs(ab)*0.5+max(a.z,b.z)+0.75))) return vec4(0);
+    float inv=1./max(dot(ab,ab),1e-20);
+    float center=clamp(dot(q,ab)*inv,0.,1.);
+    float scale=1.;
+    mat2 basis=mat2(1);
+    if (aspect<1.) {
+        vec2 u=mix(vec2(number(i+2),number(i+3)),vec2(number(i+8),number(i+9)),center);
+        u=dot(u,u)>0 ? normalize(u) : vec2(1,0);
+        u=cos(angle)*u+sin(angle)*vec2(-u.y,u.x);
+        basis=mat2(aspect*u.x,-u.y,aspect*u.y,u.x);
+        vec2 motion=basis*ab;
+        center=clamp(dot(basis*q,motion)/max(dot(motion,motion),1e-20),0.,1.);
+        vec2 offset=basis*(q-ab*center);
+        if (length(offset)<0.0001) offset=vec2(-motion.y,motion.x);
+        if (dot(offset,offset)>0.) scale=length(normalize(offset)*vec2(aspect,1));
+    }
+    float radius=mix(a.z,b.z,center)*aspect;
+    float len=length(basis*ab);
+    float weight=min(len,radius)/max(2.*radius*mean,1e-8);
+    vec2 sum=vec2(0);
+    int samples=strand ? 4 : 1;
+    for (int s=0;s<samples;s++) {
+        vec2 v=q+(strand ? vec2(s&1,s>>1)*0.5-0.25 : vec2(0));
+        float raw=dot(v,ab)*inv;
+        float t=clamp(raw,0.,1.);
+        if (aspect<1.) t=clamp(dot(basis*v,basis*ab)/max(len*len,1e-20),0.,1.);
+        float r=mix(a.z,b.z,t)*aspect;
+        if (r<=0.) continue;
+        float d=length(basis*(v-ab*t));
+        float aa=strand ? scale*0.5 : 1.;
+        float cover=clamp(0.5+(r-d)/aa,0.,1.);
+        if (strand) cover-=clamp(0.5-(r+d)/aa,0.,1.);
+        float pressure=mix(a.w,b.w,t);
+        if (raw<0. || raw>1.) pressure=clamp(mix(a.w,b.w,raw),0.,raw<0. ? a.w : b.w);
+        float dist=strand ? min(d,max(0.,r-0.25*aa)) : d;
+        float f=profile(dist/r,h);
+        sum+=cover*mix(minimum,1.,pressure)*vec2(sqrt(max(f,0.)),f);
+    }
+    sum/=float(samples);
+    float limit=strand && sum.y>0. ? mix(minimum,1.,mix(a.w,b.w,center))*clamp(1.5-2.*radius/scale,0.,1.) : 0.;
+    return vec4(sum,limit,sum.y*weight);
+}
+
+vec4 drawSegments(vec4 dst,uint index,uint cursor,uint count,vec2 p,uint flags) {
+    vec4 ink=unpackUnorm4x8(data[index+1]).abgr;
+    bool filterMask=(flags&32)!=0;
+    if (filterMask) ink.a=1.;
+    bool isolated=(flags&2048)!=0;
+    bool preserve=!filterMask && (isolated || (flags&4)!=0);
+    vec4 result=isolated ? vec4(0) : dst;
+    uint table=data[index+4]+1;
+    uint first=cursor,end=cursor+count;
+    uint sharedTips=flags>>16,tipIndex=0;
+    while (cursor<end) {
+        uint k=sharedTips>0 ? tipIndex : data[cursor]>>26;
+        uint t=table+1+k*5;
+        vec3 tip=vec3(number(t),number(t+1),number(t+2));
+        vec4 info=vec4(0);
+        do {
+            uint refWord=data[cursor++];
+            uint i=refWord&0xffffffu;
+            uint last=i+6*((refWord>>24)&3);
+            for (;i<=last;i+=6) {
+                vec4 v=segmentInfo(i,p,tip,number(t+3),number(t+4),number(index+3),
+                                   number(table-1),number(table),(flags&1024)!=0);
+                info.rgb=max(info.rgb,v.rgb);
+                info.a+=v.a;
+            }
+        } while (cursor<end && (sharedTips>0 || (data[cursor]>>26)==k));
+        if (++tipIndex<sharedTips) cursor=first;
+        float alpha=ink.a*max(info.g,min(info.r,info.a));
+        if (alpha<=0.) continue;
+        if ((flags&2)!=0) result.a*=1.-alpha;
+        else {
+            float total=alpha+result.a*(1.-alpha);
+            result=over(result,vec4(ink.rgb,alpha),preserve);
+            if (preserve) result.a+=0.625*max(0.,min(total,info.b*ink.a)-result.a);
+        }
+    }
+    return isolated ? over(dst,result,false) : result;
+}
+
 bool selected(uint i,vec2 pixel) {
-    uint masks=data[i++];
+    uint header=data[i++];
+    uint masks=header&0x7fffffffu;
+    bool centered=(header>>31)!=0;
+    if (centered) pixel+=0.5;
     vec2 q=(pixel-vec2(number(1),number(2)))*vec2(number(6),1);
     vec2 p=mat2(number(3),number(4),-number(4),number(3))*q;
-    p=round(p*number(5))/number(5);
+    if (!centered) p=round(p*number(5))/number(5);
     for (uint m=0;m<masks;++m) {
         uint count=data[i++];
         bool inside=data[i++]!=0;
+        if (count==0xffffffffu) {
+            vec2 low=vec2(number(i),number(i+1)),high=vec2(number(i+2),number(i+3));
+            if (inside==(all(greaterThanEqual(p,low)) && all(lessThan(p,high)))) return false;
+            i+=4;
+            continue;
+        }
         uint last=i+2*count+2*((count+15)/16)-2;
         for (uint j=0;j<count;j+=16) {
             uint end=i+2+2*min(16u,count-j);
@@ -375,6 +484,28 @@ void main() {
             uint flags=data[index+2];
             float a=(flags&8)!=0 ? 1 : coverage;
             uint count=data[cursor++];
+            if ((flags&512)!=0) {
+                uint mask=data[index+6];
+                if (mask!=0 && mask!=lastMask) {
+                    inMask=selected(mask,vec2(p));
+                    lastMask=mask;
+                }
+                bool filterMask=(flags&32)!=0;
+                bool accepted=mask==0 || inMask;
+                vec4 result=vec4(0);
+                if (accepted) {
+                    if (!filterMask) result=loadLayer(depth,n,pos);
+                    result=drawSegments(result,index,cursor,count,vec2(p),flags);
+                }
+                if (filterMask) {
+                    suspendLayers(n,pos);
+                    work[meta]=vec4(cursor+count,index,result.a*unpackUnorm4x8(data[index+1]).r,0);
+                    return;
+                }
+                if (accepted) storeLayer(depth,n,pos,result);
+                cursor+=count;
+                continue;
+            }
             uint stop=min(consumed+8192u,count);
             for (uint j=consumed;j<stop && a<1;j++)
                 a=max(a,dab(data[cursor+j],vec2(p),number(index+3),number(index+4),(flags&1)!=0));

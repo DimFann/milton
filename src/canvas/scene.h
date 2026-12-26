@@ -19,14 +19,14 @@ struct Mask {
     std::vector<Point> points;
     bool inverted = false;
 
-    bool contains(Point p) const
+    bool contains(Point p,double dx=0,double dy=0) const
     {
         bool inside = inverted;
         for (std::size_t i = 0, j = points.size()-1; i < points.size(); j = i++) {
             auto a = points[i], b = points[j];
-            if ((a.y > p.y) == (b.y > p.y)) continue;
-            double t = distance_axis(p.y, a.y) / distance_axis(b.y, a.y);
-            if (distance_axis(a.x, p.x) + t * distance_axis(b.x, a.x) > 0) inside = !inside;
+            if ((distance_axis(a.y,p.y)>dy)==(distance_axis(b.y,p.y)>dy)) continue;
+            double t = (distance_axis(p.y,a.y)+dy) / distance_axis(b.y,a.y);
+            if (distance_axis(a.x,p.x)-dx+t*distance_axis(b.x,a.x)>0) inside = !inside;
         }
         return inside;
     }
@@ -53,6 +53,24 @@ struct Stroke {
     std::uint32_t layer = 0;
     std::vector<Mask> masks;
     Bounds bounds{};
+    // Editor contours follow the fragment centers used by the GL stencil.
+    // Framework documents can also use integer pixel positions for masks.
+    bool centered_mask=false;
+
+    bool accepts(const Viewport& view,Point pixel) const {
+        if (masks.empty()) return true;
+        Point origin=view.center;
+        double dx=0,dy=0;
+        if (centered_mask) {
+            double x=(distance_axis(pixel.x,view.anchor.x)+0.5)*(view.mirrored ? -1 : 1);
+            double y=distance_axis(pixel.y,view.anchor.y)+0.5;
+            double c=std::cos(view.rotation),s=std::sin(view.rotation);
+            dx=(c*x-s*y)*view.units_per_pixel;
+            dy=(c*y+s*x)*view.units_per_pixel;
+        } else if (!view.to_canvas(pixel,origin)) return false;
+        for (const auto& mask:masks) if (!mask.contains(origin,dx,dy)) return false;
+        return true;
+    }
 
     bool prepare()
     {

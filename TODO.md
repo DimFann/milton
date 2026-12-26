@@ -15,9 +15,6 @@ as the editor format. The frozen MLTA draft is only for existing example files.
   through the [tool controller](src/tools/controller.h). Route painting,
   primitives, selection, navigation, transform, liquefy, sampling and
   perspective shortcuts through shared actions.
-- [ ] Compare bristle buildup, pressure, spacing and smoothing against the
-  editor. Include rotated tips and changes in tilt during a stroke. Track
-  backend-specific image tolerances in the rendering tests.
 
 ## Input and localization
 
@@ -110,9 +107,9 @@ The custom callback replaces built-in compositing and owns any effect logic.
 
 | Operation | Current implementation |
 | --- | --- |
-| Round, rounded rectangle, bristle, eraser | Shared pressure and sampling rules. Vulkan sweeps large rectangle tips continuously. Bristle buildup and spacing can differ from OpenGL. |
+| Round, rounded rectangle, bristle, eraser | Vulkan evaluates round paths and individual bristle strands as segments, and sweeps rectangle tips at a projected radius of two pixels or larger. |
 | Layer and group opacity, preserve opacity | Both renderers schedule flat merge operations. Vulkan spills extra live results to GPU scratch storage. |
-| Stroke masks and selection fills | Test even-odd polygon coverage per pixel. Intersect chained masks, including inverted regions. |
+| Stroke masks and selection fills | Test even-odd polygon coverage at fragment centers. Intersect chained masks, including inverted regions. |
 | Brush blur and opacity smoothing | Use Gaussian weights with the OpenGL brush sigma (one sixth of the projected radius). Only bins under the brush and its sampling margin pause for filtering. |
 | Layer blur | Use separable box weights with fractional outer taps. |
 | Spectral blur | Encode seven pigment bands per filter footprint using the CPU model's tables. Filter and decode on the GPU. |

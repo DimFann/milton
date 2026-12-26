@@ -36,12 +36,51 @@ several physical passes. Keep resource handles and shader layouts private.
 | --- | --- |
 | Double-precision polygon clipping and stencil coverage | Share clipping. Use compute coverage tiles for complex masks. |
 | Canvas-aligned tile reuse, local history patches and visible work first | Reuse the same invalidation rules with GPU images, bounded submissions and fences. |
-| Geometry batches and scissored draws | Keep adaptive dab bins and dispatch only affected workgroups. |
+| Geometry batches and scissored draws | Bin segment runs, rectangle sweeps and point samples by affected workgroup. |
 | Cascaded blur and specialized large kernels | Use separable compute passes and reuse intermediate pigment data. |
 
 Keep Vulkan independent of an OpenGL context. Keep OpenGL usable without
 Vulkan. Share algorithms when outputs and costs agree. Document any deliberate
 difference with a pixel comparison and a timing or memory measurement.
+
+### Stroke and fill replay
+
+| Path | OpenGL reference | Vulkan implementation |
+| --- | --- | --- |
+| Round pen, primitive outlines and eraser | Segment distance, pressure extended into caps, feathered opacity ceiling | Evaluate the same quantities in compute, then apply color or attenuate alpha once per stroke. |
+| Bristle and speckle maps | Batch tips, blend each strand separately, resolve isolated strokes once | Upload one master path and tip table. Bin runs of up to four segments per tip. Small brushes share master bins and expand tips in the shader. Circular and elliptical tips use four subpixel samples. |
+| Rectangle and rounded rectangle | Sweep the tip, apply feathering and a corner distance | Keep the continuous sweep, pressure ramp and rotated bin rejection. Use the sampled path for tiny rectangles and double-precision clipping for extreme projections. |
+| Solid fill, selection fill and masked strokes | Stencil parity at fragment centers, reused across passes | Reuse adjacent mask chains. Compare rectangular bounds directly and reject polygon edge blocks by height. Clip only the raster request. Inversion and parent masks still apply. |
+| Cut | Editor vector edits remove geometry before drawing | Replay the edited scene. The framework's separate raster cut clears covered pixels. |
+| Gaussian blur, pigment blur and opacity smoothing | Draw a pressure mask before the filter pass | Reuse stroke coverage, including the round cap profile. Suspend the affected bins and their read margin. Preserve the separate pigment calculation. |
+
+The editor enables continuous paths and center sampling in the scene adapter.
+Standalone stamp tools retain their spacing and integer mask convention.
+Extreme coordinates beyond the float projection budget still use the sampled
+clipper. Rotating elliptical tips interpolate the axis locally, so exact edge
+agreement with OpenGL's subdivided rotation is not guaranteed.
+
+#### Dense bristle baseline
+
+On an RTX 5080, a 779-stroke scene with 49,796 tips produced these RGBA8
+times at 2560 × 1369. Both paths rendered the same camera to completion
+and included readback. The previous Vulkan column is one baseline run.
+The current columns are medians of three runs. No tile needed CPU recovery.
+
+| Zoom relative to saved view | Previous Vulkan | Vulkan | OpenGL |
+| --- | ---: | ---: | ---: |
+| Saved | 9,044 ms | 132 ms | 215 ms |
+| 1.36× | 13,827 ms | 123 ms | 248 ms |
+| 2× | 15,596 ms | 109 ms | 324 ms |
+| 0.5× | 6,658 ms | 156 ms | 115 ms |
+| 0.056× | 17,346 ms | 188 ms | 97 ms |
+
+The saved view went from 672,604 to 113 pixels with an absolute difference
+above 10 in any RGB channel. In a separate Vulkan presenter run with OpenGL
+disabled, submitting a projected zoom preview took 0–1 ms. This measures
+foreground submission, excluding display latency. The widest view still
+concentrates many ordered blends in a few workgroups. Include those two
+zoomed-out views in P1's scheduling benchmarks.
 
 ### Cross-backend validation
 
@@ -55,9 +94,7 @@ Vulkan with OpenGL disabled and distinguish deliberately forced recovery.
   workloads into repeatable synthetic comparisons. Keep private MLT files
   out of the repository. Set tolerances per effect for both precision modes,
   including masks, blending, bristles, transparent edges and exports.
-- [ ] Compare coverage at round stroke caps on both backends. The edge
-  difference is visible even on a single stroke. Measure accumulated
-  rounding separately with repeated fractional opacity in the merge
+- [ ] Measure accumulated rounding with repeated fractional opacity in the merge
   fixtures, especially on RGBA8 OpenGL surfaces.
 - [ ] Measure peak GPU memory, cache eviction, transfer volume and worst
   frame gaps under sustained edits, many layers and video export. Compare

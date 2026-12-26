@@ -30,6 +30,77 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
+    // Cross a tile seam with both master and individual strand bins,
+    // including a rotating ellipse, overlapping tips and an inverted cutout.
+    for (int pass=0;pass<7;++pass) {
+        auto source=std::make_shared<mlt::Scene>();
+        auto stroke=std::make_shared<mlt::Stroke>();
+        auto& b=stroke->brush;
+        b.radius=pass==0 ? 24 : 9;
+        b.tip=mlt::Tip::bristle;
+        b.continuous=true;
+        b.minimum_opacity=0.1f;
+        b.hardness=0.45f;
+        b.isolated=pass==1;
+        b.preserve_opacity=pass==2;
+        b.rgba=0x33ff55ae;
+        mlt::SpeckleMap map={4,{{-110,0,310,155,35},{100,0,310},{100,0,310},{0,500,42}}};
+        b.bristles=std::make_shared<const mlt::SpeckleMap>(map);
+        auto x=view.center.x+1024;
+        stroke->samples={{{x-41,12},1,0},{{x,26},0.6f,0.5f},
+                         {{x+4,27},0.65f,0.65f},{{x+9,28},0.7f,0.7f},
+                         {{x+15,29},0.75f,0.75f},{{x+26,31},0.8f,0.9f},{{x+44,34},0.9f,1}};
+        mlt::Mask hole;
+        hole.inverted=true;
+        hole.points={{x-7,14},{x-7,32},{x-4,32},{x-4,14}};
+        stroke->masks.push_back(hole);
+        if (!stroke->prepare()) return false;
+        source->strokes.push_back(stroke);
+        if (pass>=3) {
+            auto effect=std::make_shared<mlt::Stroke>(*stroke);
+            auto& brush=effect->brush;
+            brush.bristles.reset();
+            brush.tip=mlt::Tip::round;
+            brush.mode=pass==3 ? mlt::PaintMode::erase :
+                       pass==4 ? mlt::PaintMode::blur : pass==5 ? mlt::PaintMode::smooth_opacity :
+                       mlt::PaintMode::spectral_blur;
+            if (!effect->prepare()) return false;
+            source->strokes.push_back(effect);
+        }
+        mlt::Snapshot snap{source,0,source};
+        mlt::Frame cpu;
+        if (!offscreen.compute.export_pixels(actual.data(),snap,view,255,w,h)
+            || offscreen.compute.recovered_tiles || !mlt::render(snap,view,w,h,cpu)) return false;
+        portable_composite(cpu,expected.data(),{0,0,0},1,{0,0,w,h});
+        if (!actual[4*(26*w+1024)+1] || actual[4*(25*w+1019)+1]) return false;
+        for (size_t i=0;i<actual.size();++i) if (abs(int(actual[i])-int(expected[i]))>2) {
+            fprintf(stderr,"Segment pass %d at %zu got %u expected %u\n",pass,i,actual[i],expected[i]);
+            return false;
+        }
+    }
+    // A contour starting a quarter pixel past the sample origin includes
+    // the center of that pixel. The far edge excludes the next center.
+    {
+        auto local=view;
+        local.units_per_pixel=4;
+        auto source=std::make_shared<mlt::Scene>();
+        auto fill=std::make_shared<mlt::Stroke>();
+        fill->brush.mode=mlt::PaintMode::fill;
+        fill->brush.rgba=0xffffffff;
+        fill->centered_mask=true;
+        fill->samples.push_back({local.center});
+        auto x=local.center.x;
+        fill->masks.push_back({{{x+5,5},{x+13,5},{x+13,13},{x+5,13}}});
+        if (!fill->prepare()) return false;
+        source->strokes.push_back(fill);
+        mlt::Snapshot snap{source,0,source};
+        mlt::Frame cpu;
+        if (!offscreen.compute.export_pixels(actual.data(),snap,local,255,64,64)
+            || offscreen.compute.recovered_tiles || !mlt::render(snap,local,64,64,cpu)) return false;
+        portable_composite(cpu,expected.data(),{0,0,0},1,{0,0,64,64});
+        if (actual[4*65]!=255 || actual[4*67]!=0
+            || std::memcmp(actual.data(),expected.data(),64*64*4)) return false;
+    }
     // Halfway along either axis the editor uses the same Gaussian
     // feather, even on a narrow rectangular tip.
     {

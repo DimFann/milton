@@ -33,6 +33,10 @@ struct Brush {
 
     std::shared_ptr<const SpeckleMap> bristles;
 
+    // Continuous pressure path with one independent coverage field per tip.
+    bool continuous = false;
+    bool isolated = false;
+
     bool valid() const
     {
         return (!bristles || (tip == Tip::bristle && valid_speckles(*bristles)))

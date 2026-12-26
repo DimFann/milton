@@ -1,6 +1,6 @@
 #pragma once
 
-#include "sampler.h"
+#include "segments.h"
 #include "pigment.h"
 #include <atomic>
 
@@ -203,14 +203,20 @@ inline float coverage(const Dab& d, const Brush& brush, float dx, float dy)
     return d.opacity * unit((0.5f-distance)/std::fmax(1.f,extent*(1-brush.hardness)));
 }
 
+#include "segment_reference.inl"
+
 inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
                   std::vector<Pixel>& layer, std::vector<float>& mask,
                   const std::atomic_bool* cancel = nullptr)
 {
     const auto& brush = stroke.brush;
     const auto mode = brush.mode;
+    segments::Path path;
     mask.assign(layer.size(), mode == PaintMode::fill ? 1.f : 0.f);
-    if (mode != PaintMode::fill && !sample_path<true>(stroke, view, w, h, [&](const Dab& d) {
+    if (path.project(stroke,view)) {
+        if (!paint_segments(stroke,path,view,w,h,layer,mask,cancel)) return false;
+        if (mode==PaintMode::paint || mode==PaintMode::erase) return true;
+    } else if (mode != PaintMode::fill && !sample_path<true>(stroke, view, w, h, [&](const Dab& d) {
         if (cancel && cancel->load()) return false;
         const float margin = (d.radius+std::abs(d.dr))*1.5f+1+std::fmax(std::abs(d.hx),std::abs(d.hy));
         const int left = int(std::fmin(float(w),std::fmax(0.f,d.x-margin)));
@@ -231,12 +237,7 @@ inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
         if (cancel && (i&63)==0 && cancel->load()) return false;
         float& a = mask[i];
         if (a == 0) continue;
-        if (!stroke.masks.empty()) {
-            Point point;
-            if (!view.to_canvas({i%w,i/w},point)) a = 0;
-            else for (const auto& region : stroke.masks) if (!region.contains(point)) { a = 0; break; }
-            if (!a) continue;
-        }
+        if (!stroke.accepts(view,{i%w,i/w})) { a=0; continue; }
         any = true;
         if (mode == PaintMode::cut) layer[i] = {};
         else if (mode == PaintMode::erase) layer[i].alpha *= 1-a*ink.alpha;
