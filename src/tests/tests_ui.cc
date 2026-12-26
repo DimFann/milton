@@ -1026,6 +1026,17 @@ test_image_writer()
     if (!platform_create_temp_directory(TO_PATH_STR("export"),dir,MAX_PATH)) return false;
     int length=PATH_SNPRINTF(path,MAX_PATH,TO_PATH_STR("%s/output.png"),dir);
     bool ok=length>0 && length<MAX_PATH;
+    for (int w:{4095,4096,4097}) {
+        ImageWriter writer;
+        ok=ok && writer.open(path,{w,4096})==TXT_Count && writer.stream==(w>4096);
+    }
+    PATH_CHAR jpg[MAX_PATH]{};
+    int n=PATH_SNPRINTF(jpg,MAX_PATH,TO_PATH_STR("%s/output.jpg"),dir);
+    ok=ok && n>0 && n<MAX_PATH;
+    for (int w:{16383,16384,16385}) {
+        ImageWriter writer;
+        ok=ok && writer.open(jpg,{w,8192})==(w>16384 ? TXT_export_large_jpeg : TXT_Count);
+    }
     // A scanline spanning several deflate blocks, followed by another band.
     v2i size{17000,3};
     std::vector<u8> pixels(size.w*size.h*4);
@@ -1064,6 +1075,7 @@ test_image_writer()
 static bool
 test_export_resolution()
 {
+    if (!test_export_progress()) { fprintf(stderr,"Export progress failed\n"); return false; }
     if (!test_image_writer()) { fprintf(stderr,"Image writer failed\n"); return false; }
     v2l landscape = {3, 2};
     v2i limits = {4096, 4096};

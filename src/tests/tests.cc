@@ -1,4 +1,5 @@
 // Unity fragment group; keep includes in this order.
+#include "tests_export.cc"
 #include "tests_core.cc"
 #include "tests_ui.cc"
 #include "tests_pen_history.cc"

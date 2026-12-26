@@ -111,6 +111,17 @@ struct PortableHistory {
             top=min(top,sy); bottom=max(bottom,sy);
         }
         if (right<=0 || bottom<=0 || left>=v.width || top>=v.height) return false;
+        quad.scale_error=canvas_scale_error(old.units_per_pixel,view.units_per_pixel);
+        // Invert the rotation for all four viewport corners. A bounding
+        // box test alone would leave gaps during rotation.
+        quad.covers_screen=true;
+        for (int i=0;i<4;++i) {
+            double tx=((i&1 ? v.width : 0)-double(view.anchor.x))*(view.mirrored ? -1 : 1)-x;
+            double ty=(i&2 ? v.height : 0)-double(view.anchor.y)-y;
+            double u=(tx*a+ty*b)/ratio*(old.mirrored ? -1 : 1)+old.anchor.x;
+            double t=(ty*a-tx*b)/ratio+old.anchor.y;
+            if (u<0 || t<0 || u>frame.width || t>frame.height) quad.covers_screen=false;
+        }
         v.projections.push_back(quad);
         return true;
     }

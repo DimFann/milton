@@ -1,6 +1,7 @@
+#include "navigation_profile.cc"
 // Read-only replay at the saved viewport size. Wait for the requested
 // worker generation and GPU completion, excluding the saved-image fade.
-static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char* backend)
+static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char* backend,bool navigation=false)
 {
     bool vk=!strcmp(backend,"vulkan");
     if (!vk && strcmp(backend,"opengl")) return false;
@@ -45,6 +46,16 @@ static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char
             if (!gpu_start_canvas_worker(r,display.window)) return false;
         }
         const i64 original=view->scale;
+        if (navigation) {
+            PlatformState platform{};
+            platform.window=display.window;
+            platform.width=w;
+            platform.height=h;
+            m.platform=&platform;
+            bool ok=profile_navigation(&m,display,presenter,vk,clip);
+            m.platform=nullptr;
+            return ok;
+        }
         printf("scale,submit_ms,settled_ms\n");
         for (double ratio:{1.,0.8,0.5,0.25,1.25,2.,4.,8.,172048./14915.,1.}) {
             view->scale=std::clamp(i64(std::round(original*ratio)),milton_min_scale(&m),milton_max_scale(&m));

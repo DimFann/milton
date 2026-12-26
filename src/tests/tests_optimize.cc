@@ -125,6 +125,7 @@ test_optimize()
           "canvas background fills blank pixels inside the selection");
     check(export_pixel(36, 36)[0] > 240 && export_pixel(36, 36)[3] == 255,
           "canvas background preserves selected paint");
+    check(test_export_tiles(&milton),"OpenGL tiled lasso export");
     const int custom_size = 93;
     u8 custom[custom_size * custom_size * 4] = {};
     check(gpu_render_image_to_buffer(&milton, custom, export_bounds, {custom_size, custom_size}, 1.0f, export_mask),
@@ -848,6 +849,8 @@ main(int argc, char** argv)
     if ( argc == 4 && strcmp(argv[1], "--profile-open-preview") == 0 ) {
         return test_profile_canvas(argv[2], false, false, false, false, nullptr, 0, false, argv[3]) ? 0 : 1;
     }
+    if (argc==4 && !strcmp(argv[1],"--profile-navigation"))
+        return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],true) ? 0 : 1;
     if (argc==4 && !strcmp(argv[1],"--profile-blur-zoom"))
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2]) ? 0 : 1;
     if ( argc == 3 && strcmp(argv[1], "--profile-canvas") == 0 ) {

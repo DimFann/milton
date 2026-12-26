@@ -28,6 +28,8 @@ struct VulkanPresenter {
     struct Projection {
         SDL_Texture* texture;
         SDL_Vertex vertices[4];
+        double scale_error=1;
+        bool covers_screen=false;
     };
     std::vector<Projection> projections;
 

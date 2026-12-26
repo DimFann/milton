@@ -13,6 +13,12 @@ layout(set=2,binding=0,std140) uniform Params {
 };
 
 void main() {
+    if (options.x<0) {
+        ivec3 span=ivec3(motion[gl_WorkGroupID.x].xyz);
+        for (int x=span.y+int(gl_LocalInvocationIndex);x<span.z;x+=64)
+            imageStore(result,ivec2(x,span.x),radius[0]);
+        return;
+    }
     ivec2 p=ivec2(gl_GlobalInvocationID.xy);
     if (options.x>0) p+=options.zw;
     ivec2 size=imageSize(result);

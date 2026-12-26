@@ -549,6 +549,20 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
         check(worker->history.count > 0 && worker->history_bytes <= r->navigation_cache_budget,
               "previous full-quality regions must remain in the bounded raster cache");
         SDL_SetAtomicInt(&worker->hold, 1);
+        CanvasView away=*view;
+        *view=cached_view;
+        gpu_update_canvas(r,milton->canvas,view);
+        frame();
+        const u8* restored=nullptr;
+        CanvasView sampled{};
+        check(r->tiles->display_ready && !r->sampling_pixels &&
+              gpu_get_last_rendered_canvas(r,&restored,&sampled) && restored &&
+              !memcmp(&sampled,view,sizeof(sampled)),
+              "exact revisit settles without worker replay and remains sampleable");
+        *view=away;
+        gpu_update_canvas(r,milton->canvas,view);
+        frame();
+        check(r->tiles->display_ready,"return to the displaced full-resolution frame");
         *view = cached_view;
         gpu_update_canvas(r, milton->canvas, view);
         r->flags = RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_CANVAS_TRANSFORMING;

@@ -694,3 +694,26 @@ GL_DEBUG_CALLBACK(milton_gl_debug_callback)
         } break;
     }
 }
+
+// Compare magnification and minification symmetrically. A recent overview
+// must not obscure a cached image close to the requested resolution.
+static double canvas_scale_error(double source,double target)
+{
+    return source>target ? source/target : target/source;
+}
+
+// The small list of intersecting views is already in recency order.
+// Preserve that order for equal resolutions.
+template<class T,class Before>
+static void canvas_order_views(std::vector<T>& views,Before before)
+{
+    for (size_t i=1;i<views.size();++i) {
+        T entry=views[i];
+        size_t j=i;
+        while (j && before(entry,views[j-1])) {
+            views[j]=views[j-1];
+            --j;
+        }
+        views[j]=entry;
+    }
+}

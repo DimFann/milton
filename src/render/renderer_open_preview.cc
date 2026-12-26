@@ -4,7 +4,7 @@ bool
 gpu_preview_source(Milton* m, const u8** pixels)
 {
     RenderBackend* r = m->renderer;
-    if ( !r || r->moving || r->moving_visible || (!r->portable_canvas && !r->sampling_pixels) || m->working_stroke.num_points
+    if ( !r || r->moving || r->moving_visible || m->working_stroke.num_points
          || r->tile_root != m->canvas->root_layer || !r->tile_root
          || r->preview_background || r->liquefy_preview_valid
          || memcmp(&r->sampling_view, m->view, sizeof(CanvasView)) ) { return false; }
@@ -13,9 +13,8 @@ gpu_preview_source(Milton* m, const u8** pixels)
              || worker->front_scene != worker->scene_revision
              || !canvas_snapshot_matches(worker->scene, r) ) { return false; }
     } else if ( r->cook_pending || (r->tiles && r->tiles->pending) ) { return false; }
-    if (r->portable_canvas && !portable_sample(r)) return false;
-    *pixels = r->sampling_pixels;
-    return true;
+    CanvasView sampled{};
+    return gpu_get_last_rendered_canvas(r,pixels,&sampled);
 }
 
 static GLuint

@@ -2,6 +2,7 @@
 #include "compute_pipelines.h"
 #include <SDL3/SDL.h>
 #include <cmath>
+#include "canvas/clip_polygon.h"
 
 namespace mlt {
 
@@ -58,7 +59,7 @@ public:
 
     void dispatch(SDL_GPUCommandBuffer* cmd,SDL_GPUTexture* src,SDL_GPUTexture* dst,
                   Uint32 w,Uint32 h,const Params& params) {
-        SDL_GPUStorageTextureReadWriteBinding binding{dst,0,0,true};
+        SDL_GPUStorageTextureReadWriteBinding binding{dst,0,0,params.count>=0};
         SDL_GPUTextureSamplerBinding sample{src,sampler};
         SDL_PushGPUComputeUniformData(cmd,0,&params,sizeof(params));
         auto* pass = SDL_BeginGPUComputePass(cmd,&binding,1,nullptr,0);
@@ -66,6 +67,25 @@ public:
         SDL_BindGPUComputeSamplers(pass,0,&sample,1);
         SDL_DispatchGPUCompute(pass,(w+7)/8,(h+7)/8,1);
         SDL_EndGPUComputePass(pass);
+    }
+
+    // One workgroup per disjoint span. Keep the scaled texture alive
+    // between batches, including when the last batch is only partly full.
+    void clip(SDL_GPUCommandBuffer* cmd,SDL_GPUTexture* src,SDL_GPUTexture* dst,const ExportClip& mask) {
+        Params batch{};
+        for (int c=0;c<4;++c) batch.radius[0][c]=mask.rgba[c]/255.f;
+        for (size_t i=0;i<mask.spans.size();) {
+            int count=0;
+            while (count<32 && i<mask.spans.size()) {
+                auto span=mask.spans[i++];
+                auto& rect=batch.motion[count++];
+                rect[0]=float(span.row);
+                rect[1]=float(span.first);
+                rect[2]=float(span.end);
+            }
+            batch.count=-1;
+            dispatch(cmd,src,dst,count*8,8,batch);
+        }
     }
 
     bool warp(SDL_Texture* source,SDL_Texture* target,const Params& params) {

@@ -109,15 +109,22 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 const auto& chain=ref->masks;
                 MaskKey key{&chain,ref->centered_mask};
                 size_t points=0;
+                bool small_contours=true;
                 for (auto& mask:chain) {
+                    if (mask.points.size()>2048) small_contours=false;
                     points+=mask.points.size();
                     measure.points+=mask.points.size();
                     if (mask.points.size()<3) return false;
                 }
-                // Inline ordinary chains to avoid a full-tile dispatch per
-                // selection. Stream large contours and page retries so a
-                // single mask can never force paint off the GPU.
-                if (points<=2048 && page.end==SIZE_MAX && points*8+128<command_words) {
+                // Intersections can reject a pixel after any contour. Allow
+                // more total edges for layered selections to avoid repeated
+                // full-tile mask passes, but bound each polygon scan.
+                // Field bindings split otherwise ordinary tiles into pages.
+                // Each page can share its own inline mask records. Only a
+                // single-op retry needs an external mask because stream_stroke
+                // replaces the commands following the brush header.
+                if (small_contours && points<=4096 && !page.stroke
+                    && points*8+128<command_words) {
                     if (!inline_offset || !(last_inline==key)) {
                         std::vector<ClipVertex> poly;
                         last_inline=key;

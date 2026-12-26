@@ -868,12 +868,14 @@ gpu_read_sampling_pixels(RenderBackend* r, u8* pixels = NULL)
     return pixels;
 }
 
+static bool canvas_sample_restored(RenderBackend* r);
+
 bool
 gpu_get_last_rendered_canvas(RenderBackend* r, const u8** pixels, CanvasView* view)
 {
     if (r->moving || r->moving_visible) return false;
     if (r->portable_canvas && !portable_sample(r)) return false;
-    if ( !r->sampling_pixels ) { return false; }
+    if (!r->sampling_pixels && !canvas_sample_restored(r)) return false;
     *pixels = r->sampling_pixels;
     *view = r->sampling_view;
     return true;

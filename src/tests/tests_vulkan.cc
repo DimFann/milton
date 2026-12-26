@@ -587,9 +587,9 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
-    // A 32nd distinct intersection needs a new command page, with
-    // the preceding colors preserved and all reused coverage bits replaced.
-    {
+    // Layered small contours should stay inline. A single large polygon
+    // still streams and forces slot reuse after the 31st intersection.
+    for (bool stream : {false,true}) {
         auto scene=std::make_shared<mlt::Scene>();
         for (int i=0;i<36;++i) {
             auto fill=std::make_shared<mlt::Stroke>();
@@ -599,17 +599,46 @@ static bool test_vulkan_tiles()
             fill->centered_mask=true;
             fill->masks={{{{i,0},{i+1,0},{i+1,64},{i,64}}},
                          {{{0,10},{64,10},{64,20},{0,20}},true}};
-            fill->masks[0].points.insert(fill->masks[0].points.begin(),2050,mlt::Point{i,0});
+            if (stream) {
+                fill->masks[0].points.insert(fill->masks[0].points.begin(),2050,mlt::Point{i,0});
+            } else {
+                while (fill->masks.size()<16)
+                    fill->masks.push_back({{{0,0},{64,0},{64,64},{0,64}}});
+                for (auto& mask:fill->masks) {
+                    auto first=mask.points.front();
+                    mask.points.insert(mask.points.begin(),236,first);
+                }
+            }
             if (!fill->prepare()) return false;
             scene->strokes.push_back(fill);
         }
         mlt::Viewport local{};
         local.units_per_pixel=1;
         auto& gpu=offscreen.compute;
-        if (!gpu.export_pixels(actual.data(),{scene,0,scene},local,0xff0000ff,64,64)
-            || gpu.recovered_tiles || gpu.mask_chains!=36 || gpu.command_pages<2) return false;
-        for (int i=0;i<36;++i)
-            if (actual[4*i+((i&1) ? 1 : 2)]!=255 || actual[4*(64*12+i)]!=255) return false;
+        auto check=[&](bool paged) {
+            // Change the background to force a fresh replay of identical strokes.
+            auto background=paged ? 0xff0010ffu : 0xff0000ffu;
+            if (!gpu.export_pixels(actual.data(),{scene,0,scene},local,background,64,64)
+                || gpu.recovered_tiles || gpu.mask_chains!=(stream ? 36u : 0u)
+                || (paged ? gpu.command_pages<2 : gpu.command_pages!=0)) {
+                fprintf(stderr,"Mask replay stream=%d paged=%d chains=%u pages=%u\n",
+                        stream,paged,gpu.mask_chains.load(),gpu.command_pages.load());
+                return false;
+            }
+            for (int i=0;i<36;++i)
+                if (actual[4*i+((i&1) ? 1 : 2)]!=255 || actual[4*(64*12+i)]!=255) return false;
+            return true;
+        };
+        if (!check(stream)) return false;
+        if (!stream) {
+            // Several inline chains fit on a page, but not all 36. Splitting
+            // commands must not trigger a separate mask pass per fill.
+            auto budget=gpu.command_words;
+            gpu.command_words=40000;
+            bool ok=check(true);
+            gpu.command_words=budget;
+            if (!ok) return false;
+        }
     }
     // More than 16K commands in one 32-pixel cell used to force the
     // entire view to CPU replay. Keep the repeated samples nonidentical.
@@ -1004,6 +1033,18 @@ static bool test_portable_effects(Milton* m,int size)
     VK_CHECK(render_portable_canvas(m,far_scale) && !sample() && !v.projections.empty());
     VK_CHECK(settle(far_scale) && view.scale==far_scale);
     VK_CHECK(settle(1) && view.scale==1 && pixel(40,y,1));
+    // A near-scale retained view must win over a newer overview even
+    // during rotation, when the projected corners expose older images.
+    VK_CHECK(settle(4) && settle(16));
+    m->view->angle=0.08f;
+    VK_CHECK(render_portable_canvas(m,3) && state.replay && !v.projections.empty());
+    VK_CHECK(v.projections.back().scale_error<1.34);
+    for (const auto& quad:v.projections) {
+        SDL_ScaleMode mode{};
+        VK_CHECK(SDL_GetTextureScaleMode(quad.texture,&mode) && mode==SDL_SCALEMODE_LINEAR);
+    }
+    m->view->angle=0;
+    VK_CHECK(settle(1) && pixel(40,y,1));
 
     auto& strokes = m->canvas->working_layer->strokes;
     Stroke extra = *get(&strokes,0);
@@ -1057,6 +1098,36 @@ static bool test_portable_effects(Milton* m,int size)
     PlatformState platform{};
     m->platform=&platform;
     auto* layer=m->canvas->working_layer;
+    // Unvisited pixels beyond the native strips must be visible on
+    // the first pan frame, but never sampleable until replay completes.
+    gpu_set_navigation_cache_budget(r,64ull<<20);
+    v2l marks[]={{size+40,y},{6*size+40,y}};
+    for (auto& mark:marks) {
+        Stroke dot=*get(&layer->strokes,0);
+        dot.points=&mark;
+        dot.id=701+mark.x;
+        dot.brush.radius=12;
+        push(&layer->strokes,dot);
+    }
+    VK_CHECK(settle(1));
+    auto& overview=state.overview;
+    overview.due=SDL_GetTicks();
+    auto ready=SDL_GetTicks()+10000;
+    do {
+        VK_CHECK(render() && sample());
+        SDL_Delay(1);
+    } while (overview.job && SDL_GetTicks()<ready);
+    VK_CHECK(overview.local && overview.world && !overview.job);
+    for (int distance:{size,6*size}) {
+        m->view->pan_center.x=distance;
+        VK_CHECK(render() && state.replay && !sample() && pixel(40,y,1));
+        VK_CHECK(settle(1) && pixel(40,y,1));
+    }
+    m->view->pan_center.x=0;
+    pop(&layer->strokes);
+    pop(&layer->strokes);
+    VK_CHECK(settle(1) && !overview.local && !overview.world);
+    gpu_set_navigation_cache_budget(r,budget);
     Stroke edge=*get(&layer->strokes,0);
     v2l tip{size+3,size/2};
     edge.points=&tip;
@@ -1231,6 +1302,28 @@ static bool test_portable_effects(Milton* m,int size)
     pop(&strokes);
     VK_CHECK(settle(1));
     gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_DRAG);
+    // A margin refill can still own the rasterizer when contact starts.
+    // The published center must remain usable by the independent warp.
+    state.margin.job=std::make_unique<PortableMargin::Job>();
+    std::vector<u8> original(size*size*4),warped(original.size());
+    VK_CHECK(state.compute.read(original.data(),v.current()));
+    for (int n:{31,32,33,65}) {
+        for (int i=0;i<n;++i)
+            gpu_queue_liquefy_preview(r,{40+i*0.25f,float(y)},{0.25f,0},14);
+        VK_CHECK(render() && v.show_warp && pixel(40+n/4,y,1));
+        if (state.margin.job) {
+            VK_CHECK(state.margin.job->stop.load());
+            state.margin.job.reset();
+        }
+        VK_CHECK(state.compute.read(warped.data(),v.warp));
+        for (int row=0;row<size;++row) for (int x=0;x<size;++x) {
+            if (abs(row-y)<17 && x>=24 && x<=56+16) continue;
+            size_t offset=4*(row*size+x);
+            VK_CHECK(!memcmp(&original[offset],&warped[offset],4));
+        }
+        gpu_clear_liquefy_preview(r);
+        VK_CHECK(state.compute.read(warped.data(),v.current()) && warped==original);
+    }
     gpu_queue_liquefy_preview(r,{40,float(y)},{16,0},48);
     VK_CHECK(render() && v.show_warp && !sample() && pixel(56,y,1));
     gpu_queue_liquefy_preview(r,{56,float(y)},{12,0},48);
@@ -1238,6 +1331,53 @@ static bool test_portable_effects(Milton* m,int size)
     gpu_reset_render_flags(r,0);
     VK_CHECK(render() && !v.show_warp && sample() && pixel(40,y,1) && pixel(68,y,0));
 
+    // Commit a real multi-batch gesture, then undo through selection
+    // history. Check every channel of the restored GPU image.
+    {
+        Selection selection{};
+        MiltonSettings settings{};
+        auto previous_mode=m->current_mode;
+        m->selection=&selection;
+        m->settings=&settings;
+        m->canvas->arena=arena_init(1024*1024);
+        settings.liquefy_fast_preview=true;
+        m->current_mode=MiltonMode::LIQUEFY;
+        m->liquefy_strength=100;
+        m->liquefy_radius=8;
+        auto* mark=get(&strokes,0);
+        mark->bounding_rect=bounding_box_for_stroke(mark);
+        MiltonInput input{};
+        input.input_count=2;
+        input.points[0]={40,y};
+        input.points[1]={108,y};
+        liquefy_input(m,&input);
+        VK_CHECK(r->liquefy_preview_dabs.count>32);
+        gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_DRAG);
+        // The raster preview stretches the original dot along the drag.
+        // The vector commit instead moves its center to the endpoint.
+        VK_CHECK(render() && v.show_warp && state.compute.read(warped.data(),v.warp));
+        int last_green=0;
+        for (int x=0;x<size;++x)
+            if (warped[4*(y*size+x)+1]>127) last_green=x;
+        printf("Vulkan drag preview extends to %d, target 108\n",last_green);
+        VK_CHECK(last_green>=104 && last_green<=110);
+        VK_CHECK(!memcmp(original.data(),warped.data(),size_t(y-12)*size*4));
+        VK_CHECK(liquefy_finish(m));
+        gpu_reset_render_flags(r,0);
+        VK_CHECK(settle(1) && pixel(108,y,1));
+        VK_CHECK(selection_undo_op(m));
+        gpu_reset_render_flags(r,RenderBackendFlags_LOCAL_STROKE_HISTORY);
+        VK_CHECK(settle(1) && state.compute.read(warped.data(),v.current()) && warped==original);
+        gpu_reset_render_flags(r,0);
+        selection_reset(m);
+        release(&selection.undo);
+        release(&selection.redo);
+        release(&m->canvas->history);
+        arena_free(&m->canvas->arena);
+        m->settings=nullptr;
+        m->selection=nullptr;
+        m->current_mode=previous_mode;
+    }
     const u8 blue[] = {0,0,255,255};
     gpu_begin_open_preview(r,*m->view,{size,size},{1,1},blue);
     VK_CHECK(render() && gpu_open_preview_active(r) && pixel(5,5,2));
@@ -1527,6 +1667,7 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         if (ok) {
             v2i out{2*size+5,2*size+1};
             std::vector<u8> scaled(out.w*out.h*4), expected(scaled.size());
+            if (size==128 && !test_export_tiles(editor.get())) return false;
             // The native export includes the final canvas edge filter.
             // The eyedropper data above intentionally precedes that pass.
             if (!portable_export(editor.get(),data.data(),view,1)) return false;

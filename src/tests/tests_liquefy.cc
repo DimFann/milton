@@ -291,6 +291,31 @@ test_liquefy_preview()
 
         gpu_render(r, 0, 0, size, size);
         passed = passed && r->liquefy_preview_valid;
+        // Cross one and two Vulkan dispatch boundaries with the same
+        // overlapping motion on the scissored reference path.
+        for (int n:{31,32,33,65}) {
+            gpu_clear_liquefy_preview(r);
+            for (int i=0;i<n;++i)
+                gpu_queue_liquefy_preview(r,{32+i*0.25f,32},{0.25f,0},14);
+            gpu_render(r,0,0,size,size);
+            glBindFramebufferEXT(GL_FRAMEBUFFER,r->fbo);
+            glFramebufferTexture2DEXT(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,
+                                      r->liquefy_preview_texture,0);
+            u8 pixels[size*size*4]{};
+            glReadPixels(0,0,size,size,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+            // OpenGL resamples after every dab. Successive fractional
+            // moves soften the step, so compare its midpoint rather than
+            // assuming a hard edge survives 65 linear resamples.
+            int edge=0;
+            while (edge<size && pixels[(32*size+edge)*4]>=128) ++edge;
+            printf("GL warp %d dabs, edge %d, expected %.2f\n",n,edge,32+n*0.25);
+            passed=passed && fabs(edge-(32+n*0.25))<=2;
+            for (int y=0;y<size;++y) for (int x=0;x<size;++x) {
+                if (abs(y-32)<17 && x>=16) continue;
+                auto* c=pixels+4*(y*size+x);
+                passed=passed && c[0]==(x<32 ? 255 : 0) && c[2]==(x<32 ? 0 : 255);
+            }
+        }
         gpu_queue_liquefy_preview(r, {32, 32}, {5, 0}, 24);
         gpu_clear_liquefy_preview(r);
         passed = passed && !r->liquefy_preview_valid && r->liquefy_preview_dabs.count == 0;
@@ -401,6 +426,8 @@ test_liquefy_preview()
                 passed=passed && !memcmp(before.data()+row,during.data()+row,24*4)
                     && !memcmp(before.data()+row,after.data()+row,24*4);
             }
+            gpu_reset_render_flags(r,RenderBackendFlags_LOCAL_STROKE_HISTORY);
+            passed=selection_undo_op(&milton) && wait_for_exact() && read()==before && passed;
             gpu_stop_canvas_worker(r);
         } else {
             passed = false;

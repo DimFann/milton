@@ -931,7 +931,8 @@ public:
     // crosses the GPU/CPU boundary, even for fractional crops.
     bool export_pixels(void* pixels,const Snapshot& scene,const Viewport& view,Word background,
                        int w,int h,ComputeFinish* scaler=nullptr,int out_w=0,int out_h=0,
-                       double crop_w=0,double crop_h=0,double offset_x=0,double offset_y=0,bool antialias=false) {
+                       double crop_w=0,double crop_h=0,double offset_x=0,double offset_y=0,bool antialias=false,
+                       const ExportClip* clip=nullptr) {
         if (!pixels || !rasterize(scene,view,background,w,h)) return false;
         SDL_GPUTexture* scaled = nullptr;
         SDL_GPUTexture* filtered = nullptr;
@@ -973,6 +974,7 @@ public:
                 params.motion[0][2] = float(offset_x/w);
                 params.motion[0][3] = float(offset_y/h);
                 scaler->dispatch(cmd,filtered ? filtered : output,scaled,out_w,out_h,params);
+                if (clip) scaler->clip(cmd,output,scaled,*clip);
             }
             ok = SDL_SubmitGPUCommandBuffer(cmd) && (scaled ? download(pixels,scaled,out_w,out_h)
                                                            : download(pixels,output,width,height));

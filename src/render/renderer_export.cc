@@ -1,9 +1,21 @@
 // Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
+static void restore_export_display(Milton* milton)
+{
+    auto* r=milton->renderer;
+    // A worker-backed display only needs the restored scene references.
+    gpu_clip_strokes_and_update(&milton->root_arena,
+                                r, milton->view, milton->view->scale, milton->canvas->root_layer,
+                                &milton->working_stroke, 0, 0, r->width,
+                                r->height,r->canvas_worker ? ClipFlags_TILE_SCENE : ClipFlags_JUST_CLIP);
+    gpu_render(r, 0, 0, r->width, r->height);
+}
+
 static bool
 gpu_read_export_view(Milton* milton, u8* buffer, const CanvasView& export_view, f32 background_alpha,
-                     v2i dest={}, double sx=1, double sy=1,double left=0,double top=0)
+                     v2i dest={}, double sx=1, double sy=1,double left=0,double top=0,
+                     const mlt::ExportClip* clip=nullptr)
 {
     if (milton->renderer->portable_canvas) return portable_export(milton,buffer,export_view,background_alpha);
     CanvasView saved_view = *milton->view;
@@ -68,6 +80,22 @@ gpu_read_export_view(Milton* milton, u8* buffer, const CanvasView& export_view, 
 
     glEnable(GL_DEPTH_TEST);
 
+    if (ok && clip && !clip->spans.empty()) {
+        GLfloat clear[4];
+        glGetFloatv(GL_COLOR_CLEAR_VALUE,clear);
+        bool scissor=glIsEnabled(GL_SCISSOR_TEST);
+        glEnable(GL_SCISSOR_TEST);
+        auto c=clip->rgba;
+        glClearColor(c[0]/255.f,c[1]/255.f,c[2]/255.f,c[3]/255.f);
+        for (auto span:clip->spans) {
+            glScissor(span.first,buf_h-1-span.row,span.end-span.first,1);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        glScissor(0,0,buf_w,buf_h);
+        if (!scissor) glDisable(GL_SCISSOR_TEST);
+        glClearColor(clear[0],clear[1],clear[2],clear[3]);
+    }
+
     // Read onto buffer
     if (ok) glReadPixels(0,0,
                  buf_w, buf_h,
@@ -108,12 +136,7 @@ gpu_read_export_view(Milton* milton, u8* buffer, const CanvasView& export_view, 
     gpu_resize(r, view);
     gpu_update_canvas(r, milton->canvas, view);
 
-    // Re-render
-    gpu_clip_strokes_and_update(&milton->root_arena,
-                                r, milton->view, milton->view->scale, milton->canvas->root_layer,
-                                &milton->working_stroke, 0, 0, r->width,
-                                r->height);
-    gpu_render(r, 0, 0, r->width, r->height);
+    if (!dest.w) restore_export_display(milton);
     return ok;
 }
 
@@ -195,7 +218,20 @@ struct ImageTiles {
     double source_w=0, source_h=0;
     int edge=0,cols=0,rows=0;
 
-    bool init(Milton* milton, Rect bounds, v2i size, int preferred=2048) {
+    ExportContour contour;
+    Milton* restore=nullptr;
+
+    ImageTiles()=default;
+    ImageTiles(const ImageTiles&)=delete;
+    ImageTiles& operator=(const ImageTiles&)=delete;
+    ~ImageTiles() { finish(); }
+
+    void finish() {
+        if (restore) restore_export_display(restore);
+        restore=nullptr;
+    }
+
+    bool init(Milton* milton, Rect bounds, v2i size, int preferred=2048,const StrokeMask* selection=nullptr) {
         resolution=size;
         CanvasView* view = milton->view;
         double world_w = canvas_coordinate_difference(bounds.right, bounds.left) * view->scale;
@@ -236,15 +272,19 @@ struct ImageTiles {
 
         float limits[2];
         gpu_get_viewport_limits(milton->renderer,limits);
+        // Keep ordinary wide displays within the same allocation area.
+        if (preferred==2048 &&
+            i64(size.w)*size.h<=2048*2048 && max(size.w,size.h)<=3072)
+            preferred=max(size.w,size.h);
         edge=min(preferred,(int)min(limits[0],limits[1])-2*margin-2);
         if (edge<1) return false;
         cols=(size.w+edge-1)/edge;
         rows=(size.h+edge-1)/edge;
-        return true;
+        return contour.project(view,selection,bounds,size);
     }
 
     static constexpr int margin=256;
-    bool render(Milton* m,int index,u8* dest,int stride,float alpha) const {
+    bool render(Milton* m,int index,u8* dest,int stride,float alpha) {
         int x=(index%cols)*edge,y=(index/cols)*edge;
         v2i size{min(edge,resolution.w-x),min(edge,resolution.h-y)};
         double sx=source_w/resolution.w,sy=source_h/resolution.h;
@@ -261,24 +301,39 @@ struct ImageTiles {
         tile.zoom_center.x-=left;
         tile.zoom_center.y-=top;
         u-=left; v-=top;
-        std::vector<u8> pixels(size_t(size.w)*size.h*4);
+        std::vector<u8> staging;
+        if (stride!=size.w) staging.resize(size_t(size.w)*size.h*4);
+        auto* pixels=staging.empty() ? dest : staging.data();
+        mlt::ExportClip clip;
+        if (!contour.polygon.empty()) {
+            auto bg=alpha ? color_rgb_to_rgba(m->renderer->background_color,alpha) : v4f{};
+            for (int c=0;c<4;++c) clip.rgba[c]=u8(lroundf(clamp(bg.d[c],0.f,1.f)*255));
+            contour.outside(x,y,size.w,size.h,[&](int row,int first,int end) {
+                clip.spans.push_back({row,first,end});
+            });
+        }
         bool ok;
         if (m->renderer->portable_canvas) {
             double cw=sx*size.w,ch=sy*size.h;
-            ok=portable_export(m,pixels.data(),tile,alpha,size,cw,ch,
-                               u+(cw-tile.screen_size.w)*0.5,v+(ch-tile.screen_size.h)*0.5);
+            ok=portable_export(m,pixels,tile,alpha,size,cw,ch,
+                               u+(cw-tile.screen_size.w)*0.5,v+(ch-tile.screen_size.h)*0.5,&clip);
             if (!ok) {
+                milton_log("Scaled GPU export failed at (%d, %d), retrying tile at native resolution.\n",x,y);
                 std::vector<u8> src(size_t(tile.screen_size.w)*tile.screen_size.h*4);
                 if (!gpu_read_export_view(m,src.data(),tile,alpha)) return false;
-                gpu_resample_export(src.data(),tile.screen_size,cw,ch,pixels.data(),size,u,v);
+                gpu_resample_export(src.data(),tile.screen_size,cw,ch,pixels,size,u,v);
+                for (auto span:clip.spans)
+                    for (int i=span.first;i<span.end;++i)
+                        memcpy(pixels+4*(span.row*size.w+i),clip.rgba,4);
                 ok=true;
             }
         } else {
-            ok=gpu_read_export_view(m,pixels.data(),tile,alpha,size,sx,sy,u,v);
+            restore=m;
+            ok=gpu_read_export_view(m,pixels,tile,alpha,size,sx,sy,u,v,&clip);
         }
-        if (!ok) return false;
+        if (!ok || staging.empty()) return ok;
         for (int line=0;line<size.h;++line)
-            memcpy(dest+size_t(line)*stride*4,pixels.data()+size_t(line)*size.w*4,size.w*4);
+            memcpy(dest+size_t(line)*stride*4,pixels+size_t(line)*size.w*4,size.w*4);
         return true;
     }
 };
@@ -288,16 +343,11 @@ gpu_render_image_to_buffer(Milton* milton,u8* buffer,Rect bounds,v2i resolution,
                            f32 background_alpha,const StrokeMask* selection)
 {
     ImageTiles plan;
-    if (!buffer || !plan.init(milton,bounds,resolution)) return false;
+    if (!buffer || !plan.init(milton,bounds,resolution,2048,selection)) return false;
     for (int i=0;i<plan.cols*plan.rows;++i) {
         size_t row=size_t(i/plan.cols)*plan.edge;
         int col=i%plan.cols*plan.edge;
         if (!plan.render(milton,i,buffer+(row*resolution.w+col)*4,resolution.w,background_alpha)) return false;
-    }
-    if ( selection ) {
-        v4f background = background_alpha == 0.0f
-                        ? v4f{} : color_rgb_to_rgba(milton->renderer->background_color, background_alpha);
-        selection_clip_export(milton->view, selection, bounds, resolution, buffer, background);
     }
     return true;
 }

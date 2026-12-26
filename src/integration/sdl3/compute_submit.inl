@@ -50,8 +50,14 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                 ++count;
             }
             pages.back().end=count;
-            // Scratch must stay alive across all pages of this tile.
-            std::lock_guard<std::mutex> lock(submission);
+            // Encode the first page on each worker concurrently. Once the
+            // first upload starts, keep scratch exclusive through the last
+            // continuation, including any streamed single-stroke pages.
+            std::unique_lock<std::mutex> lock(submission,std::defer_lock);
+            auto acquire=[&]() {
+                if (!lock.owns_lock()) lock.lock();
+                return !cancel || !cancel->load();
+            };
             auto send=[&](auto&& self,Page page) -> bool {
                 if (cancel && cancel->load()) return false;
                 data.clear();
@@ -73,12 +79,14 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                         auto clip=clips[stroke];
                         int x=tile.left-tile.pad,y=tile.top-tile.pad;
                         clip={clip.l-x,clip.t-y,clip.r-x,clip.b-y};
+                        if (!acquire()) return false;
                         return stream_stroke(tile,*scene.scene->strokes[stroke],view,clip,page,
                                              data,info,cancel,masks,mask_cache);
                     }
                     size_t mid=page.first+(page.end-page.first)/2;
                     return self(self,{page.first,mid,page.bank}) && self(self,{mid,page.end,page.bank});
                 }
+                if (!acquire()) return false;
                 tile.partial=page.end!=count;
                 ++command_pages;
                 return upload(tile,data,filters,info,cancel,view,masks,mask_cache,tasks,page.first!=0,page.bank);

@@ -1,6 +1,6 @@
 # Rendering limits and priorities
 
-**Current priority** is P5, GPU export masking and progress validation.
+**Current priority** is P7, extreme stroke sampling and liquefy detail.
 Isolated merges now use MLT version 20. Keep a copy when sharing drawings
 with older builds. Extended mask chains and strokes with more than 2,048
 points can also exceed older reader limits.
@@ -16,8 +16,6 @@ extensions until profiling identifies a need.
 
 | Order | Deliverable | Why now |
 | --- | --- | --- |
-| P5 | Apply export masks on the GPU and test failure handling | Lasso clipping still runs on the CPU. |
-| P6 | Investigate navigation stalls and preview quality | Check extreme zoom transitions, memory pressure and warp boundaries. |
 | P7 | Improve extreme stroke and deformation sampling | Address shared editing limits separately from renderer throughput. |
 
 ### Where to share code
@@ -105,15 +103,17 @@ separately. Time readback where required and exclude animation delays from GPU
 timings. Require zero CPU raster retries for supported scenes. Exercise
 Vulkan with OpenGL disabled and distinguish deliberately forced recovery.
 
-- [ ] Turn the local deep-zoom, nested blur and broad rectangle pressure
-  workloads into repeatable synthetic comparisons. Keep private MLT files
-  out of the repository. Set tolerances per effect for both precision modes,
-  including masks, blending, bristles, transparent edges and exports.
+- [ ] Extend the [seven replay fixtures](tests/benchmark/README.md) with the
+  isolated broad rectangle pressure sweep. Use the navigation profile for
+  extreme zoom transitions. Add pixel tolerances for nested blur, masks,
+  blending and bristles in both precision modes. Keep private MLT files out of the repository. The export
+  tests already require exact agreement for applying the selection clip
+  to each backend's resolved image.
 - [ ] Measure accumulated rounding with repeated fractional opacity in the merge
   fixtures, especially on RGBA8 OpenGL surfaces.
-- [ ] Measure peak GPU memory, cache eviction, transfer volume and worst
-  frame gaps under sustained edits, many layers and video export. Compare
-  against each backend's own baseline and OpenGL navigation latency.
+- [ ] Extend the P6 memory and latency measurements to sustained edits,
+  many layers and video export. Track transfer volume and worst frame
+  gaps against each backend's baseline and OpenGL navigation latency.
 
 ## Merge Down
 
@@ -187,8 +187,12 @@ per compute pass. One 32-bit word per padded tile pixel holds 31 chain
 results and one unfinished parity bit. A full set of slots starts another
 paint page with the layer stack intact. Identical chains reuse their slot
 through filter dispatches and compatible subsequent pages. The cache lasts
-one tile replay. Ordinary chains up to 2,048 total points stay inline when the command budget permits. Page retries can stream smaller chains too. Both paths still
-prepare the clipped polygon in host memory.
+one tile replay. When the command budget permits, chains stay inline up to
+4,096 total points with a maximum of 2,048 per contour. Multi-operation
+pages keep these masks inline even when blur fields span multiple buffers.
+Single-operation retries use separate coverage so a streamed stroke can
+replace its command data safely. Both paths prepare the clipped polygon
+in host memory.
 
 Keep [fill geometry](src/canvas/selection/selection_transform.cc) in canvas
 coordinates. Clipping during rendering must preserve enclosing polygons,
@@ -302,8 +306,8 @@ near the same zoom fell from 298 to 181 ms against 90 ms on OpenGL. At
 twice the saved magnification, Vulkan fell from 1,374 to 187 ms. The
 planner processed 17 million padded native pixels there, down from 175
 million. Published pan strips can now cover the first zoom-out preview
-until the new camera is ready. A large zoom can still expose uncached
-areas beyond the available strips.
+until the new camera is ready. Coarse previews can fill remaining gaps
+once the idle worker has published them.
 
 On `tests/benchmark/TEST_nightmare.mlt`, sharing overlapping medium
 kernels reduced Vulkan half-zoom replay from 624 to 88 ms and padded
@@ -357,51 +361,111 @@ limit and completed in 256 GPU pages with the expected alpha and no
 CPU recovery. Scratch or allocation pressure can still require smaller
 tiles or local recovery.
 
-## Remaining work in priority order
+## Image export
 
-### P5 — Finish GPU export masking and validate progress
+[Both backends](src/render/renderer_export.cc) use one global sampling phase
+across overlapping tiles. Up to 3,072 pixels per side can fit a single tile
+when the output stays within 4,194,304 pixels and device limits permit it.
+OpenGL uses 256 source pixels of overlap and restores the editor display
+once per export. Vulkan uses 28 pixels for edge filtering and computes
+blur halos separately.
 
-[Both backends](src/render/renderer_export.cc) scale overlapping tiles on
-the GPU with a shared crop and sampling phase. Output dimensions can reach
-65,535 per axis. PNGs above 16,777,216 pixels stream row bands using stored
-DEFLATE blocks, so allow about four bytes per pixel on disk. JPEG still
-requires full-image storage and caps area at 134,217,728 pixels. The
-[writer](src/persistence/image_writer.cc) replaces the destination after
-successful finalization. Selection clipping still runs on CPU per band.
-OpenGL includes 256 source pixels at internal tile borders.
+The [selection contour](src/canvas/selection/selection_export.cc) supplies
+double-precision even-odd crossings at output pixel centers. OpenGL clears
+scissored spans and Vulkan dispatches groups of up to 32 spans after
+scaling, before readback. A failed Vulkan resolve can retry the affected
+tile at native size with CPU resampling and clipping. The [pixel tests](src/tests/tests_export.cc)
+compare against CPU clipping across seams, holes, transparency, fractional
+scaling, widths 8,191 through 8,193 and a 3 by 65,535 image.
 
-- [ ] Profile OpenGL export on dense bristle scenes. At scale 73629 the
-  779-stroke scene took 18 s for a 2560 × 1369 OpenGL export including
-  view restoration, versus 71 ms for Vulkan offscreen rendering. The previous
-  build also exhibited the stall. Time geometry preparation, readback and
-  restoration separately before changing the export path.
-- [ ] Apply lasso coverage in output coordinates on the GPU before
-  readback. Compare fractional crops, transparent edges, long narrow
-  outputs and dimensions around 8,192 pixels and the encoder area limits.
-- [ ] Exercise progress during tile retries, slow encoding and failed
-  finalization. Check that each tile counts once, progress never moves
-  backwards and failure never shows completion. The [writer tests](src/tests/tests_ui.cc)
-  already cover preserving the previous file on replacement failure.
+The [writer](src/persistence/image_writer.cc) supports 65,535 pixels per
+axis. PNGs above 16,777,216 pixels stream row bands using stored DEFLATE
+blocks, so allow about four bytes per pixel on disk. JPEG requires full
+image storage and caps area at 134,217,728 pixels. The [progress bar](src/app/image_export.cc)
+counts logical tiles once across retries and reserves its last step for
+successful encoding, close and replacement of the destination.
 
-### P6 — Check navigation stalls and liquefy preview boundaries
+On the 779-stroke bristle drawing at scale 73,629 and 2560 by 1369,
+three alternating runs per build gave these median times in milliseconds
+after one warm-up. Timings include readback and OpenGL view restoration,
+and exclude encoding. Each run exported the full image then a triangular
+lasso using the same bounds.
+
+| Backend | Full at d021cc2 | Full now | Lasso at d021cc2 | Lasso now |
+| --- | ---: | ---: | ---: | ---: |
+| OpenGL | 1,658 | 836 | 2,861 | 847 |
+| Vulkan | 122 | 75 | 124 | 72 |
+
+The historical 18-second stall did not recur. In a separate synchronized
+OpenGL trace, a warm tile needed under 1 ms for clipping and geometry
+setup, 467 to 672 ms for drawing and about 2 ms for resolve and readback.
+Replaying the editor after each tile added 0.9 to 1.2 seconds per tile.
+With the editor worker active, restoration reuses the published display
+and takes under 1 ms on the same drawing. The export itself still needs
+its own full-resolution render.
+
+## Navigation and liquefy previews
+
+Run `milton_tests --profile-navigation opengl <path>` and repeat with
+`vulkan`. The [profile](src/tests/navigation_profile.cc) pumps events in a
+hidden window, tests a 20-frame combined zoom and rotation, and waits
+for settled results. Times are in milliseconds. The first frame measures
+submission through swap or flush. Settlement includes GPU completion.
+Frame gaps include a 6 ms polling delay. The rest stage deliberately waits
+at least 700 ms. Texture bytes count retained navigation images and
+published strips and overviews, excluding active targets, transient scratch and driver
+overhead. The cache budget also accounts for Vulkan frame metadata.
+
+On the 779-stroke bristle drawing at 2560 by 1369, jumping from scale
+16,777,216 back to 103,370 took 677 to 783 ms on OpenGL. The event pump
+took at most 0.01 ms on that jump. The worker rebuilt an already cached
+camera. [OpenGL](src/render/canvas_worker_snapshot.cc) now promotes an
+exact complete frame of the same scene and reads pixels only for sampling
+or saving. The same return took one frame, about 8 ms with GPU completion.
+Vulkan took about 0.3 ms. Both backends prefer views closest in scale,
+use linear filtering and keep older coverage visible at rotated corners.
+
+The following maxima are sampled at the end of each stage on the same
+camera path. The budgets run consecutively, so larger budgets can reuse
+images from earlier passes. During continuous rotation and zoom, the
+largest measured frame gap was 10.65 ms on OpenGL and 7.12 ms on Vulkan.
+
+| Navigation budget | OpenGL retained textures | Vulkan retained textures |
+| --- | ---: | ---: |
+| 64 MiB | 53.5 MiB | 62.2 MiB |
+| 128 MiB | 111.0 MiB | 80.2 MiB |
+| 512 MiB | 217.9 MiB | 88.9 MiB |
+
+After 200 ms at rest, Vulkan prepares [coarse previews](src/render/portable_overview.cc)
+on a low-priority worker. The first covers approximately four times the
+longer viewport dimension. A second fits distant paint when needed and
+when coordinates permit. Both use 512 by 512 textures and reserve 2 MiB
+of the navigation budget together. Previews never supply pixels for
+sampling or export. The navigation profile reports preview availability
+and coverage on the first screen-width pan.
 
 The Vulkan [navigation margin](src/render/portable_margin.cc) stores four
-edge strips including corners and reuses the existing center. After 600 ms at rest,
-it can prepare up to 256 pixels per side within half the navigation budget
-and a 64 MiB cap. Rotated and mirrored samples are checked against
-fresh renders. Liquefy dispatches and copies the affected region per
-32-dab batch after initializing the destination.
+edge strips including corners. After 600 ms at rest it can prepare up to
+256 pixels per side within half the navigation budget and a 64 MiB cap.
+The rest stage completed in 762 to 881 ms including the idle delay.
+On this drawing, a 64-pixel pan inside a warm margin settled in under
+1 ms. An uncached 320-pixel pan needed roughly 80 to 100 ms on Vulkan.
+Cold OpenGL bristle pans can still take several hundred milliseconds
+with the previous view visible. The [worker](src/render/canvas_worker_thread.cc)
+renders dense bristles directly to avoid repeating tips per tile. Sharing
+empty tiles would not reduce this work. Additional history checkpoints
+would retain the same camera-specific pixels and compete with navigation
+history without covering newly exposed areas.
 
-- [ ] Trace the OpenGL frame gap when jumping from scale 16,777,216
-  to 103,370 after settled zooms on a dense drawing. Separate event-loop
-  stalls from waiting for background work. Check cached resolution
-  selection and filtering during continuous zoom and rotation.
-- [ ] Measure pan redraws, idle work and GPU memory at navigation budget
-  thresholds. Evaluate shared empty tiles and intermediate history
-  checkpoints only if cold reconstruction remains expensive.
-- [ ] Compare Vulkan with [OpenGL's scissored warp](src/render/renderer_frame.cc)
-  during overlapping liquefy drags crossing the 32-dab boundary. Verify
-  untouched pixels stay unchanged throughout the drag and after undo.
+[OpenGL](src/render/renderer_frame.cc) resamples after each scissored
+liquefy dab. [Vulkan](src/integration/sdl3/compute_finish.h) combines up
+to 32 inverse displacements before sampling and copies only the affected
+rectangle after initialization. Its preview can stay sharper during
+fractional drags. It uses the published center while cancelling idle edge
+work. Tests check overlapping runs of 31, 32, 33 and 65 dabs, unaffected
+pixels, release and undo. The final image uses committed geometry.
+
+## Remaining work in priority order
 
 ### P7 — Preserve detail in extreme stroke and liquefy edits
 

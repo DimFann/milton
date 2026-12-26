@@ -1,7 +1,7 @@
 # SDL3 framework roadmap
 
 See [rendering priorities](TODO_LIMITS.md) for GPU work on both backends.
-Start with blur dependencies across tile boundaries. Keep MLT
+Next, preserve detail in extreme strokes and liquefy edits. Keep MLT
 as the editor format. The frozen MLTA draft is only for existing example files.
 
 ## Framework and editor
@@ -115,7 +115,7 @@ The custom callback replaces built-in compositing and owns any effect logic.
 | Spectral blur | Encode seven pigment bands per filter footprint using the CPU model's tables. Filter and decode on the GPU. |
 | Canvas antialiasing | Run FXAA on textured canvas draws before the UI. Filter native export pixels before scaling, with a 28-pixel margin at internal tile borders. |
 | Eyedropper, membrane and save preview | Read the completed GPU image on demand or reuse the CPU pixels. |
-| Image and video export | Render an independent snapshot offscreen. For fractional crops, resample the integer zoom on the GPU before readback. Final lasso clipping and file encoding remain on the CPU. |
+| Image and video export | Render an independent snapshot offscreen. Resample fractional crops and apply the lasso in output coordinates on the GPU before readback. Encode on the CPU. |
 | Navigation cache | Reproject recent views during motion, then restore or redraw the settled view. |
 | Stroke buffer | Restore matching whole frames on undo. The same memory budget may cover fewer steps than OpenGL's patch cache. Eviction leaves document history intact. |
 | Opening animation | Blur the embedded preview once. Animate while the worker renders, then fade into the completed view. |
@@ -158,10 +158,12 @@ For rendering changes, run the relevant suites on `milton_tests`.
 | Suite | Coverage |
 | --- | --- |
 | `--tile-cache` | OpenGL tile boundaries against full replay, dirty regions, effects, cache eviction, export and worker publication |
+| `--profile-navigation <opengl or vulkan> <path>` | Camera jumps, pan and rotation, cache budgets, event and rendering times |
+| `--liquefy` | Geometry, scissored preview, worker handoff and undo |
 | `--navigation-drawing` | Drawing during navigation, preview transitions and wheel scale reversal |
 | `--vulkan`, `--vulkan-only` | Compute coverage, GPU recovery, isolated layers, pan margins and presentation |
 | `--merge-down`, `--merge-down-v14` | Plain compaction, isolated operations and file compatibility |
-| `--export-resolution` | Resolution constraints, streaming and failed file replacement |
+| `--export-resolution` | Resolution and encoder limits, streaming, progress, retries and failed finalization |
 
 Use `--profile-canvas <path>` on a current MLT file for the OpenGL
 reference. The hidden window ignores user settings and leaves the source

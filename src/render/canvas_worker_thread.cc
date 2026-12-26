@@ -745,10 +745,12 @@ canvas_worker_render(RenderBackend* r)
             worker->requested = true;
             worker->requested_preview = camera_preview;
             worker->requested_local_history = (r->flags & RenderBackendFlags_LOCAL_STROKE_HISTORY) != 0;
-            SDL_AtomicIncRef(&worker->scene->refs);
+            bool restored=!navigating && !changed && !scene_control && !liquefy &&
+                          !worker->scene->working && canvas_raster_restore(r);
+            if (!restored) SDL_AtomicIncRef(&worker->scene->refs);
             SDL_LockMutex(worker->mutex);
             CanvasSnapshot* obsolete = worker->pending;
-            worker->pending = worker->scene;
+            worker->pending = restored ? nullptr : worker->scene;
             worker->pending_view = r->tile_view;
             worker->pending_generation = worker->requested_generation;
             worker->pending_preview = camera_preview;

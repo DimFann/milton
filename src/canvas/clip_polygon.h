@@ -3,6 +3,13 @@
 
 namespace mlt {
 
+// Half-open horizontal runs outside a selection in top-down tile pixels.
+struct ExportClip {
+    struct Span { int row, first, end; };
+    std::vector<Span> spans;
+    unsigned char rgba[4]{};
+};
+
 struct ClipVertex { double x,y; };
 
 // Keep the entire contour until clipping. Discarding offscreen edges first

@@ -256,6 +256,52 @@ canvas_raster_cover(RenderBackend* r, const CanvasView& view, int columns, int* 
     return needed;
 }
 
+// Only completed textures of this exact scene are eligible. A projected
+// preview can cover the screen without matching the target pixel grid.
+static bool canvas_raster_restore(RenderBackend* r)
+{
+    auto* worker=r->canvas_worker;
+    for (i64 i=worker->history.count;i-- > 0;) {
+        auto& entry=worker->history[i];
+        if (entry.preview || memcmp(&entry.view,&r->tile_view,sizeof(CanvasView))) continue;
+        GLuint texture=entry.texture;
+        entry.texture=0;
+        canvas_raster_remove(worker,i);
+        canvas_raster_retain(r,&worker->front,worker->front_view,false,worker->front_scene);
+        worker->front=texture;
+        worker->front_view=r->tile_view;
+        worker->front_scene=worker->scene_revision;
+        worker->front_generation=worker->requested_generation;
+        // The texture is authoritative. Read back only on a sampling or save request.
+        canvas_worker_recycle_pixels(worker,r->sampling_pixels,(size_t)canvas_raster_bytes(r->sampling_view));
+        r->sampling_pixels=nullptr;
+        r->sampling_view=r->tile_view;
+#if defined(TESTING)
+        SDL_SetAtomicInt(&worker->completed,worker->requested_generation);
+#endif
+        return true;
+    }
+    return false;
+}
+
+static bool canvas_sample_restored(RenderBackend* r)
+{
+    auto* worker=r->canvas_worker;
+    if (!worker || !worker->front || worker->front_scene!=worker->scene_revision ||
+        worker->front_view.screen_size.w!=r->width || worker->front_view.screen_size.h!=r->height ||
+        memcmp(&worker->front_view,&r->sampling_view,sizeof(CanvasView))) return false;
+    GLint previous=0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING,&previous);
+    GLuint fbo=gl::new_fbo(worker->front,0,GL_TEXTURE_2D);
+    if (fbo) {
+        glBindFramebufferEXT(GL_FRAMEBUFFER,fbo);
+        r->sampling_pixels=gpu_read_sampling_pixels(r);
+        glDeleteFramebuffersEXT(1,&fbo);
+    }
+    glBindFramebufferEXT(GL_FRAMEBUFFER,previous);
+    return r->sampling_pixels!=nullptr;
+}
+
 static void
 canvas_raster_present(RenderBackend* r)
 {
@@ -266,11 +312,19 @@ canvas_raster_present(RenderBackend* r)
     for ( int i = 0; i < columns * rows; ++i ) { push(&worker->coverage, (u8)0); }
     int remaining = columns * rows;
     ++worker->history_clock;
-    if ( cache->navigation_valid ) { canvas_raster_cover(r, cache->navigation_view, columns, &remaining); }
-    for ( i64 i = worker->history.count; i-- > 0; ) {
-        CanvasRasterPreview& frame = worker->history[i];
-        frame.selected = !frame.preview && canvas_raster_cover(r, frame.view, columns, &remaining);
+    CanvasRasterPreview captured{cache->navigation_texture,cache->navigation_view};
+    std::vector<CanvasRasterPreview*> full;
+    if (cache->navigation_valid) full.push_back(&captured);
+    for (i64 i=worker->history.count;i-- > 0;) {
+        auto& frame=worker->history[i];
+        if (!frame.preview) full.push_back(&frame);
     }
+    canvas_order_views(full,[&](const auto* a,const auto* b) {
+        return canvas_scale_error(a->view.scale,r->tile_view.scale)
+             < canvas_scale_error(b->view.scale,r->tile_view.scale);
+    });
+    for (auto* frame:full)
+        frame->selected=canvas_raster_cover(r,frame->view,columns,&remaining);
     bool preview = worker->preview && canvas_raster_cover(r, worker->preview_view, columns, &remaining);
     for ( int kind = 0; kind <= 2; ++kind ) {
         for ( i64 i = worker->history.count; i-- > 0; ) {
@@ -288,11 +342,10 @@ canvas_raster_present(RenderBackend* r)
         }
     }
     if ( preview ) { gpu_draw_view_texture(r, worker->preview, worker->preview_view); }
-    for ( CanvasRasterPreview& frame : worker->history ) {
-        if ( frame.selected && !frame.preview ) { gpu_draw_view_texture(r, frame.texture, frame.view); }
-        if ( frame.selected ) { frame.touched = worker->history_clock; }
-    }
-    if ( cache->navigation_valid ) { gpu_draw_view_texture(r, cache->navigation_texture, cache->navigation_view); }
+    for (size_t i=full.size();i-- > 0;)
+        if (full[i]->selected) gpu_draw_view_texture(r,full[i]->texture,full[i]->view);
+    for (auto& frame:worker->history)
+        if (frame.selected) frame.touched=worker->history_clock;
 }
 
 static void
