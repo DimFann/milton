@@ -20,6 +20,10 @@ class ComputeCanvas {
     using Word = std::uint32_t;
     SDL_GPUDevice* device = nullptr;
     SDL_GPUComputePipeline* pipeline = nullptr;
+    SDL_GPUComputePipeline* stroke_pipeline=nullptr;
+    ComputePipelines* programs=nullptr;
+    const Uint8* stroke_code=nullptr;
+    size_t stroke_bytes=0;
     bool borrowed=false;
     SDL_GPUTexture* output = nullptr;
     SDL_GPUTexture* precise = nullptr;
@@ -266,6 +270,7 @@ public:
     unsigned blur_runs=0;
     bool reused_blur=false;
     std::atomic<unsigned> recovered_tiles{0}, split_tiles{0}, command_pages{0};
+    std::atomic<unsigned> stroke_pages{0};
 #if !defined(TESTING)
 private:
     static constexpr Word command_words=16*1024*1024;
@@ -275,6 +280,7 @@ public:
 #endif
 #if defined(TESTING)
     unsigned field_page_limit=0;
+    std::atomic_bool* cancel_signal=nullptr;
     bool force_first_recovery=false,force_expanded=false,force_overview=false;
     unsigned strand_limit=3072;
     unsigned fail_allocations=0;
@@ -296,6 +302,7 @@ public:
         if (storage) SDL_ReleaseGPUBuffer(device,storage);
         if (staging) SDL_ReleaseGPUTransferBuffer(device,staging);
         if (pipeline && !borrowed) SDL_ReleaseGPUComputePipeline(device,pipeline);
+        if (stroke_pipeline && !borrowed) SDL_ReleaseGPUComputePipeline(device,stroke_pipeline);
     }
 
     // The optional resolve pass consumes a matching rgba16f canvas shader.
@@ -312,6 +319,21 @@ public:
         resolve = finish;
         device = gpu;
         if (!device || !(SDL_GetGPUShaderFormats(device)&SDL_GPU_SHADERFORMAT_SPIRV)) return false;
+        borrowed=cache && cache->device==device;
+        programs=borrowed ? cache : nullptr;
+        pipeline=create_pipeline(code,bytes,resolve ? ComputePipelines::canvas16 : ComputePipelines::canvas8);
+        return pipeline!=nullptr;
+    }
+
+    // Provide immutable SPIR-V with device lifetime. Compile lazily so
+    // ordinary scenes pay no additional pipeline creation cost.
+    void set_stroke_shader(const Uint8* code,size_t bytes) {
+        stroke_code=code;
+        stroke_bytes=bytes;
+    }
+
+private:
+    SDL_GPUComputePipeline* create_pipeline(const Uint8* code,size_t bytes,ComputePipelines::Program slot) {
         SDL_GPUComputePipelineCreateInfo info{};
         info.code = code;
         info.code_size = bytes;
@@ -322,13 +344,9 @@ public:
         info.num_readonly_storage_buffers = info.num_readwrite_storage_textures = 1;
         info.threadcount_x = info.threadcount_y = 8;
         info.threadcount_z = 1;
-        borrowed=cache && cache->device==device;
-        pipeline=borrowed ? cache->acquire(resolve ? ComputePipelines::canvas16 : ComputePipelines::canvas8,info)
-                          : SDL_CreateGPUComputePipeline(device,&info);
-        return pipeline!=nullptr;
+        return programs ? programs->acquire(slot,info) : SDL_CreateGPUComputePipeline(device,&info);
     }
 
-private:
     struct Tile {
         int w,h,left,top,pad,levels,phase = 0,cell = 32;
         Region range{};
@@ -370,6 +388,7 @@ private:
     #include "compute_masks.inl"
     #include "compute_encode.inl"
     #include "compute_submit.inl"
+    #include "compute_stroke_pages.inl"
 
     #include "compute_blur.inl"
 
@@ -439,7 +458,7 @@ private:
 #if defined(TESTING)
         native_pixels=0;
 #endif
-        command_pages=0; mask_batches=0; mask_chains=0; strand_jobs=0;
+        command_pages=0; stroke_pages=0; mask_batches=0; mask_chains=0; strand_jobs=0;
         if (cancel && cancel->load()) {
             last_failure={TileFailure::cancelled,view,{},scene.revision,0,0,w,h};
             return false;
@@ -803,6 +822,10 @@ public:
         grid_valid=owner.grid_valid;
         auto exchange = [&]() {
             std::swap(pipeline,owner.pipeline);
+            std::swap(stroke_pipeline,owner.stroke_pipeline);
+            std::swap(stroke_code,owner.stroke_code);
+            std::swap(stroke_bytes,owner.stroke_bytes);
+            std::swap(programs,owner.programs);
             std::swap(coverage,owner.coverage);
             std::swap(coverage_bytes,owner.coverage_bytes);
             std::swap(pigments,owner.pigments);

@@ -141,6 +141,7 @@ Regenerate them from the repository root with these commands.
 ```sh
 glslangValidator -V -Os src/shaders/compute/canvas.comp -o src/shaders/compute/canvas.spv
 glslangValidator -V -Os -DHIGH_PRECISION src/shaders/compute/canvas.comp -o src/shaders/compute/canvas16.spv
+glslangValidator -V -Os -DSTROKE_PAGE src/shaders/compute/canvas.comp -o src/shaders/compute/stroke_page.spv
 glslangValidator -V -Os src/shaders/compute/finish.comp -o src/shaders/compute/finish.spv
 glslangValidator -V -Os src/shaders/compute/present.frag -o src/shaders/compute/present.spv
 ```

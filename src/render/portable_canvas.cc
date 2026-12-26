@@ -56,6 +56,7 @@ struct PortableCanvas {
     bool init_compute(bool precision,bool scaling = false,SDL_GPUDevice* device = nullptr) {
         if (!device) device = vulkan_presenter.device();
         auto* cache=&vulkan_presenter.pipelines;
+        compute.set_stroke_shader(g_compute_stroke_page_spv,sizeof(g_compute_stroke_page_spv));
         if ((precision || scaling) && !finish.init(device,g_compute_finish_spv,sizeof(g_compute_finish_spv),cache))
             return false;
         return precision

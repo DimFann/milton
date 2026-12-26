@@ -2,6 +2,7 @@
 // pixel (including the filter halo) to an independent CPU render.
 static bool test_vulkan_tiles()
 {
+    if (!test_vulkan_stroke_pages()) return false;
     constexpr int w=2101, h=53;
     mlt::Viewport view{};
     view.center.x = 1ll<<55;
@@ -1337,6 +1338,60 @@ static bool test_vulkan_edges(int size)
     return partial>=32;
 }
 
+// With a fully saturated hue, the brightest channel over black and
+// darkest channel over white both measure the ring's actual coverage.
+static bool test_vulkan_picker(int size)
+{
+    auto& v=vulkan_presenter;
+    int center=size/2;
+    MiltonGui gui{};
+    gui.scale=1;
+    gui.picker.data.hsv={0,.5f,.75f};
+    gui_hud_picker_open(&gui,{center,center},{size,size});
+    const auto& p=gui.hud;
+    ImGui::GetIO().DisplaySize=ImVec2(float(size),float(size));
+    for (bool hud:{false,true}) for (bool light:{false,true}) {
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui::NewFrame();
+        auto* draw=ImGui::GetForegroundDrawList();
+        draw->AddRectFilled({0,0},ImGui::GetIO().DisplaySize,light ? IM_COL32_WHITE : IM_COL32_BLACK);
+        draw_sdl_picker(draw,p,hud);
+        ImGui::Render();
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(),v.renderer);
+        auto* pixels=SDL_RenderReadPixels(v.renderer,nullptr);
+        if (!pixels) return false;
+        bool ok=true;
+        // The open gap between triangle and wheel must show the canvas.
+        Uint8 red,green,blue,alpha;
+        int background=light ? 255 : 0;
+        ok=SDL_ReadSurfacePixel(pixels,center,center+center/2,&red,&green,&blue,&alpha)
+            && red==background && green==background && blue==background;
+        int inner=0,outer=0;
+        for (int x=center/2;x<3*center/2;++x) for (int y=center;y<size;++y) {
+            float distance=std::hypot(x+.5f-center,y+.5f-center);
+            float edge=p.wheel_half_width-std::abs(distance-p.wheel_radius);
+            if (distance<p.wheel_radius-p.wheel_half_width-2) continue;
+            Uint8 r,g,b,a;
+            if (!SDL_ReadSurfacePixel(pixels,x,y,&r,&g,&b,&a)) { ok=false; continue; }
+            int coverage=light ? 255-min(r,min(g,b)) : max(r,max(g,b));
+            int solid=hud ? 204 : 255;
+            if (edge>1 && abs(coverage-solid)>3) ok=false;
+            if (edge<-1 && coverage>1) ok=false;
+            if (coverage>8 && coverage<solid-8) {
+                if (distance<p.wheel_radius) ++inner;
+                else ++outer;
+            }
+        }
+        SDL_DestroySurface(pixels);
+        if (!ok || inner<center/3 || outer<center/3) {
+            fprintf(stderr,"Picker %d hud=%d light=%d inner=%d outer=%d coverage=%d\n",
+                    size,hud,light,inner,outer,ok);
+            return false;
+        }
+    }
+    return true;
+}
+
 // Exercise Vulkan without a GL context independently of user files and settings.
 static bool test_vulkan_presenter(bool check_gl_restart = true)
 {
@@ -1366,6 +1421,7 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         ok = target && SDL_SetRenderTarget(v.renderer,target);
         if (!ok) break;
         if (size==128 && !test_vulkan_edges(size)) { fprintf(stderr,"Vulkan edge filter failed\n"); return false; }
+        if (!test_vulkan_picker(size)) { fprintf(stderr,"Vulkan picker failed\n"); return false; }
         auto backend = std::make_unique<RenderBackend>();
         auto layer = std::make_unique<Layer>();
         auto editor = std::make_unique<Milton>();

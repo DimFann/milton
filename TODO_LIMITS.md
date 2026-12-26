@@ -1,6 +1,6 @@
 # Rendering limits and priorities
 
-**Current priority** is P4, splitting oversized individual strokes across GPU pages.
+**Current priority** is P5, GPU export masking and progress validation.
 Isolated merges now use MLT version 20. Keep a copy when sharing drawings
 with older builds. Extended mask chains and strokes with more than 2,048
 points can also exceed older reader limits.
@@ -16,7 +16,6 @@ extensions until profiling identifies a need.
 
 | Order | Deliverable | Why now |
 | --- | --- | --- |
-| P4 | Split a single oversized stroke across GPU pages | Existing paging splits between operations. |
 | P5 | Apply export masks on the GPU and test failure handling | Lasso clipping still runs on the CPU. |
 | P6 | Investigate navigation stalls and preview quality | Check extreme zoom transitions, memory pressure and warp boundaries. |
 | P7 | Improve extreme stroke and deformation sampling | Address shared editing limits separately from renderer throughput. |
@@ -335,22 +334,30 @@ tip jobs reduced the farthest Vulkan overview from 91 to 18 ms on
 [^bristle-half-zoom]: At half zoom, median Vulkan replay on `TEST_bristles.mlt`
     rose from 43 to 46 ms across seven runs on the development GPU.
 
-## Remaining work in priority order
-
-### P4 — Split oversized strokes across command pages
+## Oversized strokes and command pages
 
 Vulkan processes dense cells in 8,192-dab continuations. Maximum
 coverage survives each continuation so translucent paint blends once.
 Broad rectangle strokes can use 64-pixel bins and skip redundant spans
-within a stroke. The 64 MiB transfer limit applies per page. Page boundaries
-retain the layer stack and preserve filter order. Tests include 40,000 dabs and a
-reduced page budget. A single indivisible operation can still overflow
-after spatial subdivision and require local recovery.
+within a stroke. The 64 MiB transfer limit applies per page. Vulkan first
+splits between operations. When one stroke still exceeds the budget,
+[stroke paging](src/integration/sdl3/compute_stroke_pages.inl) streams
+up to 8,192 dabs or segments per upload. A separate compute pipeline
+uses the existing scratch planes for coverage and the intermediate
+bristle result. Each tip finishes in paint order. Only the final page
+applies the mask and starts any dependent filter. Cancellation discards
+unfinished work. Framework users supply the additional shader through
+`ComputeCanvas::set_stroke_shader` before rendering. Milton supplies it
+automatically and creates its pipeline on first use.
 
-- [ ] Split an oversized individual stroke across upload pages. Carry
-  coverage through the split, composite once and preserve filter order
-  and cancellation. Test just below, at and above the continuation and
-  page budgets with translucent paint, erasers and bristles.
+The [Vulkan tests](src/tests/tests_stroke_pages.cc) cover both sides of
+the continuation and upload boundaries, masked filters, cancellation
+and retry. A 2,097,142-dab translucent stroke exceeded the production
+limit and completed in 256 GPU pages with the expected alpha and no
+CPU recovery. Scratch or allocation pressure can still require smaller
+tiles or local recovery.
+
+## Remaining work in priority order
 
 ### P5 — Finish GPU export masking and validate progress
 

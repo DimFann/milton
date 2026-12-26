@@ -1,5 +1,5 @@
 // Private ComputeCanvas implementation. Build ordered brush, layer and filter commands for one tile or page.
-struct Page { size_t first=0,end=SIZE_MAX,bank=0; };
+struct Page { size_t first=0,end=SIZE_MAX,bank=0; size_t* stroke=nullptr; };
 bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                    Word background, std::vector<Word>& data, std::vector<Filter>& filters,
                    int cell, bool& dense, bool& overflow,
@@ -155,6 +155,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 continue;
             }
             auto before = commands;
+            if (page.stroke) *page.stroke=i;
             int x0 = cols, x1 = -1, y0 = rows, y1 = -1;
             if (path.project(*ref,view)) {
                 #include "compute_segments.inl"

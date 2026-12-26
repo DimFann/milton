@@ -57,6 +57,8 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                 data.clear();
                 filters.clear();
                 overflow=dense=false;
+                size_t stroke=SIZE_MAX;
+                if (page.end-page.first==1) page.stroke=&stroke;
                 if (!encode(scene,view,tile.w,tile.h,background,data,filters,
                             tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page,info,masks,tasks)) {
                     info.reason=overflow ? TileFailure::commands :
@@ -65,7 +67,15 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                         tile.cell/=2;
                         return self(self,page);
                     }
-                    if (page.end-page.first<=1 || !overflow) return false;
+                    if (!overflow) return false;
+                    if (page.end-page.first<=1) {
+                        if (stroke==SIZE_MAX || page.end==count) return false;
+                        auto clip=clips[stroke];
+                        int x=tile.left-tile.pad,y=tile.top-tile.pad;
+                        clip={clip.l-x,clip.t-y,clip.r-x,clip.b-y};
+                        return stream_stroke(tile,*scene.scene->strokes[stroke],view,clip,page,
+                                             data,info,cancel,masks,mask_cache);
+                    }
                     size_t mid=page.first+(page.end-page.first)/2;
                     return self(self,{page.first,mid,page.bank}) && self(self,{mid,page.end,page.bank});
                 }
@@ -106,7 +116,7 @@ SDL_GPUCommandBuffer* copy_commands(const std::vector<Word>& data,TileReport& st
 
 bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& filters,
             TileReport& stats,const std::atomic_bool* cancel,const Viewport& view,
-            const MaskPage& masks,MaskPage& mask_cache,Word tasks,bool resume,size_t bank=0) {
+            const MaskPage& masks,MaskPage& mask_cache,Word tasks,bool resume,size_t bank=0,bool stroke=false) {
     if (cancel && cancel->load()) return false;
     Word bytes = Word(data.size()*sizeof(Word));
     stats.reason=TileFailure::allocation;
@@ -197,8 +207,12 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
     auto pass=[&](int phase) {
         tile.phase=phase;
         SDL_PushGPUComputeUniformData(cmd,0,&tile,sizeof(tile));
-        auto* compute=SDL_BeginGPUComputePass(cmd,&binding,1,work,5);
-        SDL_BindGPUComputePipeline(compute,pipeline);
+        // Coverage pages use only the dimensions of the RGBA8 surface.
+        // The normal precision-specific pipeline still handles filters.
+        bool accumulate=stroke && (phase==0 || phase==4);
+        SDL_GPUStorageTextureReadWriteBinding size_binding{output,0,0,false};
+        auto* compute=SDL_BeginGPUComputePass(cmd,accumulate ? &size_binding : &binding,1,work,5);
+        SDL_BindGPUComputePipeline(compute,accumulate ? stroke_pipeline : pipeline);
         SDL_BindGPUComputeStorageBuffers(compute,0,&storage,1);
         int w=tile.range.w,h=tile.range.h;
         if (phase==6 || phase==7) w=(w-2)/tile.stride+2;

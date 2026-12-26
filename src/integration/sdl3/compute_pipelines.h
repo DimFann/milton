@@ -9,9 +9,11 @@ namespace mlt {
 // canvases can omit the cache and own their pipelines directly.
 class ComputePipelines {
     std::mutex mutex;
-    SDL_GPUComputePipeline* programs[3]{};
 public:
-    enum Program { canvas8, canvas16, finish };
+    enum Program { canvas8, canvas16, finish, stroke_page, program_count };
+private:
+    SDL_GPUComputePipeline* programs[program_count]{};
+public:
     SDL_GPUDevice* device=nullptr;
 #if defined(TESTING)
     unsigned creations=0;

@@ -346,6 +346,69 @@ vec4 sampleField(int plane,vec2 q) {
                mix(field[k+grid.x],field[k+grid.x+1],f.x),f.y);
 }
 
+#ifdef STROKE_PAGE
+// A single oversized brush owns the stream. Its two ordinary suspension
+// planes are free until the last page schedules the actual filter.
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,area.xy))) return;
+    int n=area.x*area.y,pos=p.y*area.x+p.x;
+    int meta=(expanded==0 ? levels*n : 0)+pos;
+    int cols=(area.x+cellSize-1)/cellSize;
+    int bin=(p.y/cellSize)*cols+p.x/cellSize;
+    uint index=78+uint(cols*((area.y+cellSize-1)/cellSize));
+    uint flags=data[index+2],part=data[index+7];
+    int depth=int(data[index])-128;
+    if (phase==0) {
+        for (int i=0;i<levels;i++) storeLayer(i,n,pos,vec4(0));
+        ivec2 q=p+area.zw-pad;
+        if (checkpoint==1 && all(greaterThanEqual(q,ivec2(0))) && all(lessThan(q,imageSize(canvas))))
+            stack[1]=paint[q.y*pitch+q.x];
+    } else {
+        for (int i=0;i<min(9,levels);i++) stack[i]=suspended(i,n,pos);
+    }
+    vec4 dst=loadLayer(depth,n,pos);
+    bool filterMask=(flags&32)!=0, isolated=(flags&2048)!=0;
+    vec4 result=(part&1)!=0 ? (isolated || filterMask ? vec4(0) : dst) : work[meta+n];
+    vec4 info=(part&2)!=0 ? vec4(0) : work[meta];
+    uint end=data[78+bin];
+    for (uint j=data[77+bin];j<end;++j) {
+        uint i=data[j];
+        if ((flags&512)!=0) {
+            uint t=index+8;
+            vec4 v=segmentInfo(i,vec2(p),vec3(number(t),number(t+1),number(t+2)),
+                number(t+3),number(t+4),number(index+3),number(t+5),number(t+6),(flags&1024)!=0);
+            info.rgb=max(info.rgb,v.rgb);
+            info.a+=v.a;
+        } else {
+            info.g=max(info.g,dab(i,vec2(p),number(index+3),number(index+4),(flags&1)!=0));
+        }
+    }
+    vec4 ink=unpackUnorm4x8(data[index+1]).abgr;
+    if ((part&4)!=0) {
+        float alpha=max(info.g,min(info.r,info.a))*(filterMask ? 1. : ink.a);
+        if ((flags&16)!=0 && info.g>0.) result=vec4(0);
+        else if ((flags&2)!=0) result.a*=1.-alpha;
+        else if (alpha>0.) {
+            bool preserve=!filterMask && (isolated || (flags&4)!=0);
+            float total=alpha+result.a*(1.-alpha);
+            result=over(result,vec4(ink.rgb,alpha),preserve);
+            if (preserve && (flags&512)!=0)
+                result.a+=0.625*max(0.,min(total,info.b*ink.a)-result.a);
+        }
+    }
+    if ((part&8)==0) {
+        work[meta]=info;
+        work[meta+n]=result;
+    } else {
+        uint mask=data[index+6];
+        bool accepted=mask==0 || selected(mask,p);
+        if (filterMask) work[meta]=vec4(end,index,accepted ? result.a*ink.a : 0.,0);
+        else if (accepted) storeLayer(depth,n,pos,isolated ? over(dst,result,false) : result);
+    }
+    suspendLayers(n,pos);
+}
+#else
 void main() {
     ivec2 id=ivec2(gl_GlobalInvocationID.xy);
     ivec2 p=region.xy+id;
@@ -621,3 +684,4 @@ void main() {
 #endif
     imageStore(canvas,p+area.zw-pad,result);
 }
+#endif
