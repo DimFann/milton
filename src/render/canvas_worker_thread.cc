@@ -88,7 +88,7 @@ canvas_worker_install(RenderBackend* r, Arena* arena, DArray<CanvasWorkerLayer*>
         }
         for ( const CanvasSnapshotLayer::Group& source : snapshot.groups ) {
             LayerGroup copy = {};
-            copy.id = source.id; copy.alpha = source.alpha;
+            copy.id = source.id; copy.span = source.span; copy.alpha = source.alpha;
             if ( source.effect_count ) {
                 copy.effects = &target->group_effects[source.first_effect];
                 for ( i64 i = 0; i < source.effect_count; ++i ) {
@@ -98,18 +98,9 @@ canvas_worker_install(RenderBackend* r, Arena* arena, DArray<CanvasWorkerLayer*>
             }
             push(&target->groups, copy);
         }
-        layer->groups = NULL;
-        for ( i64 i = 0; i < snapshot.groups.count; ++i ) {
-            LayerGroup** tail = &layer->groups;
-            i32 parent = snapshot.groups[i].parent;
-            if ( parent ) {
-                LayerGroup* found = layer::find_group(layer->groups, parent);
-                mlt_assert(found != NULL);
-                tail = &found->children;
-            }
-            while ( *tail ) { tail = &(*tail)->next; }
-            *tail = &target->groups[i];
-        }
+        layer->groups = target->groups.count ? target->groups.data : nullptr;
+        for (i64 i = 1; i < target->groups.count; ++i)
+            target->groups[i-1].next = &target->groups[i];
         layer->flags = snapshot.flags; layer->alpha = snapshot.alpha;
         layer->prev = last; layer->next = NULL;
         if ( last ) { last->next = layer; } else { root = layer; }

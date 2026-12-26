@@ -47,20 +47,25 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
         }
         return true;
     };
+    // A page can resume with populated accumulators. Only elide empty
+    // finishes when we own the complete stream from transparent black.
+    const bool sparse = !building && !page.first && page.end==SIZE_MAX
+        && snapshot.scene->layers.size()>1 && runs.empty();
     for (const auto& layer : snapshot.scene->layers) {
         if (layer.depth>64) return false;
+        const auto slot = layer.depth<64 ? std::uint64_t(1)<<layer.depth : 0;
         auto field_op=[&](Word type,Word id) {
             Word index=Word(data.size());
             data.insert(data.end(),{type,id});
             for (auto& bin:bins) bin.words.push_back(index);
             commands+=bins.size();
         };
-        if (layer.visible && layer.opacity) for (size_t i=0;i<=clips.size();++i) {
+        if (layer.visible && layer.opacity) for (size_t i=layer.first;i<=layer.end(clips.size());++i) {
             if (building && i && run_ids[i-1]>=0 && runs[run_ids[i-1]].end==i) {
                 field_op(257,Word(run_ids[i-1]));
                 if (i==runs.back().end) break;
             }
-            if (i==clips.size()) break;
+            if (i==layer.end(clips.size())) break;
             const auto& ref=snapshot.scene->strokes[i];
             auto clip=clips[i];
             if (ref->layer!=layer.id || clip.empty()) continue;
@@ -133,6 +138,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 for (int y=clip.t/cell;y<=(clip.b-1)/cell;++y)
                     for (int x=clip.l/cell;x<=(clip.r-1)/cell;++x) {
                         auto& bin=bins[y*cols+x];
+                        bin.occupied |= slot;
                         bin.words.insert(bin.words.end(),{brush,0});
                         commands+=2;
                     }
@@ -203,6 +209,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                     if (bin.last!=brush) {
                         bin.floor_alpha=bin.peak_alpha=0;
                         bin.last = brush;
+                        bin.occupied |= slot;
                         bin.words.push_back(brush);
                         bin.count = Word(bin.words.size());
                         bin.words.push_back(0);
@@ -279,6 +286,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 for (int y=y0;y<=y1;++y) for (int x=x0;x<=x1;++x) {
                     auto& bin = bins[y*cols+x];
                     if (bin.last!=brush) {
+                        bin.occupied |= slot;
                         bin.words.insert(bin.words.end(),{brush,0});
                         commands += 2;
                     }
@@ -303,7 +311,10 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
             Word op = Word(data.size());
             data.insert(data.end(),{129+layer.depth,255,8|32,0,0,0,0});
             filter_table(op,radius,false);
-            for (auto& bin : bins) bin.words.insert(bin.words.end(),{op,0});
+            for (auto& bin : bins) {
+                bin.occupied |= slot;
+                bin.words.insert(bin.words.end(),{op,0});
+            }
             commands += bins.size()*2;
             filters.push_back({{0,0,w,h}});
         };
@@ -312,10 +323,17 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
             for (auto radius : layer.extra_blurs) blur(radius);
         }
         const Word finish = Word(data.size());
-        data.insert(data.end(),{1+layer.depth,bits(layer.visible ? layer.opacity : 0.f)});
-        commands += bins.size();
+        data.insert(data.end(),{1+layer.depth,bits(layer.visible ? layer.opacity : 0.f),layer.keep ? 1u : layer.under ? 2u : 0u});
+        for (auto& bin : bins) {
+            if (sparse && slot && !(bin.occupied & slot)) continue;
+            bin.words.push_back(finish);
+            ++commands;
+            if (!layer.keep) {
+                bin.occupied &= ~slot;
+                if (layer.depth) bin.occupied |= std::uint64_t(1)<<(layer.depth-1);
+            }
+        }
         if (exhausted()) return false;
-        for (auto& bin : bins) bin.words.push_back(finish);
     }
     data.reserve(data.size()+commands);
     for (size_t i=0;i<bins.size();++i) {

@@ -20,32 +20,15 @@ Older files with this bit set use the same rendering. Bit 6 denotes blur.
 Bit 10 on a blur stroke selects spectral pigment mixing.
 No stroke layout or file-format version change is required.
 
-### Isolated layer merges (MLT minor version 11)
+### Legacy isolated layer merges (MLT versions 11 through 19)
 
-Merge Down exposes one layer while retaining the original vector strokes in
-ordered compositing groups. Each group retains its original opacity and effects;
-its historical erasers only affect that group's paint. Groups can contain earlier
-merges. New strokes belong to group zero and act on the combined result.
-
-After each layer's existing effect records, version 11 writes an `int32` group
-count followed by preorder group records: `int32` ID, `int32` parent ID (zero for
-root groups), `float32` opacity, `int64` effect count, and effects in the existing
-effect-record format. One `int32` group ID per saved stroke follows the records.
-IDs must be unique and positive, parents must precede children, and all nonzero
-stroke group IDs must exist. Limits are 4,096 groups per layer and 64 levels.
-Older canvases load with no groups; version 10 and older readers reject version 11.
-
-The merged layer's opacity starts at 100%; its original opacities and effects
-remain inside the groups. Merge still clears undo/redo and pauses autosave until
-an explicit save. Cleanup retains grouped layers. Optimization retains their
-paint but can remove erasers proved not to touch earlier paint in their group
-or its descendants. Grouped layers
-use full replay on the rendering worker, including the blur-prefix cache, rather
-than the per-layer tile cache. Unmodified full-opacity groups reuse their exact
-child composite to avoid low-alpha rounding changes, including in transparent
-exports. The paint-prefix cache is used when drawing on the combined result.
-Merging preserves vectors, not a raster snapshot, and should not be treated as a
-redraw-cost optimization.
+After each layer's effect records, an `int32` group count precedes records
+containing an `int32` ID, `int32` parent ID (zero for roots), `float32`
+opacity, `int64` effect count and the effects. One `int32` group ID per
+stroke follows. IDs must be unique and positive. Parents precede children.
+The legacy reader checks for at most 4,096 groups and 64 levels. It
+converts valid records to the version 20 operation order in memory.
+Versions through 10 have no groups.
 
 ### Background color history (MLT minor version 12)
 
@@ -68,13 +51,13 @@ Version 14 adds a `uint32` coordinate-resolution factor immediately after the
 magic number and version. Factor 1 stores legacy canvas units; factor 256 stores
 deep-zoom units, where the same artwork uses 256 times larger coordinates, radii,
 view scale and blur `original_scale`. The view scale must be between 4 and
-`INT32_MAX`. Other factors are rejected. New drawings are saved as version 14
-with factor 256.
+`INT32_MAX`. Other factors are rejected. New drawings use factor 256. Saves use version 14 unless a feature
+requires a later format.
 
 When Milton opens a legacy drawing (version 13 or older, or factor 1), it offers
 to upgrade it. Before converting, it writes a byte-identical backup next to the
 file as `<name>.pre-deep-zoom.mlt` (or `-2` to `-99` if that name holds a
-different file). Geometry is converted in memory and written as version 14,
+different file). Geometry is converted in memory and written as version 14 or later,
 factor 256 on the next save. If the user declines, the backup fails, or any
 value would overflow, the drawing opens unchanged in legacy mode with the old
 zoom limits and keeps its original format when saved.
@@ -122,6 +105,30 @@ rotate the layout and its ellipses together. Presets save their map independentl
 of the currently imported map. Bristles apply to the freehand pen; primitive tools
 continue to use ordinary solid strokes. Brush-library version 5 extends version 4 with the
 active map followed by one map per bristle preset, using the same binary tip records.
+
+### Isolated merge operations (MLT version 20)
+
+A layer with isolated paint requires version 20. Older builds reject this
+version. Autosave pauses when opening an older file that still needs
+isolation after conversion. Save a separate copy to retain compatibility.
+
+After each layer's effects, write an `int32` operation count, followed by
+that many records in postfix order. Each record contains its consecutive
+`int32` ID starting at 1, an `int32` span, `float32` opacity in [0, 1],
+an `int64` effect count and the existing effect records. A span counts
+immediately preceding records consumed by this operation. It must cover
+whole results. A span of zero starts with transparent paint.
+
+One `int32` operation ID per saved stroke follows the records. Composite
+the inputs in order, draw that ID's strokes in storage order, apply its
+effects and opacity once, then make the result available to later operations.
+Composite the remaining results in order and draw ID zero strokes on top
+before applying the layer's own effects and opacity. An eraser inside a
+range leaves earlier independent results intact. A new eraser acts on
+the combined paint. Merge Down still clears undo and pauses autosave.
+
+Brush records and footers follow version 19. With no embedded bristles,
+the required SPK1 footer has zero maps and zero references.
 
 ### Retired bitmap tips (MLT versions 15–19)
 

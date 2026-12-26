@@ -599,7 +599,6 @@ namespace layer
     {
         for ( LayerGroup* group = groups; group; group = group->next ) {
             if ( group->id == id ) { return group; }
-            if ( LayerGroup* found = find_group(group->children, id) ) { return found; }
         }
         return NULL;
     }
@@ -608,20 +607,8 @@ namespace layer
     group_count(LayerGroup* groups)
     {
         i32 count = 0;
-        for ( LayerGroup* group = groups; group; group = group->next ) {
-            count += 1 + group_count(group->children);
-        }
+        for (; groups; groups = groups->next) ++count;
         return count;
-    }
-
-    i32
-    group_depth(LayerGroup* groups)
-    {
-        i32 depth = 0;
-        for ( LayerGroup* group = groups; group; group = group->next ) {
-            depth = max(depth, 1 + group_depth(group->children));
-        }
-        return depth;
     }
 
     i64

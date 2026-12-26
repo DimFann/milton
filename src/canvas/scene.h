@@ -91,6 +91,12 @@ struct Layer {
     // In a snapshot, children precede their parent in paint order.
     unsigned depth = 0;
     std::vector<std::int64_t> extra_blurs;
+    bool keep = false;  // Apply opacity in place for the next range.
+    bool under = false; // Composite behind the suspended accumulator.
+    // Immutable editor snapshots pack each range contiguously. General
+    // framework scenes can still interleave strokes from several layers.
+    std::size_t first = 0, limit = ~std::size_t(0);
+    std::size_t end(std::size_t count) const { return limit < count ? limit : count; }
 };
 
 using StrokeRef = std::shared_ptr<const Stroke>;

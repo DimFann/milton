@@ -593,7 +593,7 @@ selection_draw_overlay(Milton* milton)
     }
 
     if ( milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED ) {
-        const char* msg = "Autosave paused - press Ctrl+S to save";
+        const char* msg = loc(TXT_autosave_paused);
         ImVec2 ts = ImGui::CalcTextSize(msg);
         ImVec2 ds = ImGui::GetIO().DisplaySize;
         f32 top = (milton->gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f) + ui * 6;

@@ -523,7 +523,12 @@ void
 milton_new_layer_with_id(Milton* milton, i32 new_id)
 {
     CanvasState* canvas = milton->canvas;
-    Layer* layer = arena_alloc_elem(&canvas->arena, Layer);
+    Layer* layer = canvas->merged_free;
+    if (layer) {
+        canvas->merged_free = layer->next;
+        layer->prev = layer->next = nullptr;
+        layer->effects = nullptr;
+    } else layer = arena_alloc_elem(&canvas->arena, Layer);
     {
         layer->id = new_id;
         layer->flags = LayerFlags_VISIBLE;

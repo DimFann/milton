@@ -26,9 +26,9 @@ test_legacy_resolution_migration()
     group_effect.blur.original_scale = 1024;
     layer->effects = &effect;
     LayerGroup parent = {}, child = {};
-    parent.children = &child;
+    parent.span = 1; child.next = &parent;
     child.effects = &group_effect;
-    layer->groups = &parent;
+    layer->groups = &child;
     v2l points[] = {{-100, 200}, {500, -600}};
     f32 pressures[] = {0.25f, 0.75f};
     f32 angles[] = {0.3f, 0.8f};

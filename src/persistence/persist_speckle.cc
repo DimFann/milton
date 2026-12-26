@@ -37,7 +37,7 @@ write_speckle_maps_footer(CanvasState* canvas, FILE* file)
     }
     const u32 count = (u32)maps.size();
     const u64 refs = references.size();
-    if ( !count || count > 4096
+    if ( count > 4096
          || !write_data(&SPECKLE_MAPS_FOOTER_MAGIC, sizeof(u32), 1, file)
          || !write_data(&count, sizeof(count), 1, file) ) { return false; }
     for ( const SpeckleMap* map : maps ) {
@@ -53,10 +53,10 @@ write_speckle_maps_footer(CanvasState* canvas, FILE* file)
 }
 
 static bool
-read_speckle_maps_footer(CanvasState* canvas, FILE* file)
+read_speckle_maps_footer(CanvasState* canvas, FILE* file, bool allow_empty = false)
 {
     u32 count = 0;
-    if ( !fread_checked(&count, sizeof(count), 1, file) || !count || count > 4096 ) { return false; }
+    if ( !fread_checked(&count, sizeof(count), 1, file) || (!count && !allow_empty) || count > 4096 ) { return false; }
     std::vector<const SpeckleMap*> maps;
     for ( u32 i = 0; i < count; ++i ) {
         SpeckleMap map = {};
@@ -67,7 +67,7 @@ read_speckle_maps_footer(CanvasState* canvas, FILE* file)
     }
     u64 strokes = 0, refs = 0;
     for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) { strokes += layer->strokes.count; }
-    if ( !fread_checked(&refs, sizeof(refs), 1, file) || !refs || refs > strokes ) { return false; }
+    if ( !fread_checked(&refs, sizeof(refs), 1, file) || (!refs != !count) || refs > strokes ) { return false; }
     for ( u64 i = 0; i < refs; ++i ) {
         i32 id = 0;
         i64 index = 0;

@@ -43,6 +43,7 @@ class ComputeCanvas {
     struct Bin {
         std::vector<Word> words;
         Word last = 0, count = 0;
+        std::uint64_t occupied = 0;
         float floor_alpha=0,peak_alpha=0;
     };
 
@@ -124,11 +125,11 @@ class ComputeCanvas {
         clips.resize(bounds.size());
         for (size_t i=scene.layers.size();i>0;--i) {
             auto& layer=scene.layers[i-1];
-            Rect input=reads[layer.depth];
+            Rect input=reads[layer.depth+(layer.keep ? 1 : 0)];
             if (layer.blur) input=input.grow(composite::kernel(layer.blur,view)).intersect(outer);
             for (auto radius : layer.extra_blurs)
                 input=input.grow(composite::kernel(radius,view)).intersect(outer);
-            for (size_t j=scene.strokes.size();j>skip_strokes;--j) {
+            for (size_t j=layer.end(scene.strokes.size());j>skip_strokes && j>layer.first;--j) {
                 auto& s=*scene.strokes[j-1];
                 if (s.layer!=layer.id) continue;
                 if (!building && !runs.empty() && run_ids[j-1]>=0) {

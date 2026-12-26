@@ -51,6 +51,7 @@ struct CanvasTile
 struct TileLayer
 {
     Layer* layer;
+    unsigned live_slots;
     DArray<TileStrokeKey> strokes;
     DArray<ReplayCacheEffect> effects;
 };
@@ -194,6 +195,11 @@ gpu_clear_tile_cache(RenderBackend* r)
     tile_scene_release(cache);
     release(&cache->layers);
     RenderBackend* w = &cache->worker;
+    for (const auto& group : w->group_textures) {
+        GLuint textures[] = {group.canvas,group.paint,group.eraser};
+        glDeleteTextures(3,textures);
+    }
+    release(&w->group_textures);
     release(&w->clip_array);
     release(&w->replay_elements);
     release(&w->replay_effects);
@@ -387,18 +393,21 @@ gpu_present_tile_transition(RenderBackend* r, bool saved_preview, bool preview, 
 }
 
 static bool
-tile_workspace(RenderBackend* r, int size)
+tile_workspace(RenderBackend* r, int size, unsigned slots)
 {
     CanvasTileCache* cache = r->tiles;
     RenderBackend* w = &cache->worker;
-    if ( w->width >= size && w->height >= size ) { return true; }
+    u64 surfaces = 10 + 3 * slots;
+    if (w->width >= size && w->height >= size &&
+        u64(w->width)*w->height*gl::color_texture_bytes_per_pixel(w->color_format)*surfaces
+            <= CANVAS_TILE_WORKSPACE_BUDGET) return true;
     int rounded = ((size + 127) / 128) * 128;
     u64 pixel_bytes = gl::color_texture_bytes_per_pixel(w->color_format);
     u64 rounded_bytes = (u64)rounded * rounded * pixel_bytes;
-    if ( rounded_bytes * 10 <= CANVAS_TILE_WORKSPACE_BUDGET ) { size = rounded; }
+    if ( rounded_bytes * surfaces <= CANVAS_TILE_WORKSPACE_BUDGET ) { size = rounded; }
     // Include lazily allocated opacity/blur intermediates in the workspace allowance.
     u64 bytes = (u64)size * size * pixel_bytes;
-    if ( bytes * 10 > CANVAS_TILE_WORKSPACE_BUDGET
+    if ( bytes * surfaces > CANVAS_TILE_WORKSPACE_BUDGET
          || size > r->viewport_limits[0] || size > r->viewport_limits[1] ) {
         cache->failed = true;
         return false;
@@ -527,7 +536,9 @@ tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int padding, boo
     marker.flags = RenderElementFlags_LAYER;
     marker.layer_alpha = 1;
     marker.effects = cache->layers[layer_index].layer->effects;
-    push(&w->clip_array, marker);
+    auto* layer = cache->layers[layer_index].layer;
+    if (layer->groups) marker.layer_alpha = layer->alpha;
+    gpu_finish_ranges(&w->clip_array,0,layer,marker);
     gpu_render_canvas(w, 0, 0, size, size);
     glBindFramebufferEXT(GL_FRAMEBUFFER, cache->fbo);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile.paint, 0);
@@ -537,7 +548,7 @@ tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int padding, boo
     glDisable(GL_DEPTH_TEST);
     float a = (float)(padding - 1) / size;
     float b = (float)(padding + CANVAS_TILE_SIZE + 1) / size;
-    tile_quad(r, w->tile_paint_texture, -1, 1, 1, -1, a, 1 - a, b, 1 - b);
+    tile_quad(r, layer->groups ? w->canvas_texture : w->tile_paint_texture, -1, 1, 1, -1, a, 1 - a, b, 1 - b);
     tile.paint_valid = true;
 #if defined(TESTING)
     ++r->tile_builds;
@@ -569,7 +580,9 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
     bounds.left -= expansion * scale; bounds.right += expansion * scale;
     bounds.top -= expansion * scale; bounds.bottom += expansion * scale;
     DArray<TileStrokeKey> keys = {};
-    bool lower_paint = false;
+    // Grouped tiles cache the exact composite, including the backdrop,
+    // so rounding stays identical to synchronous replay.
+    bool lower_paint = scene.layer->groups != nullptr;
     // Reverse chronological expansion includes the input footprint of every dependent blur.
     for ( i64 i = scene.strokes.count; i-- > 0; ) {
         const TileStrokeKey& key = scene.strokes[i];
@@ -602,6 +615,7 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
     for ( i64 i = 0; paint_matches && i < scene.effects.count; ++i ) {
         paint_matches = memcmp(&previous.effects[i], &scene.effects[i], sizeof(ReplayCacheEffect)) == 0;
     }
+    if (scene.layer->groups && previous.alpha != scene.layer->alpha) paint_matches = false;
     bool background_matches = memcmp(&previous.background, &r->background_color, sizeof(v3f)) == 0;
     DArray<TileDependency> dependencies = {};
     bool dependencies_ready = true;
@@ -642,7 +656,7 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
 #endif
     } else if ( dependencies_ready && !cache->failed && tile_time_available(cache) ) {
         int padding = (int)min(expansion + 2, (i64)1000000);
-        if ( tile_workspace(r, CANVAS_TILE_SIZE + 2 * padding) ) {
+        if ( tile_workspace(r, CANVAS_TILE_SIZE + 2 * padding,scene.live_slots) ) {
             if ( !tile.texture ) {
                 tile.texture = gl::new_color_texture(CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE, r->color_format);
                 tile.paint = gl::new_color_texture(CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE, r->color_format);
@@ -671,7 +685,7 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
             glEnable(GL_BLEND);
             glBlendEquation(GL_FUNC_ADD);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            gpu_fill_with_texture(r, scene.layer->alpha);
+            gpu_fill_with_texture(r, scene.layer->groups ? 1 : scene.layer->alpha);
             glDisable(GL_BLEND);
             u8 pixel[4];
             glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
@@ -780,13 +794,6 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
         if ( r->tiles ) { r->tiles->pending = false; }
         return false;
     }
-    // Layer tiles do not encode nested compositing scopes; use the reference replay.
-    for ( Layer* layer = r->tile_root; layer; layer = layer->next ) {
-        if ( (layer->flags & LayerFlags_VISIBLE) && layer->groups ) {
-            if ( r->tiles ) { r->tiles->pending = false; }
-            return false;
-        }
-    }
     if ( !r->tiles ) {
         r->tiles = (CanvasTileCache*)mlt_calloc(1, sizeof(CanvasTileCache), "Canvas tiles");
         CanvasTileCache* cache = r->tiles;
@@ -823,20 +830,41 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
         if ( !(layer->flags & LayerFlags_VISIBLE) ) { continue; }
         TileLayer scene = {};
         scene.layer = layer;
+        std::vector<std::vector<Stroke*>> ranges;
+        if (layer->groups) {
+            auto steps = merge_schedule(layer->groups);
+            ranges.resize(steps.size());
+            for (auto step : steps)
+                if (step.depth>scene.live_slots) scene.live_slots=step.depth;
+        }
         StrokeIterator iterator = {};
         i64 position = 0;
-        for ( Stroke* stroke = stroke_iter_init(&layer->strokes, &iterator); stroke;
-              stroke = stroke_iter_next(&iterator), ++position ) {
-            push(&scene.strokes, tile_stroke_key(stroke, position));
+        for (auto* stroke=stroke_iter_init(&layer->strokes,&iterator); stroke; stroke=stroke_iter_next(&iterator)) {
+            if (layer->groups) ranges[stroke->group_id].push_back(stroke);
+            else push(&scene.strokes,tile_stroke_key(stroke,position++));
         }
+        // Reverse filter dependency walks require logical paint order,
+        // ending with strokes applied to the combined layer (range zero).
+        for (size_t i=1; i<=ranges.size(); ++i)
+            for (auto* stroke : ranges[i%ranges.size()])
+                push(&scene.strokes,tile_stroke_key(stroke,position++));
         if ( r->tile_working->layer_id == layer->id && r->tile_working->num_points > 0
              && !(r->tile_working->flags & StrokeFlag_CUT) ) {
             TileStrokeKey key = tile_stroke_key(r->tile_working, position);
+            key.bounds = bounding_box_for_stroke(r->tile_working);
             key.revision = cache->frame;
             push(&scene.strokes, key);
         }
         for ( LayerEffect* effect = layer->effects; effect; effect = effect->next ) {
             push(&scene.effects, ReplayCacheEffect{effect->type, effect->enabled, effect->blur.original_scale, effect->blur.kernel_size});
+        }
+        for (auto* op = layer->groups; op; op = op->next) {
+            // Negative type identifies an operation boundary in the cache key.
+            int alpha;
+            memcpy(&alpha,&op->alpha,sizeof(alpha));
+            push(&scene.effects,ReplayCacheEffect{-1,op->id,op->span,alpha});
+            for (auto* fx = op->effects; fx; fx = fx->next)
+                push(&scene.effects,ReplayCacheEffect{fx->type,fx->enabled,fx->blur.original_scale,fx->blur.kernel_size});
         }
         push(&cache->layers, scene);
     }

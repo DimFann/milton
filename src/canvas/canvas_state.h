@@ -103,6 +103,7 @@ struct CanvasState
     i32         layer_guid;  // to create unique ids;
     Layer*      root_layer;
     Layer*      working_layer;
+    Layer*      merged_free; // Reuse detached layer buckets within this document.
 
     DArray<HistoryElement> history;
     DArray<HistoryElement> redo_stack;

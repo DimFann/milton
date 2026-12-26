@@ -118,24 +118,6 @@ opt_footprint_bounds(Stroke* stroke, double scale)
 }
 
 static b32
-opt_group_contains(LayerGroup* groups, i32 id)
-{
-    for ( LayerGroup* g = groups; g; g = g->next ) {
-        if ( g->id == id || opt_group_contains(g->children, id) ) { return true; }
-    }
-    return false;
-}
-
-static b32
-opt_group_has_effects(LayerGroup* groups)
-{
-    for ( LayerGroup* g = groups; g; g = g->next ) {
-        if ( g->effects || opt_group_has_effects(g->children) ) { return true; }
-    }
-    return false;
-}
-
-static b32
 opt_paths_overlap(Stroke* a, Stroke* b, double scale, u32 start, b32* timed_out)
 {
     double ra = (double)a->brush.radius;
@@ -425,13 +407,13 @@ opt_prune_complex_eraser(Milton* milton, OptLayer* plan, i64 index)
     if ( !(eraser->flags & StrokeFlag_ERASER) || eraser->num_points <= 0 ) { return; }
     if ( g_opt.scope == OptScope_VIEW
          && !opt_in_view(milton->view, opt_bounds(eraser, (double)milton->view->scale)) ) { return; }
-    LayerGroup* children = plan->layer->groups;
-    if ( eraser->group_id ) {
-        LayerGroup* group = layer::find_group(plan->layer->groups, eraser->group_id);
-        if ( !group ) { return; }
-        children = group->children;
-    }
-    if ( opt_group_has_effects(children) ) { return; }
+    // Only results consumed by this operation can be erased here.
+    auto* operations = plan->layer->groups;
+    auto* op = eraser->group_id ? layer::find_group(operations, eraser->group_id) : nullptr;
+    if (eraser->group_id && !op) return;
+    int first = op ? op->id - op->span : 1;
+    for (auto* g = operations; g != op; g = g->next)
+        if (g->id >= first && g->effects) return;
 
     double scale = opt_proof_scale(milton);
     OptBounds eb = plan->bounds[index];
@@ -441,7 +423,7 @@ opt_prune_complex_eraser(Milton* milton, OptLayer* plan, i64 index)
         Stroke* earlier = get(&plan->layer->strokes, i);
         if ( earlier->num_points <= 0 || (earlier->flags & StrokeFlag_ERASER) ) { continue; }
         b32 in_scope = earlier->group_id == eraser->group_id
-                       ? i < index : opt_group_contains(children, earlier->group_id);
+                       ? i < index : (earlier->group_id >= first && (!op || earlier->group_id < op->id));
         if ( !in_scope || !opt_intersects(eb, plan->bounds[i]) ) { continue; }
         b32 timed_out = false;
         if ( opt_paths_overlap(eraser, earlier, scale, start, &timed_out) ) {

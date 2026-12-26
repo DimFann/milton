@@ -362,7 +362,13 @@ void main() {
             vec4 layer=loadLayer(depth,n,pos);
             if (checkpoint==2 && depth==1 && core) paint[outPixel.y*pitch+outPixel.x]=layer;
             layer.a*=number(index+1);
-            storeLayer(depth-1,n,pos,over(loadLayer(depth-1,n,pos),layer,false));
+            uint action=data[index+2];
+            if (action==1u) {
+                storeLayer(depth,n,pos,layer);
+                continue;
+            }
+            vec4 parent=loadLayer(depth-1,n,pos);
+            storeLayer(depth-1,n,pos,action==2u ? over(layer,parent,false) : over(parent,layer,false));
             storeLayer(depth,n,pos,vec4(0));
         } else {
             depth-=128;

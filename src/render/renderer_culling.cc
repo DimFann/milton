@@ -1,6 +1,61 @@
 // Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
+static void
+gpu_finish_ranges(DArray<RenderElement>* clip, i64 start, Layer* l, RenderElement marker)
+{
+    if (!l->groups) {
+        push(clip,marker);
+        return;
+    }
+    auto steps = merge_schedule(l->groups);
+    std::vector<std::vector<RenderElement>> ranges(steps.size());
+    for (i64 i=start; i<clip->count; ++i) {
+        const auto& e = (*clip)[i];
+        ranges[e.group_id].push_back(e);
+    }
+    // Empty ranges and their effects cannot contribute to this tile.
+    // Keep operations with painted inputs even if they have no own ink.
+    std::vector<int> painted(steps.size());
+    for (size_t i=1; i<steps.size(); ++i)
+        painted[i] = painted[i-1] + int(!ranges[i].empty());
+    clip->count = start;
+    unsigned depth = 0;
+    bool seeded = false;
+    for (auto step : steps) {
+        auto* op = step.op;
+        if (op && painted[op->id] == painted[op->id-op->span-1]) continue;
+        bool resumed = depth > step.depth;
+        while (depth < step.depth) {
+            RenderElement begin = {};
+            begin.flags = RenderElementFlags_GROUP_BEGIN;
+            if (seeded) begin.flags |= RenderElementFlags_KEEP;
+            seeded = false;
+            push(clip,begin);
+            ++depth;
+        }
+        if (resumed) {
+            RenderElement resume = {};
+            resume.flags = RenderElementFlags_GROUP_RESUME;
+            push(clip,resume);
+            --depth;
+        }
+        auto& strokes = ranges[op ? op->id : 0];
+        for (const auto& stroke : strokes) push(clip,stroke);
+        auto finish = marker;
+        if (op) {
+            finish.layer_alpha = op->alpha;
+            finish.effects = op->effects;
+        }
+        if (step.keep) finish.flags |= RenderElementFlags_KEEP;
+        if (step.under) finish.flags |= RenderElementFlags_UNDER;
+        if (resumed && strokes.empty() && finish.layer_alpha == 1 && !finish.effects && !step.keep && !step.under)
+            finish.flags |= RenderElementFlags_GROUP_COMPOSITE;
+        push(clip,finish);
+        seeded = step.keep;
+    }
+}
+
 bool
 gpu_needs_navigation_preview(RenderBackend* r)
 {
@@ -223,39 +278,9 @@ gpu_clip_strokes_and_update(Arena* arena,
                 }
             }
 
-            if ( l->groups ) {
-                DArray<RenderElement> strokes = {};
-                for ( i64 i = layer_start; i < clip_array->count; ++i ) { push(&strokes, (*clip_array)[i]); }
-                clip_array->count = layer_start;
-                auto emit = [&](auto&& self, LayerGroup* children, i32 group_id, float alpha, LayerEffect* effects) -> void {
-                    if ( children ) {
-                        RenderElement begin = {};
-                        begin.flags = RenderElementFlags_GROUP_BEGIN;
-                        push(clip_array, begin);
-                        for ( LayerGroup* child = children; child; child = child->next ) {
-                            self(self, child->children, child->id, child->alpha, child->effects);
-                        }
-                        RenderElement resume = {};
-                        resume.flags = RenderElementFlags_GROUP_RESUME;
-                        push(clip_array, resume);
-                    }
-                    i64 own_strokes = 0;
-                    for ( const RenderElement& stroke : strokes ) {
-                        if ( stroke.group_id == group_id ) { push(clip_array, stroke); ++own_strokes; }
-                    }
-                    RenderElement marker = layer_element;
-                    marker.layer_alpha = alpha;
-                    marker.effects = effects;
-                    if ( children && !own_strokes && alpha == 1 && !effects ) {
-                        marker.flags |= RenderElementFlags_GROUP_COMPOSITE;
-                    }
-                    push(clip_array, marker);
-                };
-                emit(emit, l->groups, 0, l->alpha, l->effects);
-                release(&strokes);
-            } else {
-                push(clip_array, layer_element);
-            }
+            layer_element.layer_alpha = l->alpha;
+            layer_element.effects = l->effects;
+            gpu_finish_ranges(clip_array,layer_start,l,layer_element);
             auto* p = &(*clip_array)[clip_array->count - 1];
             p->layer_alpha = l->alpha;
             p->effects = l->effects;

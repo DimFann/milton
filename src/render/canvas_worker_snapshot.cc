@@ -16,7 +16,7 @@ struct CanvasSnapshotLayer
     DArray<ReplayCacheEffect> effects;
     struct Group
     {
-        i32 id, parent;
+        i32 id, span;
         float alpha;
         i64 first_effect, effect_count;
     };
@@ -380,12 +380,12 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
 
 static bool
 canvas_snapshot_groups_match(const CanvasSnapshotLayer& old, LayerGroup* groups,
-                             i32 parent, i64* index, i64* effect_index)
+                             i64* index, i64* effect_index)
 {
     for ( LayerGroup* group = groups; group; group = group->next ) {
         if ( *index >= old.groups.count ) { return false; }
         const CanvasSnapshotLayer::Group& key = old.groups.data[(*index)++];
-        if ( key.id != group->id || key.parent != parent || key.alpha != group->alpha
+        if ( key.id != group->id || key.span != group->span || key.alpha != group->alpha
              || key.first_effect != *effect_index ) { return false; }
         i64 start = *effect_index;
         for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) {
@@ -393,18 +393,17 @@ canvas_snapshot_groups_match(const CanvasSnapshotLayer& old, LayerGroup* groups,
             ReplayCacheEffect value = {effect->type, effect->enabled, effect->blur.original_scale, effect->blur.kernel_size};
             if ( memcmp(&value, &old.group_effects.data[(*effect_index)++], sizeof(value)) != 0 ) { return false; }
         }
-        if ( key.effect_count != *effect_index - start
-             || !canvas_snapshot_groups_match(old, group->children, group->id, index, effect_index) ) { return false; }
+        if ( key.effect_count != *effect_index - start ) { return false; }
     }
     return true;
 }
 
 static void
-canvas_snapshot_copy_groups(CanvasSnapshotLayer* snapshot, LayerGroup* groups, i32 parent)
+canvas_snapshot_copy_groups(CanvasSnapshotLayer* snapshot, LayerGroup* groups)
 {
     for ( LayerGroup* group = groups; group; group = group->next ) {
         CanvasSnapshotLayer::Group key = {};
-        key.id = group->id; key.parent = parent; key.alpha = group->alpha;
+        key.id = group->id; key.span = group->span; key.alpha = group->alpha;
         key.first_effect = snapshot->group_effects.count;
         for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) {
             push(&snapshot->group_effects, ReplayCacheEffect{effect->type, effect->enabled,
@@ -412,7 +411,6 @@ canvas_snapshot_copy_groups(CanvasSnapshotLayer* snapshot, LayerGroup* groups, i
         }
         key.effect_count = snapshot->group_effects.count - key.first_effect;
         push(&snapshot->groups, key);
-        canvas_snapshot_copy_groups(snapshot, group->children, group->id);
     }
 }
 
@@ -445,7 +443,7 @@ canvas_snapshot_matches(CanvasSnapshot* scene, RenderBackend* r)
         }
         if ( effect_index != old.effects.count ) { return false; }
         i64 group_index = 0, group_effect = 0;
-        if ( !canvas_snapshot_groups_match(old, layer->groups, 0, &group_index, &group_effect)
+        if ( !canvas_snapshot_groups_match(old, layer->groups, &group_index, &group_effect)
              || group_index != old.groups.count || group_effect != old.group_effects.count ) { return false; }
     }
     if ( index != scene->layers.count ) { return false; }
@@ -482,7 +480,7 @@ canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
             push(&layer.effects, ReplayCacheEffect{effect->type, effect->enabled,
                                                   effect->blur.original_scale, effect->blur.kernel_size});
         }
-        canvas_snapshot_copy_groups(&layer, source->groups, 0);
+        canvas_snapshot_copy_groups(&layer, source->groups);
         push(&scene->layers, layer);
     }
     if ( r->tile_working->num_points ) {
@@ -509,7 +507,7 @@ canvas_snapshot_continues_drawing(CanvasSnapshot* previous, CanvasSnapshot* scen
         for ( i64 j = 0; j < old.groups.count; ++j ) {
             const CanvasSnapshotLayer::Group& a = old.groups[j];
             const CanvasSnapshotLayer::Group& b = next.groups[j];
-            if ( a.id != b.id || a.parent != b.parent || a.alpha != b.alpha
+            if ( a.id != b.id || a.span != b.span || a.alpha != b.alpha
                  || a.first_effect != b.first_effect || a.effect_count != b.effect_count ) { return false; }
         }
         for ( i64 j = 0; j < old.group_effects.count; ++j ) {

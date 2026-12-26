@@ -198,14 +198,23 @@ struct PortableCanvas {
         for (auto* l=m->canvas->root_layer; l; l=l->next) {
             if (!(l->flags & LayerFlags_VISIBLE) || !l->alpha) continue;
             if (selected && l->id!=selection->layer_id) continue;
-            auto emit = [&](auto&& self, LayerGroup* children, int group, float alpha,
-                            LayerEffect* effects, unsigned depth) -> void {
-                if (depth > 64) { incomplete = true; return; }
-                for (auto* g=children; g; g=g->next)
-                    self(self,g->children,g->id,g->alpha,g->effects,depth+1);
+            auto steps = merge_schedule(l->groups);
+            std::vector<std::vector<Stroke*>> ranges(steps.size());
+            StrokeIterator iter{};
+            int cursor = 0;
+            for (auto* s=stroke_iter_init(&l->strokes,&iter); s; s=stroke_iter_next(&iter))
+                if (moving_stroke(selection,l,iter.i,cursor)==selected) ranges[s->group_id].push_back(s);
+            for (auto step : steps) {
+                auto* op = step.op;
+                int group = op ? op->id : 0;
+                float alpha = op ? op->alpha : l->alpha;
+                auto* effects = op ? op->effects : l->effects;
                 const unsigned id = unsigned(scene->layers.size());
                 mlt::Layer layer{id,{},alpha,true};
-                layer.depth = depth;
+                layer.depth = step.depth;
+                layer.first = scene->strokes.size();
+                layer.keep = step.keep;
+                layer.under = step.under;
                 for (auto* fx=effects; fx; fx=fx->next) if (fx->enabled) {
                     if (fx->type != LayerEffectType_BLUR) { incomplete = true; continue; }
                     auto radius = std::int64_t(fx->blur.original_scale)*fx->blur.kernel_size/2;
@@ -213,15 +222,10 @@ struct PortableCanvas {
                     else layer.extra_blurs.push_back(radius);
                 }
                 scene->layers.push_back(std::move(layer));
-                StrokeIterator iter{};
-                int cursor=0;
-                for (auto* s=stroke_iter_init(&l->strokes,&iter); s; s=stroke_iter_next(&iter)) {
-                    if (s->group_id==group && moving_stroke(selection,l,iter.i,cursor)==selected)
-                        append(*s,id,false);
-                }
+                for (auto* s : ranges[group]) append(*s,id,false);
                 if (!selected && !group && l == m->canvas->working_layer) append(m->working_stroke,id,true);
-            };
-            emit(emit,l->groups,0,l->alpha,l->effects,0);
+                scene->layers.back().limit = scene->strokes.size();
+            }
         }
         if (!has_working) working = {};
         entries.resize(index);

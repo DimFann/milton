@@ -665,21 +665,21 @@ test_optimize()
     reset_canvas();
     layer = milton.canvas->working_layer;
     LayerGroup sibling = {}, parent = {}, child = {};
-    sibling.id = 1; sibling.alpha = 1; sibling.next = &parent;
-    parent.id = 2; parent.alpha = 1; parent.children = &child;
-    child.id = 3; child.alpha = 1;
+    sibling.id = 1; sibling.alpha = 1; sibling.next = &child;
+    parent.id = 3; parent.alpha = 1; parent.span = 1; child.next = &parent;
+    child.id = 2; child.alpha = 1;
     layer->groups = &sibling;
     auto add_group = [&](int group, u32 flags, int y) {
         add(layer, flags, {1, 0, 0}, 1, 4, {40, y}, {280, y});
         get(&layer->strokes, layer->strokes.count - 1)->group_id = group;
     };
     add_group(1, StrokeFlag_DISTANCE_TO_OPACITY, 80);
-    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 80);
-    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 160);
-    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
-    add_group(2, StrokeFlag_BLUR | StrokeFlag_DISTANCE_TO_OPACITY, 240);
-    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
-    add_group(3, StrokeFlag_DISTANCE_TO_OPACITY, 160);
+    add_group(3, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 80);
+    add_group(3, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 160);
+    add_group(3, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
+    add_group(3, StrokeFlag_BLUR | StrokeFlag_DISTANCE_TO_OPACITY, 240);
+    add_group(3, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
+    add_group(2, StrokeFlag_DISTANCE_TO_OPACITY, 160);
     u8* group_before = (u8*)mlt_calloc(image_bytes * 3, 1, "Optimize group reference");
     u8* group_after = (u8*)mlt_calloc(image_bytes, 1, "Optimize group result");
     for ( int z = 0; z < 3; ++z ) {
@@ -731,11 +731,11 @@ test_optimize()
     layer = milton.canvas->working_layer;
     LayerGroup effect_parent = {}, effect_child = {};
     LayerEffect effect = {};
-    effect_parent.id = 1; effect_parent.alpha = 1; effect_parent.children = &effect_child;
-    effect_child.id = 2; effect_child.alpha = 1; effect_child.effects = &effect;
-    layer->groups = &effect_parent;
-    add_group(2, 0, 80);
-    add_group(1, StrokeFlag_ERASER, 240);
+    effect_parent.id = 2; effect_parent.alpha = 1; effect_parent.span = 1; effect_child.next = &effect_parent;
+    effect_child.id = 1; effect_child.alpha = 1; effect_child.effects = &effect;
+    layer->groups = &effect_child;
+    add_group(1, 0, 80);
+    add_group(2, StrokeFlag_ERASER, 240);
     begin(OptScope_LAYER);
     finish();
     check(g_opt.removed_erasers == 0 && layer->strokes.count == 2,

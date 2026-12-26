@@ -1,7 +1,7 @@
 # SDL3 framework roadmap
 
 See [rendering priorities](TODO_LIMITS.md) for GPU work on both backends.
-Start with the remaining Merge Down limits for isolated effects. Keep MLT
+Start with shared tile planning and GPU recovery. Keep MLT
 as the editor format. The frozen MLTA draft is only for existing example files.
 
 ## Framework and editor
@@ -111,7 +111,7 @@ The custom callback replaces built-in compositing and owns any effect logic.
 | Operation | Current implementation |
 | --- | --- |
 | Round, rounded rectangle, bristle, eraser | Shared pressure and sampling rules. Vulkan sweeps large rectangle tips continuously. Bristle buildup and spacing can differ from OpenGL. |
-| Layer and group opacity, preserve opacity | Compute with scratch storage for deeper stacks. The editor limits isolated groups to depth 64. |
+| Layer and group opacity, preserve opacity | Both renderers schedule flat merge operations. Vulkan spills extra live results to GPU scratch storage. |
 | Stroke masks and selection fills | Test even-odd polygon coverage per pixel. Intersect chained masks, including inverted regions. |
 | Brush blur and opacity smoothing | Use Gaussian weights with the OpenGL brush sigma (one sixth of the projected radius). Only bins under the brush and its sampling margin pause for filtering. |
 | Layer blur | Use separable box weights with fractional outer taps. |

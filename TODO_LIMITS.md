@@ -1,10 +1,9 @@
 # Rendering limits and priorities
 
-**Current priority** is removing the remaining dependency on merge history
-for isolated effects. Plain paint now compacts into a single editable layer.
-The sections below distinguish implemented behavior from open work.
-Keep copies when sharing edits with older builds. Extended mask chains and
-strokes with more than 2,048 points can exceed their MLT reader limits.
+**Current priority** is shared tile planning and GPU recovery.
+Isolated merges now use MLT version 20. Keep a copy when sharing drawings
+with older builds. Extended mask chains and strokes with more than 2,048
+points can also exceed older reader limits.
 
 ## GPU-first plan
 
@@ -17,7 +16,6 @@ extensions until profiling identifies a need.
 
 | Order | Deliverable | Why now |
 | --- | --- | --- |
-| P0 | Remove the depth and count limits for isolated merges | OpenGL still bypasses tile caching for isolated groups. |
 | P1 | Share tile planning, invalidation and GPU recovery | Keep a single expensive tile from stalling opening, drawing or navigation. |
 | P2 | Stream oversized masks and cache coverage | One contour can still exhaust a command page. |
 | P3 | Resolve blur dependencies across tiles | Both renderers need this for accurate previews and seamless tiled exports. |
@@ -57,94 +55,31 @@ Vulkan with OpenGL disabled and distinguish deliberately forced recovery.
   workloads into repeatable synthetic comparisons. Keep private MLT files
   out of the repository. Set tolerances per effect for both precision modes,
   including masks, blending, bristles, transparent edges and exports.
+- [ ] Compare coverage at round stroke caps on both backends. The edge
+  difference is visible even on a single stroke. Measure accumulated
+  rounding separately with repeated fractional opacity in the merge
+  fixtures, especially on RGBA8 OpenGL surfaces.
 - [ ] Measure peak GPU memory, cache eviction, transfer volume and worst
   frame gaps under sustained edits, many layers and video export. Compare
   against each backend's own baseline and OpenGL navigation latency.
 
-## Merge Down today
+## Merge Down
 
 [Merge Down](src/canvas/selection/selection_erase.cc) appends compatible
-upper paint directly. Loading MLT also collapses ordered plain groups and
-removes redundant neutral wrappers. The existing undo reset remains.
-Tests cover 1,000 plain merges and compare isolated erasers, effects,
-opacity, nested merges, export and reopened files against reference pixels.
+paint directly. When effects need isolation, a [flat program](src/canvas/merge_program.cc)
+keeps one editable stroke store. Both backends use the same order of operations.
+A long one-sided chain can reuse one temporary level. A balanced tree needs
+logarithmically many live levels. Each OpenGL level uses three scratch textures.
+Vulkan uses local storage for the first nine entries and GPU scratch for the rest.
 
-| Trigger | Behavior |
-| --- | --- |
-| Ordinary full-opacity source-over paint without effects | No new group or extra surface. Further compatible merges remain flat. |
-| An operation needs isolated input | The result keeps groups. OpenGL uses GPU replay with three temporary textures per active depth. Keep this path until grouped tile rendering matches pen, eraser and blur previews exactly. |
-| More than nine live Vulkan stack entries | Additional layers spill to GPU scratch planes. Small cores preserve space for deeper stacks. Depths 7, 8, 9 and 64 are tested. |
-| A non-append merge would exceed depth 64 or 4,096 groups before compaction | The editor still refuses it. The current recursive reader and renderer need bounds. A flat operation format is still needed to remove both checks safely. |
+The old 64-level and 4,096-record checks apply only when validating legacy
+files. [MLT version 20](milton_file_format.md) stores operation spans and
+stroke references. Loading earlier files compiles the program in memory.
+The [merge tests](src/tests/tests_tile_merge.cc) cover both accumulation
+directions and a balanced 4,096-layer case.
 
-## P0 — Remove merge limits for isolated effects
-
-**Target** — keep one stroke store and one ordered list of drawing operations
-per layer. Eliminate persistent parent/child groups, per-merge wrappers and
-fixed merge-depth limits. Preserve infinite zoom, transparent exports and
-stroke editing. Do not bake the drawing into a fixed-resolution bitmap.
-
-### Why isolated effects need a separate operation
-
-Some artwork needs an isolation boundary. Consider blue paint below red
-paint with an erased hole. The hole must show blue. Replaying the eraser
-directly on the combined strokes would erase blue too. Similarly, applying
-50% layer opacity to each of two overlapping strokes changes their overlap.
-An upper-layer blur must never sample the lower layer. A single undifferentiated
-stroke list cannot preserve these cases in general.
-
-### Implementation order
-
-1. [ ] Distinguish depth and count refusals in the localized merge dialog.
-   Show the projected limit before a merge that would be refused. Measure
-   live group count, temporary memory, replay time and fallback reasons on
-   balanced and consecutive isolated merges.
-2. [ ] **Compile old drawings on load.** Walk existing groups iteratively in
-   paint order. Emit a flat sequence of operations referencing stroke ranges
-   and temporary results. For example, draw lower paint, draw upper paint and
-   erasers on transparency, apply upper effects and opacity once, then
-   composite upper over lower. Apply later strokes to that combined result.
-   Discard identity operations and redundant isolation only where equivalent.
-   Use the same compiler for both merge inputs and for old MLT files.
-3. [ ] **Render the flat sequence on both GPUs.** Start with the common
-   paint range and reuse existing reference renders for comparison. Restore
-   OpenGL tile reuse for merged layers. Keep simple Vulkan operations in one
-   dispatch and split deeper scopes into bounded compute passes. Resolve
-   isolated results per tile with the required filter margins. Release each temporary after
-   its last use. Schedule independent inputs to minimize live textures while
-   preserving composite order. Subdivide or recompute GPU tiles under
-   memory pressure. Never allocate one full canvas per historical merge or
-   encode logical depth in a fixed shader stack.
-4. [ ] **Make compaction canonical.** Replace remaining isolated group trees
-   with the same operation sequence during editing. Keep only the isolation
-   needed by the effects and reuse compatible ranges without copying the
-   whole accumulated drawing. Reclaim storage when snapshots release it.
-   Preserve selection, transform, liquefy, erasing and new paint across
-   ranges. Invalidate only affected results. Keep the current undo policy.
-5. [ ] **Persist and migrate safely.** Version the MLT layer record for the
-   flat sequence. Validate byte lengths, ranges, references and resource
-   use. Keep legacy reader safeguards. Save without rebuilding a group tree.
-   Retire the old merge checks once editing, both renderers, CPU replay and
-   save/reopen support the new representation. Never silently discard effects
-   or overwrite a source file during migration.
-
-**Acceptance tests**
-
-- [ ] Extend the [merge tests](src/tests/tests_tile_merge.cc) beyond the
-  existing 1,000 plain merges. Exercise isolated merges at depths 7, 8, 9,
-  64, 65 and 1,000, plus a balanced 4,096-layer fixture. Add paint between
-  merges and vary which input holds the accumulated result. Check for
-  refusals and CPU fallback caused by historical depth alone.
-- [ ] Compare a plain merged drawing with the same strokes created on one
-  layer. Check operation count, file size, GPU time and memory at fixed
-  stroke count. Verify that metadata and redraw cost do not grow with merge history.
-- [ ] Compare before/after pixels, transparent 2x exports and reopened files
-  for erasers, preserve opacity, fractional opacity, masks, fills, nested
-  blur, spectral blur and opacity smoothing. Test edits after reopening.
-  Include seam checks, rotated views, large coordinates and both precision
-  modes. Start with the [existing merge tests](src/tests/tests_tile_merge.cc).
-- [ ] Load existing deep MLT drawings directly and verify Vulkan stays active
-  without requiring the user to merge again. Test malformed records and
-  failed saves. Track unavoidable effect work separately from merge overhead.
+Real filter work and overlapping paint still cost time. The GPU workspace
+and filter margins below apply to merged layers as well.
 
 ## Remaining work in priority order
 

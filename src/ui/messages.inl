@@ -344,7 +344,6 @@ ENTRY(TXT_dialog_cleanup_could_change_the_appearance_of_blur_strokes, "Cleanup c
 ENTRY(TXT_dialog_cannot_clean_up_layer, "Cannot clean up layer", "No se puede limpiar la capa")
 ENTRY(TXT_dialog_merge_down_requires_two_visible_layers, "Merge Down requires two visible layers.", "Se necesitan dos capas visibles.")
 ENTRY(TXT_dialog_cannot_merge_layers, "Cannot merge layers", "No se pueden combinar las capas")
-ENTRY(TXT_dialog_this_merge_would_exceed_the_isolated_group_nesting, "This merge would exceed the isolated group nesting or count limit.", "La combinación superaría el límite de grupos aislados o su profundidad.")
 ENTRY(TXT_dialog_the_default_canvas_could_not_be_set_to, "The default canvas could not be set to open the next time you run Milton. Please contact the developers.", "No se pudo configurar el lienzo predeterminado para el próximo inicio. Contacta con los desarrolladores.")
 ENTRY(TXT_dialog_important, "Important", "Importante")
 ENTRY(TXT_dialog_legacy_zoom, "Legacy zoom", "Zoom anterior")
@@ -454,7 +453,8 @@ ENTRY(TXT_worker_failure, "Background canvas rendering is unavailable. Using for
 ENTRY(TXT_render_error, "Rendering error", "Error de renderizado")
 ENTRY(TXT_settings_recovery, "Settings recovery", "Recuperación de ajustes")
 ENTRY(TXT_settings_invalid, "Settings were unreadable or incompatible. A copy was saved as user_settings.invalid.bin in the configuration folder. Milton will use defaults. See milton.log.", "Los ajustes no se pudieron leer o eran incompatibles. Se guardó una copia en user_settings.invalid.bin en la carpeta de configuración. Milton usará los ajustes predeterminados. Consulta milton.log.")
-ENTRY(TXT_unsaved_operation, "You have unsaved changes from an irreversible operation (autosave was paused). Save now?", "Hay cambios sin guardar tras una operación irreversible. El guardado automático está en pausa. ¿Guardar ahora?")
+ENTRY(TXT_autosave_paused, "Autosave paused. Press Ctrl+S to save in the current format.", "Guardado automático en pausa. Pulsa Ctrl+S para guardar en el formato actual.")
+ENTRY(TXT_unsaved_operation, "Autosave is paused. Save in the current format before closing?", "El guardado automático está en pausa. ¿Guardar en el formato actual antes de cerrar?")
 
 ENTRY(TXT_save_last, "Milton failed to save this canvas. The last successful save was at %.2d:%.2d:%.2d. Try saving to another file?", "Milton no pudo guardar este lienzo. Se guardó por última vez a las %.2d:%.2d:%.2d. ¿Intentar guardarlo en otro archivo?")
 ENTRY(TXT_upgrade_confirm, "This file will be updated to the new version of Milton. Older versions won't be able to open it. Is this OK?", "Se actualizará el archivo a la nueva versión de Milton. Las versiones anteriores no podrán abrirlo. ¿Continuar?")

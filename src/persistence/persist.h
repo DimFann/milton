@@ -14,6 +14,7 @@ static constexpr u32 MLT_VERSION_BITMAP_CONTROLS = 16;
 static constexpr u32 MLT_VERSION_BITMAP_DRAW_SCALE = 17;
 static constexpr u32 MLT_VERSION_ROUNDED_RECT = 18;
 static constexpr u32 MLT_VERSION_SPECKLE_MAPS = 19;
+static constexpr u32 MLT_VERSION_MERGE_PROGRAM = 20;
 static constexpr u32 MLT_RESOLUTION_LEGACY = 1;
 // Deep documents use this many canvas units for each legacy unit.
 static constexpr u32 MLT_RESOLUTION_DEEP = 256;

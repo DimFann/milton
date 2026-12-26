@@ -167,6 +167,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
     milton_log("Loading file %s\n", milton->persist->mlt_file_path);
     // Reset the canvas.
     milton_reset_canvas(milton);
+    milton->flags &= ~MiltonStateFlags_AUTOSAVE_BLOCKED;
     // Files without a resolution tag use legacy coordinates.
     milton->persist->coordinate_resolution = MLT_RESOLUTION_LEGACY;
 
@@ -201,7 +202,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
         }
 
-        if ( milton_binary_version > MLT_VERSION_SPECKLE_MAPS ) {
+        if ( milton_binary_version > MLT_VERSION_MERGE_PROGRAM ) {
             platform_dialog(loc(TXT_dialog_this_file_was_created_with_a_newer_version), loc(TXT_dialog_could_not_open));
 
             // Stop loading, but exit without prompting.
@@ -426,7 +427,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     }
                 }
             }
-            if ( milton_binary_version >= 11 && !read_layer_groups(layer, &canvas->arena, fd) ) {
+            if ( milton_binary_version >= 11 && !read_layer_groups(layer, &canvas->arena, fd, milton_binary_version) ) {
                 milton_log("Corrupt isolated layer groups in canvas.\n");
                 ok = false;
                 goto END;
@@ -615,7 +616,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 }
               } else if ( footer_magic == SPECKLE_MAPS_FOOTER_MAGIC ) {
                 ok = milton_binary_version >= MLT_VERSION_SPECKLE_MAPS && !read_speckle_maps
-                     && read_speckle_maps_footer(canvas, fd);
+                     && read_speckle_maps_footer(canvas, fd, milton_binary_version >= MLT_VERSION_MERGE_PROGRAM);
                 if ( !ok ) {
                     milton_log("Invalid embedded speckle map footer.\n");
                     goto END;
@@ -1126,6 +1127,12 @@ END:
                 }
             }
             milton->canvas->layer_guid = layer_guid;
+            // Replaying a legacy file must not silently replace it with
+            // a program that the originating build cannot read.
+            if (milton_binary_version < MLT_VERSION_MERGE_PROGRAM) {
+                for (Layer* l=canvas->root_layer; l; l=l->next)
+                    if (l->groups) milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
+            }
 
             if ( upgrade_resolution && milton->persist->coordinate_resolution == MLT_RESOLUTION_LEGACY ) {
                 upgrade_loaded_legacy_resolution(milton, confirm_upgrade);

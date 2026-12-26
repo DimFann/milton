@@ -48,6 +48,8 @@ enum RenderElementFlags
     RenderElementFlags_BRISTLE              = 1<<13,
     RenderElementFlags_MORE_TIPS            = 1<<14,
     RenderElementFlags_BRISTLE_ISOLATED     = 1<<15,
+    RenderElementFlags_KEEP                 = 1<<16,
+    RenderElementFlags_UNDER                = 1<<17,
 };
 
 struct RenderMask

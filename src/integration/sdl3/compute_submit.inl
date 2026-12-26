@@ -14,7 +14,7 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
             // layer may span many uploads but is composited only once.
             size_t count=scene.scene->layers.size();
             for (const auto& l:scene.scene->layers) if (l.visible && l.opacity)
-                for (size_t j=0;j<clips.size();++j)
+                for (size_t j=l.first;j<l.end(clips.size());++j)
                     if (scene.scene->strokes[j]->layer==l.id && !clips[j].empty()) ++count;
             if (count<2) return false;
             // Scratch must stay alive across all pages of this tile.

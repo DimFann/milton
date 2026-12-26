@@ -880,7 +880,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
 
     b32 skip_write = false;
-    if ( (input->flags & (MiltonInputFlags_SAVE_FILE | MiltonInputFlags_OPEN_FILE)) ) {
+    bool paused_before_save = (milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED) != 0;
+    if ( input->flags & MiltonInputFlags_SAVE_FILE ) {
         milton->flags &= ~MiltonStateFlags_AUTOSAVE_BLOCKED;
     }
     if ( (milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED) ) {
@@ -910,6 +911,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     || !(milton->flags & MiltonStateFlags_RUNNING) ) {
             // Explicit saves and exit must not depend on another frame tick.
             milton_save(milton);
+            if (paused_before_save && (milton->flags & MiltonStateFlags_LAST_SAVE_FAILED))
+                milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
             if ( (milton->flags & MiltonStateFlags_RUNNING)
                  && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED) ) {
                 platform_dialog(loc(TXT_dialog_could_not_replace_the_canvas_file_close_any), loc(TXT_dialog_save_failed));

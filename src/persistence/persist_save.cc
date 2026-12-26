@@ -15,23 +15,26 @@ write_data(const void* address, size_t size, size_t count, FILE* fd)
 }
 
 static bool
-write_layer_groups(LayerGroup* groups, i32 parent_id, FILE* fd)
+write_layer_groups(LayerGroup* groups, FILE* fd)
 {
+    std::vector<int> starts;
+    int index = 0;
     for ( LayerGroup* group = groups; group; group = group->next ) {
+        if (!validate_merge_record(*group,index++,starts)) return false;
         i64 count = 0;
         for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) { ++count; }
         if ( !write_data(&group->id, sizeof(group->id), 1, fd)
-             || !write_data(&parent_id, sizeof(parent_id), 1, fd)
+             || !write_data(&group->span, sizeof(group->span), 1, fd)
              || !write_data(&group->alpha, sizeof(group->alpha), 1, fd)
              || !write_data(&count, sizeof(count), 1, fd) ) { return false; }
         for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) {
             if ( !write_data(&effect->type, sizeof(effect->type), 1, fd)
                  || !write_data(&effect->enabled, sizeof(effect->enabled), 1, fd)
                  || effect->type != LayerEffectType_BLUR
+                 || effect->blur.original_scale <= 0 || effect->blur.kernel_size < 0
                  || !write_data(&effect->blur.original_scale, sizeof(i32), 1, fd)
                  || !write_data(&effect->blur.kernel_size, sizeof(i32), 1, fd) ) { return false; }
         }
-        if ( !write_layer_groups(group->children, group->id, fd) ) { return false; }
     }
     return true;
 }
@@ -154,7 +157,7 @@ milton_write_canvas(Milton* milton)
     milton->flags &= ~MiltonStateFlags_MOVE_FILE_FAILED;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
 
-    if ( milton->persist->mlt_binary_version > MLT_VERSION_SPECKLE_MAPS
+    if ( milton->persist->mlt_binary_version > MLT_VERSION_MERGE_PROGRAM
          || (milton->persist->coordinate_resolution != MLT_RESOLUTION_LEGACY
              && !(milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
                   && milton->persist->mlt_binary_version >= MLT_VERSION_WIDE_BRUSH)) ) {
@@ -194,6 +197,8 @@ milton_write_canvas(Milton* milton)
                     if ( get(&layer->strokes, i)->bristles ) { milton_binary_version = MLT_VERSION_SPECKLE_MAPS; }
                 }
             }
+            for (Layer* layer = milton->canvas->root_layer; layer; layer = layer->next)
+                if (layer->groups) milton_binary_version = MLT_VERSION_MERGE_PROGRAM;
             i32 num_layers = layer::number_of_layers(milton->canvas->root_layer);
 
             mlt_assert(sizeof(CanvasView) == milton->save_frame.view.size);
@@ -290,10 +295,11 @@ milton_write_canvas(Milton* milton)
                     if ( could_write_strokes && could_write_effects && milton_binary_version >= 11 ) {
                         i32 count = layer::group_count(layer->groups);
                         could_write_effects = write_data(&count, sizeof(count), 1, fd)
-                                              && write_layer_groups(layer->groups, 0, fd);
+                                              && write_layer_groups(layer->groups, fd);
                         for ( i64 i = 0; could_write_effects && i < layer->strokes.count; ++i ) {
                             Stroke* stroke = get(&layer->strokes, i);
-                            could_write_effects = write_data(&stroke->group_id, sizeof(stroke->group_id), 1, fd);
+                            could_write_effects = stroke->group_id >= 0 && stroke->group_id <= count
+                                && write_data(&stroke->group_id, sizeof(stroke->group_id), 1, fd);
                         }
                     }
                     if (!could_write_strokes || !could_write_effects) {

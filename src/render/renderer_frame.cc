@@ -551,8 +551,18 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             group.saved_canvas = r->canvas_texture;
             group.saved_eraser = r->eraser_texture;
             copy_texture(r->canvas_texture, group.canvas);
-            copy_texture(r->canvas_texture, group.eraser);
-            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, group.paint, 0);
+            if (re->flags & RenderElementFlags_KEEP) {
+                copy_texture(layer_texture,group.paint);
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, group.canvas, 0);
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+                gpu_fill_with_texture(r);
+                copy_texture(group.canvas,group.eraser);
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, layer_texture, 0);
+            } else {
+                copy_texture(r->canvas_texture, group.eraser);
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, group.paint, 0);
+            }
             glClearColor(0,0,0,0);
             glClear(GL_COLOR_BUFFER_BIT);
             r->canvas_texture = group.canvas;
@@ -628,7 +638,23 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                 glEnable(GL_DEPTH_TEST);
             }
 
-            if ( r->tile_paint_texture ) {
+            if (re->flags & RenderElementFlags_KEEP) {
+                if (re->layer_alpha != 1 || layer_post_effects != layer_texture) {
+                    if (layer_post_effects == layer_texture) {
+                        copy_texture(layer_texture,r->eraser_texture);
+                        layer_post_effects = r->eraser_texture;
+                    }
+                    glDisable(GL_DEPTH_TEST);
+                    glDisable(GL_BLEND);
+                    glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, layer_texture, 0);
+                    glBindTexture(texture_target,layer_post_effects);
+                    gpu_fill_with_texture(r,re->layer_alpha);
+                }
+                copy_texture(r->canvas_texture,r->eraser_texture);
+                resume_layer();
+                continue;
+            }
+            if ( r->tile_paint_texture && !group_depth ) {
                 glDisable(GL_DEPTH_TEST);
                 glDisable(GL_BLEND);
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->tile_paint_texture, 0);
@@ -644,7 +670,9 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                                               texture_target, r->group_textures[group_depth - 1].paint, 0);
                     glBindTexture(texture_target, layer_post_effects);
                     glDisable(GL_DEPTH_TEST);
+                    if (re->flags & RenderElementFlags_UNDER) glBlendFunc(GL_ONE_MINUS_DST_ALPHA,GL_ONE);
                     gpu_fill_with_texture(r, re->layer_alpha);
+                    glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
                 }
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                           texture_target, r->canvas_texture, 0);
@@ -652,7 +680,13 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 
                 glDisable(GL_DEPTH_TEST);
 
-                if ( re->flags & RenderElementFlags_GROUP_COMPOSITE ) {
+                if (re->flags & RenderElementFlags_UNDER) {
+                    auto& group = r->group_textures[group_depth-1];
+                    copy_texture(group.saved_canvas,group.canvas);
+                    glEnable(GL_BLEND);
+                    glBindTexture(texture_target,group.paint);
+                    gpu_fill_with_texture(r);
+                } else if ( re->flags & RenderElementFlags_GROUP_COMPOSITE ) {
                     // Preserve low-alpha texels exactly; regrouping their rounding can alter FXAA.
                     glDisable(GL_BLEND);
                     glBindTexture(texture_target, completed_group_canvas);
@@ -928,14 +962,10 @@ gpu_can_update_history_tiles(RenderBackend* r, CanvasState* canvas, const Canvas
 {
     if ( !r->tiles || !r->tiles->display_valid || r->tiles->display_fading
          || r->tiles->display_paused || r->preview_background ) { return false; }
-    // The worker keeps the last published frame visible and already routes
-    // grouped layers through native replay. No navigation debounce is needed.
+    // The worker keeps the last published frame visible.
     if ( CanvasWorker* worker = r->canvas_worker ) {
         return worker->front && (r->tiles->display_ready || worker->requested_local_history)
                && memcmp(&view, &worker->front_view, sizeof(view)) == 0;
-    }
-    for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
-        if ( (layer->flags & LayerFlags_VISIBLE) && layer->groups ) { return false; }
     }
     return r->tiles->display_ready && !r->tiles->display_preview
            && memcmp(&view, &r->tiles->display_view, sizeof(view)) == 0;
