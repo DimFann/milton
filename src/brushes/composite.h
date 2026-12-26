@@ -147,18 +147,38 @@ inline float coverage(const Dab& d, const Brush& brush, float dx, float dy)
     }
     if (d.tip == Tip::rectangle) {
         const float c = std::cos(d.angle), s = std::sin(d.angle);
-        extent *= brush.aspect;
-        const float corner = extent * brush.corner;
-        float x = std::abs(dx*c + dy*s) - d.radius + corner;
-        float y = std::abs(dy*c - dx*s) - extent + corner;
-        distance = std::hypot(std::fmax(x,0.f), std::fmax(y,0.f))
-                 + std::fmin(std::fmax(x,y),0.f) - corner;
-        float profile=std::fmax(std::abs(dx*c+dy*s)/d.radius,std::abs(dy*c-dx*s)/extent);
-        if (corner>0) profile=std::fmax(profile,1.f+distance/extent);
-        float core=brush.hardness*brush.hardness;
-        float u=unit((profile-core)/std::fmax(1.f-core,0.0001f));
-        float feather=brush.hardness>=1 ? 1.f : (std::exp(-4.f*u*u)-std::exp(-4.f))/(1.f-std::exp(-4.f));
-        return d.opacity*unit(0.5f-distance)*feather;
+        const float qx=dx*c+dy*s, qy=dy*c-dx*s;
+        const float hx=d.hx*c+d.hy*s, hy=d.hy*c-d.hx*s;
+        auto at=[&](float t) {
+            float r=d.radius+t*d.dr, minor=r*brush.aspect;
+            float x=std::abs(qx-t*hx), y=std::abs(qy-t*hy);
+            float profile=std::fmax(x/r,y/minor);
+            float corner=minor*brush.corner;
+            x=x-r+corner;
+            y=y-minor+corner;
+            float edge=std::hypot(std::fmax(x,0.f),std::fmax(y,0.f))
+                     + std::fmin(std::fmax(x,y),0.f)-corner;
+            if (corner>0) profile=std::fmax(profile,1.f+edge/minor);
+            float core=brush.hardness*brush.hardness;
+            float u=unit((profile-core)/std::fmax(1.f-core,0.0001f));
+            float feather=brush.hardness>=1 ? 1.f : (std::exp(-4.f*u*u)-std::exp(-4.f))/(1.f-std::exp(-4.f));
+            return (d.opacity+t*d.da)*unit(0.5f-edge)*feather;
+        };
+        float kx=brush.aspect*((hx>0)-(hx<0)), ky=float((hy>0)-(hy<0));
+        float t=(qx*kx+qy*ky)/std::fmax(hx*kx+hy*ky,1e-20f);
+        float value=at(std::fmax(-1.f,std::fmin(t,1.f)));
+        if (brush.corner && (hx || hy)) {
+            // Also test the projection onto the moving rounded corner.
+            float r=d.radius+std::fmax(-1.f,std::fmin(t,1.f))*d.dr;
+            float c=r*brush.aspect*brush.corner;
+            float side=(qx*hy-qy*hx)>=0 ? 1.f : -1.f;
+            float x=qx-side*std::copysign(r-c,hy);
+            float y=qy+side*std::copysign(r*brush.aspect-c,hx);
+            float u=(x*hx+y*hy)/(hx*hx+hy*hy);
+            value=std::fmax(value,at(std::fmax(-1.f,std::fmin(u,1.f))));
+        }
+        if (d.dr || d.da || brush.corner) value=std::fmax(value,std::fmax(at(-1),at(1)));
+        return value;
     }
     return d.opacity * unit((0.5f-distance)/std::fmax(1.f,extent*(1-brush.hardness)));
 }
@@ -170,9 +190,9 @@ inline bool paint(const Stroke& stroke, const Viewport& view, int w, int h,
     const auto& brush = stroke.brush;
     const auto mode = brush.mode;
     mask.assign(layer.size(), mode == PaintMode::fill ? 1.f : 0.f);
-    if (mode != PaintMode::fill && !sample_stroke(stroke, view, w, h, [&](const Dab& d) {
+    if (mode != PaintMode::fill && !sample_path<true>(stroke, view, w, h, [&](const Dab& d) {
         if (cancel && cancel->load()) return false;
-        const float margin = d.radius*1.5f+1;
+        const float margin = (d.radius+std::abs(d.dr))*1.5f+1+std::fmax(std::abs(d.hx),std::abs(d.hy));
         const int left = int(std::fmin(float(w),std::fmax(0.f,d.x-margin)));
         const int top = int(std::fmin(float(h),std::fmax(0.f,d.y-margin)));
         const int right = int(std::fmax(0.f,std::fmin(float(w),std::ceil(d.x+margin))));

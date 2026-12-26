@@ -9,10 +9,12 @@ struct Dab {
     Tip tip;
     float x, y, radius, angle, opacity;
     float aspect = 1;
+    // Half of a rectangular sweep in screen space, centered on this dab.
+    float hx=0, hy=0, dr=0, da=0;
 };
 
-template<class Sink>
-bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, int height, Sink&& sink)
+template<bool Sweep, class Sink>
+bool sample_path(const Stroke& stroke, const Viewport& viewport, int width, int height, Sink&& sink)
 {
     if (!stroke.brush.valid() || width <= 0 || height <= 0 || viewport.units_per_pixel <= 0) return false;
     const auto tip = stroke.brush.tip;
@@ -69,6 +71,8 @@ bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, in
     float last_angle = 0;
     float last_radius = 0;
     bool connected = false;
+    const bool sweep=Sweep && tip==Tip::rectangle && stroke.samples.size()>1
+        && double(stroke.brush.radius)/viewport.units_per_pixel>=2;
     for (const auto& sample : stroke.samples) {
         Position pos;
         if (!viewport.project(sample.point,pos.x,pos.y)) {
@@ -103,47 +107,72 @@ bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, in
                     return lo <= hi;
                 };
                 if (clip(previous.x, dx, float(width)) && clip(previous.y, dy, float(height))) {
-                    const float step = std::fmax(0.5f, std::fmin(radius, last_radius) * 0.35f * spacing);
-                    // Keep a global phase when the same segment crosses several tiles.
-                    const double count = std::ceil(length / step);
-                    const double first = std::fmax(1.,std::ceil(lo*count));
-                    const double last = std::fmin(count-1,std::floor(hi*count));
-                    // A long visible path still needs every dab at the narrow
-                    // end of a pressure ramp. Split the sample interval into
-                    // globally aligned blocks and skip only when the smaller
-                    // radius in a block permits it. Avoid a stalled increment
-                    // for sample indices above the exact integer range.
-                    // Bound pathological projections (enormous brush
-                    // footprints or near-zero spacing) independently of
-                    // the normal block size.
-                    const double minimum=std::fmax(1.,std::ceil((last-first)/262144.));
-                    double stride=1, block_end=0;
-                    for (double i=first; i<=last;) {
-                        if (count>32768 && i>=block_end) {
-                            double block=32768.*minimum;
-                            double start=std::floor(i/block)*block;
-                            block_end=std::fmax(start+block,std::nextafter(i,INFINITY));
-                            double t=std::fmin(1.,(radius>last_radius ? start : block_end)/count);
-                            double local=last_radius+t*(radius-last_radius);
-                            double allowed=local*0.35*spacing/step;
-                            stride=minimum;
-                            while (stride<block && 2*stride<=allowed) stride*=2;
-                            i=std::fmax(i,std::ceil(i/stride)*stride);
-                            if (i>last) break;
-                            if (i>=block_end) continue;
+                    if (sweep) {
+                        // Keep spans local to a few bins and split rotating tips
+                        // by corner travel. Fixed-angle motion is continuous.
+                        const double turn=std::remainder(angle-last_angle,3.14159265f);
+                        // Limit pressure changes within a span so the maximum
+                        // over the ramp and its end caps stays continuous.
+                        const double ramp=std::abs(sample.pressure-last_pressure)*16.;
+                        const double span=std::fmax(128.,margin*0.5);
+                        const double pieces=std::ceil(std::fmax(length/span,std::fmax(ramp,
+                            std::fmin(256.,std::abs(turn)*margin*2.))));
+                        const double first=std::fmax(0.,std::floor(lo*pieces));
+                        const double end=std::fmin(pieces,std::ceil(hi*pieces));
+                        const float a=pressure_factor(last_pressure,stroke.brush.minimum_opacity,true);
+                        const float b=pressure_factor(sample.pressure,stroke.brush.minimum_opacity,true);
+                        for (double i=first;i<end;) {
+                            double next=std::fmax(i+1.,std::nextafter(i,INFINITY));
+                            double mid=(i+next)*0.5/pieces, half=(next-i)*0.5/pieces;
+                            if (!sink(Dab{tip,float(previous.x+mid*dx),float(previous.y+mid*dy),
+                                float(last_radius+mid*(radius-last_radius)),float(last_angle+mid*turn),
+                                float(a+mid*(b-a)),1,float(half*dx),float(half*dy),
+                                float(half*(radius-last_radius)),float(half*(b-a))})) return false;
+                            i=next;
                         }
-                        const double t = i / count;
-                        if (!stamp(previous.x + t * dx,
-                                 previous.y + t * dy, last_radius + t * (radius - last_radius),
-                                 last_angle + float(t) * std::remainder(angle - last_angle, 3.14159265f),
-                                 last_pressure + float(t)*(sample.pressure-last_pressure))) return false;
-                        i=i+stride>i ? i+stride : std::nextafter(i,INFINITY);
+                    } else {
+                        const float step = std::fmax(0.5f, std::fmin(radius, last_radius) * 0.35f * spacing);
+                        // Keep a global phase when the same segment crosses several tiles.
+                        const double count = std::ceil(length / step);
+                        const double first = std::fmax(1.,std::ceil(lo*count));
+                        const double last = std::fmin(count-1,std::floor(hi*count));
+                        // A long visible path still needs every dab at the narrow
+                        // end of a pressure ramp. Split the sample interval into
+                        // globally aligned blocks and skip only when the smaller
+                        // radius in a block permits it. Avoid a stalled increment
+                        // for sample indices above the exact integer range.
+                        // Bound pathological projections (enormous brush
+                        // footprints or near-zero spacing) independently of
+                        // the normal block size.
+                        const double minimum=std::fmax(1.,std::ceil((last-first)/262144.));
+                        double stride=1, block_end=0;
+                        for (double i=first; i<=last;) {
+                            if (count>32768 && i>=block_end) {
+                                double block=32768.*minimum;
+                                double start=std::floor(i/block)*block;
+                                block_end=std::fmax(start+block,std::nextafter(i,INFINITY));
+                                double t=std::fmin(1.,(radius>last_radius ? start : block_end)/count);
+                                double local=last_radius+t*(radius-last_radius);
+                                double allowed=local*0.35*spacing/step;
+                                stride=minimum;
+                                while (stride<block && 2*stride<=allowed) stride*=2;
+                                i=std::fmax(i,std::ceil(i/stride)*stride);
+                                if (i>last) break;
+                                if (i>=block_end) continue;
+                            }
+                            const double t = i / count;
+                            if (!stamp(previous.x + t * dx,
+                                     previous.y + t * dy, last_radius + t * (radius - last_radius),
+                                     last_angle + float(t) * std::remainder(angle - last_angle, 3.14159265f),
+                                     last_pressure + float(t)*(sample.pressure-last_pressure))) return false;
+                            i=i+stride>i ? i+stride : std::nextafter(i,INFINITY);
+                        }
                     }
                 }
             }
         }
         const float reach = extent*radius+0.5f;
-        if (pos.x >= -reach && pos.y >= -reach
+        if ((!sweep || !connected || (pos.x==previous.x && pos.y==previous.y)) && pos.x >= -reach && pos.y >= -reach
             && pos.x <= width + reach && pos.y <= height + reach
             && !stamp(pos.x, pos.y, radius, angle, sample.pressure)) return false;
         previous = pos;
@@ -153,6 +182,14 @@ bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, in
         connected = true;
     }
     return true;
+}
+
+// Point sinks (including the SDL geometry adapter) expect individual
+// stamps. The coverage renderers also accept continuous rectangle spans.
+template<class Sink>
+bool sample_stroke(const Stroke& stroke,const Viewport& view,int width,int height,Sink&& sink)
+{
+    return sample_path<false>(stroke,view,width,height,sink);
 }
 
 } // namespace mlt

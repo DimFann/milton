@@ -53,6 +53,37 @@ static bool test_vulkan_tiles()
         for (int index : {32*64+42,37*64+32})
             if (abs(int(actual[4*index])-162)>1) return false;
     }
+    // Follow a line of equal coverage along a diagonal rectangle stroke.
+    // It crosses a tile boundary and several span boundaries. Individual
+    // stamps leave a repeating sawtooth along this line.
+    for (int variant : {0,1,2}) {
+        auto source=std::make_shared<mlt::Scene>();
+        auto line=std::make_shared<mlt::Stroke>();
+        line->brush.tip=mlt::Tip::rectangle;
+        line->brush.radius=40;
+        line->brush.aspect=0.5f;
+        line->brush.hardness=0.5f;
+        line->brush.rgba=0xffffffff;
+        line->brush.corner=variant==1 ? 0.45f : 0.f;
+        line->brush.minimum_opacity=0.25f;
+        line->samples={{{view.center.x+768,-64},1.f,0.f},
+                       {{view.center.x+1280,64},variant==2 ? 0.45f : 1.f,variant==2 ? 0.15f : 0.f}};
+        if (!line->prepare()) return false;
+        source->strokes={line};
+        mlt::Snapshot snap{source,0,source};
+        mlt::Frame cpu;
+        if (!offscreen.compute.export_pixels(actual.data(),snap,view,255,w,h)
+            || offscreen.compute.recovered_tiles || !mlt::render(snap,view,w,h,cpu)) return false;
+        portable_composite(cpu,expected.data(),{0,0,0},1,{0,0,w,h});
+        for (int i=0;i<w*h*4;++i)
+            if (abs(int(actual[i])-int(expected[i]))>2) return false;
+        if (variant!=2) {
+            int value=actual[4*(21*w+1024)];
+            if (value<10 || value>200) return false;
+            for (int dy=-20;dy<=30;++dy)
+                if (abs(int(actual[4*((21+dy)*w+1024+4*dy)])-value)>1) return false;
+        }
+    }
     // A single failed tile must leave the other GPU submissions intact.
     offscreen.compute.force_first_recovery=true;
     auto shifted=view;

@@ -145,7 +145,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
             auto emit = [&](const Dab& d) {
                 // Projected samples can coincide at low zoom. Coverage is
                 // the maximum over dabs, so exact repetitions add nothing.
-                if (have_last && last.x==d.x && last.y==d.y && last.radius==d.radius &&
+                if (have_last && !d.hx && !d.hy && !last.hx && !last.hy && last.x==d.x && last.y==d.y && last.radius==d.radius &&
                     last.angle==d.angle && last.aspect==d.aspect && last.opacity==d.opacity) return true;
                 last = d;
                 have_last = true;
@@ -153,8 +153,8 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 float mx=d.radius*1.5f+1, my=mx;
                 if (d.tip==Tip::rectangle) {
                     // Bound the actual rotated tip and antialias fringe.
-                    mx=d.radius*(std::abs(c)+b.aspect*std::abs(s))+0.5f;
-                    my=d.radius*(std::abs(s)+b.aspect*std::abs(c))+0.5f;
+                    mx=std::abs(d.hx)+(d.radius+std::abs(d.dr))*(std::abs(c)+b.aspect*std::abs(s))+0.5f;
+                    my=std::abs(d.hy)+(d.radius+std::abs(d.dr))*(std::abs(s)+b.aspect*std::abs(c))+0.5f;
                 } else if (d.aspect==1) mx=my=d.radius+0.5f;
                 if (d.x+mx<clip.l || d.x-mx>=clip.r || d.y+my<clip.t || d.y-my>=clip.b)
                     return true;
@@ -172,6 +172,8 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 float aspect = d.tip==Tip::rectangle ? b.aspect : d.aspect;
                 data.insert(data.end(),{bits(d.x),bits(d.y),bits(d.radius),bits(aspect),
                                         bits(c),bits(s),bits(d.opacity)});
+                if (d.tip==Tip::rectangle)
+                    data.insert(data.end(),{bits(c*d.hx+s*d.hy),bits(c*d.hy-s*d.hx),bits(d.dr),bits(d.da)});
                 for (int y=top;y<=bottom;++y) for (int x=left;x<=right;++x) {
                     auto& bin = bins[y*cols+x];
                     if (bin.last!=brush) {
@@ -216,10 +218,10 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                     if (a>score[i]) { score[i]=a; best[i]=d; }
                 }
             };
-            if (!sample_stroke(*ref,view,w,h,[&](const Dab& d) {
+            if (!sample_path<true>(*ref,view,w,h,[&](const Dab& d) {
                 if (cancel && cancel->load()) return false;
-                if (run && (d.x!=best[0].x || d.y!=best[0].y || d.radius!=0.5f) && !flush()) return false;
-                if (d.radius!=0.5f || d.x!=std::trunc(d.x) || d.y!=std::trunc(d.y)) return emit(d);
+                if (run && (d.hx || d.hy || d.x!=best[0].x || d.y!=best[0].y || d.radius!=0.5f) && !flush()) return false;
+                if (d.hx || d.hy || d.radius!=0.5f || d.x!=std::trunc(d.x) || d.y!=std::trunc(d.y)) return emit(d);
                 if (!run) { best[0]=d; run=1; return true; }
                 if (d.angle==best[0].angle && d.aspect==best[0].aspect && d.opacity<=best[0].opacity) return true;
                 if (run==1) {

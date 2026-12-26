@@ -38,23 +38,48 @@ vec4 over(vec4 dst,vec4 src,bool preserve) {
     return vec4(mix(dst.rgb,src.rgb,src.a/a),preserve ? max(dst.a,src.a) : a);
 }
 
+float rectCoverage(vec2 q,float r,float aspect,float alpha,float corner,float hardness) {
+    float minor=r*aspect;
+    float profile=max(abs(q.x)/r,abs(q.y)/minor);
+    float c=minor*corner;
+    vec2 t=abs(q)-vec2(r,minor)+c;
+    float dist=length(max(t,vec2(0)))+min(max(t.x,t.y),0)-c;
+    if (corner>0.) profile=max(profile,1.+dist/minor);
+    float core=hardness*hardness;
+    float u=clamp((profile-core)/max(1.-core,0.0001),0.,1.);
+    float feather=hardness>=1. ? 1. : (exp(-4.*u*u)-exp(-4.))/(1.-exp(-4.));
+    return alpha*clamp(0.5-dist,0.,1.)*feather;
+}
+
 float dab(uint i,vec2 p,float hardness,float corner,bool rect) {
     vec2 d = p-vec2(number(i),number(i+1));
-    float r=number(i+2), minor=r*number(i+3);
-    if (any(greaterThan(abs(d),vec2(r*1.5+1)))) return 0;
+    float r=number(i+2), aspect=number(i+3), minor=r*aspect;
+    if (!rect && any(greaterThan(abs(d),vec2(r*1.5+1)))) return 0;
     vec2 axis=vec2(number(i+4),number(i+5));
     vec2 q=vec2(dot(d,axis),dot(d,vec2(-axis.y,axis.x)));
     float dist;
     if (rect) {
-        float profile=max(abs(q.x)/r,abs(q.y)/minor);
-        float c=minor*corner;
-        vec2 t=abs(q)-vec2(r,minor)+c;
-        dist=length(max(t,vec2(0)))+min(max(t.x,t.y),0)-c;
-        if (corner>0.) profile=max(profile,1.+dist/minor);
-        float core=hardness*hardness;
-        float u=clamp((profile-core)/max(1.-core,0.0001),0.,1.);
-        float feather=hardness>=1. ? 1. : (exp(-4.*u*u)-exp(-4.))/(1.-exp(-4.));
-        return number(i+6)*clamp(0.5-dist,0.,1.)*feather;
+        vec2 h=vec2(number(i+7),number(i+8));
+        float dr=number(i+9), da=number(i+10), a=number(i+6);
+        if (any(greaterThan(abs(q),abs(h)+(r+abs(dr))*vec2(1,aspect)+0.5))) return 0;
+        // In square tip space the closest point balances the two
+        // signed distances, clamped to the ends of the segment.
+        vec2 k=sign(h)*vec2(aspect,1);
+        float t=clamp(dot(q,k)/max(dot(h,k),1e-20),-1.,1.);
+        float value=rectCoverage(q-t*h,r+t*dr,aspect,a+t*da,corner,hardness);
+        if (corner>0. && dot(h,h)>0.) {
+            float radius=r+t*dr;
+            vec2 inset=radius*(vec2(1,aspect)-aspect*corner);
+            vec2 normal=vec2(h.y,-h.x);
+            vec2 offset=(dot(q,normal)>=0. ? 1. : -1.)*sign(normal)*inset;
+            float u=clamp(dot(q-offset,h)/dot(h,h),-1.,1.);
+            value=max(value,rectCoverage(q-u*h,r+u*dr,aspect,a+u*da,corner,hardness));
+        }
+        if (dr!=0. || da!=0. || corner>0.) {
+            value=max(value,rectCoverage(q+h,r-dr,aspect,a-da,corner,hardness));
+            value=max(value,rectCoverage(q-h,r+dr,aspect,a+da,corner,hardness));
+        }
+        return value;
     } else {
         dist=length(vec2(q.x*number(i+3),q.y))-minor;
     }
