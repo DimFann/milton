@@ -4,7 +4,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                    Word background, std::vector<Word>& data, std::vector<Filter>& filters,
                    int cell, bool& dense, bool& overflow,
                    const std::vector<Rect>& clips,int ox,int oy,
-                   const std::atomic_bool* cancel,Page page)
+                   const std::atomic_bool* cancel,Page page,TileReport& stats)
 {
     // Offsets are word indices. Each bin references shared brush and dab
     // records, so a large brush crossing many bins stores its geometry once.
@@ -22,6 +22,22 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
     constexpr Word header = 77;
     data.resize(header+1+bins.size());
     size_t commands = 0;
+    // Record high-water marks even when encoding stops mid-operation.
+    struct Measure {
+        TileReport& report;
+        const std::vector<Word>& data;
+        const size_t& commands;
+        const std::vector<Filter>& filters;
+        size_t points=0;
+        ~Measure() {
+            size_t bytes=(commands+data.size())*sizeof(Word);
+            if (bytes>report.command_bytes) report.command_bytes=bytes;
+            if (points>report.mask_points) report.mask_points=points;
+            size_t count=0;
+            for (auto& f:filters) count+=f.rect.w>=0;
+            if (count>report.filters) report.filters=count;
+        }
+    } measure{stats,data,commands,filters};
     auto exhausted = [&]() {
         overflow = commands+data.size()>command_words;
         return overflow;
@@ -103,6 +119,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 }
             }
             if (write_masks) for (auto& mask : ref->masks) {
+                measure.points+=mask.points.size();
                 if (mask.points.size()<3) return false;
                 // Only clip the raster request. The document keeps the
                 // complete polygon for offscreen fill, pan and export.
@@ -111,6 +128,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 poly.reserve(mask.points.size());
                 bool outside=false;
                 for (auto p:mask.points) {
+                    if ((poly.size()&4095)==0 && cancel && cancel->load()) return false;
                     double x=distance_axis(p.x,view.center.x)/view.units_per_pixel;
                     double y=distance_axis(p.y,view.center.y)/view.units_per_pixel;
                     outside |= std::abs(x)>extent || std::abs(y)>extent;
@@ -250,6 +268,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                         // Only the inner per-stroke loop traverses this many
                         // dabs. Unrelated strokes must not trigger a retry.
                         auto count=bin.words[bin.count];
+                        if (count>stats.peak_dabs) stats.peak_dabs=count;
                         if (count>32768u && cell>8) { dense = true; return false; }
                         // A negative width marks a coverage continuation. Each
                         // bin resumes only its own stroke, before any blur pass.
@@ -360,5 +379,6 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
         data.insert(data.end(),bins[i].words.begin(),bins[i].words.end());
     }
     data[header+bins.size()] = Word(data.size());
+    commands=0; // bin words are now part of data
     return true;
 }

@@ -11,6 +11,7 @@ struct VulkanPresenter {
     // writes separate from textures produced by compute command buffers.
     SDL_Texture* computed = nullptr;
     bool show_computed = false;
+    bool waiting_for_canvas = false;
     SDL_Texture* opening = nullptr;
     SDL_Texture* logo = nullptr;
     SDL_Texture* warp = nullptr;
@@ -166,6 +167,7 @@ struct VulkanPresenter {
         if (canvas) SDL_DestroyTexture(canvas);
         canvas = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,w,h);
         if (!canvas || !SDL_SetTextureBlendMode(canvas,SDL_BLENDMODE_NONE)) return false;
+        waiting_for_canvas=false;
         width = w;
         height = h;
         return true;
@@ -207,6 +209,10 @@ struct VulkanPresenter {
     bool draw_artwork()
     {
         if (!SDL_SetRenderDrawColor(renderer,0,0,0,255) || !SDL_RenderClear(renderer)) return false;
+        if (waiting_for_canvas) {
+            SDL_SetRenderDrawColorFloat(renderer,background.r,background.g,background.b,1);
+            return SDL_RenderClear(renderer);
+        }
         if (!projections.empty()) {
             SDL_SetRenderDrawColorFloat(renderer,background.r,background.g,background.b,1);
             SDL_RenderClear(renderer);

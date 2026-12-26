@@ -1,6 +1,6 @@
 # Rendering limits and priorities
 
-**Current priority** is shared tile planning and GPU recovery.
+**Current priority** is P2, streaming oversized contours and caching mask coverage.
 Isolated merges now use MLT version 20. Keep a copy when sharing drawings
 with older builds. Extended mask chains and strokes with more than 2,048
 points can also exceed older reader limits.
@@ -16,7 +16,6 @@ extensions until profiling identifies a need.
 
 | Order | Deliverable | Why now |
 | --- | --- | --- |
-| P1 | Share tile planning, invalidation and GPU recovery | Keep a single expensive tile from stalling opening, drawing or navigation. |
 | P2 | Stream oversized masks and cache coverage | One contour can still exhaust a command page. |
 | P3 | Resolve blur dependencies across tiles | Both renderers need this for accurate previews and seamless tiled exports. |
 | P4 | Split a single oversized stroke across GPU pages | Existing paging splits between operations. |
@@ -85,8 +84,8 @@ The saved view went from 672,604 to 113 pixels with an absolute difference
 above 10 in any RGB channel. In a separate Vulkan presenter run with OpenGL
 disabled, submitting a projected zoom preview took 0–1 ms. This measures
 foreground submission, excluding display latency. The widest view still
-concentrates many ordered blends in a few workgroups. Include those two
-zoomed-out views in P1's scheduling benchmarks.
+concentrates many ordered blends in a few workgroups. Keep those two
+zoomed-out views in the navigation benchmarks.
 
 ### Cross-backend validation
 
@@ -124,20 +123,39 @@ directions and a balanced 4,096-layer case.
 Real filter work and overlapping paint still cost time. The GPU workspace
 and filter margins below apply to merged layers as well.
 
-## Remaining work in priority order
+## Tile planning and recovery
 
-### P1 — Share tile planning and recover on the GPU
+Both renderers [walk dependencies](src/canvas/tile_plan.h) from the output
+back through the paint order. Only a filter's intersection with the current
+read region expands that region. They validate the unchanged prefix using
+OpenGL's content revisions or the framework's immutable stroke references.
+OpenGL keeps inclusive world bounds and lower-layer tile dependencies.
+Vulkan projects into half-open pixel bounds and applies the workspace limit.
 
-Vulkan pages commands and subdivides overflowing tiles down to 32 pixels
-per axis. [Local recovery](src/integration/sdl3/tile_recovery.h) rasterizes
-only a failed region on the CPU and uploads it to the existing GPU image.
-A forced failure test checks the recovery count. Whole-view failures can
-still require CPU replay. OpenGL can revert to full GPU replay when its
-tile workspace or dependency limits are exceeded.
+OpenGL checks queued input during dependency traversal, geometry preparation
+and drawing. An interrupted tile stays unpublished. Worker contexts inspect
+the cancellation generation without pumping UI events. Vulkan queues first
+frames, resizes and background changes on the replay worker. A new request
+supersedes idle margin work. If worker launch fails, the UI can still finish
+the request synchronously. When no preview or previous texture is available,
+the presenter clears to the requested background while waiting.
 
-Wheel navigation now retraces exact integer scales on both backends.
-Vulkan can restore a completed image after the pivot moves if the
-projection, dimensions, document and background still match.
+On the 779-stroke scene at 2560 × 1369, two warm Vulkan runs without an
+embedded preview returned from the initial foreground draw in 5 ms each,
+down from 70 and 74 ms. Completion including readback and capture took
+127–128 ms, compared with 128–129 ms before. Vulkan captures were byte-identical
+at scales 232617, 465234 and 116308 before and after scheduling changes.
+Cold driver initialization can still add time to the first completed frame.
+
+Vulkan pages command overflows and halves dense bins. Allocation and mapping
+failures get one retry after draining outstanding work. Persistent allocation
+pressure allows two subdivision levels before [local CPU recovery](src/integration/sdl3/tile_recovery.h).
+Command and workspace splits can reach 32 pixels per axis. Cancellation
+skips recovery. Read [last_failure](src/integration/sdl3/tile_diagnostics.h)
+after the worker joins for the reason, camera, revision, world and output
+bounds, input margin, elapsed time, command bytes, peak per-bin references,
+encoded mask points and filter count. The log records the action taken.
+A frame-wide allocation failure can still require CPU replay.
 
 For a single visible root layer with brush filters and no layer effects,
 Vulkan can save the uncomposited paint in a full-precision GPU buffer
@@ -146,18 +164,7 @@ after the saved strokes. A changed prefix, a new filter or a different
 view requires normal replay. Only a completed render without CPU recovery
 can replace the saved paint.
 
-- [ ] Share dependency and invalidation rules for scene traversal and tile
-  requests. Track world bounds, input margins, edit revision and camera.
-  Prioritize live input and visible work over background margins.
-- [ ] Move remaining synchronous Vulkan work for first frames without a
-  preview, resize and background changes off the UI thread. Keep recovery
-  for worker launch failures. Break up long OpenGL reconstruction jobs so
-  pending input can interrupt work before the next full job boundary.
-- [ ] Report structured failure reasons, affected bounds, command bytes,
-  peak dab count, mask size, filter count and elapsed time. Separate
-  cancellation from allocation and command failures. Use the reason to
-  choose a bounded GPU retry before local recovery. Inject allocation
-  failures and verify unaffected tiles and the next edit remain usable.
+## Remaining work in priority order
 
 ### P2 — Rasterize complex masks once
 
@@ -261,6 +268,11 @@ requires full-image storage and caps area at 134,217,728 pixels. The
 successful finalization. Selection clipping still runs on CPU per band.
 OpenGL includes 256 source pixels at internal tile borders.
 
+- [ ] Profile OpenGL export on dense bristle scenes. At scale 73629 the
+  779-stroke scene took 18 s for a 2560 × 1369 OpenGL export including
+  view restoration, versus 71 ms for Vulkan offscreen rendering. The previous
+  build also exhibited the stall. Time geometry preparation, readback and
+  restoration separately before changing the export path.
 - [ ] Apply lasso coverage in output coordinates on the GPU before
   readback. Compare fractional crops, transparent edges, long narrow
   outputs and dimensions around 8,192 pixels and the encoder area limits.

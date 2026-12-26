@@ -4,6 +4,7 @@
 #include "canvas/clip_polygon.h"
 #include "compute_finish.h"
 #include "tile_recovery.h"
+#include "tile_diagnostics.h"
 #include <SDL3/SDL.h>
 #include <cstring>
 #include <mutex>
@@ -63,7 +64,7 @@ class ComputeCanvas {
         Rect intersect(Rect a) const {
             return {l>a.l?l:a.l,t>a.t?t:a.t,r<a.r?r:a.r,b<a.b?b:a.b};
         }
-        Rect grow(int n) const { return {l-n,t-n,r+n,b+n}; }
+        Rect grow(std::int64_t n) const { return {l-int(n),t-int(n),r+int(n),b+int(n)}; }
         void extend(Rect a) {
             if (a.l<l) l=a.l;
             if (a.t<t) t=a.t;
@@ -120,7 +121,7 @@ class ComputeCanvas {
     bool building=false;
 
     int plan(const Scene& scene,const Viewport& view,const std::vector<Rect>& bounds,
-                    Rect core,int limit,std::vector<Rect>& clips) {
+                    Rect core,int limit,std::vector<Rect>& clips,const std::atomic_bool* cancel) {
         Rect reads[66]{core}, total=core, outer=core.grow(limit);
         clips.resize(bounds.size());
         for (size_t i=scene.layers.size();i>0;--i) {
@@ -129,21 +130,25 @@ class ComputeCanvas {
             if (layer.blur) input=input.grow(composite::kernel(layer.blur,view)).intersect(outer);
             for (auto radius : layer.extra_blurs)
                 input=input.grow(composite::kernel(radius,view)).intersect(outer);
-            for (size_t j=layer.end(scene.strokes.size());j>skip_strokes && j>layer.first;--j) {
-                auto& s=*scene.strokes[j-1];
-                if (s.layer!=layer.id) continue;
-                if (!building && !runs.empty() && run_ids[j-1]>=0) {
-                    auto& run=runs[run_ids[j-1]];
-                    if (j-1==run.first) clips[j-1]=input.intersect(run.bounds.grow(2*spacing));
-                    continue;
+            auto describe=[&](size_t j,Rect& paint,std::int64_t& margin) {
+                const auto& s=*scene.strokes[j];
+                if (s.layer!=layer.id) return false;
+                if (!building && !runs.empty() && run_ids[j]>=0) {
+                    auto& run=runs[run_ids[j]];
+                    if (j!=run.first) return false;
+                    paint=run.bounds.grow(2*spacing);
+                    return true;
                 }
-                auto& clip=clips[j-1];
-                clip=input.intersect(bounds[j-1]);
-                if (clip.empty()) continue;
+                paint=bounds[j];
                 auto mode=s.brush.mode;
                 if (mode==PaintMode::blur || mode==PaintMode::spectral_blur || mode==PaintMode::smooth_opacity)
-                    input.extend(clip.grow(composite::kernel(s.brush.radius,view,true)).intersect(outer));
-            }
+                    margin=composite::kernel(s.brush.radius,view,true);
+                return true;
+            };
+            if (!tiles::dependencies(layer.first>skip_strokes ? layer.first : skip_strokes,
+                    layer.end(scene.strokes.size()),input,outer,describe,
+                    [&](size_t j,Rect clip){ clips[j]=clip; },
+                    [&]{ return cancel && cancel->load(); })) return -1;
             reads[layer.depth+1]=input;
             total.extend(input);
         }
@@ -155,7 +160,7 @@ class ComputeCanvas {
 
     bool allocate(Word w, Word h, Word bytes)
     {
-        if (!output || w!=width || h!=height) {
+        if (!output || (resolve && !precise) || w!=width || h!=height) {
             if (output) SDL_ReleaseGPUTexture(device,output);
             if (precise) SDL_ReleaseGPUTexture(device,precise);
             precise = nullptr;
@@ -191,6 +196,9 @@ class ComputeCanvas {
     }
 
 public:
+    // Inspect after prepare/export or after joining the worker.
+    TileReport last_failure{};
+    std::atomic<unsigned> gpu_retries{0};
     bool reused_paint() const { return skip_strokes!=0; }
     unsigned blur_runs=0;
     bool reused_blur=false;
@@ -204,6 +212,7 @@ public:
 #endif
 #if defined(TESTING)
     bool force_first_recovery=false,force_expanded=false;
+    unsigned fail_allocations=0;
 #endif
     ComputeCanvas() = default;
     ComputeCanvas(const ComputeCanvas&) = delete;
@@ -263,7 +272,19 @@ private:
         outstanding=nullptr;
         return ready;
     }
-    std::mutex submission;
+    std::mutex submission,diagnostics;
+
+    void report(TileReport& info,Uint64 start,const char* action) {
+        info.elapsed_ns=SDL_GetTicksNS()-start;
+        std::lock_guard<std::mutex> lock(diagnostics);
+        last_failure=info;
+        if (info.reason==TileFailure::cancelled) return;
+        SDL_Log("Canvas tile action=%s reason=%s x=%d y=%d width=%d height=%d margin=%d "
+                "revision=%llu scale=%lld bytes=%zu peak_dabs=%zu mask_points=%zu filters=%zu ms=%.3f",
+                action,info.label(),info.x,info.y,info.width,info.height,info.margin,
+                (unsigned long long)info.revision,(long long)info.camera.units_per_pixel,
+                info.command_bytes,info.peak_dabs,info.mask_points,info.filters,info.elapsed_ns/1e6);
+    }
     Frame previous;
     Word previous_bg = 0;
     Viewport grid{};
@@ -325,9 +346,15 @@ private:
                    const std::atomic_bool* cancel = nullptr, Rect covered = {},bool capture=false) {
         if (!pipeline || !scene.scene || view.units_per_pixel<=0 || w<=0 || h<=0
             || Word(w)*std::uint64_t(h)>(1ull<<26)) return false;
+        last_failure={};
+        gpu_retries=0;
         recovered_tiles=0;
         split_tiles=0;
         command_pages=0;
+        if (cancel && cancel->load()) {
+            last_failure={TileFailure::cancelled,view,{},scene.revision,0,0,w,h};
+            return false;
+        }
         int levels = 2;
         for (auto& layer : scene.scene->layers) {
             if (layer.depth>64) return false;
@@ -339,7 +366,22 @@ private:
         int border = raster::padding(*scene.scene,view);
         int margin = reuse ? edit_margin(*previous.source.scene,*scene.scene,view,border) : border;
         previous = {}; // A partial submission must never become a cache hit.
-        if (!allocate(w,h,4)) return false;
+        auto reserve=[&](auto allocate_resource) {
+            auto started=SDL_GetTicksNS();
+            if (allocate_resource()) return true;
+            TileReport issue{TileFailure::allocation,view,{},scene.revision,0,0,w,h,border};
+            if (cancel && cancel->load()) {
+                issue.reason=TileFailure::cancelled;
+                report(issue,started,"stop");
+                return false;
+            }
+            report(issue,started,"retry");
+            ++gpu_retries;
+            if (drain() && allocate_resource()) return true;
+            report(issue,started,"frame");
+            return false;
+        };
+        if (!reserve([&]{ return allocate(w,h,4); })) return false;
         // Keep the output allocation across edits. Include all possible
         // downstream filter reads, then restrict the dispatched core. The
         // reverse pass adds the input halo separately for each such core.
@@ -348,7 +390,7 @@ private:
             if (dirty.low.x>dirty.high.x) update = {};
             else update = update.intersect(Rect::project(dirty,view,update).grow(margin));
         }
-        if (!prepare_paint(scene,view,w,h,reuse,capture && border>1)) return false;
+        if (!reserve([&]{ return prepare_paint(scene,view,w,h,reuse,capture && border>1); })) return false;
         if (skip_strokes) border=1;
         std::vector<Rect> bounds(scene.scene->strokes.size());
         for (size_t i=skip_strokes;i<bounds.size();++i)
@@ -371,7 +413,7 @@ private:
             }
         }
         blur_runs=unsigned(runs.size());
-        if (!fields && !reserve_fields(16)) return false;
+        if (!fields && !reserve([&]{ return reserve_fields(16); })) return false;
         // Use larger tiles when the actual stack and filter planes fit.
         // This avoids replaying the same wide blur margins many times.
         // Keep nested layer stacks at full precision. With no shared
@@ -389,10 +431,11 @@ private:
         // Avoid forcing tiny cores on the entire scene when only a few
         // tiles actually need the maximum halo. Split those before upload.
         if (side<512 && edge>=512) side=512;
-        auto visit = [&](auto&& self,int x,int y,int tw,int th) -> bool {
+        auto visit = [&](auto&& self,int x,int y,int tw,int th,int pressure=0) -> bool {
             if (cancel && cancel->load()) return false;
             std::vector<Rect> clips;
-            int pad=plan(*scene.scene,view,bounds,{x,y,x+tw,y+th},border,clips);
+            int pad=plan(*scene.scene,view,bounds,{x,y,x+tw,y+th},border,clips,cancel);
+            if (pad<0) return false;
             if (border>1 && (tw+2*pad>edge || th+2*pad>edge)) {
                 if (tw>=th) return self(self,x,y,tw/2,th) && self(self,x+tw/2,y,tw-tw/2,th);
                 return self(self,x,y,tw,th/2) && self(self,x,y+th/2,tw,th-th/2);
@@ -434,24 +477,50 @@ private:
                 else region.extend(point);
             }
             if (reuse && !region.overlaps(dirty)) return true;
-            bool overflow = false;
+            TileReport info{TileFailure::geometry,view,region,scene.revision,x,y,tw,th,pad};
+            auto start=SDL_GetTicksNS();
 #if defined(TESTING)
-            if (!(force_first_recovery && !x && !y))
+            if (force_first_recovery && !x && !y) info.reason=TileFailure::submission;
+            else
 #endif
             {
-                if (dispatch(tile,scene,local,background,clips,overflow,cancel)) return true;
+                if (dispatch(tile,scene,local,background,clips,info,cancel)) return true;
+                if (cancel && cancel->load()) {
+                    info.reason=TileFailure::cancelled;
+                    report(info,start,"stop");
+                    return false;
+                }
+                // Mapping pressure and transient allocation failures can
+                // clear when earlier submissions release their resources.
+                if (!pressure && (info.reason==TileFailure::allocation || info.reason==TileFailure::transfer)) {
+                    report(info,start,"retry");
+                    ++gpu_retries;
+                    bool ready;
+                    {
+                        std::lock_guard<std::mutex> lock(submission);
+                        ready=drain();
+                    }
+                    if (ready && dispatch(tile,scene,local,background,clips,info,cancel)) return true;
+                }
             }
-            if (cancel && cancel->load()) return false;
-            if (!overflow || (tw<=32 && th<=32)) {
-                SDL_Log("Recovering GPU tile at %d,%d (%dx%d): %s",x,y,tw,th,
-                        overflow ? "tile command or allocation budget" : SDL_GetError());
+            if (cancel && cancel->load()) {
+                info.reason=TileFailure::cancelled;
+                report(info,start,"stop");
+                return false;
+            }
+            // Repeated allocation failure can affect every child, even
+            // when halving a tile no longer reduces the allocation size.
+            if (info.reason==TileFailure::allocation) ++pressure;
+            if (!info.can_split() || pressure>2 || (tw<=32 && th<=32)) {
+                report(info,start,"cpu");
                 ++recovered_tiles;
                 return recover_tile(device,resolve ? precise : output,resolve!=nullptr,
                                     scene,view,background,x,y,tw,th,cancel);
             }
+            report(info,start,"split");
             ++split_tiles;
-            if (tw>=th) return self(self,x,y,tw/2,th) && self(self,x+tw/2,y,tw-tw/2,th);
-            return self(self,x,y,tw,th/2) && self(self,x,y+th/2,tw,th-th/2);
+            if (tw>=th) return self(self,x,y,tw/2,th,pressure) && self(self,x+tw/2,y,tw-tw/2,th,pressure);
+            return self(self,x,y,tw,th/2,pressure) && self(self,x,y+th/2,tw,th-th/2,pressure);
         };
         // Keep tile boundaries fixed on the painted surface across pans,
         // including the separate strips rendered around an idle viewport.
@@ -491,7 +560,13 @@ private:
         }
         process();
         for (auto* helper : helpers) if (helper) SDL_WaitThread(helper,nullptr);
-        if (!drain() || failed.load()) return false;
+        bool drained=drain();
+        if (cancel && cancel->load()) {
+            if (last_failure.reason!=TileFailure::cancelled)
+                last_failure={TileFailure::cancelled,view,{},scene.revision,0,0,w,h};
+            return false;
+        }
+        if (!drained || failed.load()) return false;
         previous = {w,h,{},scene,view};
         if (save_paint && !recovered_tiles) checkpoint=previous;
         previous_bg = background;

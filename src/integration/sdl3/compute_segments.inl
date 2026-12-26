@@ -24,6 +24,7 @@ for (int k=0;k<(sharedTips ? 1 : path.count);++k) {
     auto tip=sharedTips ? segments::TipData{0,0,projected,1,0} : path.tips[k];
     auto a=segments::endpoint(path.points[0],tip);
     for (size_t j=1;j<path.points.size();++j) {
+        if ((j&1023)==0 && cancel && cancel->load()) return false;
         size_t first=j;
         auto z=segments::endpoint(path.points[j],tip);
         float r=(a.r>z.r ? a.r : z.r)+0.75f+(sharedTips ? 1.f/view.units_per_pixel : 0.f);
@@ -71,7 +72,8 @@ for (int k=0;k<(sharedTips ? 1 : path.count);++k) {
                 bin.words.push_back(0);
                 commands+=2;
             }
-            ++bin.words[bin.count];
+            auto count=++bin.words[bin.count];
+            if (count>stats.peak_dabs) stats.peak_dabs=count;
             bin.words.push_back(refIndex);
             ++commands;
             if (exhausted()) return false;

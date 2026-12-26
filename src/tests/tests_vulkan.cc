@@ -222,6 +222,49 @@ static bool test_vulkan_tiles()
     for (size_t i=0;i<actual.size();++i)
         if (abs(int(actual[i])-int(expected[i]))>2) return false;
     offscreen.compute.force_first_recovery=false;
+    // A transient upload allocation failure must retry the affected
+    // tile, leave its neighbours intact and retain a usable edit surface.
+    {
+        auto& gpu=offscreen.compute;
+        auto next=std::make_shared<mlt::Scene>(*scene);
+        auto mark=std::make_shared<mlt::Stroke>();
+        mark->samples.push_back({{view.center.x+24,25}});
+        mark->brush.radius=8;
+        mark->brush.rgba=0xffffffff;
+        mark->masks.push_back({{{view.center.x,0},{view.center.x+48,0},{view.center.x+24,50}}});
+        if (!mark->prepare()) return false;
+        next->strokes.push_back(mark);
+        auto verify=[&](int revision,unsigned splits=0) {
+            mlt::Snapshot snap{next,u64(revision),next};
+            mlt::Frame cpu;
+            if (!gpu.export_pixels(actual.data(),snap,view,0xff0000ff,w,h)
+                || gpu.recovered_tiles || gpu.split_tiles!=splits || !mlt::render(snap,view,w,h,cpu)) return false;
+            portable_composite(cpu,expected.data(),{1,0,0},1,{0,0,w,h});
+            for (size_t i=0;i<actual.size();++i)
+                if (abs(int(actual[i])-int(expected[i]))>2) return false;
+            return true;
+        };
+        gpu.fail_allocations=1;
+        if (!verify(17) || gpu.gpu_retries!=1) return false;
+        auto failure=gpu.last_failure;
+        if (failure.reason!=mlt::TileFailure::allocation || failure.revision!=17
+            || failure.x || failure.y || failure.width>=w || failure.height!=h
+            || !failure.command_bytes || !failure.peak_dabs || failure.mask_points!=3
+            || failure.filters!=2 || failure.margin<7 || failure.world.low.x>view.center.x
+            || failure.camera.center.x!=view.center.x) return false;
+        next=std::make_shared<mlt::Scene>(*next);
+        next->strokes.pop_back();
+        if (!verify(18) || gpu.gpu_retries) return false;
+        // Exhaust the same-size retry, then complete both halves on GPU.
+        next=std::make_shared<mlt::Scene>(*next);
+        next->strokes.push_back(mark);
+        gpu.fail_allocations=2;
+        if (!verify(19,1) || gpu.gpu_retries!=1) return false;
+        std::atomic_bool cancel{true};
+        if (gpu.prepare({next,19,next},view,0xff0000ff,w,h,&cancel)
+            || gpu.last_failure.reason!=mlt::TileFailure::cancelled
+            || gpu.recovered_tiles || gpu.gpu_retries || !verify(20)) return false;
+    }
     // Put a blur before the live edit and a second one after it. Adding,
     // replacing and removing ink must update the later filter's footprint,
     // even when it crosses the workgroup boundary and the ink does not.
@@ -961,14 +1004,45 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
         const u8* sampled = nullptr;
         CanvasView sampled_view{};
         int offset = 4*((size-10)*size+40);
+        auto finish_edit = [&]() {
+            auto deadline = SDL_GetTicks()+10000;
+            do {
+                if (!render_portable_canvas(editor.get(),1)) return false;
+                if (!backend->portable_pending) return true;
+                SDL_Delay(1);
+            } while (SDL_GetTicks()<deadline);
+            return false;
+        };
         ok = gpu_init(backend.get(),&view,nullptr,size==192) && backend->portable_canvas
             && backend->portable_precision==(size==192)
             && render_portable_canvas(editor.get(),1)
+            && backend->portable_pending && backend->portable->replay && v.waiting_for_canvas
+            && !gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
+            && v.draw_canvas() && finish_edit() && !v.waiting_for_canvas
             && backend->portable->gpu && backend->portable->sample_pending
             && gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
             && sampled[offset+1] == 255 && sampled[0] == 255;
         if (!ok) fprintf(stderr,"Size %d first stroke failed, precision %d gpu %d green %d bg %d: %s\n",size,
             backend->portable_precision,backend->portable && backend->portable->gpu,sampled ? sampled[offset+1] : -1,sampled ? sampled[0] : -1,SDL_GetError());
+        if (ok) {
+            // Supersede a resize before it can publish, then change the
+            // background. Only the latest request can become sampleable.
+            ok=v.resize(size+8,size) && render_portable_canvas(editor.get(),1)
+                && backend->portable_pending && v.waiting_for_canvas
+                && v.resize(size,size) && finish_edit() && !v.waiting_for_canvas;
+            view.background_color={0,0,1};
+            ok=ok && render_portable_canvas(editor.get(),1) && backend->portable_pending
+                && !gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
+                && finish_edit() && gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
+                && sampled[2]==255 && sampled[0]==0;
+            backend->portable->fail_launch=true;
+            view.background_color={1,0,0};
+            ok=ok && render_portable_canvas(editor.get(),1) && !backend->portable_pending
+                && gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)
+                && sampled[0]==255 && sampled[2]==0;
+            backend->portable->fail_launch=false;
+            if (!ok) fprintf(stderr,"Resize, background or replay launch recovery failed\n");
+        }
         layer->strokes.count = 1;
         auto& committed = layer->strokes.root.data[0];
         committed = stroke;
@@ -983,15 +1057,6 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
             && data[offset+1] == 255 && data[offset+3] == 128 && !data[3];
         if (!ok) fprintf(stderr,"Alpha %u color %u\n",data[offset+3],data[offset+1]);
         // Compare with CPU tiles directly, even when exports also run on GPU.
-        auto finish_edit = [&]() {
-            auto deadline = SDL_GetTicks()+10000;
-            do {
-                if (!render_portable_canvas(editor.get(),1)) return false;
-                if (!backend->portable_pending) return true;
-                SDL_Delay(1);
-            } while (SDL_GetTicks()<deadline);
-            return false;
-        };
         auto compare = [&](bool expect_gpu) {
             if (!finish_edit() || backend->portable->gpu!=expect_gpu
                 || !gpu_get_last_rendered_canvas(backend.get(),&sampled,&sampled_view)) return false;

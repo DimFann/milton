@@ -871,6 +871,12 @@ test_input_priority()
     CanvasTileCache cache = {};
     cache.can_build = true;
     cache.deadline = ~0ULL;
+    // Queue input after a reconstruction has started. Cancellation
+    // must latch across cook/draw calls without draining the key.
+    cache.worker.poll_cache=&cache;
+    passed = passed && gpu_render_cancelled(&cache.worker) && !cache.can_build;
+    cache.can_build=true;
+    passed = passed && gpu_render_cancelled(&cache.worker);
     passed = passed && !tile_time_available(&cache) && !cache.can_build;
     cache.can_build = true;
     cache.jobs = 1;

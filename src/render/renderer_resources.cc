@@ -193,6 +193,7 @@ struct GroupRenderTextures
 };
 
 struct CanvasTileCache;
+static bool tile_interrupted(CanvasTileCache* cache);
 struct CanvasWorker;
 static void canvas_worker_invalidate(RenderBackend* r);
 static bool canvas_worker_has_result(RenderBackend* r);
@@ -221,6 +222,9 @@ struct RenderBackend
     bool moving_visible;
     CanvasWorker* canvas_worker;
     bool background_context;
+    CanvasTileCache* poll_cache;
+    mutable unsigned poll_counter;
+    mutable bool tile_aborted;
     SDL_AtomicInt* cancel_generation;
     int request_generation;
     CanvasTileCache* tiles;
@@ -388,6 +392,10 @@ struct RenderBackend
 static bool
 gpu_render_cancelled(const RenderBackend* r)
 {
+    if (r->poll_cache) {
+        if ((r->poll_counter++ & 31u)==0) r->tile_aborted |= tile_interrupted(r->poll_cache);
+        if (r->tile_aborted) return true;
+    }
     return r->cancel_generation && r->request_generation < SDL_GetAtomicInt(r->cancel_generation);
 }
 

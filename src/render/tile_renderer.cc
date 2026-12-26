@@ -1,3 +1,5 @@
+#include "canvas/tile_plan.h"
+
 // Included by renderer.cc: tile jobs reuse the reference stroke/effect renderer.
 
 static const int CANVAS_TILE_SIZE = 256;
@@ -62,7 +64,7 @@ struct CanvasTileCache
     DArray<CanvasTile> entries;
     DArray<TileLayer> layers;
     GLuint fbo, quad, underlay;
-    u64 frame, serial, deadline;
+    u64 frame, serial, deadline, next_poll;
     bool pending, failed, can_build, logged_limit, display_ready;
     int jobs;
     GLuint display_history, display_from;
@@ -86,6 +88,18 @@ struct CanvasTileCache
 struct TileBounds
 {
     i64 left, top, right, bottom;
+    bool empty() const { return left>right || top>bottom; }
+    TileBounds intersect(TileBounds b) const {
+        return {max(left,b.left),max(top,b.top),min(right,b.right),min(bottom,b.bottom)};
+    }
+    TileBounds grow(i64 n) const {
+        return {max(left,INT64_MIN+n)-n,max(top,INT64_MIN+n)-n,
+                min(right,INT64_MAX-n)+n,min(bottom,INT64_MAX-n)+n};
+    }
+    void extend(TileBounds b) {
+        left=min(left,b.left); top=min(top,b.top);
+        right=max(right,b.right); bottom=max(bottom,b.bottom);
+    }
 };
 
 static i64
@@ -93,12 +107,6 @@ tile_floor(i64 value, i64 divisor)
 {
     i64 q = value / divisor;
     return q - (value % divisor < 0 ? 1 : 0);
-}
-
-static bool
-tile_intersects(TileBounds a, Rect b)
-{
-    return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
 }
 
 static TileStrokeKey
@@ -434,11 +442,8 @@ tile_workspace(RenderBackend* r, int size, unsigned slots)
 }
 
 static bool
-tile_time_available(CanvasTileCache* cache)
+tile_input_ready(CanvasTileCache* cache)
 {
-#if defined(TESTING)
-    if ( cache->job_limit && cache->jobs >= cache->job_limit ) { return false; }
-#endif
     if ( !cache->can_build ) { return false; }
     if ( cache->cancel_generation
          && cache->request_generation < SDL_GetAtomicInt(cache->cancel_generation) ) {
@@ -456,6 +461,28 @@ tile_time_available(CanvasTileCache* cache)
             return false;
         }
     }
+    return true;
+}
+
+// Once started, a tile can run past the frame deadline. Poll for actual
+// input during cooking and drawing so expensive tiles still make progress
+// on quiet frames. Background workers only inspect the atomic generation.
+static bool tile_interrupted(CanvasTileCache* cache)
+{
+    if (!cache->background_context && cache->can_build && cache->deadline) {
+        auto now=SDL_GetTicksNS();
+        if (now<cache->next_poll) return false;
+        cache->next_poll=now+500000;
+    }
+    return !tile_input_ready(cache);
+}
+
+static bool tile_time_available(CanvasTileCache* cache)
+{
+#if defined(TESTING)
+    if (cache->job_limit && cache->jobs>=cache->job_limit) return false;
+#endif
+    if (!tile_input_ready(cache)) return false;
     return !cache->jobs || !cache->deadline || perf_counter() < cache->deadline;
 }
 
@@ -490,7 +517,7 @@ tile_find(RenderBackend* r, Layer* layer, i64 x, i64 y, i64 scale)
 
 static i64 tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale);
 
-static void
+static bool
 tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int padding, bool lower_paint,
                   const DArray<TileStrokeKey>& keys, const DArray<TileDependency>& dependencies)
 {
@@ -527,9 +554,16 @@ tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int padding, boo
     }
     w->tile_underlay_texture = lower_paint ? cache->underlay : 0;
     reset(&w->clip_array);
+    w->cancel_generation=cache->cancel_generation;
+    w->request_generation=cache->request_generation;
+    w->poll_cache=cache;
+    w->poll_counter=0;
+    w->tile_aborted=false;
     for ( const TileStrokeKey& key : keys ) {
+        if (gpu_render_cancelled(w)) return false;
         gpu_cook_stroke(r->tile_arena, w, key.stroke,
                         key.stroke == r->tile_working ? CookStroke_UPDATE_WORKING_STROKE : CookStroke_NEW);
+        if (gpu_render_cancelled(w)) return false;
         gpu_append_stroke(w, &view, key.stroke);
     }
     RenderElement marker = {};
@@ -540,6 +574,7 @@ tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int padding, boo
     if (layer->groups) marker.layer_alpha = layer->alpha;
     gpu_finish_ranges(&w->clip_array,0,layer,marker);
     gpu_render_canvas(w, 0, 0, size, size);
+    if (tile_interrupted(cache)) return false;
     glBindFramebufferEXT(GL_FRAMEBUFFER, cache->fbo);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile.paint, 0);
     glViewport(0, 0, CANVAS_TILE_TEXTURE_SIZE, CANVAS_TILE_TEXTURE_SIZE);
@@ -553,6 +588,7 @@ tile_render_paint(RenderBackend* r, i64 index, i64 layer_index, int padding, boo
 #if defined(TESTING)
     ++r->tile_builds;
 #endif
+    return true;
 }
 
 static i64
@@ -583,22 +619,24 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
     // Grouped tiles cache the exact composite, including the backdrop,
     // so rounding stays identical to synchronous replay.
     bool lower_paint = scene.layer->groups != nullptr;
-    // Reverse chronological expansion includes the input footprint of every dependent blur.
-    for ( i64 i = scene.strokes.count; i-- > 0; ) {
-        const TileStrokeKey& key = scene.strokes[i];
-        if ( !tile_intersects(bounds, key.bounds) ) { continue; }
-        push(&keys, key);
-        lower_paint |= (key.flags & StrokeFlag_ERASER) != 0;
-        if ( key.flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH) ) {
-            i64 halo = (i64)ceil(0.6 * key.brush.radius / scale) + 3;
-            // Only pixels actually touched by this brush read the previous
-            // image. Repeated local blur must not expand every side forever.
-            i64 reach=halo*scale;
-            bounds.left=min(bounds.left,max(bounds.left,key.bounds.left)-reach);
-            bounds.top=min(bounds.top,max(bounds.top,key.bounds.top)-reach);
-            bounds.right=max(bounds.right,min(bounds.right,key.bounds.right)+reach);
-            bounds.bottom=max(bounds.bottom,min(bounds.bottom,key.bounds.bottom)+reach);
-        }
+    auto describe=[&](size_t i,TileBounds& paint,std::int64_t& margin) {
+        const auto& key=scene.strokes[i];
+        auto b=key.bounds;
+        paint={b.left,b.top,b.right,b.bottom};
+        if (key.flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH))
+            margin=((i64)ceil(0.6*key.brush.radius/scale)+3)*scale;
+        return true;
+    };
+    auto collect=[&](size_t i,TileBounds) {
+        const auto& key=scene.strokes[i];
+        push(&keys,key);
+        lower_paint |= (key.flags & StrokeFlag_ERASER)!=0;
+    };
+    TileBounds world{INT64_MIN,INT64_MIN,INT64_MAX,INT64_MAX};
+    if (!mlt::tiles::dependencies(0,scene.strokes.count,bounds,world,describe,collect,
+            [&]{ return cache->can_build && tile_interrupted(cache); })) {
+        release(&keys);
+        return -1;
     }
     i64 extent=max(max(core.left-bounds.left,core.top-bounds.top),
                    max(bounds.right-core.right,bounds.bottom-core.bottom));
@@ -607,8 +645,8 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
     bool paint_matches = cache->entries[index].paint_valid;
     CanvasTile& previous = cache->entries[index];
     i64 common = min(keys.count, previous.strokes.count);
-    i64 changed = 0;
-    while ( changed < common && tile_key_equal(keys[changed], previous.strokes[changed]) ) { ++changed; }
+    i64 changed=mlt::tiles::unchanged(keys.count,previous.strokes.count,
+        [&](size_t i){ return tile_key_equal(keys[i],previous.strokes[i]); });
     paint_matches &= changed == common && keys.count == previous.strokes.count;
     previous.first_changed = changed < keys.count ? keys[changed].position : scene.strokes.count;
     paint_matches &= previous.effects.count == scene.effects.count;
@@ -663,7 +701,11 @@ tile_request(RenderBackend* r, i64 layer_index, i64 x, i64 y, i64 scale)
             }
             if ( !paint_matches ) {
                 padding = (cache->worker.width - CANVAS_TILE_SIZE) / 2;
-                tile_render_paint(r, index, layer_index, padding, lower_paint, keys, dependencies);
+                if (!tile_render_paint(r,index,layer_index,padding,lower_paint,keys,dependencies)) {
+                    release(&keys);
+                    release(&dependencies);
+                    return -1;
+                }
             }
             glBindFramebufferEXT(GL_FRAMEBUFFER, cache->fbo);
             glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile.texture, 0);
@@ -818,8 +860,8 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
         w->width = w->height = 0;
         w->allocated_width = w->allocated_height = 0;
         w->cook_deadline = 0;
-        // Tile requests handle cancellation at tile boundaries; the copied generation becomes stale.
         w->cancel_generation = NULL;
+        w->poll_cache = nullptr;
         glGenFramebuffersEXT(1, &cache->fbo);
         glGenBuffers(1, &cache->quad);
     }

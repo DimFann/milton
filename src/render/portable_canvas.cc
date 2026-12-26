@@ -44,6 +44,10 @@ struct PortableCanvas {
         }
     };
     Entry working;
+    u64 revision=0;
+#if defined(TESTING)
+    bool fail_launch=false;
+#endif
     std::vector<Entry> entries;
     mlt::Frame frame;
     mlt::ComputeFinish finish;
@@ -82,7 +86,7 @@ struct PortableCanvas {
                 && job.owner->compute.prepare(scene,view,
                 framework_rgba(bg.r,bg.g,bg.b,1),w,h,&job.stop,bool(job.working.value));
             if (!job.gpu) f = {};
-            job.success = job.gpu || mlt::render(scene,view,w,h,f,&job.stop,128,job.precision);
+            job.success = job.gpu || (!job.stop.load() && mlt::render(scene,view,w,h,f,&job.stop,128,job.precision));
             job.done.store(true);
             return 0;
         }
@@ -101,6 +105,9 @@ struct PortableCanvas {
 
     bool start(RenderBackend* r,const mlt::Snapshot& scene,const mlt::Viewport& view,
                int w,int h,v3f bg,bool opening = false) {
+#if defined(TESTING)
+        if (fail_launch) return false;
+#endif
         auto job = std::make_unique<Replay>();
         job->request = {w,h,{},scene,view};
         job->bg = bg;
@@ -233,7 +240,9 @@ struct PortableCanvas {
             mlt::Bounds dirty;
             if (mlt::raster::changes(*scene,*frame.source.scene,dirty)) return frame.source;
         }
-        return {scene,0,scene};
+        if (replay && PortableHistory::same_scene(replay->request,{scene,0,scene}))
+            return replay->request.source;
+        return {scene,++revision,scene};
     }
 };
 
@@ -361,12 +370,18 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     if (presenter.opening && !r->opening.presented) return true;
 
     if (state.replay && state.replay->opening) {
+        if (!presenter.opening) state.replay->stop.store(true);
+        if (!state.replay->done.load()) return true;
         if (!presenter.opening) state.replay.reset();
-        else if (!state.replay->done.load()) return true;
         r->portable_pending = false;
     }
     auto& frame = state.frame;
     if (frame.width!=w || frame.height!=h) {
+        // Resize destroys the presenter's textures. No previous camera
+        // can be sampled until the new surface has actually been published.
+        frame={};
+        state.stable=state.gpu=false;
+        presenter.waiting_for_canvas=true;
         state.navigation.trim(0);
         state.history.trim(0);
     }
@@ -431,6 +446,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             if (state.start(r,scene,view,w,h,bg,true)) return true;
         }
         r->opening.replay_pending = false;
+        if (frame.width==w && frame.height==h) presenter.waiting_for_canvas=false;
     }
     if (state.incomplete) {
         ImGui::GetForegroundDrawList()->AddText({12,40},IM_COL32(255,64,32,255),loc(TXT_incomplete_canvas));
@@ -455,6 +471,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         covered=false;
     }
     auto project = [&]() {
+        if (resized) return;
         // Keep drawing the old camera while a newer snapshot is prepared.
         // The presentation texture is independent of the worker's storage.
         for (const auto& image : state.navigation.images)
@@ -473,8 +490,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     std::unique_ptr<PortableCanvas::Replay> completed;
     bool retry_sync = false;
     bool intermediate = false;
-    const bool async = !resized && !r->preview_background && !state.incomplete
-        && state.background==bg && !presenter.opening;
+    const bool async = !presenter.opening;
     if (state.replay) {
         auto& task = *state.replay;
         bool same_camera = task.request.same_view(view,w,h) && task.bg==bg;
@@ -581,6 +597,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     // A cut background is a transient presentation surface, never an undo
     // or navigation target once the complete stroke list returns.
     state.stable = stable && !r->moving;
+    presenter.waiting_for_canvas=false;
     presenter.show_computed = state.gpu;
     state.background = bg;
     r->tile_root = state.incomplete ? nullptr : m->canvas->root_layer;

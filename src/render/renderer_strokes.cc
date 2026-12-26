@@ -403,6 +403,12 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             i64 precision_clip_extent = 0;
             double precision_uncut_max_distance = 0.0;
             for ( i64 i=0; i < npoints-1; ++i ) {
+                // A single imported path can span many thousands of
+                // segments. No GL buffers have been written at this point.
+                if ((i&1023)==1023 && gpu_render_cancelled(r)) {
+                    arena_pop(&scratch_arena);
+                    return;
+                }
                 v2l source_i = stroke->points[i];
                 v2l source_j = stroke->points[i+1];
                 v2f point_i = {(f32)canvas_coordinate_difference(source_i.x, r->render_center.x),

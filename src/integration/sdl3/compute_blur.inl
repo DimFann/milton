@@ -119,9 +119,14 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
     // Slot zero holds accumulated premultiplied color, slot one the
     // working layer, and slot two the replaced fraction of the input.
     Tile tile{cols,rows,0,0,0,3};
-    bool overflow=false;
+    TileReport info{TileFailure::geometry,reduced,{},scene.revision,0,0,cols,rows};
+    auto started=SDL_GetTicksNS();
     building=true;
-    bool ok=dispatch(tile,scene,reduced,0,clips,overflow,cancel);
+    bool ok=dispatch(tile,scene,reduced,0,clips,info,cancel);
+    if (!ok) {
+        if (cancel && cancel->load()) info.reason=TileFailure::cancelled;
+        report(info,started,"native_replay");
+    }
     building=false;
     if (ok) cached={scene.scene,view,w,h,field_grid,runs,spacing};
     return ok;

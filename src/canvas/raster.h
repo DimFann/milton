@@ -1,5 +1,6 @@
 #pragma once
 #include "brushes/composite.h"
+#include "tile_plan.h"
 #include <atomic>
 
 namespace mlt {
@@ -45,8 +46,8 @@ inline bool changes(const Scene& a, const Scene& b, Bounds& dirty)
         if (l.id!=r.id || l.visible!=r.visible || l.opacity!=r.opacity || l.blur!=r.blur || l.depth!=r.depth || l.keep!=r.keep || l.under!=r.under || l.extra_blurs!=r.extra_blurs) return false;
     }
     dirty = {{INT64_MAX,INT64_MAX},{INT64_MIN,INT64_MIN}};
-    std::size_t first=0;
-    while (first<a.strokes.size() && first<b.strokes.size() && a.strokes[first]==b.strokes[first]) ++first;
+    auto first=tiles::unchanged(a.strokes.size(),b.strokes.size(),
+        [&](std::size_t i){ return a.strokes[i]==b.strokes[i]; });
     // Unchanged upper strokes only need replay where their input changed.
     // Tile padding already includes downstream filter footprints.
     std::size_t tail=0;

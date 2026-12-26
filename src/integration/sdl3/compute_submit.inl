@@ -1,14 +1,16 @@
 // Private ComputeCanvas implementation. Schedule GPU replay, bounding upload size and outstanding submissions.
 bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word background,const std::vector<Rect>& clips,
-              bool& overflow,const std::atomic_bool* cancel) {
+              TileReport& info,const std::atomic_bool* cancel) {
+    bool overflow=false;
     std::vector<Word> data;
     std::vector<Filter> filters;
     // Subdivide only overcrowded tiles. Stop at an 8x8 workgroup,
     // bounding both the per-pixel loop and total command storage.
     for (;;) {
         bool dense = false;
-        if (encode(scene,view,tile.w,tile.h,background,data,filters,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{})) break;
+        if (encode(scene,view,tile.w,tile.h,background,data,filters,tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,{},info)) break;
         if (overflow) {
+            info.reason=TileFailure::commands;
             if (building) return false;
             // Split the paint stream at operation boundaries. A whole
             // layer may span many uploads but is composited only once.
@@ -25,45 +27,53 @@ bool dispatch(Tile tile, const Snapshot& scene, const Viewport& view, Word backg
                 filters.clear();
                 overflow=dense=false;
                 if (!encode(scene,view,tile.w,tile.h,background,data,filters,
-                            tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page)) {
+                            tile.cell,dense,overflow,clips,tile.left-tile.pad,tile.top-tile.pad,cancel,page,info)) {
+                    info.reason=overflow ? TileFailure::commands :
+                                dense ? TileFailure::density : TileFailure::geometry;
                     if (page.end-page.first<=1 || !overflow) return false;
                     size_t mid=page.first+(page.end-page.first)/2;
                     return self(self,{page.first,mid}) && self(self,{mid,page.end});
                 }
                 tile.partial=page.end!=count;
                 ++command_pages;
-                return upload(tile,data,filters,overflow,cancel,page.first!=0);
+                return upload(tile,data,filters,info,cancel,page.first!=0);
             };
-            if (send(send,{0,count/2}) && send(send,{count/2,count})) return true;
-            overflow=true;
-            return false;
+            return send(send,{0,count/2}) && send(send,{count/2,count});
         }
         if (!dense) return false;
-        if (tile.cell<=8) { overflow = true; return false; }
+        if (tile.cell<=8) { info.reason=TileFailure::density; return false; }
         tile.cell /= 2;
         filters.clear();
     }
     // Workers share only the upload buffers and GPU scratch planes.
     // Serialize submission so the next tile can safely reuse both.
     std::lock_guard<std::mutex> lock(submission);
-    return upload(tile,data,filters,overflow,cancel,false);
+    return upload(tile,data,filters,info,cancel,false);
 }
 
 bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& filters,
-            bool& overflow,const std::atomic_bool* cancel,bool resume) {
+            TileReport& stats,const std::atomic_bool* cancel,bool resume) {
     if (cancel && cancel->load()) return false;
     Word bytes = Word(data.size()*sizeof(Word));
-    if (!allocate(width,height,bytes)) { overflow=true; return false; }
+    stats.reason=TileFailure::allocation;
+#if defined(TESTING)
+    if (tile.left==0 && tile.top==0 && !building && fail_allocations) {
+        --fail_allocations;
+        return false;
+    }
+#endif
+    if (!allocate(width,height,bytes)) return false;
     Word pair=Word(tile.w*tile.h)*32;
     if (tile.expanded) {
-        if (pair>121*1024*1024 || !reserve_fields(pair)) { overflow=true; return false; }
+        if (pair>121*1024*1024) { stats.reason=TileFailure::workspace; return false; }
+        if (!reserve_fields(pair)) return false;
     }
     // Nested scenes cannot capture or restore root paint. Reuse that
     // binding for levels 4 and 5 instead of shrinking the output core.
     if (tile.expanded && tile.levels>4 && paint_bytes<pair) {
         SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,pair};
         auto* next=SDL_CreateGPUBuffer(device,&info);
-        if (!next) { overflow=true; return false; }
+        if (!next) return false;
         SDL_ReleaseGPUBuffer(device,paint);
         paint=next;
         paint_bytes=pair;
@@ -77,11 +87,11 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         Word size=Word(f.rect.w*f.rect.h)*5*16;
         if (size>footprint) footprint=size;
     }
-    if (required>121*1024*1024 || footprint>121*1024*1024) { overflow=true; return false; }
+    if (required>121*1024*1024 || footprint>121*1024*1024) { stats.reason=TileFailure::workspace; return false; }
     if (pigment_bytes<footprint) {
         SDL_GPUBufferCreateInfo b{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,footprint};
         auto* next=SDL_CreateGPUBuffer(device,&b);
-        if (!next) { overflow=true; return false; }
+        if (!next) return false;
         if (pigments) SDL_ReleaseGPUBuffer(device,pigments);
         pigments=next;
         pigment_bytes=footprint;
@@ -91,10 +101,11 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         SDL_GPUBufferCreateInfo b{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,required};
         scratch = SDL_CreateGPUBuffer(device,&b);
         scratch_bytes = scratch ? required : 0;
-        if (!scratch) { overflow=true; return false; }
+        if (!scratch) return false;
     }
     auto* ptr = SDL_MapGPUTransferBuffer(device,staging,true);
-    if (!ptr) return false;
+    if (!ptr) { stats.reason=TileFailure::transfer; return false; }
+    stats.reason=TileFailure::submission;
     std::memcpy(ptr,data.data(),bytes);
     SDL_UnmapGPUTransferBuffer(device,staging);
     auto* cmd = SDL_AcquireGPUCommandBuffer(device);

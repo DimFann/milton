@@ -1,7 +1,7 @@
 # SDL3 framework roadmap
 
 See [rendering priorities](TODO_LIMITS.md) for GPU work on both backends.
-Start with shared tile planning and GPU recovery. Keep MLT
+Start with streaming and caching complex masks. Keep MLT
 as the editor format. The frozen MLTA draft is only for existing example files.
 
 ## Framework and editor
