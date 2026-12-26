@@ -126,6 +126,29 @@ class ComputeCanvas {
 
     static constexpr int brush_halo=320;
 
+    // Stroke bounds include twice the maximum radius. A wide round filter
+    // can miss a tile entirely even when that conservative box covers it.
+    // Match the segment encoder before expanding the tile's source halo.
+    static Rect filter_footprint(const Stroke& stroke,const Viewport& view,Rect clip) {
+        segments::Path path;
+        if (clip.empty() || stroke.brush.bristles || !path.project(stroke,view)) return clip;
+        Rect result{};
+        auto a=segments::endpoint(path.points.front(),path.tips[0]);
+        for (size_t i=1;i<path.points.size();++i) {
+            auto b=segments::endpoint(path.points[i],path.tips[0]);
+            float r=(std::max)(a.r,b.r)+1;
+            Rect box{int(std::floor((std::min)(a.x,b.x)-r)),int(std::floor((std::min)(a.y,b.y)-r)),
+                     int(std::ceil((std::max)(a.x,b.x)+r)),int(std::ceil((std::max)(a.y,b.y)+r))};
+            auto hit=box.intersect(clip);
+            if (!hit.empty()) {
+                if (result.empty()) result=hit;
+                else result.extend(hit);
+            }
+            a=b;
+        }
+        return result;
+    }
+
     int plan(const Scene& scene,const Viewport& view,const std::vector<Rect>& bounds,
                     Rect core,int limit,std::vector<Rect>& clips,const std::atomic_bool* cancel) {
         Rect reads[66]{core}, total=core, outer=core.grow(limit);
@@ -156,8 +179,8 @@ class ComputeCanvas {
                 // The reverse walk consults layer_limit after this callback.
                 // Preserve a wider individual kernel only where it contributes.
                 if (margin>brush_halo) {
-                    auto applied=paint.intersect(input);
-                    if (!applied.empty()) layer_limit.extend(applied.grow(margin).intersect(outer));
+                    paint=filter_footprint(s,view,paint.intersect(input));
+                    if (!paint.empty()) layer_limit.extend(paint.grow(margin).intersect(outer));
                 }
                 return true;
             };
@@ -520,12 +543,26 @@ private:
             if (pad<0) return false;
             // Storage planes are linear. A long narrow strip can fit even
             // if one dimension exceeds the nominal square tile size.
-            if (border>1 && (tw+2*pad)*(th+2*pad)>edge*edge) {
+            // Root layers need only the pigment buffer for an expanded
+            // tile. Shared fields remain readable, including spectral runs.
+            // Only an actual local spectral pass competes for that buffer.
+            int capacity=edge;
+            if (levels==2 && !runs.empty() && pad>brush_halo && edge==1408) {
+                capacity=1984;
+                for (size_t i=0;i<clips.size();++i) {
+                    if (clips[i].empty() || run_ids[i]>=0) continue;
+                    if (scene.scene->strokes[i]->brush.mode==PaintMode::spectral_blur) {
+                        capacity=edge;
+                        break;
+                    }
+                }
+            }
+            if (border>1 && (tw+2*pad)*(th+2*pad)>capacity*capacity) {
                 if (tw>=th) return self(self,x,y,tw/2,th) && self(self,x+tw/2,y,tw-tw/2,th);
                 return self(self,x,y,tw,th/2) && self(self,x,y+th/2,tw,th-th/2);
             }
             Tile tile{tw+2*pad,th+2*pad,x,y,pad,levels};
-            tile.expanded=expanded && tile.w*tile.h*(levels+2)*16>121*1024*1024;
+            tile.expanded=(expanded || capacity>edge) && tile.w*tile.h*(levels+2)*16>121*1024*1024;
 #if defined(TESTING)
             native_pixels+=std::uint64_t(tile.w)*tile.h;
             if (force_expanded && levels>=3 && levels<=6 && runs.empty()) tile.expanded=true;

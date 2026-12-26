@@ -810,6 +810,38 @@ static bool test_vulkan_blur_scale()
     for (int x=0;x<width-37;++x)
         if (abs(value(shifted,x)-value(base,x+37))>1) return false;
 
+    // A 16px kernel needs spacing <=4. Adding two isolated 512px
+    // kernels makes that common grid exceed the replay sample budget.
+    // The wide fields must survive, including across an opacity filter
+    // that uses the expanded workspace and a translated export crop.
+    auto pressure=std::make_shared<mlt::Scene>();
+    auto fine=std::make_shared<mlt::Stroke>(*blur);
+    fine->brush.radius=32;
+    fine->samples.front().point={0,400};
+    auto broad=std::make_shared<mlt::Stroke>(*blur);
+    broad->brush.radius=1024;
+    auto smooth=std::make_shared<mlt::Stroke>(*broad);
+    smooth->brush.mode=mlt::PaintMode::smooth_opacity;
+    smooth->brush.continuous=true;
+    if (!fine->prepare() || !broad->prepare() || !smooth->prepare()) return false;
+    pressure->strokes={fill};
+    pressure->strokes.insert(pressure->strokes.end(),226,fine);
+    pressure->strokes.insert(pressure->strokes.end(),{broad,smooth,smooth,broad});
+    auto partitioned=[&](std::vector<u8>& pixels) {
+        auto& gpu=offscreen.compute;
+        if (!gpu.export_pixels(pixels.data(),{pressure,0,pressure},view,255,width,height)) return false;
+        fprintf(stderr,"Partitioned blur: %u fields, %llu padded pixels, center %d\n",
+                gpu.blur_runs,(unsigned long long)gpu.native_pixels.load(),value(pixels,int(view.anchor.x)));
+        return gpu.blur_runs==2 && !gpu.recovered_tiles && gpu.native_pixels<8000000
+            && abs(value(pixels,int(view.anchor.x))-128)<12;
+    };
+    view.anchor={640,16};
+    if (!partitioned(base)) return false;
+    view.anchor.x-=37;
+    if (!partitioned(shifted)) return false;
+    for (int x=0;x<width-37;++x)
+        if (abs(value(shifted,x)-value(base,x+37))>2) return false;
+
     // Two independent layers, each with a masked Gaussian and spectral
     // chain. Translate a fresh export so a cached view cannot hide seams.
     auto mixed=std::make_shared<mlt::Scene>();

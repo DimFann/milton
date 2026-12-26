@@ -313,19 +313,19 @@ vec4 decode(Spectrum s,bool spectral) {
 // Keep common layers local. Deep isolation scopes live in tile scratch
 // and survive filter submissions without enlarging every invocation.
 vec4 stack[9];
-// Wide isolated layers can borrow two idle workspaces. Keep the
+// Borrow pigment storage first so root layers can still read shared fields. Keep the
 // horizontal pass and continuation in the ordinary scratch binding.
 vec4 suspended(int d,int n,int pos) {
     if (expanded==0) return work[d*n+pos];
-    if (d<2) return field[d*n+pos];
-    if (d<4) return pigment[(d-2)*n+pos];
+    if (d<2) return pigment[d*n+pos];
+    if (d<4) return field[(d-2)*n+pos];
     return paint[(d-4)*n+pos];
 }
 void suspendLayers(int n,int pos) {
     for (int i=0;i<min(9,levels);i++) {
         if (expanded==0) work[i*n+pos]=stack[i];
-        else if (i<2) field[i*n+pos]=stack[i];
-        else if (i<4) pigment[(i-2)*n+pos]=stack[i];
+        else if (i<2) pigment[i*n+pos]=stack[i];
+        else if (i<4) field[(i-2)*n+pos]=stack[i];
         else paint[(i-4)*n+pos]=stack[i];
     }
 }

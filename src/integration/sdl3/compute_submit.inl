@@ -86,7 +86,7 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
     Word pair=Word(tile.w*tile.h)*32;
     if (tile.expanded) {
         if (pair>121*1024*1024) { stats.reason=TileFailure::workspace; return false; }
-        if (!reserve_fields(pair)) return false;
+        if (tile.levels>2 && !reserve_fields(pair)) return false;
     }
     // Nested scenes cannot capture or restore root paint. Reuse that
     // binding for levels 4 and 5 instead of shrinking the output core.

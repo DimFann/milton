@@ -63,8 +63,9 @@ bool reserve_fields(Word bytes) {
     return true;
 }
 
-bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<Rect>& bounds,
-                  int w,int h,const std::atomic_bool* cancel) {
+bool plan_fields(const Snapshot& scene,const Viewport& view,const std::vector<Rect>& bounds,
+                 int w,int h,int minimum,Rect& domain,int& cols,int& rows,Word& bytes) {
+    runs.clear();
     auto& strokes=scene.scene->strokes;
     auto radius=[&](size_t i) {
         auto& s=*strokes[i];
@@ -72,11 +73,11 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
         return composite::kernel(s.brush.radius,view,true);
     };
     // Include the transition into a neighboring tile or navigation strip.
-    Rect visible{0,0,w,h}, domain{};
+    Rect visible{0,0,w,h};
     int narrowest=512;
     for (size_t i=0;i<strokes.size();) {
         int first_radius=radius(i);
-        if (first_radius<16) { ++i; continue; }
+        if (first_radius<minimum) { ++i; continue; }
         // Keep narrower chains separate so their finer grid requirement
         // cannot disqualify an adjacent run of broad kernels.
         bool wide=first_radius>=64;
@@ -98,12 +99,12 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
             overlap=overlap.intersect(bounds[i]);
             box.extend(bounds[i++]);
         } while (i<layer->end(strokes.size()) && strokes[i]->layer==layer->id
-                 && radius(i)>=16 && (radius(i)>=64)==wide);
+                 && radius(i)>=minimum && (radius(i)>=64)==wide);
         // A kernel spans three sigma. Switch to a shared field when
         // four combined sigmas would exceed the local narrow halo.
         // A long sequence spread over separate areas is inexpensive
         // locally. Only promote narrow kernels with a common footprint.
-        bool share=wide ? i-start>=4 || reach>512 : !overlap.empty() && squares>240.*240.;
+        bool share=wide ? i-start>=4 || reach>512 || high>brush_halo : !overlap.empty() && squares>240.*240.;
         if (!share || box.intersect(visible.grow(928)).empty()) continue;
         // Retain the whole stroke footprint plus its source taps whenever
         // possible. Limit the offscreen extent at extreme magnification.
@@ -131,23 +132,42 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
         if (low<narrowest) narrowest=low;
     }
     if (runs.empty()) return false;
-    run_ids.assign(strokes.size(),-1);
-    for (size_t id=0;id<runs.size();++id)
-        for (auto i=runs[id].first;i<runs[id].end;++i) run_ids[i]=int(id);
-
     // Keep at least four samples across the narrowest tap radius. The field buffer
     // and replay scratch are separate storage bindings, each below 128 MiB.
     spacing=narrowest<64 ? 1 : 4;
-    int cols,rows;
-    std::uint64_t bytes;
     for (;;) {
         if (spacing>narrowest/4 || view.units_per_pixel>INT32_MAX/spacing) return false;
         cols=(domain.r-domain.l)/spacing+5;
         rows=(domain.b-domain.t)/spacing+5;
-        bytes=std::uint64_t(cols)*rows*32*runs.size();
-        if (bytes<=96*1024*1024 && std::int64_t(cols)*rows<=750000) break;
+        auto samples=std::uint64_t(cols)*rows;
+        if (samples<=750000 && runs.size()<=96*1024*1024/(32*samples)) {
+            bytes=Word(samples*32*runs.size());
+            return true;
+        }
         spacing=spacing==1 ? 2 : spacing+2;
     }
+}
+
+bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<Rect>& bounds,
+                  int w,int h,const std::atomic_bool* cancel) {
+    // Partition by kernel support under pressure. Replay finer strokes locally,
+    // retaining them in the input history for every subsequent field. Even an
+    // isolated kernel wider than the local halo can force tiny native tiles.
+    Rect domain{};
+    int cols=0,rows=0;
+    Word bytes=0;
+    for (int minimum:{16,128,256,brush_halo+1}) {
+        if (plan_fields(scene,view,bounds,w,h,minimum,domain,cols,rows,bytes)) break;
+        if (runs.empty() || (cancel && cancel->load())) return false;
+    }
+    // Keep a lone filter on the native convolution path.
+    if (runs.size()==1 && runs.front().end==runs.front().first+1) return false;
+    if (!bytes || !reserve_fields(bytes)) return false;
+    auto& strokes=scene.scene->strokes;
+    run_ids.assign(strokes.size(),-1);
+    for (size_t id=0;id<runs.size();++id)
+        for (auto i=runs[id].first;i<runs[id].end;++i) run_ids[i]=int(id);
+
     Viewport reduced=view;
     reduced.units_per_pixel*=spacing;
     // Align samples to the camera anchor across tiled output crops.
@@ -155,7 +175,6 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
     reduced.anchor.y=std::int64_t(std::round((double(view.anchor.y)-domain.t)/spacing))+2;
     field_grid={cols,rows,int(view.anchor.x-reduced.anchor.x*spacing),
                          int(view.anchor.y-reduced.anchor.y*spacing)};
-    if (!reserve_fields(Word(bytes))) return false;
     std::vector<Rect> clips(strokes.size());
     Rect full{0,0,cols,rows};
     for (size_t i=0;i<runs.back().end;++i)

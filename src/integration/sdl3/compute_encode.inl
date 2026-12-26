@@ -311,7 +311,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 // at least 32 intervals per radius and the native brush mask.
                 auto& f=filters.back();
                 int radius=int(data[data[brush+5]]);
-                if (!building && b.mode==PaintMode::blur && radius>=128 &&
+                if (!building && (b.mode==PaintMode::blur || b.mode==PaintMode::smooth_opacity) && radius>=128 &&
                     f.rect.w>=8 && f.rect.h>=8)
                     f.stride=radius>=512 ? 16 : radius>=256 ? 8 : 4;
             }

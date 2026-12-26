@@ -219,8 +219,10 @@ the same input padding before falling back to synchronous replay.
 **Vulkan shared blur fields.** Independent root layers can use a
 [shared compute pass](src/integration/sdl3/compute_blur.inl) for mixed
 Gaussian and spectral brush runs. With kernel support of at least 64
-pixels the threshold is four strokes or over 512 pixels of combined
-support. Runs with 16 to 63 pixels of support qualify when their projected
+pixels the threshold is four strokes, over 512 pixels of combined
+support or a kernel wider than the local 320-pixel margin. A lone
+qualifying stroke stays on the native path.
+Runs with 16 to 63 pixels of support qualify when their projected
 bounds share an overlap, their estimated four-sigma spread exceeds 320
 pixels and their input fits the 750,000-pixel grid at native resolution.
 A mask change separates fields.
@@ -235,12 +237,17 @@ input replaced by each run. Tiles reconstruct that contribution over their
 native-resolution paint. The field can be reused across pan strips and
 edits after the run. It is rebuilt on zoom or when its input changes.
 The grid is approximate, with a 96 MiB storage budget and up to 2,048
-offscreen pixels per side. Nested or retained layer stacks and grids
-that cannot fit their storage budget use the normal tile path.
+offscreen pixels per side. If the grid cannot keep four samples per
+kernel radius, the planner retries with minimum support of 128, 256
+and finally 321 pixels. Finer strokes return to local replay and still
+contribute to subsequent fields in paint order. Nested or retained layer
+stacks and grids that still exceed the budget use the normal tile path.
 
 **Tile workspace.** Spectral brushes reserve five pigment planes for the
 largest active filter rectangle including its taps. Conversion runs just
 before horizontal filtering so pending brushes can share those planes.
+Root layers can use that buffer for the layer stack on tiles without a
+local spectral pass, leaving the shared fields available for sampling.
 For wide halos on up to four levels of nested groups without spectral
 brushes or shared fields, Vulkan can distribute full-precision layer
 state across idle field, pigment and paint buffers. This keeps more output
@@ -249,7 +256,7 @@ the four work buffers can retain up to 121 MiB. Allocation failures
 trigger subdivision before local recovery. Deeper stacks still use the
 single-buffer layout and may have less room for margins.
 
-**Wide Gaussian brushes.** For ordinary brush kernels with at least
+**Wide Gaussian brushes.** For blur and opacity smoothing with at least
 128 pixels of support, Vulkan evaluates every input tap at a grid of
 output positions spaced 4, 8 or 16 pixels apart. It keeps at least 32
 intervals per radius. Native pixels interpolate the premultiplied result
@@ -268,13 +275,19 @@ Use settled images for these checks. Measure navigation previews separately.
 
 For the dense blur regression, run `milton_tests --profile-blur-zoom vulkan <path>`
 and repeat with `opengl`. Use a local copy of `20261205_221204.mlt` saved
-at scale 14,915 with a 2560 ? 1369 viewport. The read-only benchmark uses
+at scale 4,449 or 14,915 with a 2560 by 1369 viewport. The read-only benchmark uses
 the saved camera, high precision and a 2 GiB navigation budget. It times
 each zoom after the previous redraw settles. The final return to the
 saved view measures cache reuse separately. These timings exclude the
 opening animation. Compare medians across three runs. The synthetic
 interleaved-filter test in `--vulkan-only` also checks padded pixel work
 independently of hardware speed.
+
+At scale 4,449, partitioning reduced the median settled Vulkan redraw
+from 5,956 to 83 ms on the development machine. OpenGL took 78 ms.
+At 1.25x zoom, Vulkan went from 5,175 to 65 ms with the larger workspace
+and sampled opacity smoothing. At 0.25x Vulkan still took 216 ms against
+93 ms for OpenGL. Timings vary by GPU.
 
 - [ ] Extend shared intermediate storage to deeply nested or retained
   layer stacks and chains that exceed the field budget. These can still
