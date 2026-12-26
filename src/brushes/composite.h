@@ -178,6 +178,26 @@ inline float coverage(const Dab& d, const Brush& brush, float dx, float dy)
             value=std::fmax(value,at(std::fmax(-1.f,std::fmin(u,1.f))));
         }
         if (d.dr || d.da || brush.corner) value=std::fmax(value,std::fmax(at(-1),at(1)));
+        if (d.da && value<d.opacity+std::abs(d.da)) {
+            float dir=d.da>0 ? 1.f : -1.f;
+            float end=1.f;
+            // Follow increasing opacity to the last fully covered
+            // position, accounting for both feather and antialiasing.
+            auto limit=[&](float scale,float inset) {
+                auto side=[&](float q,float h,float extent) {
+                    float rate=dir*(h-extent*d.dr);
+                    if (rate>0) end=std::fmin(end,(q+extent*d.radius-inset)/rate);
+                };
+                side(qx,hx,scale);
+                side(-qx,-hx,scale);
+                side(qy,hy,scale*brush.aspect);
+                side(-qy,-hy,scale*brush.aspect);
+            };
+            float core=brush.hardness*brush.hardness;
+            limit(core,0);
+            if ((d.radius-std::abs(d.dr))*brush.aspect*(1-core)<0.5f) limit(1,0.5f);
+            value=std::fmax(value,at(dir*std::fmax(-1.f,end)));
+        }
         return value;
     }
     return d.opacity * unit((0.5f-distance)/std::fmax(1.f,extent*(1-brush.hardness)));

@@ -84,6 +84,35 @@ static bool test_vulkan_tiles()
                 if (abs(int(actual[4*((21+dy)*w+1024+4*dy)])-value)>1) return false;
         }
     }
+    // A pressure ramp under a broad tip must remain smooth between
+    // samples, including when the direction reverses across a tile seam.
+    for (float hardness : {0.9f,1.f}) for (int dir : {-1,1}) {
+        auto source=std::make_shared<mlt::Scene>();
+        auto line=std::make_shared<mlt::Stroke>();
+        line->brush.tip=mlt::Tip::rectangle;
+        line->brush.radius=40;
+        line->brush.pressure_size=false;
+        line->brush.minimum_opacity=0;
+        line->brush.hardness=hardness;
+        line->brush.rgba=0xffffffff;
+        line->samples={{{view.center.x+768,26},dir>0 ? 0.2f : 1.f},
+                       {{view.center.x+1280,26},dir>0 ? 1.f : 0.2f}};
+        if (!line->prepare()) return false;
+        source->strokes={line};
+        mlt::Snapshot snap{source,0,source};
+        mlt::Frame cpu;
+        if (!offscreen.compute.export_pixels(actual.data(),snap,view,255,w,h)
+            || offscreen.compute.recovered_tiles || !mlt::render(snap,view,w,h,cpu)) return false;
+        portable_composite(cpu,expected.data(),{0,0,0},1,{0,0,w,h});
+        for (int x=820;x<1228;++x) {
+            int i=4*(26*w+x);
+            float reach=std::fmin(39.5f,40*hardness*hardness);
+            float center=x-1024+(hardness<1 ? 0.5f : 0.f);
+            float opacity=0.6f+0.8f*(dir*center+reach)/512;
+            if (std::abs(actual[i]-255*opacity)>2 || abs(int(actual[i])-int(expected[i]))>1
+                || abs(int(actual[i])-int(actual[i-4]))>1) return false;
+        }
+    }
     // A single failed tile must leave the other GPU submissions intact.
     offscreen.compute.force_first_recovery=true;
     auto shifted=view;

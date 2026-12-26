@@ -51,6 +51,15 @@ float rectCoverage(vec2 q,float r,float aspect,float alpha,float corner,float ha
     return alpha*clamp(0.5-dist,0.,1.)*feather;
 }
 
+// Last position inside the four moving sides, traveling toward higher
+// opacity. The half-pixel inset also bounds the fully covered AA region.
+float coreEnd(vec2 q,vec2 h,float r,float dr,vec2 scale,float inset) {
+    vec4 limit=r*scale.xyxy-inset+vec4(q,-q);
+    vec4 rate=vec4(h,-h)-dr*scale.xyxy;
+    vec4 end=mix(vec4(1),limit/max(rate,vec4(1e-20)),greaterThan(rate,vec4(0)));
+    return min(min(end.x,end.y),min(end.z,end.w));
+}
+
 float dab(uint i,vec2 p,float hardness,float corner,bool rect) {
     vec2 d = p-vec2(number(i),number(i+1));
     float r=number(i+2), aspect=number(i+3), minor=r*aspect;
@@ -78,6 +87,19 @@ float dab(uint i,vec2 p,float hardness,float corner,bool rect) {
         if (dr!=0. || da!=0. || corner>0.) {
             value=max(value,rectCoverage(q+h,r-dr,aspect,a-da,corner,hardness));
             value=max(value,rectCoverage(q-h,r+dr,aspect,a+da,corner,hardness));
+        }
+        // A pressure ramp can reach its strongest coverage between the
+        // closest point and the more opaque end. Intersect the four sides
+        // of the moving solid core in the direction of increasing opacity.
+        if (da!=0. && value<a+abs(da)) {
+            float dir=sign(da);
+            vec2 scale=vec2(1,aspect);
+            float core=hardness*hardness;
+            float end=coreEnd(q,dir*h,r,dir*dr,core*scale,0.);
+            if ((r-abs(dr))*aspect*(1.-core)<0.5)
+                end=min(end,coreEnd(q,dir*h,r,dir*dr,scale,0.5));
+            float u=dir*clamp(end,-1.,1.);
+            value=max(value,rectCoverage(q-u*h,r+u*dr,aspect,a+u*da,corner,hardness));
         }
         return value;
     } else {
