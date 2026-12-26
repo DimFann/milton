@@ -58,6 +58,16 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
     if (tile.expanded) {
         if (pair>121*1024*1024 || !reserve_fields(pair)) { overflow=true; return false; }
     }
+    // Nested scenes cannot capture or restore root paint. Reuse that
+    // binding for levels 4 and 5 instead of shrinking the output core.
+    if (tile.expanded && tile.levels>4 && paint_bytes<pair) {
+        SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,pair};
+        auto* next=SDL_CreateGPUBuffer(device,&info);
+        if (!next) { overflow=true; return false; }
+        SDL_ReleaseGPUBuffer(device,paint);
+        paint=next;
+        paint_bytes=pair;
+    }
     Word required = (resume || tile.partial || !filters.empty() || tile.levels>9)
         ? (tile.expanded ? pair : Word(tile.w*tile.h*(tile.levels+2)*16)) : 16;
     // The layer stack persists across command pages. Pigment planes
@@ -111,7 +121,10 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         auto* compute=SDL_BeginGPUComputePass(cmd,&binding,1,work,4);
         SDL_BindGPUComputePipeline(compute,pipeline);
         SDL_BindGPUComputeStorageBuffers(compute,0,&storage,1);
-        SDL_DispatchGPUCompute(compute,(tile.range.w+7)/8,(tile.range.h+7)/8,1);
+        int w=tile.range.w,h=tile.range.h;
+        if (phase==6 || phase==7) w=(w-2)/tile.stride+2;
+        if (phase==7) h=(h-2)/tile.stride+2;
+        SDL_DispatchGPUCompute(compute,(w+7)/8,(h+7)/8,1);
         SDL_EndGPUComputePass(compute);
     };
     constexpr Word batch = 64;
@@ -128,6 +141,7 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         }
         const auto& filter=filters[(i-1)/2];
         tile.range=filter.rect;
+        tile.stride=filter.stride;
         if (tile.range.w<0) {
             if (i%2) continue;
             tile.range.w=-tile.range.w;
@@ -136,7 +150,8 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
             // Deferred conversion keeps unrelated pending brushes from
             // overwriting one another in the compact workspace.
             if (filter.spectral) pass(5);
-            pass(1);
+            if (filter.stride>1) { pass(6); pass(7); }
+            else pass(1);
         } else pass(2);
     }
     return submit(cmd,cancel || resume || tile.partial || filters.size()>batch);

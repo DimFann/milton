@@ -24,6 +24,7 @@ layout(set=2,binding=0,std140) uniform Tile {
     ivec4 region;
     int partial;
     int building;
+    int stride;
     ivec4 grid; // coarse field width, height, native origin
     int spacing;
     int checkpoint;
@@ -45,9 +46,15 @@ float dab(uint i,vec2 p,float hardness,float corner,bool rect) {
     vec2 q=vec2(dot(d,axis),dot(d,vec2(-axis.y,axis.x)));
     float dist;
     if (rect) {
+        float profile=max(abs(q.x)/r,abs(q.y)/minor);
         float c=minor*corner;
         vec2 t=abs(q)-vec2(r,minor)+c;
         dist=length(max(t,vec2(0)))+min(max(t.x,t.y),0)-c;
+        if (corner>0.) profile=max(profile,1.+dist/minor);
+        float core=hardness*hardness;
+        float u=clamp((profile-core)/max(1.-core,0.0001),0.,1.);
+        float feather=hardness>=1. ? 1. : (exp(-4.*u*u)-exp(-4.))/(1.-exp(-4.));
+        return number(i+6)*clamp(0.5-dist,0.,1.)*feather;
     } else {
         dist=length(vec2(q.x*number(i+3),q.y))-minor;
     }
@@ -130,13 +137,15 @@ vec4 stack[9];
 vec4 suspended(int d,int n,int pos) {
     if (expanded==0) return work[d*n+pos];
     if (d<2) return field[d*n+pos];
-    return pigment[(d-2)*n+pos];
+    if (d<4) return pigment[(d-2)*n+pos];
+    return paint[(d-4)*n+pos];
 }
 void suspendLayers(int n,int pos) {
     for (int i=0;i<min(9,levels);i++) {
         if (expanded==0) work[i*n+pos]=stack[i];
         else if (i<2) field[i*n+pos]=stack[i];
-        else pigment[(i-2)*n+pos]=stack[i];
+        else if (i<4) pigment[(i-2)*n+pos]=stack[i];
+        else paint[(i-4)*n+pos]=stack[i];
     }
 }
 vec4 loadLayer(int d,int n,int pos) {
@@ -157,7 +166,36 @@ vec4 sampleField(int plane,vec2 q) {
 }
 
 void main() {
-    ivec2 p=region.xy+ivec2(gl_GlobalInvocationID.xy);
+    ivec2 id=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p=region.xy+id;
+    // Pack horizontal samples and vertical results side by side in the
+    // horizontal plane. Include both ends even on clipped edge tiles.
+    if (stride>1 && (phase==6 || phase==7)) {
+        ivec2 count=(region.zw-2)/stride+2;
+        if (id.x>=count.x || id.y>=(phase==6 ? region.w : count.y)) return;
+        ivec2 q=min(id*ivec2(stride,phase==6 ? 1 : stride),region.zw-1);
+        int n=area.x*area.y;
+        int pos=(q.y+region.y)*area.x+q.x+region.x;
+        int meta=(expanded==0 ? levels*n : 0);
+        int base=meta+n+region.y*area.x+region.x;
+        uint index=uint(work[meta+pos].y);
+        uint table=data[index+5];
+        int radius=int(data[table]);
+        vec4 sum=vec4(0);
+        if (phase==6) {
+            int depth=int(data[index])-128;
+            for (int j=max(-radius,-q.x);j<=min(radius,region.z-1-q.x);++j) {
+                vec4 v=suspended(depth,n,pos+j);
+                sum+=number(table+1+uint(abs(j)))*vec4(v.rgb*v.a,v.a);
+            }
+            work[base+id.y*area.x+id.x]=sum;
+        } else {
+            for (int j=max(-radius,-q.y);j<=min(radius,region.w-1-q.y);++j)
+                sum+=number(table+1+uint(abs(j)))*work[base+(q.y+j)*area.x+id.x];
+            work[base+id.y*area.x+count.x+id.x]=sum;
+        }
+        return;
+    }
     if (any(greaterThanEqual(p,area.xy))) return;
     int n=area.x*area.y, pos=p.y*area.x+p.x;
     int meta=(expanded==0 ? levels*n : 0)+pos, horizontal=meta+n;
@@ -213,7 +251,15 @@ void main() {
         }
         for (int i=0;i<min(9,levels);i++) stack[i]=suspended(i,n,pos);
         if (state.z>0) {
-            for (int j=max(-radius,region.y-p.y);j<=min(radius,min(area.y,region.y+region.w)-1-p.y);++j) {
+            if (stride>1) {
+                ivec2 count=(region.zw-2)/stride+2;
+                ivec2 cellIndex=min(id/stride,count-2);
+                ivec2 start=cellIndex*stride;
+                vec2 f=vec2(id-start)/vec2(min(ivec2(stride),region.zw-1-start));
+                int a=horizontal+(cellIndex.y-id.y)*area.x+count.x+cellIndex.x-id.x;
+                int b=a+area.x;
+                sum.color=mix(mix(work[a],work[a+1],f.x),mix(work[b],work[b+1],f.x),f.y);
+            } else for (int j=max(-radius,region.y-p.y);j<=min(radius,min(area.y,region.y+region.w)-1-p.y);++j) {
                 int k=horizontal+j*area.x;
                 float tap=number(table+1+uint(abs(j)));
                 sum.color+=tap*work[k];

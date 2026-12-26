@@ -49,6 +49,7 @@ class ComputeCanvas {
     struct Filter {
         Region rect;
         bool spectral=false;
+        int stride=1;
     };
 
     // Half-open screen rectangles. Work backwards through the paint order:
@@ -248,7 +249,7 @@ private:
     struct Tile {
         int w,h,left,top,pad,levels,phase = 0,cell = 32;
         Region range{};
-        int partial=0, building=0,reserved[2]{};
+        int partial=0, building=0,stride=1,reserved=0;
         FieldGrid grid{};
         int spacing=1,checkpoint=0,pitch=0,expanded=0;
     };
@@ -373,7 +374,7 @@ private:
         // This avoids replaying the same wide blur margins many times.
         // Keep nested layer stacks at full precision. With no shared
         // fields or pigment passes, use their bindings for two planes each.
-        bool expanded=border>320 && levels>=3 && levels<=4 && runs.empty() && !cached.scene;
+        bool expanded=border>320 && levels>=3 && levels<=6 && runs.empty() && !cached.scene;
         if (expanded) for (auto& ref:scene.scene->strokes)
             if (ref->brush.mode==PaintMode::spectral_blur) { expanded=false; break; }
         int edge=expanded ? 1984 : border>256 ? 1408 : 1024;
@@ -397,7 +398,7 @@ private:
             Tile tile{tw+2*pad,th+2*pad,x,y,pad,levels};
             tile.expanded=expanded && tile.w*tile.h*(levels+2)*16>121*1024*1024;
 #if defined(TESTING)
-            if (force_expanded && levels>=3 && levels<=4 && runs.empty()) tile.expanded=true;
+            if (force_expanded && levels>=3 && levels<=6 && runs.empty()) tile.expanded=true;
 #endif
             // At overview scales many whole strokes occupy only a handful
             // of pixels. Keep their dab lists local to a single workgroup.
@@ -405,10 +406,10 @@ private:
             for (size_t i=0;i<clips.size();++i)
                 if (!clips[i].empty() && bounds[i].r-bounds[i].l<=32 && bounds[i].b-bounds[i].t<=32)
                     tiny_samples+=scene.scene->strokes[i]->samples.size();
-            // Eight-pixel bins can overflow the command budget on a
-            // two-megapixel core plus wide filter margins. Use a 2x2
-            // workgroup bin there to avoid replaying the stack in pages.
-            if (expanded) tile.cell=16;
+            // Deep stacks with wide brushes duplicate millions of dab
+            // references in small bins. Retain 32px bins there, but use
+            // finer bins for dense overview marks and shallower groups.
+            if (expanded) tile.cell=levels>4 && tiny_samples<=50000 ? 32 : 16;
             else if (tiny_samples>50000) tile.cell=8;
             Viewport local = view;
             if (!translate(view.anchor.x,pad-x,local.anchor.x) || !translate(view.anchor.y,pad-y,local.anchor.y))
@@ -535,6 +536,12 @@ public:
             std::swap(pipeline,owner.pipeline);
             std::swap(pigments,owner.pigments);
             std::swap(pigment_bytes,owner.pigment_bytes);
+            // Nested scenes have no editable-layer checkpoint. Borrow
+            // the fourth scratch allocation only when its contents are idle.
+            if (!owner.checkpoint.source.scene) {
+                std::swap(paint,owner.paint);
+                std::swap(paint_bytes,owner.paint_bytes);
+            }
             std::swap(scratch,owner.scratch);
             std::swap(scratch_bytes,owner.scratch_bytes);
             std::swap(cached,owner.cached);

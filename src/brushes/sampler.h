@@ -26,6 +26,10 @@ bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, in
             spacing = std::fmin(spacing, (t.minor ? t.minor : t.radius)/1000.f);
         }
     }
+    // Soft rectangles expose the gaps between discrete tips along
+    // diagonals and in the center of a stroke.
+    const bool soft_rect=tip==Tip::rectangle && stroke.brush.hardness<1;
+    if (soft_rect) spacing*=0.65f;
     auto stamp = [&](double x, double y, double radius, float angle, float pressure) {
         const float alpha = pressure_factor(pressure, stroke.brush.minimum_opacity, true);
         if (tip == Tip::speckle) {
@@ -71,6 +75,8 @@ bool sample_stroke(const Stroke& stroke, const Viewport& viewport, int width, in
             connected = false;
             continue;
         }
+        // Match the editor fragment center for rectangular feathering.
+        if (soft_rect) { pos.x-=0.5; pos.y-=0.5; }
         const float angle = float((viewport.mirrored ? -1 : 1) * (sample.tilt - viewport.rotation));
         const float r = float(stroke.brush.radius) / viewport.units_per_pixel *
             pressure_factor(sample.pressure, stroke.brush.minimum_size, stroke.brush.pressure_size);

@@ -30,6 +30,29 @@ static bool test_vulkan_tiles()
             return false;
         }
     }
+    // Halfway along either axis the editor uses the same Gaussian
+    // feather, even on a narrow rectangular tip.
+    {
+        auto source=std::make_shared<mlt::Scene>();
+        auto tip=std::make_shared<mlt::Stroke>();
+        tip->brush.tip=mlt::Tip::rectangle;
+        tip->brush.radius=21;
+        tip->brush.aspect=11.f/21.f;
+        tip->brush.hardness=0.5f;
+        tip->brush.rgba=0xffffffff;
+        tip->samples.push_back({{view.center.x+32,32}});
+        if (!tip->prepare()) return false;
+        source->strokes={tip};
+        mlt::Snapshot snap{source,0,source};
+        mlt::Frame cpu;
+        if (!offscreen.compute.export_pixels(actual.data(),snap,view,255,64,64)
+            || offscreen.compute.recovered_tiles || !mlt::render(snap,view,64,64,cpu)) return false;
+        portable_composite(cpu,expected.data(),{0,0,0},1,{0,0,64,64});
+        for (int i=0;i<64*64*4;++i)
+            if (abs(int(actual[i])-int(expected[i]))>1) return false;
+        for (int index : {32*64+42,37*64+32})
+            if (abs(int(actual[4*index])-162)>1) return false;
+    }
     // A single failed tile must leave the other GPU submissions intact.
     offscreen.compute.force_first_recovery=true;
     auto shifted=view;
@@ -184,8 +207,8 @@ static bool test_vulkan_tiles()
     }
     // A nested eraser/opacity scope used to reject the whole scene
     // before culling. Exercise both local and spilled filter state.
-    for (int depth : {1,2,7,8,9,64}) {
-        offscreen.compute.force_expanded=depth<=2;
+    for (int depth : {1,2,3,4,7,8,9,64}) {
+        offscreen.compute.force_expanded=depth<=4;
         auto nested=std::make_shared<mlt::Scene>();
         nested->layers.clear();
         for (int d=depth;d>=0;--d) {
@@ -308,6 +331,27 @@ static bool test_vulkan_blur_scale()
         if (abs(response-40)>3) {
             fprintf(stderr,"Blur response %d at scale %d\n",response,scale);
             return false;
+        }
+    }
+    // A clipped final workgroup and a tile boundary near column 256. Compare the
+    // reconstructed wide filter against the full half-plane convolution.
+    {
+        auto large=std::make_shared<mlt::Stroke>(*blur);
+        large->brush.radius=1024;
+        if (!large->prepare()) return false;
+        auto source=std::make_shared<mlt::Scene>();
+        source->strokes={fill,large};
+        constexpr int cols=509,rows=13;
+        std::vector<u8> pixels(cols*rows*4);
+        view.anchor={256,6};
+        view.units_per_pixel=1;
+        if (!offscreen.compute.export_pixels(pixels.data(),{source,0,source},view,255,cols,rows)
+            || offscreen.compute.recovered_tiles) return false;
+        auto taps=mlt::composite::weights(1024,view,true);
+        for (int x=0;x<cols;++x) {
+            float expected=0;
+            for (int j=-512;j<=512;++j) if (x+j<256) expected+=taps[abs(j)];
+            if (std::abs(pixels[4*(6*cols+x)]-255*expected)>2) return false;
         }
     }
     // A long Gaussian chain reaches past the native tile margin. Check

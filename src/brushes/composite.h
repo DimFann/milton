@@ -153,6 +153,12 @@ inline float coverage(const Dab& d, const Brush& brush, float dx, float dy)
         float y = std::abs(dy*c - dx*s) - extent + corner;
         distance = std::hypot(std::fmax(x,0.f), std::fmax(y,0.f))
                  + std::fmin(std::fmax(x,y),0.f) - corner;
+        float profile=std::fmax(std::abs(dx*c+dy*s)/d.radius,std::abs(dy*c-dx*s)/extent);
+        if (corner>0) profile=std::fmax(profile,1.f+distance/extent);
+        float core=brush.hardness*brush.hardness;
+        float u=unit((profile-core)/std::fmax(1.f-core,0.0001f));
+        float feather=brush.hardness>=1 ? 1.f : (std::exp(-4.f*u*u)-std::exp(-4.f))/(1.f-std::exp(-4.f));
+        return d.opacity*unit(0.5f-distance)*feather;
     }
     return d.opacity * unit((0.5f-distance)/std::fmax(1.f,extent*(1-brush.hardness)));
 }

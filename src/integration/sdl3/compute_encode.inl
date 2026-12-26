@@ -250,6 +250,14 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 filters.push_back({{x0*cell,y0*cell,(right<w ? right : w)-x0*cell,
                                     (bottom<h ? bottom : h)-y0*cell},
                                    b.mode==PaintMode::spectral_blur});
+                // Wide Gaussian output varies slowly. Keep every source tap,
+                // then interpolate the filtered contribution only. Preserve
+                // at least 32 intervals per radius and the native brush mask.
+                auto& f=filters.back();
+                int radius=int(data[data[brush+5]]);
+                if (!building && b.mode==PaintMode::blur && radius>=128 &&
+                    f.rect.w>=8 && f.rect.h>=8)
+                    f.stride=radius>=512 ? 16 : radius>=256 ? 8 : 4;
             }
         }
         if (building) break;

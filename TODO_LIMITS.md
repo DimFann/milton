@@ -266,13 +266,22 @@ multi-layer compositions, use the normal tile path.
 **Tile workspace.** Spectral brushes reserve five pigment planes for the
 largest active filter rectangle including its taps. Conversion runs just
 before horizontal filtering so pending brushes can share those planes.
-For wide halos on one or two levels of nested groups without spectral
+For wide halos on up to four levels of nested groups without spectral
 brushes or shared fields, Vulkan can distribute full-precision layer
-state across the idle field and pigment buffers. This keeps more output
+state across idle field, pigment and paint buffers. This keeps more output
 pixels per tile and reduces repeated reads across the margins. Each of
-the three work buffers can retain up to 121 MiB. Allocation failures
+the four work buffers can retain up to 121 MiB. Allocation failures
 trigger subdivision before local recovery. Deeper stacks still use the
 single-buffer layout and may have less room for margins.
+
+**Wide Gaussian brushes.** For ordinary brush kernels with at least
+128 pixels of support, Vulkan evaluates every input tap at a grid of
+output positions spaced 4, 8 or 16 pixels apart. It keeps at least 32
+intervals per radius. Native pixels interpolate the premultiplied result
+before applying the full-resolution brush mask. This approximation also
+applies to export. Spectral filters, layer effects and the shared blur
+field pass retain their original sampling. Compare against a full
+convolution at tile boundaries and partial workgroups when changing it.
 
 The reported single-layer view at scale 21,610 contained 94 consecutive
 wide blurs. A Windows GPU readback measured a mean red-channel jump of

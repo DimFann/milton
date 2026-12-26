@@ -27,6 +27,8 @@ static bool framework_stroke(mlt::Stroke& out, const Stroke& s)
     } else if (brush.shape == BrushShape_RECTANGLE) {
         b.tip = mlt::Tip::rectangle;
         b.aspect = brush.shape_aspect;
+        if (s.flags & StrokeFlag_DISTANCE_TO_OPACITY)
+            b.hardness = mlt::unit((brush.hardness-1.f)/(k_max_hardness-1.f));
     } else if (brush.shape != BrushShape_ROUND) return false;
     if (s.flags & StrokeFlag_ERASER) {
         b.mode = mlt::PaintMode::erase;
