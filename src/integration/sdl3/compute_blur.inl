@@ -20,8 +20,12 @@ bool reuse_blur(const Scene& scene,const Viewport& view,int w,int h) {
         auto& b=scene.layers[i];
         if (a.id!=b.id || a.first!=b.first || a.limit!=b.limit ||
             a.visible!=b.visible || a.opacity!=b.opacity || a.blur!=b.blur ||
-            a.extra_blurs!=b.extra_blurs) return false;
+            a.extra_blurs!=b.extra_blurs || a.depth!=b.depth || a.keep!=b.keep || a.under!=b.under) return false;
     }
+    // A merged child can feed a later parent even when its stroke
+    // indices follow the parent's. Check the entire nested input graph.
+    if (&scene!=cached.scene.get()) for (auto& layer:scene.layers)
+        if (layer.depth || layer.keep) return false;
     int x,y;
     if (!offset(cached.view,view,x,y) || x < -256 || y < -256 ||
         x+w>cached.w+256 || y+h>cached.h+256) return false;
@@ -64,7 +68,8 @@ bool reserve_fields(Word bytes) {
 }
 
 bool plan_fields(const Snapshot& scene,const Viewport& view,const std::vector<Rect>& bounds,
-                 int w,int h,int minimum,Rect& domain,int& cols,int& rows,Word& bytes) {
+                 int w,int h,int minimum,const std::vector<Rect>& demand,
+                 Rect& domain,int& cols,int& rows,Word& bytes) {
     runs.clear();
     auto& strokes=scene.scene->strokes;
     auto radius=[&](size_t i) {
@@ -104,16 +109,34 @@ bool plan_fields(const Snapshot& scene,const Viewport& view,const std::vector<Re
         // four combined sigmas would exceed the local narrow halo.
         // A long sequence spread over separate areas is inexpensive
         // locally. Only promote narrow kernels with a common footprint.
-        bool share=wide ? i-start>=4 || reach>512 || high>brush_halo : !overlap.empty() && squares>240.*240.;
+        // Even when variance is small, overlapping medium kernels can
+        // exhaust the entire local dependency margin on every tile.
+        bool dense=low>=32 && reach>brush_halo;
+        bool share=wide ? i-start>=4 || reach>512 || high>brush_halo
+                        : !overlap.empty() && (dense || squares>240.*240.);
         if (!share || box.intersect(visible.grow(928)).empty()) continue;
+        // A merged parent should only replay its subtree for a field
+        // that contributes to native pixels or a neighboring pan strip.
+        if (!demand.empty()) {
+            Rect footprint{};
+            for (size_t j=start;j<i;++j) {
+                if (demand[j].empty()) continue;
+                if (footprint.empty()) footprint=demand[j];
+                else footprint.extend(demand[j]);
+            }
+            if (footprint.empty()) continue;
+            box=footprint;
+        }
         // Retain the whole stroke footprint plus its source taps whenever
         // possible. Limit the offscreen extent at extreme magnification.
         Rect input=box.grow(high+48).intersect(visible.grow(2048));
-        // Narrow brushes need a finer grid. Keep them local if their
-        // footprint would force lower quality or displace a broad field.
+        // Compact medium runs can share a larger domain across layers.
+        // Keep a large individual footprint local to retain fine detail
+        // in the source paint (especially zoomed-in bristles).
         Rect combined=runs.empty() ? input : domain;
         combined.extend(input);
-        if (!wide && std::int64_t(combined.r-combined.l+5)*(combined.b-combined.t+5)>750000)
+        Rect fine=dense ? input : combined;
+        if (!wide && std::int64_t(fine.r-fine.l+5)*(fine.b-fine.t+5)>750000)
             continue;
         domain=combined;
         // A grid interpolates color and replacement weight. Break at
@@ -149,15 +172,20 @@ bool plan_fields(const Snapshot& scene,const Viewport& view,const std::vector<Re
 }
 
 bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<Rect>& bounds,
-                  int w,int h,const std::atomic_bool* cancel) {
+                  int w,int h,int levels,const std::atomic_bool* cancel) {
     // Partition by kernel support under pressure. Replay finer strokes locally,
     // retaining them in the input history for every subsequent field. Even an
     // isolated kernel wider than the local halo can force tiny native tiles.
+    std::vector<Rect> demand;
+    // Use the same domain for separate layers and their merged equivalent.
+    // A single root has no sibling subtrees to eliminate.
+    if (scene.scene->layers.size()>1 &&
+        plan(*scene.scene,view,bounds,Rect{0,0,w,h}.grow(256),928,demand,cancel)<0) return false;
     Rect domain{};
     int cols=0,rows=0;
     Word bytes=0;
-    for (int minimum:{16,128,256,brush_halo+1}) {
-        if (plan_fields(scene,view,bounds,w,h,minimum,domain,cols,rows,bytes)) break;
+    for (int minimum:{16,64,128,256,brush_halo+1}) {
+        if (plan_fields(scene,view,bounds,w,h,minimum,demand,domain,cols,rows,bytes)) break;
         if (runs.empty() || (cancel && cancel->load())) return false;
     }
     // Keep a lone filter on the native convolution path.
@@ -175,29 +203,34 @@ bool prepare_blur(const Snapshot& scene,const Viewport& view,const std::vector<R
     reduced.anchor.y=std::int64_t(std::round((double(view.anchor.y)-domain.t)/spacing))+2;
     field_grid={cols,rows,int(view.anchor.x-reduced.anchor.x*spacing),
                          int(view.anchor.y-reduced.anchor.y*spacing)};
-    std::vector<Rect> clips(strokes.size());
+    std::vector<Rect> projected(strokes.size()),clips;
     Rect full{0,0,cols,rows};
-    for (size_t i=0;i<runs.back().end;++i)
-        clips[i]=full.intersect(Rect::project(strokes[i]->bounds,reduced,full));
-    // Slot zero holds accumulated premultiplied color, slot one the
-    // working layer, and slot two the replaced fraction of the input.
-    Tile tile{cols,rows,0,0,0,3};
+    for (size_t i=0;i<strokes.size();++i)
+        projected[i]=full.intersect(Rect::project(strokes[i]->bounds,reduced,full));
+    // Slot zero accumulates the run delta, the last slot its weight.
+    // Replay each root's postfix subtree including retained accumulators.
+    // Stop after its last field, before compositing into slot zero.
+    Tile tile{cols,rows,0,0,0,levels+1};
     TileReport info{TileFailure::geometry,reduced,{},scene.revision,0,0,cols,rows};
     auto started=SDL_GetTicksNS();
     building=true;
-    // Each root starts with transparent paint. Preserve its native
-    // opacity and layer effects for final composition, never bake a lower
-    // layer into the next layer's field.
     bool ok=true;
-    for (field_layer=0;field_layer<scene.scene->layers.size();++field_layer) {
-        auto& layer=scene.scene->layers[field_layer];
-        field_end=0;
-        for (auto& run:runs)
-            if (strokes[run.first]->layer==layer.id) field_end=run.end;
-        if (field_end && !dispatch(tile,scene,reduced,0,clips,info,cancel)) {
+    field_start=field_end=0;
+    const auto& layers=scene.scene->layers;
+    for (size_t k=0;k<layers.size();++k) {
+        auto& layer=layers[k];
+        for (auto& run:runs) if (strokes[run.first]->layer==layer.id) {
+            field_layer=k;
+            field_end=run.end;
+        }
+        if (k+1<layers.size() && (layer.depth || layer.keep)) continue;
+        if (field_end && (plan(*scene.scene,reduced,projected,full,0,clips,cancel)<0 ||
+                          !dispatch(tile,scene,reduced,0,clips,info,cancel))) {
             ok=false;
             break;
         }
+        field_start=k+1;
+        field_end=0;
     }
     if (!ok) {
         if (cancel && cancel->load()) info.reason=TileFailure::cancelled;

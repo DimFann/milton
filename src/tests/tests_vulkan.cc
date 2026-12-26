@@ -749,6 +749,22 @@ static bool test_vulkan_blur_scale()
     if (abs(value(base,640)-128)>6 || value(base,490)<=value(base,790)) return false;
     for (int x=360;x<920;++x)
         if (abs(value(base,x)-value(base,x+1))>2) return false;
+    // Half the chain acts on a child, then a retained merge passes its
+    // result into the remaining parent filters. Both halves need fields.
+    auto retained=std::make_shared<mlt::Scene>(*chain);
+    retained->layers[0].depth=1;
+    retained->layers.push_back({1});
+    retained->layers.back().keep=true;
+    retained->layers.push_back({2});
+    auto parent_filter=std::make_shared<mlt::Stroke>(*blur);
+    parent_filter->layer=2;
+    for (size_t i=13;i<retained->strokes.size();++i) retained->strokes[i]=parent_filter;
+    auto& merged_gpu=offscreen.compute;
+    if (!merged_gpu.export_pixels(shifted.data(),{retained,0,retained},view,255,width,height)
+        || merged_gpu.blur_runs!=2 || merged_gpu.recovered_tiles) return false;
+    for (int x=0;x<width;++x)
+        if (abs(value(shifted,x)-value(base,x))>2) return false;
+    if (!draw(chain,base)) return false;
     view.anchor.x-=37;
     if (!draw(chain,shifted) || !offscreen.compute.reused_blur) return false;
     for (int x=0;x<width-37;++x)
@@ -807,6 +823,18 @@ static bool test_vulkan_blur_scale()
     if (!draw(narrow,base) || abs(value(base,640)-128)>10) return false;
     view.anchor.x-=37;
     if (!draw(narrow,shifted)) return false;
+    for (int x=0;x<width-37;++x)
+        if (abs(value(shifted,x)-value(base,x+37))>1) return false;
+
+    // Eight overlapping 48px kernels exceed the local dependency
+    // margin even though their combined variance is modest.
+    auto medium=std::make_shared<mlt::Scene>();
+    medium->strokes.push_back(fill);
+    medium->strokes.insert(medium->strokes.end(),8,narrow_tip);
+    view.anchor={640,16};
+    if (!draw(medium,base) || abs(value(base,640)-128)>10) return false;
+    view.anchor.x-=37;
+    if (!draw(medium,shifted)) return false;
     for (int x=0;x<width-37;++x)
         if (abs(value(shifted,x)-value(base,x+37))>1) return false;
 
@@ -880,6 +908,18 @@ static bool test_vulkan_blur_scale()
             if (abs(int(shifted[i])-base[i+37*4])>2) return false;
         }
         if (value(base,640)<20 || base[4*(16*width+640)+1]<20 || value(base,640+108/zoom)>0) return false;
+        // Replay the same layers through a merged parent. Both masked
+        // chains must write to their child slots, preserving parent alpha.
+        auto grouped=std::make_shared<mlt::Scene>(*mixed);
+        for (auto& l:grouped->layers) l.depth=1;
+        grouped->layers.emplace_back();
+        grouped->layers.back().id=2;
+        view.anchor.x=640;
+        auto& gpu=offscreen.compute;
+        if (!gpu.export_pixels(shifted.data(),{grouped,0,grouped},view,255,width,height)
+            || gpu.blur_runs!=4 || gpu.reused_blur || gpu.recovered_tiles) return false;
+        for (size_t i=0;i<base.size();++i)
+            if (abs(int(shifted[i])-int(base[i]))>2) return false;
     }
     return true;
 }
@@ -1087,6 +1127,16 @@ static bool test_portable_effects(Milton* m,int size)
         milton_resize_and_pan(m,{1,-1},{size,size});
         VK_CHECK(render_portable_canvas(m,31759) && !state.replay && sample());
     }
+    // A zoom keeps the published pan strips until the replacement
+    // frame arrives, even if another zoom cancels this replay.
+    VK_CHECK(render_portable_canvas(m,38111) && state.replay && state.margin.image);
+    VK_CHECK(state.margin.image->projection_only);
+    bool strip_visible=false;
+    for (auto& quad:v.projections)
+        for (auto* strip:state.margin.image->textures)
+            if (quad.texture==strip) strip_visible=true;
+    VK_CHECK(strip_visible);
+    VK_CHECK(settle(40001) && !state.margin.image);
     m->view->pan_center={};
     m->view->flipped=false;
     m->view->angle=0;

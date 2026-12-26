@@ -118,8 +118,9 @@ struct PortableCanvas {
         job->working = working;
         job->owner = this;
         job->device = vulkan_presenter.device();
-        // The center used by cached edge strips belongs to this surface.
-        margin.image.reset();
+        // The worker can overwrite the native center even on cancellation.
+        // The published strips are independent textures, still safe to draw.
+        if (margin.image) margin.image->projection_only=true;
         job->thread = SDL_CreateThread(Replay::run,"Canvas replay",job.get());
         if (!job->thread) return false;
         replay = std::move(job);
@@ -465,8 +466,10 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         && state.background==bg && scene.scene==frame.source.scene;
     int mx=0,my=0;
     bool covered=navigating && margin.covers(view,w,h,mx,my);
+    // A zoom cannot crop a native strip, but the old camera and its
+    // strips remain valid projections until the replacement is published.
     if (margin.image && (margin.image->pad!=pad || !stable || !state.gpu || resized || state.background!=bg
-        || frame.source.scene.get()!=scene.scene.get() || frame.view.units_per_pixel!=view.units_per_pixel
+        || frame.source.scene.get()!=scene.scene.get()
         || frame.view.rotation!=view.rotation || frame.view.mirrored!=view.mirrored)) {
         margin.image.reset();
         covered=false;
@@ -528,6 +531,11 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             retry_sync = current && !cancelled;
             state.replay.reset();
         }
+    }
+    if (!changed && margin.image && margin.image->projection_only) {
+        margin.image.reset();
+        margin.armed=false;
+        covered=false;
     }
     if (covered && margin.image->crop(state.compute,presenter.computed,mx,my)) {
         frame={w,h,{},scene,view};

@@ -122,7 +122,7 @@ class ComputeCanvas {
     FieldGrid field_grid{};
     int spacing=1;
     bool building=false;
-    size_t field_layer=0, field_end=0;
+    size_t field_start=0, field_layer=0, field_end=0;
 
     static constexpr int brush_halo=320;
 
@@ -151,18 +151,21 @@ class ComputeCanvas {
 
     int plan(const Scene& scene,const Viewport& view,const std::vector<Rect>& bounds,
                     Rect core,int limit,std::vector<Rect>& clips,const std::atomic_bool* cancel) {
-        Rect reads[66]{core}, total=core, outer=core.grow(limit);
-        clips.resize(bounds.size());
-        for (size_t i=scene.layers.size();i>0;--i) {
+        Rect reads[66]{}, total=core, outer=core.grow(limit);
+        if (!building) reads[0]=core;
+        clips.assign(bounds.size(),{});
+        for (size_t i=building ? field_layer+1 : scene.layers.size();i>(building ? field_start : 0);--i) {
             auto& layer=scene.layers[i-1];
             Rect input=reads[layer.depth+(layer.keep ? 1 : 0)];
-            if (layer.blur) input=input.grow(composite::kernel(layer.blur,view)).intersect(outer);
-            for (auto radius : layer.extra_blurs)
-                input=input.grow(composite::kernel(radius,view)).intersect(outer);
+            if (!input.empty()) {
+                if (layer.blur) input=input.grow(composite::kernel(layer.blur,view)).intersect(outer);
+                for (auto radius : layer.extra_blurs)
+                    input=input.grow(composite::kernel(radius,view)).intersect(outer);
+            }
             // Budget residual brush history separately from layer effects.
             // Runs already read their source taps on the shared grid. Adding
             // every other radius forces small cores to replay the same paint.
-            Rect layer_limit=input.grow(brush_halo).intersect(outer);
+            Rect layer_limit=building ? outer : input.grow(brush_halo).intersect(outer);
             auto describe=[&](size_t j,Rect& paint,std::int64_t& margin) {
                 const auto& s=*scene.strokes[j];
                 if (s.layer!=layer.id) return false;
@@ -176,16 +179,23 @@ class ComputeCanvas {
                 auto mode=s.brush.mode;
                 if (mode==PaintMode::blur || mode==PaintMode::spectral_blur || mode==PaintMode::smooth_opacity)
                     margin=composite::kernel(s.brush.radius,view,true);
-                // The reverse walk consults layer_limit after this callback.
-                // Preserve a wider individual kernel only where it contributes.
-                if (margin>brush_halo) {
-                    paint=filter_footprint(s,view,paint.intersect(input));
-                    if (!paint.empty()) layer_limit.extend(paint.grow(margin).intersect(outer));
-                }
+                // Field construction starts with no demand. A captured
+                // stroke introduces a read only where its tip can land.
+                // Follow those reads into earlier siblings and children.
+                if (building && run_ids[j]>=0) {
+                    paint=filter_footprint(s,view,paint);
+                    if (paint.empty()) return false;
+                    if (input.empty()) input=paint;
+                    else input.extend(paint);
+                } else if (input.empty()) return false;
+                else if (margin) paint=filter_footprint(s,view,paint.intersect(input));
+                if (margin>brush_halo && !paint.empty())
+                    layer_limit.extend(paint.grow(margin).intersect(outer));
                 return true;
             };
+            size_t end=building && i==field_layer+1 ? field_end : layer.end(scene.strokes.size());
             if (!tiles::dependencies(layer.first>skip_strokes ? layer.first : skip_strokes,
-                    layer.end(scene.strokes.size()),input,layer_limit,describe,
+                    end,input,layer_limit,describe,
                     [&](size_t j,Rect clip){ clips[j]=clip; },
                     [&]{ return cancel && cancel->load(); })) return -1;
             reads[layer.depth+1]=input;
@@ -474,13 +484,13 @@ private:
         runs.clear();
         reused_blur=false;
         if (!skip_strokes && !update.empty()) {
-            bool eligible=border>=256 && levels==2;
-            for (auto& layer:scene.scene->layers) if (layer.keep) eligible=false;
+            // The field builder needs one extra local slot for replacement weight.
+            bool eligible=border>=256 && levels<9;
             reused_blur=eligible && reuse_blur(*scene.scene,view,w,h);
             if (!reused_blur) {
                 bool had_fields=bool(cached.scene);
                 cached={};
-                if (eligible && !prepare_blur(scene,view,bounds,w,h,cancel)) runs.clear();
+                if (eligible && !prepare_blur(scene,view,bounds,w,h,levels,cancel)) runs.clear();
                 // An earlier edit can propagate through the entire field.
                 if (reuse && (had_fields || !runs.empty())) {
                     update={0,0,w,h};
@@ -492,11 +502,13 @@ private:
         if (!fields && !reserve([&]{ return reserve_fields(16); })) return false;
         // Use larger tiles when the actual stack and filter planes fit.
         // This avoids replaying the same wide blur margins many times.
-        // Keep nested layer stacks at full precision. With no shared
-        // fields or pigment passes, use their bindings for two planes each.
-        bool expanded=border>320 && levels<=6 && runs.empty() && !cached.scene;
-        if (expanded) for (auto& ref:scene.scene->strokes)
-            if (ref->brush.mode==PaintMode::spectral_blur) { expanded=false; break; }
+        // Nested layers have no paint checkpoint. Borrow its two planes
+        // after the pigment buffer, keeping the field buffer intact.
+        bool expanded=border>320 && levels<=6 && ((levels>2 && levels<=4) || (runs.empty() && !cached.scene));
+        if (expanded) for (size_t i=skip_strokes;i<bounds.size();++i) {
+            if (!runs.empty() && run_ids[i]>=0) continue;
+            if (scene.scene->strokes[i]->brush.mode==PaintMode::spectral_blur) { expanded=false; break; }
+        }
         int edge=expanded ? 1984 : border>256 ? 1408 : 1024;
         // A spectral pass has five vec4 planes per pixel. Split the core
         // before scheduling a region too large even for a single pass.
@@ -517,7 +529,7 @@ private:
         // Avoid forcing tiny cores on the entire scene when only a few
         // tiles actually need the maximum halo. Split those before upload.
         if (side<512 && edge>=512) side=512;
-        if (edge==1408 && side<768 && border>320) side=768;
+        if ((edge==1408 || !runs.empty()) && side<768 && border>320) side=768;
         // In a dense overview most tips can fall into one 1024px tile.
         // Smaller cores let the bin builders feed the GPU concurrently
         // and keep each tile's strand work list within its scratch budget.
@@ -543,11 +555,10 @@ private:
             if (pad<0) return false;
             // Storage planes are linear. A long narrow strip can fit even
             // if one dimension exceeds the nominal square tile size.
-            // Root layers need only the pigment buffer for an expanded
-            // tile. Shared fields remain readable, including spectral runs.
+            // Up to four levels fit without touching shared fields.
             // Only an actual local spectral pass competes for that buffer.
             int capacity=edge;
-            if (levels==2 && !runs.empty() && pad>brush_halo && edge==1408) {
+            if (levels<=4 && !runs.empty() && pad>brush_halo && edge<1984) {
                 capacity=1984;
                 for (size_t i=0;i<clips.size();++i) {
                     if (clips[i].empty() || run_ids[i]>=0) continue;
@@ -584,10 +595,9 @@ private:
             // Deep zoom can put thousands of spans across most of the
             // tile. Doubling bin width quarters the repeated references.
             // Dense per-pixel loops still retry with finer bins in dispatch.
-            if (smallStrands>bin_threshold) tile.cell=8;
+            if (smallStrands>bin_threshold || tiny_samples>50000) tile.cell=8;
             else if (broad_samples>=1024) tile.cell=64;
-            else if (expanded) tile.cell=levels>4 && tiny_samples<=50000 ? 32 : 16;
-            else if (tiny_samples>50000) tile.cell=8;
+            else if (expanded) tile.cell=levels>4 ? 32 : 16;
 #if defined(TESTING)
             if (force_overview) tile.cell=8;
 #endif

@@ -1,5 +1,6 @@
 # Milton saves
 *.mlt
+!/tests/benchmark/TEST_*.mlt
 
 # Visual Studio crap
 third_party/SDL2-*/VisualC

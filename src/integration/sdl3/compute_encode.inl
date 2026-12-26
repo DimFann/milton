@@ -57,9 +57,10 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
     // A page can resume with populated accumulators. Only elide empty
     // finishes when we own the complete stream from transparent black.
     const bool sparse = !building && !page.first && page.end==SIZE_MAX
-        && snapshot.scene->layers.size()>1 && runs.empty();
-    for (const auto& layer : snapshot.scene->layers) {
-        if (building && &layer!=&snapshot.scene->layers[field_layer]) continue;
+        && snapshot.scene->layers.size()>1;
+    const auto& layers=snapshot.scene->layers;
+    for (size_t k=building ? field_start : 0;k<layers.size();++k) {
+        const auto& layer=layers[k];
         if (layer.depth>64) return false;
         const auto slot = layer.depth<64 ? std::uint64_t(1)<<layer.depth : 0;
         auto field_op=[&](Word type,Word id,Word mask,Rect region) {
@@ -67,6 +68,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
             data.insert(data.end(),{type,id,mask});
             for (int y=region.t/cell;y<=(region.b-1)/cell;++y)
                 for (int x=region.l/cell;x<=(region.r-1)/cell;++x) {
+                    bins[y*cols+x].occupied |= slot;
                     bins[y*cols+x].words.push_back(index);
                     ++commands;
                 }
@@ -74,7 +76,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
         if (layer.visible && layer.opacity) for (size_t i=layer.first;i<=layer.end(clips.size());++i) {
             if (building && i && snapshot.scene->strokes[i-1]->layer==layer.id && run_ids[i-1]>=0 && runs[run_ids[i-1]].end==i) {
                 field_op(257,Word(run_ids[i-1]),0,{0,0,w,h});
-                if (i==field_end) break;
+                if (k==field_layer && i==field_end) break;
             }
             if (i==layer.end(clips.size())) break;
             const auto& ref=snapshot.scene->strokes[i];
@@ -129,7 +131,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                 }
             }
             if (!building && !runs.empty() && run_ids[i]>=0) {
-                field_op(258,Word(run_ids[i]),data[brush+6],clip);
+                field_op(258+layer.depth,Word(run_ids[i]),data[brush+6],clip);
                 if (exhausted()) return false;
                 continue;
             }
@@ -168,6 +170,13 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                         mx=std::abs(d.hx)+(d.radius+std::abs(d.dr))*(std::abs(c)+b.aspect*std::abs(s))+0.5f;
                         my=std::abs(d.hy)+(d.radius+std::abs(d.dr))*(std::abs(s)+b.aspect*std::abs(c))+0.5f;
                     } else if (d.aspect==1) mx=my=d.radius+0.5f;
+                    // A feathered rectangle reaches zero at its geometric
+                    // boundary. Reject subpixel dabs whose rotated bounds
+                    // contain no sample center before uploading them.
+                    if (d.tip==Tip::rectangle && b.hardness<1 && !d.hx && !d.hy && d.radius<.5f) {
+                        float dx=std::abs(d.x-std::round(d.x)),dy=std::abs(d.y-std::round(d.y));
+                        if (dx>mx-.4999f || dy>my-.4999f) return true;
+                    }
                     if (d.x+mx<clip.l || d.x-mx>=clip.r || d.y+my<clip.t || d.y-my>=clip.b)
                         return true;
                     if (d.tip!=Tip::rectangle) {
@@ -316,7 +325,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
                     f.stride=radius>=512 ? 16 : radius>=256 ? 8 : 4;
             }
         }
-        if (building) break;
+        if (building && k==field_layer) break;
         if (op++<page.first || op>page.end) continue;
         auto blur = [&](std::int64_t radius) {
             Word op = Word(data.size());

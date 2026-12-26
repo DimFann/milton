@@ -216,7 +216,7 @@ combined margin. OpenGL walks intersecting footprints backwards and
 can split a 256-pixel output tile into 128- or 64-pixel pieces with
 the same input padding before falling back to synchronous replay.
 
-**Vulkan shared blur fields.** Independent root layers can use a
+**Vulkan shared blur fields.** Root layers and merged groups can use a
 [shared compute pass](src/integration/sdl3/compute_blur.inl) for mixed
 Gaussian and spectral brush runs. With kernel support of at least 64
 pixels the threshold is four strokes, over 512 pixels of combined
@@ -224,11 +224,16 @@ support or a kernel wider than the local 320-pixel margin. A lone
 qualifying stroke stays on the native path.
 Runs with 16 to 63 pixels of support qualify when their projected
 bounds share an overlap, their estimated four-sigma spread exceeds 320
-pixels and their input fits the 750,000-pixel grid at native resolution.
+pixels and the combined domain fits the 750,000-pixel grid at native
+resolution. Overlapping runs with at least 32 pixels of support also
+qualify when their summed support exceeds the 320-pixel local margin
+and the individual input fits that grid. These compact runs can share
+a larger domain across layers.
 A mask change separates fields.
 The final pass reapplies the mask in native coordinates. Pigment changes
-are accumulated after spectral decoding. Each root builds its own
-contribution before native layer effects, opacity and compositing.
+are accumulated after spectral decoding. Each root replays its children
+in merge order up to the last captured filter. A retained accumulator stays available to later filters. Native
+replay applies each contribution at the original layer depth.
 
 The pass evaluates the ordered strokes on a shared grid. Compact narrow
 runs start at native resolution. Broad runs use a lower resolution.
@@ -238,10 +243,10 @@ native-resolution paint. The field can be reused across pan strips and
 edits after the run. It is rebuilt on zoom or when its input changes.
 The grid is approximate, with a 96 MiB storage budget and up to 2,048
 offscreen pixels per side. If the grid cannot keep four samples per
-kernel radius, the planner retries with minimum support of 128, 256
+kernel radius, the planner retries with minimum support of 64, 128, 256
 and finally 321 pixels. Finer strokes return to local replay and still
-contribute to subsequent fields in paint order. Nested or retained layer
-stacks and grids that still exceed the budget use the normal tile path.
+contribute to subsequent fields in paint order. Stacks with more than eight
+live slots (including the background) and grids that still exceed the budget use the normal tile path.
 
 **Tile workspace.** Spectral brushes reserve five pigment planes for the
 largest active filter rectangle including its taps. Conversion runs just
@@ -289,9 +294,26 @@ At 1.25x zoom, Vulkan went from 5,175 to 65 ms with the larger workspace
 and sampled opacity smoothing. At 0.25x Vulkan still took 216 ms against
 93 ms for OpenGL. Timings vary by GPU.
 
-- [ ] Extend shared intermediate storage to deeply nested or retained
-  layer stacks and chains that exceed the field budget. These can still
-  run out of input margin when a single padded core exceeds the workspace.
+On the merged 2,905-stroke scene in `20261204_123943.mlt` at scale 61,382,
+the median first Vulkan replay fell from 324 to 182 ms. An uncached return
+near the same zoom fell from 298 to 181 ms against 90 ms on OpenGL. At
+twice the saved magnification, Vulkan fell from 1,374 to 187 ms. The
+planner processed 17 million padded native pixels there, down from 175
+million. Published pan strips can now cover the first zoom-out preview
+until the new camera is ready. A large zoom can still expose uncached
+areas beyond the available strips.
+
+On `tests/benchmark/TEST_nightmare.mlt`, sharing overlapping medium
+kernels reduced Vulkan half-zoom replay from 624 to 88 ms and padded
+native work from 36.6 to 8.5 million pixels. OpenGL now publishes one
+progressive bristle preview before finishing geometry on filtered scenes.
+This avoids replaying the filter stack for each batch of tips. Median
+first replay fell from 2,862 to 283 ms across three runs on the same GPU.
+
+- [ ] Extend shared storage beyond eight live stack slots and page chains
+  that still exceed the field budget. A single padded core can still
+  run out of input margin. Use the [replay fixtures](tests/benchmark/README.md)
+  to compare equivalent merged and separate layers.
 - [ ] Compare OpenGL cascades and Vulkan fields on matching extreme
   crops, including fractional export grids and preview-to-settled transitions.
 

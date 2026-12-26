@@ -383,6 +383,7 @@ canvas_worker_thread(void* data)
 #endif
         bool failed = false;
         u64 published_revision = 0;
+        bool finish_geometry = complete_only;
         while ( !SDL_GetAtomicInt(&worker->stop) && generation >= SDL_GetAtomicInt(&worker->minimum_generation) ) {
 #if defined(TESTING)
             while ( SDL_GetAtomicInt(&worker->hold) && !SDL_GetAtomicInt(&worker->stop)
@@ -402,7 +403,12 @@ canvas_worker_thread(void* data)
 #endif
             bool tiled = !preview && use_tiles && gpu_render_tile_cache(r, 0, 0, r->width, r->height);
             if ( !tiled ) {
-                if ( !preview && !use_tiles ) {
+                if ( !preview && !use_tiles && !finish_geometry ) {
+                    // Keep the first progressive bristle preview. For filtered
+                    // scenes finish geometry on the next pass, otherwise each
+                    // batch of tips replays the entire filter stack. Inspect
+                    // the visible scene before clipping to the cook budget.
+                    finish_geometry = gpu_needs_navigation_preview(r);
 #if defined(TESTING)
                     gpu_set_cook_budget(r, SDL_GetAtomicInt(&worker->single_tile_batches) ? 0.0000001f : 0.016f);
 #else

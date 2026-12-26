@@ -28,4 +28,5 @@
 #include "tests_vulkan.cc"
 #include "tests_scene.cc"
 #include "tests_framework.cc"
+#include "benchmark_canvases.cc"
 #include "tests_optimize.cc"

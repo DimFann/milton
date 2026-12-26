@@ -318,15 +318,15 @@ vec4 stack[9];
 vec4 suspended(int d,int n,int pos) {
     if (expanded==0) return work[d*n+pos];
     if (d<2) return pigment[d*n+pos];
-    if (d<4) return field[(d-2)*n+pos];
-    return paint[(d-4)*n+pos];
+    if (d<4) return paint[(d-2)*n+pos];
+    return field[(d-4)*n+pos];
 }
 void suspendLayers(int n,int pos) {
     for (int i=0;i<min(9,levels);i++) {
         if (expanded==0) work[i*n+pos]=stack[i];
         else if (i<2) pigment[i*n+pos]=stack[i];
-        else if (i<4) field[(i-2)*n+pos]=stack[i];
-        else paint[(i-4)*n+pos]=stack[i];
+        else if (i<4) paint[(i-2)*n+pos]=stack[i];
+        else field[(i-4)*n+pos]=stack[i];
     }
 }
 vec4 loadLayer(int d,int n,int pos) {
@@ -497,7 +497,7 @@ void main() {
                     vec4 before=vec4(old.rgb*old.a,old.a);
                     vec4 after=vec4(result.rgb*result.a,result.a);
                     stack[0]=after-(before-stack[0])*(1.-state.z);
-                    stack[2].x=mix(stack[2].x,1.,state.z);
+                    stack[levels-1].x=mix(stack[levels-1].x,1.,state.z);
                 }
                 old=result;
             }
@@ -517,9 +517,10 @@ void main() {
         if (depth==257) {
             int plane=2*int(data[index+1]);
             field[plane*n+pos]=stack[0];
-            field[(plane+1)*n+pos]=stack[2];
-            stack[0]=stack[2]=vec4(0);
-        } else if (depth==258) {
+            field[(plane+1)*n+pos]=stack[levels-1];
+            stack[0]=stack[levels-1]=vec4(0);
+        } else if (depth>=258) {
+            int target=depth-257;
             uint mask=data[index+2];
             if (mask!=0 && !selected(mask,p)) continue;
             vec2 q=vec2(p+area.zw-pad-grid.zw)/float(spacing);
@@ -527,9 +528,9 @@ void main() {
                 int plane=2*int(data[index+1]);
                 float weight=sampleField(plane+1,q).x;
                 if (weight>0.) {
-                    vec4 v=stack[1];
+                    vec4 v=loadLayer(target,n,pos);
                     v=vec4(v.rgb*v.a,v.a)*(1.-weight)+sampleField(plane,q);
-                    stack[1]=v.a>0.000001 ? vec4(clamp(v.rgb/v.a,0,1),clamp(v.a,0,1)) : vec4(0);
+                    storeLayer(target,n,pos,v.a>0.000001 ? vec4(clamp(v.rgb/v.a,0,1),clamp(v.a,0,1)) : vec4(0));
                 }
             }
         } else if (depth<=128) {

@@ -6,6 +6,7 @@ struct PortableMargin {
         SDL_Rect areas[4]{};
         SDL_Texture* textures[4]{};
         int pad=0;
+        bool projection_only=false;
         ~Edges() { for (auto* t:textures) if (t) SDL_DestroyTexture(t); }
         bool crop(mlt::ComputeCanvas& owner,SDL_Texture* dst,int x,int y) {
             return owner.crop(dst,x,y,pad,textures,areas);
@@ -65,7 +66,7 @@ struct PortableMargin {
     }
 
     bool covers(const mlt::Viewport& view,int w,int h,int& x,int& y) const {
-        return image && mlt::ComputeCanvas::offset(image->frame.view,view,x,y)
+        return image && !image->projection_only && mlt::ComputeCanvas::offset(image->frame.view,view,x,y)
             && x>=0 && y>=0 && x+w<=image->frame.width && y+h<=image->frame.height;
     }
 

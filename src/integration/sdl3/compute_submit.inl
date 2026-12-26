@@ -86,11 +86,11 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
     Word pair=Word(tile.w*tile.h)*32;
     if (tile.expanded) {
         if (pair>121*1024*1024) { stats.reason=TileFailure::workspace; return false; }
-        if (tile.levels>2 && !reserve_fields(pair)) return false;
+        if (tile.levels>4 && !reserve_fields(pair)) return false;
     }
     // Nested scenes cannot capture or restore root paint. Reuse that
-    // binding for levels 4 and 5 instead of shrinking the output core.
-    if (tile.expanded && tile.levels>4 && paint_bytes<pair) {
+    // binding for levels 2 and 3 instead of shrinking the output core.
+    if (tile.expanded && tile.levels>2 && paint_bytes<pair) {
         SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,pair};
         auto* next=SDL_CreateGPUBuffer(device,&info);
         if (!next) return false;

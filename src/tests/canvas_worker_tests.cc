@@ -1038,6 +1038,18 @@ test_canvas_worker(Milton* milton, SDL_Window* window)
             }
             check(worst <= 2, "progressive bristles must finish with exact native-resolution pixels");
             reset_working_stroke(milton);
+            // Force one stroke per budgeted pass on a fresh camera. The
+            // visible blur should trigger one preview and one final replay.
+            SDL_SetAtomicInt(&worker->single_tile_batches, 1);
+            view->scale = saved_scale;
+            gpu_update_canvas(r, milton->canvas, view);
+            frame();
+            latest = worker->requested_generation;
+            check(wait(&worker->completed, latest), "filtered bristle replay must finish");
+            check(worker->profile.batches <= 2 && worker->profile.blur_runs > 0,
+                  "filtered bristles must not replay filters for every geometry batch");
+            SDL_SetAtomicInt(&worker->single_tile_batches, 0);
+            frame();
             Stroke removed = pop(&drawing_layer->strokes);
             gpu_free_strokes(&removed, 1, r);
             view->scale = saved_scale;

@@ -156,7 +156,12 @@ platform_dialog_yesnocancel(const char* info, const char* title)
 void
 platform_dialog(const char* info, const char* title)
 {
+#if defined(TESTING)
+    // Unattended fixture failures must not block the test process.
+    fprintf(stderr,"%s: %s\n",title,info);
+#else
     localized_dialog(info, title, 1);
+#endif
 }
 
 void

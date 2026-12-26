@@ -84,10 +84,12 @@ bool sample_path(const Stroke& stroke, const Viewport& viewport, int width, int 
         const float angle = float((viewport.mirrored ? -1 : 1) * (sample.tilt - viewport.rotation));
         const float r = float(stroke.brush.radius) / viewport.units_per_pixel *
             pressure_factor(sample.pressure, stroke.brush.minimum_size, stroke.brush.pressure_size);
-        const float radius = r < 0.5f ? 0.5f : r;
+        // Subpixel rectangles need their true width and position. Snapping
+        // many fine marks to a half-pixel stamp creates dark specks.
+        const float radius = tip==Tip::rectangle ? std::fmax(r,0.00001f) : std::fmax(r,0.5f);
         // At overview scale preserve coincident marks for GPU reduction.
         // Snap in camera space so tile translations do not move a tie.
-        if (r<0.25f) {
+        if (tip!=Tip::rectangle && r<0.25f) {
             pos.x = viewport.anchor.x + std::round(pos.x-viewport.anchor.x);
             pos.y = viewport.anchor.y + std::round(pos.y-viewport.anchor.y);
         }

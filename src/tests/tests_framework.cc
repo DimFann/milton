@@ -88,6 +88,19 @@ static bool test_backend_settings()
 static bool test_framework()
 {
     if (!test_backend_settings()) return false;
+    // Fine rectangle marks retain their subpixel extent and center.
+    mlt::Stroke fine{};
+    fine.brush.tip=mlt::Tip::rectangle;
+    fine.brush.hardness=.65f;
+    fine.brush.radius=4;
+    fine.brush.pressure_size=false;
+    fine.samples.push_back({{75,125}});
+    mlt::Viewport overview{{0,0},{10,10},100};
+    bool accurate=false;
+    if (!mlt::sample_path<true>(fine,overview,32,32,[&](const mlt::Dab& d) {
+        accurate=std::abs(d.radius-.04f)<.0001f && d.x==10.25f && d.y==10.75f;
+        return true;
+    }) || !accurate) return false;
     static_assert(Binding::F1 == -2 && Binding::F12 == -13);
     for (int i=0; i<12; ++i) if (mlt::shortcut_key(SDLK_F1+i) != -2-i) return false;
     for (int i=0; i<9; ++i) if (mlt::shortcut_key(SDLK_KP_1+i) != '1'+i) return false;
