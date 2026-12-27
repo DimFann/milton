@@ -274,6 +274,7 @@ milton_write_canvas(Milton* milton)
                                     }
                                 }
                             } else {
+                                could_write_strokes = false;
                                 milton_log("WARNING: Trying to write a stroke of size %d\n", stroke->num_points);
                             }
                         }

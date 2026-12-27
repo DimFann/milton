@@ -99,9 +99,11 @@ liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, doubl
     samples.clear();
     if ( radius <= 0 || (dx == 0 && dy == 0) ) { return false; }
     const double radius_sq = radius * radius;
-    // Refine large displacements more finely. The smooth falloff's
-    // interpolation error scales with displacement times spacing squared.
-    const double spacing = max(1.0, radius * min(0.25,sqrt(0.01*radius/hypot(dx,dy))));
+    const double travel=hypot(dx,dy);
+    // Half a coordinate unit is the rounding floor. Bound the chord
+    // error in the warped curve relative to the brush footprint.
+    const double tolerance=max(.5,radius*.005);
+    const double spacing_sq=max(1.,radius_sq*(tolerance/travel));
     i32 available = (closed ? MAX_STROKE_MASK_POINTS : STROKE_EDIT_POINTS) - stroke.num_points;
     bool moved = false;
 
@@ -145,8 +147,10 @@ liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, doubl
         const v2l b = stroke.points[next];
         const double vx = canvas_coordinate_difference(b.x, a.x);
         const double vy = canvas_coordinate_difference(b.y, a.y);
-        const double length = hypot(vx, vy);
-        if ( length <= spacing ) { continue; }
+        if (vx*vx+vy*vy<=spacing_sq ||
+            (x>radius && x+vx>radius) || (x< -radius && x+vx< -radius) ||
+            (y>radius && y+vy>radius) || (y< -radius && y+vy< -radius)) continue;
+        const double length = sqrt(vx*vx+vy*vy);
         const double ux = vx / length, uy = vy / length;
         const double projection = -(x*ux + y*uy);
         const double perpendicular = x*uy - y*ux;
@@ -156,17 +160,39 @@ liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, doubl
         const double last = min(length, projection + half_chord);
         if ( first >= last ) { continue; }
 
-        const i32 intervals = (i32)ceil((last - first) / spacing);
-        // Include stationary samples at the brush edge to keep the rest of a long line straight.
-        const i32 count = min(available, intervals + (first > 0 && last < length ? 1 : 0));
-        for ( i32 j = 0; j < count; ++j ) {
-            const double fraction = count == 1 ? 0.5 : (double)j / (count - 1);
-            const double offset = first + (last - first) * fraction;
-            if ( offset <= 0 || offset >= length ) { continue; }
-            const double along = offset - projection;
-            add_sample(i, next, offset / length, along*ux + perpendicular*uy, along*uy - perpendicular*ux);
-            --available;
-        }
+        auto weight=[&](double offset) {
+            double along=offset-projection;
+            double u=max(0.,1.-sqrt(along*along+perpendicular*perpendicular)/radius);
+            return u*u*(3.-2.*u);
+        };
+        auto insert=[&](double offset) {
+            if (!available || offset<=0 || offset>=length) return;
+            double along=offset-projection;
+            auto n=samples.size();
+            add_sample(i,next,offset/length,along*ux+perpendicular*uy,along*uy-perpendicular*ux);
+            if (samples.size()!=n) --available;
+        };
+        // Split at the closest point first. A chord crossing both slopes
+        // can have a zero midpoint residual despite appreciable curvature.
+        auto refine=[&](auto&& self,double lo,double hi,double left,double right) -> void {
+            double width=hi-lo;
+            if (!available || width<=1 || width*width<=spacing_sq) return;
+            double mid=lo+width*.5;
+            if (mid<=lo || mid>=hi) return;
+            double value=weight(mid);
+            if (fabs(value-(left+right)*.5)*travel<=tolerance &&
+                fabs(weight(lo+width*.25)-(.75*left+.25*right))*travel<=tolerance &&
+                fabs(weight(lo+width*.75)-(.25*left+.75*right))*travel<=tolerance) return;
+            self(self,lo,mid,left,value);
+            insert(mid);
+            self(self,mid,hi,value,right);
+        };
+        double pivot=max(first,min(last,projection));
+        insert(first);
+        if (first<pivot) refine(refine,first,pivot,weight(first),weight(pivot));
+        if (first<pivot && pivot<last) insert(pivot);
+        if (pivot<last) refine(refine,pivot,last,weight(pivot),weight(last));
+        insert(last);
     }
     return moved;
 }
@@ -180,15 +206,46 @@ liquefy_intersects(Rect bounds, v2l center, double radius)
            && canvas_coordinate_difference(center.y, bounds.bottom) <= radius;
 }
 
+// Only centerlines and contour edges deform. A large filled region can
+// contain the entire gesture without any of its vertices needing a copy.
+struct LiquefySweep {
+    Rect box;
+    LiquefySweep(const std::vector<LiquefyDab>& dabs,double radius) {
+        box={dabs.front().center,dabs.front().center};
+        for (auto& d:dabs) {
+            box.left=min(box.left,d.center.x);
+            box.right=max(box.right,d.center.x);
+            box.top=min(box.top,d.center.y);
+            box.bottom=max(box.bottom,d.center.y);
+        }
+        box=rect_enlarge(box,i64(ceil(radius)));
+    }
+    bool touches(Rect bounds,const v2l* points,i32 count,bool closed) const {
+        if (bounds.right<box.left || bounds.bottom<box.top ||
+            bounds.left>box.right || bounds.top>box.bottom || !count) return false;
+        auto outside=[&](v2l p) {
+            return (p.x<box.left) | ((p.x>box.right)<<1) |
+                   ((p.y<box.top)<<2) | ((p.y>box.bottom)<<3);
+        };
+        int prior=closed ? outside(points[count-1]) : 15;
+        for (int i=0;i<count;++i) {
+            int next=outside(points[i]);
+            if (!(prior & next)) return true;
+            prior=next;
+        }
+        return false;
+    }
+};
+
+using LiquefyIndex = std::unordered_map<u64,i64>;
+static u64 liquefy_key(i32 layer,i64 index) { return (u64(u32(layer))<<32)|u32(index); }
+
 static LiquefyEdit*
-liquefy_record_edit(Milton* milton, Layer* layer, i64 index, const Stroke& stroke)
+liquefy_record_edit(Milton* milton, Layer* layer, i64 index, const Stroke& stroke,LiquefyIndex& lookup)
 {
     auto* edits = &milton->selection->liquefy_edits;
-    for ( i64 j = 0; j < edits->count; ++j ) {
-        LiquefyEdit& candidate = edits->data[j];
-        if ( candidate.item.index == index && candidate.item.stroke.layer_id == layer->id
-             && candidate.item.stroke.id == stroke.id ) { return &candidate; }
-    }
+    auto found=lookup.emplace(liquefy_key(layer->id,index),edits->count);
+    if (!found.second) return &edits->data[found.first->second];
     LiquefyEdit edit = {};
     edit.item.index = (i32)index;
     edit.item.stroke = stroke;
@@ -198,38 +255,43 @@ liquefy_record_edit(Milton* milton, Layer* layer, i64 index, const Stroke& strok
 }
 
 static bool
-liquefy_dab(Milton* milton, Layer* layer, v2l center, double radius, double dx, double dy,
+liquefy_batch(Milton* milton, Layer* layer, const std::vector<LiquefyDab>& dabs, double radius, LiquefyIndex& lookup,
             std::vector<LiquefySample>& samples)
 {
     bool changed = false;
+    LiquefySweep sweep(dabs,radius);
     Arena* arena = &milton->canvas->arena;
     for ( i64 i = 0; i < layer->strokes.count; ++i ) {
         Stroke* stroke = get(&layer->strokes, i);
         // Fill geometry is regenerated from the deformed mask.
-        if ( (stroke->flags & StrokeFlag_FILL) || stroke->num_points <= 0
-             || !liquefy_intersects(stroke->bounding_rect, center, radius)
-             || !liquefy_deform(*stroke, center, radius, dx, dy, samples) ) { continue; }
-
-        LiquefyEdit* edit = liquefy_record_edit(milton, layer, i, *stroke);
-        const i32 count = (i32)samples.size();
-        if ( count > edit->capacity ) {
-            edit->capacity = min(STROKE_EDIT_POINTS, max(count, edit->capacity * 2));
-            stroke->points = arena_alloc_array(arena, edit->capacity, v2l);
-            stroke->pressures = arena_alloc_array(arena, edit->capacity, f32);
-            if ( stroke->angles ) { stroke->angles = arena_alloc_array(arena, edit->capacity, f32); }
+        if ((stroke->flags & StrokeFlag_FILL) || stroke->num_points<=0 ||
+            !sweep.touches(stroke->bounding_rect,stroke->points,stroke->num_points,false)) continue;
+        LiquefyEdit* edit=nullptr;
+        for (auto& dab:dabs) {
+            if ((!edit && !liquefy_intersects(stroke->bounding_rect,dab.center,radius)) ||
+                !liquefy_deform(*stroke,dab.center,radius,dab.dx,dab.dy,samples)) continue;
+            if (!edit) edit=liquefy_record_edit(milton,layer,i,*stroke,lookup);
+            const i32 count = (i32)samples.size();
+            if ( count > edit->capacity ) {
+                edit->capacity = min(STROKE_EDIT_POINTS, max(count, edit->capacity * 2));
+                stroke->points = arena_alloc_array(arena, edit->capacity, v2l);
+                stroke->pressures = arena_alloc_array(arena, edit->capacity, f32);
+                if ( stroke->angles ) { stroke->angles = arena_alloc_array(arena, edit->capacity, f32); }
 #if STROKE_DEBUG_VIZ
-            stroke->debug_flags = arena_alloc_array(arena, edit->capacity, int);
+                stroke->debug_flags = arena_alloc_array(arena, edit->capacity, int);
 #endif
-        }
-        stroke->num_points = count;
-        for ( i32 p = 0; p < count; ++p ) {
-            stroke->points[p] = samples[p].point;
-            stroke->pressures[p] = samples[p].pressure;
-            if ( stroke->angles ) { stroke->angles[p] = samples[p].angle; }
+            }
+            stroke->num_points = count;
+            for ( i32 p = 0; p < count; ++p ) {
+                stroke->points[p] = samples[p].point;
+                stroke->pressures[p] = samples[p].pressure;
+                if ( stroke->angles ) { stroke->angles[p] = samples[p].angle; }
 #if STROKE_DEBUG_VIZ
-            stroke->debug_flags[p] = Stroke::NONE;
+                stroke->debug_flags[p] = Stroke::NONE;
 #endif
+            }
         }
+        if (!edit) continue;
         stroke->bounding_rect = bounding_box_for_stroke(stroke);
         gpu_free_strokes(stroke, 1, milton->renderer);
         changed = true;
@@ -239,6 +301,7 @@ liquefy_dab(Milton* milton, Layer* layer, v2l center, double radius, double dx, 
 
 struct LiquefyMaskFrame
 {
+    LiquefySweep sweep;
     std::unordered_map<StrokeMask*, StrokeMask*> replacements;
     std::unordered_map<u64, u64> shapes;
     std::vector<v2l> points;
@@ -260,17 +323,19 @@ liquefy_deform_mask(Milton* milton, StrokeMask* mask, double radius,
     outline.num_points = mask->count;
     Rect bounds = mask->bounds;
     bool moved = false;
-    for ( const LiquefyDab& dab : dabs ) {
-        if ( !liquefy_intersects(bounds, dab.center, radius)
-             || !liquefy_deform(outline, dab.center, radius, dab.dx, dab.dy, frame.samples, true) ) {
-            continue;
+    if (frame.sweep.touches(bounds,outline.points,outline.num_points,true)) {
+        for ( const LiquefyDab& dab : dabs ) {
+            if ( !liquefy_intersects(bounds, dab.center, radius)
+                 || !liquefy_deform(outline, dab.center, radius, dab.dx, dab.dy, frame.samples, true) ) {
+                continue;
+            }
+            frame.points.resize(frame.samples.size());
+            for ( size_t i = 0; i < frame.samples.size(); ++i ) { frame.points[i] = frame.samples[i].point; }
+            outline.points = frame.points.data();
+            outline.num_points = (i32)frame.points.size();
+            bounds = bounding_rect_for_points(outline.points, outline.num_points);
+            moved = true;
         }
-        frame.points.resize(frame.samples.size());
-        for ( size_t i = 0; i < frame.samples.size(); ++i ) { frame.points[i] = frame.samples[i].point; }
-        outline.points = frame.points.data();
-        outline.num_points = (i32)frame.points.size();
-        bounds = bounding_rect_for_points(outline.points, outline.num_points);
-        moved = true;
     }
 
     StrokeMask* result = mask;
@@ -299,7 +364,7 @@ liquefy_fill_mask(const StrokeMask* mask)
 }
 
 static bool
-liquefy_update_layer_masks(Milton* milton, Layer* layer, double radius,
+liquefy_update_layer_masks(Milton* milton, Layer* layer, double radius,LiquefyIndex& lookup,
                            const std::vector<LiquefyDab>& dabs, LiquefyMaskFrame& frame)
 {
     bool changed = false;
@@ -316,7 +381,7 @@ liquefy_update_layer_masks(Milton* milton, Layer* layer, double radius,
         i64 fill_radius;
         if ( rebuild_fill && !sel_fill_geometry(milton, boundary->bounds, points, &fill_radius) ) { continue; }
 
-        LiquefyEdit* edit = liquefy_record_edit(milton, layer, i, *stroke);
+        LiquefyEdit* edit = liquefy_record_edit(milton, layer, i, *stroke,lookup);
         if ( rebuild_fill ) {
             if ( edit->capacity == 0 ) {
                 stroke->points = arena_alloc_array(&milton->canvas->arena, 2, v2l);
@@ -370,6 +435,46 @@ liquefy_input(Milton* milton, const MiltonInput* input)
     const double strength = milton->liquefy_strength / 100.0;
     std::vector<LiquefyDab> dabs;
     std::vector<LiquefyPreviewDab> preview_dabs;
+    LiquefyIndex lookup;
+    for (i64 j=0;j<state->liquefy_edits.count;++j) {
+        auto& item=state->liquefy_edits.data[j].item;
+        lookup.emplace(liquefy_key(item.stroke.layer_id,item.index),j);
+    }
+    auto flush=[&]() {
+        if ( dabs.empty() ) { return; }
+
+        const bool all_layers = state->liquefy_layer_id == -1;
+        std::vector<LiquefySample> samples;
+        LiquefyMaskFrame mask_frame{LiquefySweep(dabs,radius)};
+        bool canvas_changed = false;
+        // The async writer reads both stroke geometry and its mask chain directly.
+#if MILTON_SAVE_ASYNC
+        if ( milton->save_mutex ) { SDL_LockMutex(milton->save_mutex); }
+#endif
+        for ( Layer* layer = all_layers ? milton->canvas->root_layer : milton->canvas->working_layer;
+              layer; layer = all_layers ? layer->next : nullptr ) {
+            if ( !(layer->flags & LayerFlags_VISIBLE) ) { continue; }
+            bool changed = false;
+            changed |= liquefy_batch(milton,layer,dabs,radius,lookup,samples);
+            changed |= liquefy_update_layer_masks(milton, layer, radius, lookup,dabs, mask_frame);
+            if ( changed ) {
+                list_refresh_bounds(layer);
+                milton->render_settings.do_full_redraw = true;
+                canvas_changed = true;
+            }
+        }
+        if ( mask_frame.created ) { liquefy_prune_masks(milton); }
+#if MILTON_SAVE_ASYNC
+        if ( milton->save_mutex ) { SDL_UnlockMutex(milton->save_mutex); }
+#endif
+        if ( canvas_changed ) {
+            for ( const LiquefyPreviewDab& dab : preview_dabs ) {
+                gpu_queue_liquefy_preview(milton->renderer, dab.center, dab.delta, dab.radius);
+            }
+        }
+        dabs.clear();
+        preview_dabs.clear();
+    };
     for ( i32 i = 0; i < input->input_count; ++i ) {
         v2l point;
         if ( !try_raster_to_canvas_with_scale(milton->view, input->points[i], scale, &point) ) { continue; }
@@ -385,60 +490,32 @@ liquefy_input(Milton* milton, const MiltonInput* input)
         const double dy = canvas_coordinate_difference(point.y, previous.y);
         const double distance = hypot(dx, dy);
         if ( distance == 0 || strength == 0 ) { continue; }
-        // Preserve quarter-radius spacing across fast drags, including
-        // sparsely sampled pen packets. Bound anomalous coordinate jumps.
-        const i32 steps = (i32)min(16384.0, ceil(distance / max(1.0, radius * 0.25)));
+        // Preserve spacing across packet boundaries without a giant dab array.
+        const double intervals=ceil(distance/max(1.,radius*.25));
+        if (!(intervals>=1 && intervals<0x1p63)) continue;
+        const i64 steps=i64(intervals);
         v2l raster_previous = {};
         const bool preview = milton->renderer && milton->settings->liquefy_fast_preview
                              && try_canvas_to_raster_with_scale(milton->view, previous, scale, &raster_previous);
         const double raster_dx = preview ? canvas_coordinate_difference(input->points[i].x, raster_previous.x) : 0;
         const double raster_dy = preview ? canvas_coordinate_difference(input->points[i].y, raster_previous.y) : 0;
-        for ( i32 step = 0; step < steps; ++step ) {
+        for ( i64 step = 0; step < steps; ++step ) {
             const double t = (double)step / steps;
             v2l center;
             if ( sel_add_local_coordinate(previous.x, t * dx, &center.x)
                  && sel_add_local_coordinate(previous.y, t * dy, &center.y) ) {
                 dabs.push_back({center, strength * dx / steps, strength * dy / steps});
-                if ( preview ) {
-                    preview_dabs.push_back({{(f32)(raster_previous.x + t * raster_dx),
-                                             (f32)(raster_previous.y + t * raster_dy)},
+                double px=raster_previous.x+t*raster_dx,py=raster_previous.y+t*raster_dy;
+                if (preview && px>=-radius/scale && py>=-radius/scale &&
+                    px<milton->view->screen_size.w+radius/scale &&
+                    py<milton->view->screen_size.h+radius/scale) {
+                    preview_dabs.push_back({{(f32)px,(f32)py},
                                             {(f32)(strength * raster_dx / steps), (f32)(strength * raster_dy / steps)},
                                             (f32)(radius / scale)});
                 }
+                if (dabs.size()==128) flush();
             }
         }
     }
-    if ( dabs.empty() ) { return; }
-
-    const bool all_layers = state->liquefy_layer_id == -1;
-    std::vector<LiquefySample> samples;
-    LiquefyMaskFrame mask_frame;
-    bool canvas_changed = false;
-    // The async writer reads both stroke geometry and its mask chain directly.
-#if MILTON_SAVE_ASYNC
-    if ( milton->save_mutex ) { SDL_LockMutex(milton->save_mutex); }
-#endif
-    for ( Layer* layer = all_layers ? milton->canvas->root_layer : milton->canvas->working_layer;
-          layer; layer = all_layers ? layer->next : nullptr ) {
-        if ( !(layer->flags & LayerFlags_VISIBLE) ) { continue; }
-        bool changed = false;
-        for ( const LiquefyDab& dab : dabs ) {
-            changed |= liquefy_dab(milton, layer, dab.center, radius, dab.dx, dab.dy, samples);
-        }
-        changed |= liquefy_update_layer_masks(milton, layer, radius, dabs, mask_frame);
-        if ( changed ) {
-            list_refresh_bounds(layer);
-            milton->render_settings.do_full_redraw = true;
-            canvas_changed = true;
-        }
-    }
-    if ( mask_frame.created ) { liquefy_prune_masks(milton); }
-#if MILTON_SAVE_ASYNC
-    if ( milton->save_mutex ) { SDL_UnlockMutex(milton->save_mutex); }
-#endif
-    if ( canvas_changed ) {
-        for ( const LiquefyPreviewDab& dab : preview_dabs ) {
-            gpu_queue_liquefy_preview(milton->renderer, dab.center, dab.delta, dab.radius);
-        }
-    }
+    flush();
 }

@@ -1,6 +1,6 @@
 # Rendering limits and priorities
 
-**Current priority** is P7, extreme stroke sampling and liquefy detail.
+**P0 through P7 are complete.** See the P7 measurements below for remaining performance risks.
 Isolated merges now use MLT version 20. Keep a copy when sharing drawings
 with older builds. Extended mask chains and strokes with more than 2,048
 points can also exceed older reader limits.
@@ -13,10 +13,6 @@ edits, precise geometry preparation, scheduling and file I/O. Read back only
 what a consumer needs. Preserve the existing CPU renderer for correctness
 checks and emergency recovery. Defer CPU-only performance work and vendor
 extensions until profiling identifies a need.
-
-| Order | Deliverable | Why now |
-| --- | --- | --- |
-| P7 | Improve extreme stroke and deformation sampling | Address shared editing limits separately from renderer throughput. |
 
 ### Where to share code
 
@@ -103,17 +99,10 @@ separately. Time readback where required and exclude animation delays from GPU
 timings. Require zero CPU raster retries for supported scenes. Exercise
 Vulkan with OpenGL disabled and distinguish deliberately forced recovery.
 
-- [ ] Extend the [seven replay fixtures](tests/benchmark/README.md) with the
-  isolated broad rectangle pressure sweep. Use the navigation profile for
-  extreme zoom transitions. Add pixel tolerances for nested blur, masks,
-  blending and bristles in both precision modes. Keep private MLT files out of the repository. The export
-  tests already require exact agreement for applying the selection clip
-  to each backend's resolved image.
-- [ ] Measure accumulated rounding with repeated fractional opacity in the merge
-  fixtures, especially on RGBA8 OpenGL surfaces.
-- [ ] Extend the P6 memory and latency measurements to sustained edits,
-  many layers and video export. Track transfer volume and worst frame
-  gaps against each backend's baseline and OpenGL navigation latency.
+The [ten replay fixtures](tests/benchmark/README.md) include a broad rectangle
+pressure sweep and a 64-layer opacity pair. The pixel comparison checks eight
+fixtures in both precision modes. Export tests separately check the selection
+clip against each backend's resolved image. Keep private drawings out of Git.
 
 ## Merge Down
 
@@ -465,17 +454,70 @@ fractional drags. It uses the published center while cancelling idle edge
 work. Tests check overlapping runs of 31, 32, 33 and 65 dabs, unaffected
 pixels, release and undo. The final image uses committed geometry.
 
-## Remaining work in priority order
+## P7 completed ? Extreme strokes and liquefy
 
-### P7 — Preserve detail in extreme stroke and liquefy edits
+[Stroke sampling](src/brushes/sampler.h) uses globally aligned blocks with
+local pressure and spacing. A 300,001-stamp test covers the old 262,144
+interval budget. OpenGL reuses a 16,384-segment index page across draws
+without restarting blending or depth. The editor and MLT retain one stroke.
+The 2,048-point pen input budget remains. Decoded paths and masks retain a
+16,777,216-point resource guard. Large arrays still need contiguous memory
+and older readers may reject strokes over 16,384 points.
 
-[Stroke sampling](src/brushes/sampler.h) subdivides long segments into
-blocks using local pressure and tip spacing. The extreme projection guard
-allows about 262,144 intervals. [Liquefy](src/canvas/selection/selection_liquefy.cc)
-can add detail beyond the ordinary 2,048-point input budget, up to 16,384
-points in one edited stroke. Sparse moves allow up to 16,384 steps.
-These guards can still reduce detail in exceptionally large deformations.
+[Liquefy](src/canvas/selection/selection_liquefy.cc) refines warped chords
+using quarter, midpoint and three-quarter error samples with a target of
+0.5% of radius or half a canvas unit, whichever is larger. Process up to 128
+dabs per batch. Very long jumps still cost time proportional to their length.
+Tests compare a 50,000 px jump with 200 packets, exercise undo and redo,
+draw beyond the first GL index page and reload a masked 32,771-point path
+with tilt and pressure. Both GPU preview suites check release and handoff.
 
-- [ ] Subdivide by geometric error, process large moves incrementally and
-  split saturated stroke storage while retaining one logical stroke. Compare
-  sparse and dense input, preview and committed geometry, undo and reload.
+### Validation on the development machine
+
+- The 48-stage rectangle navigation run peaked at 7.74 ms between frames on
+  Vulkan and 24.29 ms on OpenGL. Idle waits are included in elapsed timings.
+- 63 merges produced identical pixels for 64 layers at 6.1% opacity within
+  each backend and precision. The 8-bit versus 16-bit p99 RGB difference
+  was 10 levels on OpenGL and 1 on Vulkan. Prefer high precision for repeated
+  blending. Nested effects changed by at most one level after merging.
+- Backend differences remain concentrated at some edges. Mask and bristle
+  fixtures reached 205 and 134 levels at individual pixels, with p99 of 2
+  and 10 respectively. The [comparison](tests/benchmark/parity.py) bounds
+  mean, p99 and p99.9 separately. It does not require pixel identity across APIs.
+
+### Dense editing and video stress measurements
+
+Liquefy rejects untouched contours over the entire batch, indexes undo edits,
+and invalidates each changed stroke once per batch. Vulkan coalesces pending
+full-quality edits while the same camera is rendering. On the private dense
+blur scene at scale 126710, 1,322 strokes changed. The median of three
+geometry-only runs fell from 23.09 to 15.91 ms per eight input points.
+
+The following runs force a synchronous render and readback for each of 16
+edit batches, then render 16 translated flight frames without encoding.
+Peak working set is sampled for the whole process in decimal GB, including
+driver allocations. It does not measure dedicated GPU memory. Output traffic
+excludes warm-up and internal driver transfers.
+
+| Scene | API | Peak GB | Worst edit + render ms | Video mean / worst ms | Readback MB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 64 layers | Vulkan | 0.39 | 15.8 | 14.2 / 15.5 | 184 |
+| 64 layers | OpenGL | 0.17 | 25.2 | 18.2 / 20.1 | 184 |
+| Nightmare | Vulkan | 2.03 | 110.3 | 101.0 / 109.4 | 449 |
+| Nightmare | OpenGL | 0.22 | 507.0 | 432.8 / 498.2 | 449 |
+| Dense blur | Vulkan | 4.09 | 555.6 | 458.6 / 520.0 | 449 |
+| Dense blur | OpenGL | 0.36 | 630.3 | 381.7 / 713.3 | 449 |
+
+Reusing the Vulkan flight workspace reduced dense peak working set from
+6.33 GB and mean video frame time from 562 ms. Cancellation and completion
+release it. Panning and returning to the original view matched fresh renders.
+
+### Remaining performance opportunities
+
+Full-frame blur replay dominates these synchronous runs. For interactive
+work, keep the GPU warp preview available and settle on exact geometry
+after release. Next, measure affected tile counts and filter footprints
+during full-quality drags. Reuse unchanged layer prefixes only where all
+source tiles and mask dependencies are still valid. Include the entire blur
+halo to avoid seams. Track the dense Vulkan memory peak and slower mean
+video time against OpenGL before retaining more cached surfaces.

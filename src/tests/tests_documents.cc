@@ -291,6 +291,24 @@ test_deep_zoom_documents()
           "saved deep drawing must reload without another upgrade");
     persist_remove_file(backup);
 
+    // Keep one logical stroke across multiple GL index pages and MLT I/O.
+    loaded->num_points=32771;
+    loaded->points=arena_alloc_array(&restored.canvas->arena,loaded->num_points,v2l);
+    loaded->pressures=arena_alloc_array(&restored.canvas->arena,loaded->num_points,f32);
+    loaded->angles=arena_alloc_array(&restored.canvas->arena,loaded->num_points,f32);
+    for (int i=0;i<loaded->num_points;++i) {
+        loaded->points[i]={i,2*i};
+        loaded->pressures[i]=.75f;
+        loaded->angles[i]=.5f;
+    }
+    loaded->bounding_rect=bounding_box_for_stroke(loaded);
+    check(milton_save(&restored)>0,"write extended geometry");
+    milton_load(&restored,false);
+    loaded=get(&restored.canvas->working_layer->strokes,0);
+    check(restored.canvas->working_layer->strokes.count==1 && loaded->num_points==32771
+          && loaded->points[32770]==v2l{32770,65540} && loaded->pressures[16385]==.75f
+          && loaded->angles[32770]==.5f && loaded->mask,"extended geometry survives reload");
+
     // Geometry that cannot be multiplied stays legacy, untouched and without a backup.
     v2l distant = {INT64_MAX / deep + 1, 0};
     check(write_legacy(distant), "write out-of-range legacy drawing");

@@ -265,8 +265,22 @@ static void portable_clear_selection(RenderBackend* r)
     r->moving_visible=false;
 }
 
+void gpu_end_video_frames(RenderBackend* r)
+{
+    if (!r) return;
+    delete r->video_surface;
+    r->video_surface=nullptr;
+}
+
+void gpu_begin_video_frames(RenderBackend* r)
+{
+    if (r && r->portable_canvas && !r->video_surface)
+        r->video_surface=new PortableCanvas;
+}
+
 static void portable_invalidate(RenderBackend* r)
 {
+    gpu_end_video_frames(r);
     if (r->portable_canvas) {
         portable_clear_selection(r);
         vulkan_presenter.projections.clear();
@@ -316,7 +330,9 @@ static bool portable_export(Milton* m, u8* dst, const CanvasView& view, float al
                             v2i resolution = {},double crop_w = 0,double crop_h = 0,
                             double ox = 0,double oy = 0,const mlt::ExportClip* clip=nullptr)
 {
-    PortableCanvas state;
+    PortableCanvas scratch;
+    auto* video = resolution.w>0 ? nullptr : m->renderer->video_surface;
+    auto& state = video ? *video : scratch;
     auto scene = state.snapshot(m);
     v2i size = view.screen_size;
     if (state.incomplete) return false;
@@ -331,8 +347,10 @@ static bool portable_export(Milton* m, u8* dst, const CanvasView& view, float al
     }
     if (state.init_compute(precise,true)
         && state.compute.export_pixels(dst,scene,viewport,framework_rgba(bg.r,bg.g,bg.b,alpha),
-            size.w,size.h,&state.finish,resolution.w,resolution.h,crop_w,crop_h,ox,oy,true,clip))
+            size.w,size.h,&state.finish,resolution.w,resolution.h,crop_w,crop_h,ox,oy,true,clip)) {
+        if (video) state.frame.source=scene;
         return true;
+    }
     // The image exporter retries at native resolution before CPU resampling.
     if (scaling || !mlt::render(scene,viewport,size.w,size.h,state.frame,nullptr,128,precise))
         return false;
@@ -421,6 +439,14 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         return true;
     }
     gpu_clear_liquefy_preview(r);
+    // The in-flight edit owns an immutable snapshot. Coalesce newer dabs
+    // until it completes instead of repeatedly copying dense mask chains.
+    if (liquefy && !r->moving && state.replay && state.replay->liquefy &&
+        !state.replay->done.load() && state.replay->request.same_view(view,w,h)
+        && frame.same_view(view,w,h) && state.replay->bg==bg && !presenter.opening) {
+        r->tile_root=nullptr;
+        return true;
+    }
     auto scene = state.snapshot(m,r->moving);
     if (allow_overview) overview.poll(scene,view,w,h,bg);
     if (margin.job) {

@@ -1,7 +1,8 @@
 #include "navigation_profile.cc"
+#include "edit_profile.cc"
 // Read-only replay at the saved viewport size. Wait for the requested
 // worker generation and GPU completion, excluding the saved-image fade.
-static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char* backend,bool navigation=false)
+static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char* backend,bool navigation=false,const char* mode=nullptr,const char* output=nullptr)
 {
     bool vk=!strcmp(backend,"vulkan");
     if (!vk && strcmp(backend,"opengl")) return false;
@@ -24,7 +25,7 @@ static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char
         milton_init(&m,w,h,1,path,MiltonInit_FOR_TEST);
         auto* r=m.renderer;
         auto* view=m.view;
-        if (!gpu_init(r,view,&m.gui->picker,true)) return false;
+        if (!gpu_init(r,view,&m.gui->picker,!output || strcmp(mode,"8"))) return false;
         gpu_set_navigation_cache_budget(r,2048ull<<20);
         auto start=SDL_GetTicksNS();
         milton_load(&m,false,false);
@@ -33,6 +34,7 @@ static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char
         printf("Load %.2f ms, %s %dx%d\n",(SDL_GetTicksNS()-start)/1e6,backend,w,h);
         gpu_resize(r,view);
         gpu_cancel_open_preview(r);
+        if (mode) return profile_edits(&m,vk,mode,output);
         auto clip=[&]() {
             gpu_clip_strokes_and_update(&m.root_arena,r,view,view->scale,m.canvas->root_layer,
                                          &m.working_stroke,0,0,w,h,ClipFlags_TILE_SCENE);

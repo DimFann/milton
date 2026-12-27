@@ -137,28 +137,33 @@ bool sample_path(const Stroke& stroke, const Viewport& viewport, int width, int 
                         // Keep a global phase when the same segment crosses several tiles.
                         const double count = std::ceil(length / step);
                         const double first = std::fmax(1.,std::ceil(lo*count));
-                        const double last = std::fmin(count-1,std::floor(hi*count));
+                        const double last = std::fmin(std::fmin(count-1,std::nextafter(count,0.)),
+                                                      std::floor(hi*count));
                         // A long visible path still needs every dab at the narrow
                         // end of a pressure ramp. Split the sample interval into
                         // globally aligned blocks and skip only when the smaller
                         // radius in a block permits it. Avoid a stalled increment
                         // for sample indices above the exact integer range.
-                        // Bound pathological projections (enormous brush
-                        // footprints or near-zero spacing) independently of
-                        // the normal block size.
-                        const double minimum=std::fmax(1.,std::ceil((last-first)/262144.));
                         double stride=1, block_end=0;
                         for (double i=first; i<=last;) {
                             if (count>32768 && i>=block_end) {
-                                double block=32768.*minimum;
-                                double start=std::floor(i/block)*block;
-                                block_end=std::fmax(start+block,std::nextafter(i,INFINITY));
-                                double t=std::fmin(1.,(radius>last_radius ? start : block_end)/count);
-                                double local=last_radius+t*(radius-last_radius);
+                                // Grow blocks away from the thin end. Their
+                                // boundaries and phase depend only on the
+                                // original segment, never the tile's clip.
+                                bool rising=radius>=last_radius;
+                                double from_tip=rising ? i : count-i;
+                                double low=0,high=32768;
+                                while (rising ? from_tip>=high : from_tip>high) {
+                                    low=high;
+                                    high*=2;
+                                }
+                                block_end=rising ? high : count-low;
+                                double local=std::fmin(radius,last_radius)
+                                    +low/count*std::abs(radius-last_radius);
                                 double allowed=local*0.35*spacing/step;
-                                stride=minimum;
-                                while (stride<block && 2*stride<=allowed) stride*=2;
-                                i=std::fmax(i,std::ceil(i/stride)*stride);
+                                stride=1;
+                                while (2*stride<=allowed && 2*stride<=high-low) stride*=2;
+                                i=std::fmin(block_end,std::fmax(i,std::ceil(i/stride)*stride));
                                 if (i>last) break;
                                 if (i>=block_end) continue;
                             }
@@ -167,7 +172,8 @@ bool sample_path(const Stroke& stroke, const Viewport& viewport, int width, int 
                                      previous.y + t * dy, last_radius + t * (radius - last_radius),
                                      last_angle + float(t) * std::remainder(angle - last_angle, 3.14159265f),
                                      last_pressure + float(t)*(sample.pressure-last_pressure))) return false;
-                            i=i+stride>i ? i+stride : std::nextafter(i,INFINITY);
+                            double next=count>32768 ? std::fmin(i+stride,block_end) : i+stride;
+                            i=next>i ? next : std::nextafter(i,INFINITY);
                         }
                     }
                 }

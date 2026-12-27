@@ -15,6 +15,9 @@ reproducible.
 | [TEST_blur.mlt](TEST_blur.mlt) | 144 overlapping blurs of two widths on 30 contrasting ribbons. Check smooth gradients and the transition to local filtering when zooming out. |
 | [TEST_bristles.mlt](TEST_bristles.mlt) | 480 pressure strokes of 64 elliptical tips each, alternating isolated and overlapping coverage, plus 12 sharp erasures. |
 | [TEST_masks.mlt](TEST_masks.mlt) | 48 intersected polygon masks clipping fills, soft rectangular strokes and erasers. The outer mask extends beyond the saved view. |
+| [TEST_rect_pressure.mlt](TEST_rect_pressure.mlt) | Six broad rectangles with pressure rising from the narrow tip. Inspect continuous coverage and feathering at extreme zoom. |
+| [TEST_opacity_layers.mlt](TEST_opacity_layers.mlt) | 64 overlapping layers at 6.1% opacity. Check accumulated rounding in both precision modes. |
+| [TEST_opacity_merged.mlt](TEST_opacity_merged.mlt) | The same drawing after 63 merges. Compare against the unmerged scene within each backend and precision. |
 
 ## Measure replay
 
@@ -33,7 +36,31 @@ The last row measures a return to the starting camera with caches enabled.
 Times exclude file parsing and the opening animation. Compare settled_ms
 across runs on the same machine. submit_ms measures work on the calling thread.
 
-The optional command below **replaces all seven fixtures** in this directory.
+## Pixel parity and sustained edits
+
+Run from the repository root. The pixel comparison requires NumPy. It measures
+the largest RGB channel error at each pixel on opaque exports, reports mean,
+p99, p99.9 and peak, and enforces scene-specific thresholds. Compare merges
+within a backend before comparing the backends to each other.
+
+```powershell
+python tests/benchmark/parity.py
+./build/milton_tests.exe --profile-navigation vulkan tests/benchmark/TEST_rect_pressure.mlt
+./build/milton_tests.exe --profile-geometry vulkan tests/benchmark/TEST_nightmare.mlt
+./build/milton_tests.exe --profile-edits vulkan tests/benchmark/TEST_opacity_layers.mlt
+```
+
+Repeat with `opengl` on the same machine. Both edit profiles run 16 batches
+of eight points on an unsaved copy using a 120 px radius and 70% strength.
+The geometry profile isolates CPU editing. The edits profile also measures a
+synchronous full-frame render and readback per batch, then 16 translated
+flight frames without encoding. Byte counts exclude the warm-up. This is a
+stress test and does not measure interactive preview latency.
+
+## Regeneration
+
+Use `--generate-extended-benchmarks` to replace only the rectangle and two
+opacity fixtures. The optional command below **replaces all ten fixtures** in this directory.
 It needs an OpenGL context for editor initialization. Run it from the repository
 root and check both backends after changing the generator.
 

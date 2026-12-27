@@ -48,16 +48,48 @@ test_liquefy()
     f32 angles[] = {3.0f, -3.0f};
     Stroke line = {};
     {
-        std::vector<v2l> saturated(STROKE_MAX_POINTS,points[0]);
+        std::vector<v2l> saturated(16384,points[0]);
         saturated.back()=points[1];
         Stroke full{};
-        full.num_points=STROKE_MAX_POINTS;
+        full.num_points=(i32)saturated.size();
         full.points=saturated.data();
         std::vector<LiquefySample> refined;
         check(liquefy_deform(full,{origin,origin},160,0,40,refined)
-              && refined.size()>STROKE_MAX_POINTS && refined.size()<=STROKE_EDIT_POINTS,
+              && refined.size()>saturated.size() && refined.size()<=STROKE_EDIT_POINTS,
               "a saturated input stroke still bends between its last two samples");
     }
+    // A sparse 50k pixel jump used to hit the 16384-step guard.
+    // Compare the same line delivered as 200 pen packets.
+    auto drag=[&](int packets) {
+        v2l start{0,0};
+        float p=1;
+        Stroke dot{};
+        dot.brush=default_brush();
+        dot.brush.radius=16;
+        dot.num_points=1;
+        dot.points=&start;
+        dot.pressures=&p;
+        dot.bounding_rect=bounding_box_for_stroke(&dot);
+        dot.layer_id=active->id;
+        push(&active->strokes,dot);
+        view.pan_center={};
+        MiltonInput packet{};
+        packet.input_count=packets+1;
+        for (int j=0;j<=packets;++j) packet.points[j]={50000*j/packets,0};
+        liquefy_input(&milton,&packet);
+        auto* result=get(&active->strokes,0);
+        v2l end=result->points[0];
+        check(liquefy_finish(&milton) && selection_undo_op(&milton)
+              && result->points[0]==start && selection_redo_op(&milton)
+              && result->points[0]==end,"sparse drag is one reversible edit");
+        selection_reset(&milton);
+        reset(&canvas.history);
+        pop(&active->strokes);
+        view.pan_center={origin,origin};
+        return end;
+    };
+    v2l sparse=drag(1),dense=drag(200);
+    check(sparse==dense && sparse.x==800000,"sparse and dense motion preserve spacing");
     line.id = 1;
     line.layer_id = active->id;
     line.brush = default_brush();
@@ -432,6 +464,34 @@ test_liquefy_preview()
         } else {
             passed = false;
         }
+        // Only the final segment crosses the center. Verify that rebasing
+        // page two keeps its endpoints and does not composite a second time.
+        milton_reset_canvas_and_set_default(&milton);
+        gpu_update_background(r,milton.view->background_color);
+        auto* base=milton.canvas->working_layer;
+        Stroke long_line{};
+        long_line.id=milton.canvas->stroke_id_count++;
+        long_line.layer_id=base->id;
+        long_line.brush=default_brush();
+        long_line.brush.radius=milton.view->scale*3;
+        long_line.brush.alpha=.5f;
+        long_line.brush.color={0,0,0,.5f};
+        long_line.num_points=stroke_page_segments+2;
+        std::vector<v2l> line_points(long_line.num_points,raster_to_canvas(milton.view,{8,32}));
+        std::vector<float> line_pressures(long_line.num_points,1);
+        line_points.back()=raster_to_canvas(milton.view,{56,32});
+        long_line.points=line_points.data();
+        long_line.pressures=line_pressures.data();
+        long_line.bounding_rect=bounding_box_for_stroke(&long_line);
+        layer::layer_push_stroke(base,long_line);
+        std::vector<u8> pixels(size*size*4);
+        if (!gpu_render_to_buffer(&milton,pixels.data(),1,0,0,size,size,1)
+            || pixels[4*(32*size+32)]>=pixels[0] || glGetError()!=GL_NO_ERROR) {
+            fprintf(stderr,"Extended GL stroke failed to cover second page\n");
+            passed=false;
+        }
+        gpu_free_strokes(peek(&base->strokes),1,r);
+        pop(&base->strokes);
         gpu_release_data(r);
     }
     SDL_GL_DestroyContext(context);

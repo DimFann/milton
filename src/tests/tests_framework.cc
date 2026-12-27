@@ -88,6 +88,17 @@ static bool test_backend_settings()
 static bool test_framework()
 {
     if (!test_backend_settings()) return false;
+    // A projected half-pixel stroke must not thin its dabs at 262144.
+    mlt::Stroke path{};
+    path.brush.radius=1;
+    path.brush.pressure_size=false;
+    path.samples={{{0,0}},{{150000,0}}};
+    mlt::Viewport long_camera{};
+    long_camera.units_per_pixel=1;
+    int stamps=0;
+    if (!mlt::sample_path<false>(path,long_camera,150001,1,[&](const mlt::Dab& d) {
+        return d.x==.5f*stamps++;
+    }) || stamps!=300001) return false;
     // Fine rectangle marks retain their subpixel extent and center.
     mlt::Stroke fine{};
     fine.brush.tip=mlt::Tip::rectangle;

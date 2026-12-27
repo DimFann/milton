@@ -1,5 +1,5 @@
 // Standalone replay fixtures, generated with the editor's actual merge and save paths.
-static bool generate_benchmark_canvases()
+static bool generate_benchmark_canvases(bool extra_only=false)
 {
     constexpr int w=1600,h=900;
     if (!SDL_Init(SDL_INIT_VIDEO)) return false;
@@ -142,6 +142,25 @@ static bool generate_benchmark_canvases()
         return true;
     };
     auto generate=[&](){
+        reset_scene();
+        for (int i=0;i<6;++i) {
+            ribbon(i,800,110+i*132,1510,72,96,.75f,StrokeFlag_DISTANCE_TO_OPACITY,nullptr,nullptr,true);
+            auto* s=peek(&m.canvas->working_layer->strokes);
+            s->brush.pressure_size=true;
+            s->brush.pressure_size_min=.025f;
+            s->brush.hardness=2;
+            for (int j=0;j<s->num_points;++j) s->pressures[j]=float(j)/(s->num_points-1);
+        }
+        if (!save(TO_PATH_STR("tests/benchmark/TEST_rect_pressure.mlt"))) return false;
+        reset_scene();
+        for (int i=0;i<64;++i) {
+            if (i) milton_new_layer(&m);
+            m.canvas->working_layer->alpha=.061f;
+            ribbon(i%2,800,450,1360,0,145,.8f);
+        }
+        if (!save(TO_PATH_STR("tests/benchmark/TEST_opacity_layers.mlt")) || !merge_all()
+            || !save(TO_PATH_STR("tests/benchmark/TEST_opacity_merged.mlt"))) return false;
+        if (extra_only) return true;
         reset_scene();
         if (!bristles(480) || !save(TO_PATH_STR("tests/benchmark/TEST_bristles.mlt"))) return false;
         reset_scene();

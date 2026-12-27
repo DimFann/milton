@@ -332,7 +332,8 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
         std::vector<f32> angles(stroke->num_points);
         // Bound temporary storage even for very long paths. Fixed groups keep buffer
         // ownership stable as the working stroke grows.
-        constexpr i32 batch_size = STROKE_DEBUG_VIZ ? 1 : 16;
+        const i32 batch_size = STROKE_DEBUG_VIZ ? 1 :
+            max(1,min(16,16*stroke_page_segments/max(1,stroke->num_points-1)));
         size_t vertices = 4 * (size_t)max(1, stroke->num_points - 1);
         std::vector<v4f> attributes(3 * vertices * min(batch_size, render_element->bristle_count));
         for ( i32 i = 0; i < render_element->bristle_count; ++i ) {
@@ -395,7 +396,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
 
             // 6 (3 * 2 from count_attribs)
             // N-1 (num segments)
-            const size_t count_indices = 6*((size_t)npoints-1);
+            const size_t count_indices = 6*(size_t)min(stroke_page_segments,npoints-1);
 
             size_t count_debug = 0;
             v4f* bounds;
@@ -481,7 +482,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 float radius_i = size_p_i*brush.radius*reach + pad;
                 float radius_j = size_p_j*brush.radius*reach + pad;
 
-                u16 idx = (u16)bounds_i;
+                mlt_assert(bounds_i+4<=count_attribs);
                 if ( compact ) {
                     gpu_pack_master_segment(r, source_i, source_j, &point_i, &point_j, bounds + bounds_i);
                     bounds_i += 4;
@@ -493,7 +494,6 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
 
                     // Bounding geometry and attributes
 
-                    mlt_assert (bounds_i < ((1<<16)-4));
 
                     bounds[bounds_i++] = { (float)min_x, (float)min_y, (float)stroke_z, 0.0f };
                     bounds[bounds_i++] = { (float)min_x, (float)max_y, (float)stroke_z, 0.0f };
@@ -528,21 +528,12 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                     v2f C = basis_change(v2f{ max_x, max_y });
                     v2f D = basis_change(v2f{ max_x, min_y });
 
-                    mlt_assert (bounds_i < ((1<<16)-4));
 
                     bounds[bounds_i++] = { A.x, A.y, (float)stroke_z, 0.0f };
                     bounds[bounds_i++] = { B.x, B.y, (float)stroke_z, 0.0f };
                     bounds[bounds_i++] = { C.x, C.y, (float)stroke_z, 0.0f };
                     bounds[bounds_i++] = { D.x, D.y, (float)stroke_z, 0.0f };
                 }
-
-                indices[indices_i++] = (u16)(idx + 0);
-                indices[indices_i++] = (u16)(idx + 1);
-                indices[indices_i++] = (u16)(idx + 2);
-
-                indices[indices_i++] = (u16)(idx + 2);
-                indices[indices_i++] = (u16)(idx + 0);
-                indices[indices_i++] = (u16)(idx + 3);
 
                 // Add attributes for each new vertex.
                 for ( int repeat = 0; repeat < 4; ++repeat ) {
@@ -562,6 +553,11 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 }
             }
 
+            // Reuse one index page for every run of four-vertex segments.
+            for (size_t j=0;j<count_indices/6;++j) {
+                u16 idx=u16(j*4);
+                for (int delta:{0,1,2,2,0,3}) indices[indices_i++]=u16(idx+delta);
+            }
             mlt_assert(bounds_i == count_attribs);
             mlt_assert(apoints_i == bpoints_i);
             mlt_assert(apoints_i == bounds_i);
@@ -604,7 +600,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 upload(re->vbo_debug, debug_i * sizeof(v3f), debug);
 #endif
             }
-            re->count = (i64)(indices_i);
+            re->count = (i64)(bounds_i/4)*6;
             re->padding_scale = padding_scale;
             re->precision_clip_extent = precision_clip_extent;
             re->precision_tested_extent = r->precision_view_extent;

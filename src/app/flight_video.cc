@@ -536,6 +536,7 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
         }
     }
     milton_flight_path_stop(milton);
+    gpu_begin_video_frames(milton->renderer);
     export_->active = true;
     milton->platform->force_next_frame = true;
 }
@@ -545,6 +546,7 @@ milton_flight_video_cancel(Milton* milton)
 {
     FlightVideoExport* export_ = milton ? milton->flight_video : NULL;
     if ( !export_ ) { return; }
+    gpu_end_video_frames(milton->renderer);
     const bool was_active = export_->active || export_->file;
     if ( export_->process ) {
         platform_process_stop(export_->process);
@@ -627,6 +629,7 @@ milton_flight_video_tick(Milton* milton)
 
     ++export_->frame;
     if ( export_->frame >= export_->total_frames ) {
+        gpu_end_video_frames(milton->renderer);
         if ( export_->format >= FlightVideoFormat_MP4 ) {
             if ( export_->pixels ) {
                 mlt_free(export_->pixels, "Flight video pixels");

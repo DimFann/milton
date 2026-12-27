@@ -1671,6 +1671,18 @@ static bool test_vulkan_presenter(bool check_gl_restart = true)
             // The native export includes the final canvas edge filter.
             // The eyedropper data above intentionally precedes that pass.
             if (!portable_export(editor.get(),data.data(),view,1)) return false;
+            CanvasView shifted=view;
+            shifted.zoom_center.x+=7;
+            std::vector<u8> fresh(data.size()), cached(data.size());
+            auto* renderer=editor->renderer;
+            if (!portable_export(editor.get(),fresh.data(),shifted,1)) return false;
+            gpu_begin_video_frames(renderer);
+            bool match=renderer->video_surface
+                && portable_export(editor.get(),cached.data(),view,1) && data==cached
+                && portable_export(editor.get(),cached.data(),shifted,1) && fresh==cached
+                && portable_export(editor.get(),cached.data(),view,1) && data==cached;
+            gpu_end_video_frames(renderer);
+            if (!match || renderer->video_surface) return false;
             gpu_resample_export(data.data(),{size,size},size,size,expected.data(),out);
             ok = gpu_render_image_to_buffer(editor.get(),scaled.data(),rect_from_xywh(0,0,size,size),out,1,nullptr);
             for (size_t i=0;ok && i<scaled.size();++i) if (abs(int(scaled[i])-int(expected[i]))>3) {

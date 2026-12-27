@@ -1,6 +1,24 @@
 // Portions from upstream src/persist.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
+// Check unusually large payloads before reserving contiguous arena space.
+// Ordinary strokes stay on the sequential read path.
+static bool
+persist_has_payload(FILE* file, i64 bytes)
+{
+#if defined(_WIN32)
+    const auto tell_file = _ftelli64;
+    const auto seek_file = _fseeki64;
+#else
+    const auto tell_file = ftello;
+    const auto seek_file = fseeko;
+#endif
+    const auto start = tell_file(file);
+    if (start < 0 || seek_file(file,0,SEEK_END)) return false;
+    const auto end = tell_file(file);
+    return !seek_file(file,start,SEEK_SET) && end >= start && end-start >= bytes;
+}
+
 static bool
 read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
 {
@@ -22,6 +40,7 @@ read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
         }
         StrokeMask* parent_mask = parent >= 0 ? canvas->masks[first + parent] : NULL;
         if ( parent_mask && parent_mask->depth >= STROKE_MASK_MAX_DEPTH ) { return false; }
+        if (count > 16384 && !persist_has_payload(fd,i64(count)*sizeof(v2l))) return false;
         v2l* points = (v2l*)mlt_calloc((size_t)count, sizeof(v2l), "Persist");
         if ( !points ) { return false; }
         bool read = fread_checked(points, sizeof(v2l), (size_t)count, fd);
@@ -347,7 +366,9 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 
                     READ(&stroke.num_points, sizeof(i32), 1, fd);
 
-                    if (stroke.num_points<=0 || stroke.num_points>STROKE_EDIT_POINTS) {
+                    if (stroke.num_points<=0 || stroke.num_points>STROKE_EDIT_POINTS ||
+                        (stroke.num_points>16384 && !persist_has_payload(fd,i64(stroke.num_points)*
+                            (sizeof(f32)+(milton_binary_version>=4 ? sizeof(v2l) : sizeof(v2i)))))) {
                         milton_log("Invalid stroke point count %d\n",stroke.num_points);
                         ok=false;
                         goto END;

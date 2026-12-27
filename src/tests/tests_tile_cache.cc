@@ -589,8 +589,9 @@ test_tile_cache()
         if (shift==0) {
             std::vector<LiquefySample> samples;
             selection->liquefy_layer_id=upper->id;
-            check(liquefy_dab(&milton,upper,raster_to_canvas(view,{160,150}),8*view->scale,
-                              0,6*view->scale,samples),"liquefy fixture must bend the stroke");
+            LiquefyIndex lookup;
+            check(liquefy_batch(&milton,upper,{{raster_to_canvas(view,{160,150}),0,6.*view->scale}},
+                                8*view->scale,lookup,samples),"liquefy fixture must bend the stroke");
             list_refresh_bounds(upper);
             check(liquefy_finish(&milton),"record liquefy edit");
         } else {

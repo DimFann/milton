@@ -169,33 +169,27 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         DEBUG_gl_validate_buffer(re->vbo_pointa);
         DEBUG_gl_validate_buffer(re->vbo_pointb);
         DEBUG_gl_validate_buffer(re->indices);
-        if ( loc->a_pointa >= 0 ) {
-            GLuint attr = (GLuint)loc->a_pointa;
-            glBindBuffer(GL_ARRAY_BUFFER, re->vbo_pointa);
-            glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
-        }
-        if ( loc->a_pointb >= 0 ) {
-            GLuint attr = (GLuint)loc->a_pointb;
-            glBindBuffer(GL_ARRAY_BUFFER, re->vbo_pointb);
-            glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
-        }
-        if ( loc->a_position >= 0 ) {
-            GLuint attr = (GLuint)loc->a_position;
-            glBindBuffer(GL_ARRAY_BUFFER, re->vbo_stroke);
-            glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
-        }
+        // Keep depth, stencil and blending intact across page boundaries.
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, re->indices);
-        if ( instances ) {
-            glDrawElementsInstanced(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0, instances);
-        } else {
-            glDrawElements(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0);
+        constexpr int page_indices=6*stroke_page_segments;
+        for (i64 start=0;start<re->count;start+=page_indices) {
+            auto offset=re->attribute_offset+size_t(start/6)*4*sizeof(v4f);
+            auto attribute=[&](GLint location,GLuint buffer) {
+                if (location<0) return;
+                glBindBuffer(GL_ARRAY_BUFFER,buffer);
+                glEnableVertexAttribArray((GLuint)location);
+                glVertexAttribPointer((GLuint)location,4,GL_FLOAT,GL_FALSE,0,(void*)offset);
+            };
+            attribute(loc->a_pointa,re->vbo_pointa);
+            attribute(loc->a_pointb,re->vbo_pointb);
+            attribute(loc->a_position,re->vbo_stroke);
+            GLsizei count=(GLsizei)min((i64)page_indices,re->count-start);
+            if (instances) glDrawElementsInstanced(GL_TRIANGLES,count,GL_UNSIGNED_SHORT,0,instances);
+            else glDrawElements(GL_TRIANGLES,count,GL_UNSIGNED_SHORT,0);
         }
         // A deleted VBO leaves its offset looking like a client pointer in a
         // compatibility context. Do not leave those arrays enabled for later draws.
-        if ( re->attribute_offset ) {
+        if ( re->attribute_offset || re->count>page_indices ) {
             if ( loc->a_pointa >= 0 ) { glDisableVertexAttribArray(loc->a_pointa); }
             if ( loc->a_pointb >= 0 ) { glDisableVertexAttribArray(loc->a_pointb); }
             if ( loc->a_position >= 0 ) { glDisableVertexAttribArray(loc->a_position); }

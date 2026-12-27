@@ -70,6 +70,9 @@ struct RenderMask
     i32 ref;    // Expected stencil value for short chains.
 };
 
+// Four vertices per segment. Rebase the attributes at each 16-bit index page.
+static constexpr int stroke_page_segments = 1 << 14;
+
 struct RenderElement
 {
     RenderElement* bristle_elements;
@@ -223,6 +226,7 @@ struct RenderBackend
     bool portable_precision;
     bool portable_pending;
     PortableCanvas* portable;
+    PortableCanvas* video_surface;
     Selection* moving;  // Borrowed on the editor thread only. Worker snapshots own their strokes.
     GLuint moving_texture;
     CanvasView moving_view;

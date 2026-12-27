@@ -1,8 +1,7 @@
 # SDL3 framework roadmap
 
 See [rendering priorities](TODO_LIMITS.md) for GPU work on both backends.
-Next, preserve detail in extreme strokes and liquefy edits. Keep MLT
-as the editor format. The frozen MLTA draft is only for existing example files.
+Keep MLT as the editor format. The frozen MLTA draft is only for existing example files.
 
 ## Framework and editor
 

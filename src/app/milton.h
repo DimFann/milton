@@ -11,9 +11,8 @@
 #include "profiler.h"
 
 #define STROKE_MAX_POINTS           2048
-// Refinement happens after input. Keep one stroke, one opacity pass and
-// one history entry. Four vertices per segment must fit GL's u16 indices.
-static constexpr i32 STROKE_EDIT_POINTS = 16384;
+// Resource guard for an individual decoded path, independent of draw batches.
+static constexpr i32 STROKE_EDIT_POINTS = 1 << 24;
 // Geometric middle of [MINIMUM_SCALE, VIEW_SCALE_LIMIT] = [4, 65536], so zoom in/out headroom is equal.
 // Legacy-resolution value; see milton_default_scale().
 #define MILTON_DEFAULT_SCALE        (1 << 9)

@@ -768,6 +768,7 @@ test_optimize()
 extern "C" int
 main(int argc, char** argv)
 {
+    if (argc==2 && !strcmp(argv[1],"--generate-extended-benchmarks")) return generate_benchmark_canvases(true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--generate-benchmarks")) return generate_benchmark_canvases() ? 0 : 1;
     if (argc == 2 && strcmp(argv[1],"--vulkan-only") == 0) {
         return test_vulkan_presenter(false) ? 0 : 1;
@@ -849,6 +850,10 @@ main(int argc, char** argv)
     if ( argc == 4 && strcmp(argv[1], "--profile-open-preview") == 0 ) {
         return test_profile_canvas(argv[2], false, false, false, false, nullptr, 0, false, argv[3]) ? 0 : 1;
     }
+    if (argc==4 && (!strcmp(argv[1],"--profile-edits") || !strcmp(argv[1],"--profile-geometry")))
+        return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[1]) ? 0 : 1;
+    if (argc==6 && !strcmp(argv[1],"--capture-parity"))
+        return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[4],argv[5]) ? 0 : 1;
     if (argc==4 && !strcmp(argv[1],"--profile-navigation"))
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],true) ? 0 : 1;
     if (argc==4 && !strcmp(argv[1],"--profile-blur-zoom"))
