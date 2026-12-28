@@ -18,7 +18,7 @@ CALLBACK WinMain(HINSTANCE hInstance,
     platform_fname_at_config(g_win32_dump_path, MAX_PATH);
     g_win32_logfile = platform_fopen(path, TO_PATH_STR("w"));
     if ( !g_win32_logfile ) {
-        milton_die_gracefully("Could not open milton.log. Check configuration folder permissions.");
+        milton_die_gracefully(loc(TXT_fatal_log_open));
     }
     char cmd_line[MAX_PATH] = {};
     strncpy(cmd_line, lpCmdLine, MAX_PATH - 1);

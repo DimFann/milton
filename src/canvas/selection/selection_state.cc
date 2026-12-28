@@ -91,6 +91,8 @@ struct Selection
     DArray<LiquefyEdit> liquefy_edits;
     DArray<StrokeMask*> liquefy_masks;
     bool liquefy_dragging;
+    u64 liquefy_refresh_at;
+    bool liquefy_defer_refresh;
     i32 liquefy_layer_id;  // -1 when targeting all visible layers.
     v2l liquefy_previous;
 
@@ -132,6 +134,7 @@ struct Selection
     v2l         origin;
     double      c0x, c0y, h0x, h0y;
     double      cx, cy, theta, sx, sy;
+    double      box_angle; // Orientation at pick time, independent of user rotation.
     b32         xform_mode;
 
     // Drag state
@@ -223,7 +226,7 @@ sel_canvas_point_in_box(Milton* milton, v2l m)
     double local_y = canvas_coordinate_difference(m.y, s->origin.y);
     if ( !(fabs(local_x) <= CANVAS_LOCAL_TRANSFORM_LIMIT
            && fabs(local_y) <= CANVAS_LOCAL_TRANSFORM_LIMIT) ) { return false; }
-    double cs = cos(s->theta), sn = sin(s->theta);
+    double cs = cos(s->box_angle+s->theta), sn = sin(s->box_angle+s->theta);
     double rx = local_x - s->cx;
     double ry = local_y - s->cy;
     double lx = rx * cs + ry * sn;

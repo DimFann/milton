@@ -1,3 +1,6 @@
+// Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 milton_primitive_line_input(Milton* milton, MiltonInput const* input, b32 end_stroke)
 {
     if ( milton->flags & MiltonStateFlags_STROKE_INPUT_ERROR ) { return; }
@@ -175,17 +178,9 @@ milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_st
 // Filter the shortest turn in the tip's angular period. Larger turns catch up
 // faster, while every sample still contributes at maximum smoothing.
 static f32
-smooth_tilt_angle(f32 previous, f32 target, f32 strength, bool bitmap)
+smooth_tilt_angle(f32 previous, f32 target, f32 strength, bool directional)
 {
-    if ( strength <= 0 ) { return target; }
-    constexpr f32 pi = 3.14159265f;
-    const f32 period = bitmap ? 2.0f * pi : pi;
-    const f32 delta = remainderf(target - previous, period);
-    const f32 turn = clamp((fabsf(delta) - pi / 90.0f) / (pi / 6.0f), 0.0f, 1.0f);
-    const f32 adaptive = turn * turn * (3.0f - 2.0f * turn);
-    const f32 slow_gain = 0.018f + 0.052f * adaptive;
-    const f32 gain = powf(slow_gain, strength);
-    return remainderf(previous + gain * delta, 2.0f * pi);
+    return mlt::smooth_angle(previous, target, strength, directional);
 }
 
 void
@@ -366,40 +361,10 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
     //milton_log("Stroke input with %d packets\n", input->input_count);
     {
         f32 ax = ws->brush.shape_axis_x, ay = ws->brush.shape_axis_y;
-        BitmapTip* bitmap = ws->brush.bitmap;
-        f32 bitmap_spacing = ws->brush.bitmap_spacing;
         b32 in_progress = ws->num_points > 0;
-        const i64 bitmap_draw_scale = in_progress ? ws->brush.bitmap_draw_scale : milton->view->scale;
         ws->brush = milton_get_brush(milton);
         if ( !in_progress ) { ws->flags &= ~StrokeFlag_BRISTLE_ISOLATED; }
-        if ( !in_progress && milton->settings->enable_bitmap_brushes
-             && milton->brush_library && !(ws->flags & StrokeFlag_CUT) ) {
-            int kind = milton_get_brush_enum(milton);
-            if ( kind == BrushEnum_PEN || kind == BrushEnum_ERASER ) {
-                const BrushLibrary& library = *milton->brush_library;
-                const i32 selected = library.bitmap_patterns[kind];
-                if ( selected < 0 ) { return; }
-                if ( selected > 0 ) {
-                    const BrushPattern& pattern = library.patterns[selected - 1];
-                    bitmap_spacing = library.bitmap_spacing[kind];
-                    bitmap = canvas_bitmap_tip(milton->canvas, pattern.width, pattern.height, pattern.coverage.data());
-                    if ( !bitmap ) {
-                        reset_working_stroke(milton);
-                        milton->flags |= MiltonStateFlags_STROKE_INPUT_ERROR;
-                        platform_dialog("The bitmap tip could not be added to this canvas.", "Bitmap brush");
-                        return;
-                    }
-                }
-            }
-        }
-        ws->brush.bitmap = bitmap;
-        ws->brush.bitmap_spacing = bitmap ? bitmap_spacing : 0.0f;
-        ws->brush.bitmap_draw_scale = bitmap ? bitmap_draw_scale : 0;
-        if ( bitmap ) {
-        ws->brush.shape = BrushShape_ROUND;
-        ws->brush.corner_radius = 0;
-    }
-        if ( !in_progress && !bitmap && ws->brush.shape == BrushShape_BRISTLE
+        if ( !in_progress && ws->brush.shape == BrushShape_BRISTLE
              && milton_get_brush_enum(milton) == BrushEnum_PEN ) {
             SpeckleMap map = milton->brush_library ? milton->brush_library->bristles : DEFAULT_BRISTLES;
             if ( milton->view->flipped ) {
@@ -415,7 +380,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             if ( !ws->bristles ) {
                 reset_working_stroke(milton);
                 milton->flags |= MiltonStateFlags_STROKE_INPUT_ERROR;
-                platform_dialog("The speckle map is invalid or this canvas has too many maps.", "Bristle brush");
+                platform_dialog(loc(TXT_dialog_the_speckle_map_is_invalid_or_this_canvas), loc(TXT_dialog_bristle_brush));
                 return;
             }
         }
@@ -423,7 +388,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             ws->brush.shape_axis_x = ax;
             ws->brush.shape_axis_y = ay;
         }
-        else if ( (bitmap || ws->bristles || ws->brush.shape == BrushShape_RECTANGLE) && ws->brush.tilt_angle ) {
+        else if ( (ws->bristles || ws->brush.shape == BrushShape_RECTANGLE) && ws->brush.tilt_angle ) {
             ws->angles = milton->working_angles;
         }
     }
@@ -612,16 +577,10 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
         f32 pressure = NO_PRESSURE_INFO;
 
         if ( input->pressures[input_i] != NO_PRESSURE_INFO ) {
-            f32 pressure_min = milton->settings->pressure_min;
-            f32 curved = pressure_curve_eval(milton->settings, clamp(input->pressures[input_i], 0.0f, 1.0f));
-            pressure = pressure_min + curved * (1.0f - pressure_min);
-
-            // Low-pass the mapped pressure against the previous point of this stroke.
-            const f32 pressure_smoothing = milton->settings->pressure_smoothing;
-            if ( ws->num_points > 0 && pressure_smoothing < 1.0f ) {
-                f32 prev = ws->pressures[ws->num_points - 1];
-                pressure = prev + pressure_smoothing * (pressure - prev);
-            }
+            const auto& settings = *milton->settings;
+            const float curved = pressure_curve_eval(&settings, mlt::unit(input->pressures[input_i]));
+            pressure = mlt::stroke_pressure(curved, settings.pressure_min, settings.pressure_smoothing,
+                                            ws->num_points ? &ws->pressures[ws->num_points - 1] : nullptr);
         } else {
             pressure = 1.0f;
         }
@@ -634,7 +593,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
                 angle = brush_canvas_angle(milton->view, ws->brush.shape_angle + input->tilt_angles[input_i] + 90.0f);
                 if ( index > 0 && milton->working_tilt_initialized ) {
                     const f32 strength = milton->settings->tilt_smoothing_percent / 100.0f;
-                    angle = smooth_tilt_angle(ws->angles[index - 1], angle, strength, ws->brush.bitmap || ws->bristles);
+                    angle = smooth_tilt_angle(ws->angles[index - 1], angle, strength, ws->bristles != nullptr);
                 }
                 milton->working_tilt_initialized = true;
             } else if ( index > 0 ) {

@@ -1,3 +1,6 @@
+// Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 copy_stroke(Arena* arena, CanvasView* view, Stroke* in_stroke, Stroke* out_stroke)
 {
     i32 num_points = in_stroke->num_points;
@@ -224,7 +227,10 @@ drag_brush_size_start(Milton* milton, v2i pointer)
          current_mode_is_for_drawing(milton) ) {
         milton->drag_brush->brush_idx = milton_get_brush_enum(milton);
         i32 size = milton_get_brush_radius(milton);
-        milton->drag_brush->start_point = platform_cursor_get_position(milton->platform);
+        auto* p = milton->platform;
+        milton->drag_brush->pen = p->tablet.proximity && p->tablet.down && !p->is_right_button_down;
+        milton->drag_brush->start_point = milton->drag_brush->pen
+            ? (p->pen_pressed ? p->pen_start : p->pen_point) : platform_cursor_get_position(p);
         milton->drag_brush->outline_point = milton->drag_brush->start_point;
         milton->drag_brush->start_size = size;
         milton->drag_brush->by_distance = false;
@@ -238,7 +244,7 @@ drag_brush_size_stop(Milton* milton)
 {
     if (milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE) {
         // A distance drag ends where the user dragged to; only the scrub returns the cursor.
-        if ( !milton->drag_brush->by_distance ) {
+        if ( !milton->drag_brush->by_distance && !milton->drag_brush->pen ) {
             platform_cursor_set_position(milton->platform, milton->drag_brush->start_point);
         }
         milton_leave_mode(milton);
@@ -260,22 +266,29 @@ drag_brush_distance_radius(MiltonDragBrush* drag, v2i cursor, i32* radius)
     return true;
 }
 
+static v2i
+drag_brush_position(Milton* milton)
+{
+    auto* p = milton->platform;
+    return milton->drag_brush->pen ? p->pen_point : platform_cursor_get_position(p);
+}
+
 static void
 drag_brush_size_tick(Milton* milton, MiltonInput const* input)
 {
     MiltonDragBrush* drag = milton->drag_brush;
     if ( drag->by_distance ) {
         i32 radius = 0;
-        if ( drag_brush_distance_radius(drag, platform_cursor_get_position(milton->platform), &radius) ) {
+        if ( drag_brush_distance_radius(drag, drag_brush_position(milton), &radius) ) {
             milton_set_brush_size_for_enum(milton, radius, drag->brush_idx);
             milton_update_brushes(milton);
         }
         return;
     }
     f32 drag_factor = milton->settings->brush_scrub_speed;
-    i64 mouse_x = platform_cursor_get_position(milton->platform).x;
+    i64 cursor_x = drag_brush_position(milton).x;
 
-    f32 new_size = drag->start_size + drag_factor * (mouse_x - drag->start_point.x);
+    f32 new_size = drag->start_size + drag_factor * (cursor_x - drag->start_point.x);
     if ( new_size < 1 )
         new_size = 1;
     if ( new_size > 300 )
@@ -289,10 +302,11 @@ drag_zoom_start(Milton* milton, v2i pointer)
 {
     if ( milton->current_mode != MiltonMode::DRAG_ZOOM
          && (current_mode_is_for_drawing(milton) || milton->current_mode == MiltonMode::MEMBRANE) ) {
-        i64 size = milton->view->scale;
-        milton->drag_zoom->start_point = platform_cursor_get_position(milton->platform);
-        milton->drag_zoom->start_size = size;
-        milton->drag_zoom->new_zoom_center = milton->platform->pointer;
+        auto* drag = milton->drag_zoom;
+        drag->dragging = false;
+        drag->pen = milton->platform->tablet.proximity;
+        drag->start_point = drag->pen ? pointer : platform_cursor_get_position(milton->platform);
+        drag->new_zoom_center = pointer;
         milton_enter_mode(milton, MiltonMode::DRAG_ZOOM);
         milton->drag_zoom->start_size = milton->view->scale;
     }
@@ -302,8 +316,8 @@ void
 drag_zoom_stop(Milton* milton)
 {
     if (milton->current_mode == MiltonMode::DRAG_ZOOM) {
-        v2i point = milton->drag_zoom->start_point;
-        platform_cursor_set_position(milton->platform, point);
+        if (!milton->drag_zoom->pen)
+            platform_cursor_set_position(milton->platform, milton->drag_zoom->start_point);
         milton_leave_mode(milton);
     }
 }
@@ -312,18 +326,21 @@ static void
 drag_zoom_tick(Milton* milton, MiltonInput const* input)
 {
     MiltonDragZoom* drag = milton->drag_zoom;
-    v2i cursor = platform_cursor_get_position(milton->platform);
-
-    // Zoom only while the pointer is held. Otherwise keep re-anchoring to the current state.
-    // The first frame of contact also re-anchors, so a stale position never produces a jump.
-    static b32 was_down = false;
-    b32 first_contact = !was_down;
-    was_down = milton->platform->is_pointer_down;
-    if ( !milton->platform->is_pointer_down || first_contact ) {
-        drag->start_point = cursor;
-        drag->start_size = milton->view->scale;
-        drag->new_zoom_center = milton->platform->pointer;
+    auto* p = milton->platform;
+    const bool pen = p->tablet.proximity && p->tablet.down;
+    if (!pen && !p->is_pointer_down) {
+        drag->dragging = false;
+        if (!drag->pen && !p->tablet.proximity) drag->start_point = platform_cursor_get_position(p);
         return;
+    }
+    v2i cursor = pen ? p->pen_point : platform_cursor_get_position(p);
+    if (!drag->dragging || pen!=bool(drag->pen) || (pen && p->pen_pressed)) {
+        drag->dragging = true;
+        drag->pen = pen;
+        drag->start_point = pen && p->pen_pressed ? p->pen_start : cursor;
+        drag->start_size = milton->view->scale;
+        drag->new_zoom_center = pen ? drag->start_point : p->pointer;
+        if (cursor == drag->start_point) return;
     }
 
     // Exponential mapping: the same drag distance always changes the zoom by the same factor,
@@ -342,7 +359,7 @@ drag_zoom_tick(Milton* milton, MiltonInput const* input)
 
     i64 previous_scale = milton->view->scale;
     milton->view->scale = new_size;
-    if ( !milton_set_zoom_at_point(milton, drag->new_zoom_center) ) {
+    if ( !milton_set_zoom_at_point_with_scale(milton, drag->new_zoom_center, previous_scale) ) {
         milton->view->scale = previous_scale;
     }
 }
@@ -492,7 +509,7 @@ milton_bookmark_add(Milton* milton)
     if ( !milton_bookmark_capture(milton, &bookmark) ) { return false; }
     // Name it after the lowest number not already used by a "Bookmark N" entry.
     for ( i64 n = bookmarks->count + 1; ; ++n ) {
-        snprintf(bookmark.name, VIEW_BOOKMARK_NAME_LEN, "Bookmark %lld", (long long)n);
+        snprintf(bookmark.name, VIEW_BOOKMARK_NAME_LEN, loc(TXT_bookmark_format), (long long)n);
         bool used = false;
         for ( i64 i = 0; !used && i < bookmarks->count; ++i ) {
             used = strcmp((*bookmarks)[i].name, bookmark.name) == 0;

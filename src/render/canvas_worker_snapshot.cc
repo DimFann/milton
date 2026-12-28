@@ -2,7 +2,7 @@
 
 struct CanvasSnapshotStroke
 {
-    SDL_atomic_t refs;
+    SDL_AtomicInt refs;
     TileStrokeKey key;
     Stroke data;
 };
@@ -16,7 +16,7 @@ struct CanvasSnapshotLayer
     DArray<ReplayCacheEffect> effects;
     struct Group
     {
-        i32 id, parent;
+        i32 id, span;
         float alpha;
         i64 first_effect, effect_count;
     };
@@ -26,7 +26,7 @@ struct CanvasSnapshotLayer
 
 struct CanvasSnapshot
 {
-    SDL_atomic_t refs;
+    SDL_AtomicInt refs;
     DArray<CanvasSnapshotLayer> layers;
     CanvasSnapshotStroke* working;
 };
@@ -78,14 +78,14 @@ struct CanvasWorker
     SDL_Window* window;
     SDL_GLContext context;
     SDL_Thread* thread;
-    SDL_mutex* mutex;
-    SDL_cond* condition;
-    SDL_atomic_t generation, minimum_generation, stop, status, result_ready, rendering;
+    SDL_Mutex* mutex;
+    SDL_Condition* condition;
+    SDL_AtomicInt generation, minimum_generation, stop, status, result_ready, rendering;
     Uint32 wake_event;
     CanvasSnapshot* pending;
     CanvasView pending_view;
     int pending_generation;
-    bool pending_preview;
+    bool pending_preview, pending_complete_only;
     u64 pending_scene;
     u64 pending_stroke_budget;
     GLuint result;
@@ -103,7 +103,7 @@ struct CanvasWorker
     int requested_generation;
     bool requested;
     bool requested_preview;
-    bool requested_local_history;
+    bool requested_local_history, requested_liquefy;
     GLuint front;
     int front_generation;
     GLuint preview;
@@ -119,9 +119,9 @@ struct CanvasWorker
     CanvasView initial_view;
     GLint color_format;
 #if defined(TESTING)
-    SDL_atomic_t hold, entered, completed, render_thread, hold_after_completion, reference_only;
-    SDL_atomic_t single_tile_batches, hold_after_partial, partial_completed, peripheral_completed;
-    SDL_atomic_t disable_peripheral;
+    SDL_AtomicInt hold, entered, completed, render_thread, hold_after_completion, reference_only;
+    SDL_AtomicInt single_tile_batches, hold_after_partial, partial_completed, peripheral_completed;
+    SDL_AtomicInt disable_peripheral;
     CanvasWorkerProfile profile;
 #endif
 };
@@ -256,6 +256,52 @@ canvas_raster_cover(RenderBackend* r, const CanvasView& view, int columns, int* 
     return needed;
 }
 
+// Only completed textures of this exact scene are eligible. A projected
+// preview can cover the screen without matching the target pixel grid.
+static bool canvas_raster_restore(RenderBackend* r)
+{
+    auto* worker=r->canvas_worker;
+    for (i64 i=worker->history.count;i-- > 0;) {
+        auto& entry=worker->history[i];
+        if (entry.preview || memcmp(&entry.view,&r->tile_view,sizeof(CanvasView))) continue;
+        GLuint texture=entry.texture;
+        entry.texture=0;
+        canvas_raster_remove(worker,i);
+        canvas_raster_retain(r,&worker->front,worker->front_view,false,worker->front_scene);
+        worker->front=texture;
+        worker->front_view=r->tile_view;
+        worker->front_scene=worker->scene_revision;
+        worker->front_generation=worker->requested_generation;
+        // The texture is authoritative. Read back only on a sampling or save request.
+        canvas_worker_recycle_pixels(worker,r->sampling_pixels,(size_t)canvas_raster_bytes(r->sampling_view));
+        r->sampling_pixels=nullptr;
+        r->sampling_view=r->tile_view;
+#if defined(TESTING)
+        SDL_SetAtomicInt(&worker->completed,worker->requested_generation);
+#endif
+        return true;
+    }
+    return false;
+}
+
+static bool canvas_sample_restored(RenderBackend* r)
+{
+    auto* worker=r->canvas_worker;
+    if (!worker || !worker->front || worker->front_scene!=worker->scene_revision ||
+        worker->front_view.screen_size.w!=r->width || worker->front_view.screen_size.h!=r->height ||
+        memcmp(&worker->front_view,&r->sampling_view,sizeof(CanvasView))) return false;
+    GLint previous=0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING,&previous);
+    GLuint fbo=gl::new_fbo(worker->front,0,GL_TEXTURE_2D);
+    if (fbo) {
+        glBindFramebufferEXT(GL_FRAMEBUFFER,fbo);
+        r->sampling_pixels=gpu_read_sampling_pixels(r);
+        glDeleteFramebuffersEXT(1,&fbo);
+    }
+    glBindFramebufferEXT(GL_FRAMEBUFFER,previous);
+    return r->sampling_pixels!=nullptr;
+}
+
 static void
 canvas_raster_present(RenderBackend* r)
 {
@@ -266,11 +312,19 @@ canvas_raster_present(RenderBackend* r)
     for ( int i = 0; i < columns * rows; ++i ) { push(&worker->coverage, (u8)0); }
     int remaining = columns * rows;
     ++worker->history_clock;
-    if ( cache->navigation_valid ) { canvas_raster_cover(r, cache->navigation_view, columns, &remaining); }
-    for ( i64 i = worker->history.count; i-- > 0; ) {
-        CanvasRasterPreview& frame = worker->history[i];
-        frame.selected = !frame.preview && canvas_raster_cover(r, frame.view, columns, &remaining);
+    CanvasRasterPreview captured{cache->navigation_texture,cache->navigation_view};
+    std::vector<CanvasRasterPreview*> full;
+    if (cache->navigation_valid) full.push_back(&captured);
+    for (i64 i=worker->history.count;i-- > 0;) {
+        auto& frame=worker->history[i];
+        if (!frame.preview) full.push_back(&frame);
     }
+    canvas_order_views(full,[&](const auto* a,const auto* b) {
+        return canvas_scale_error(a->view.scale,r->tile_view.scale)
+             < canvas_scale_error(b->view.scale,r->tile_view.scale);
+    });
+    for (auto* frame:full)
+        frame->selected=canvas_raster_cover(r,frame->view,columns,&remaining);
     bool preview = worker->preview && canvas_raster_cover(r, worker->preview_view, columns, &remaining);
     for ( int kind = 0; kind <= 2; ++kind ) {
         for ( i64 i = worker->history.count; i-- > 0; ) {
@@ -288,11 +342,10 @@ canvas_raster_present(RenderBackend* r)
         }
     }
     if ( preview ) { gpu_draw_view_texture(r, worker->preview, worker->preview_view); }
-    for ( CanvasRasterPreview& frame : worker->history ) {
-        if ( frame.selected && !frame.preview ) { gpu_draw_view_texture(r, frame.texture, frame.view); }
-        if ( frame.selected ) { frame.touched = worker->history_clock; }
-    }
-    if ( cache->navigation_valid ) { gpu_draw_view_texture(r, cache->navigation_texture, cache->navigation_view); }
+    for (size_t i=full.size();i-- > 0;)
+        if (full[i]->selected) gpu_draw_view_texture(r,full[i]->texture,full[i]->view);
+    for (auto& frame:worker->history)
+        if (frame.selected) frame.touched=worker->history_clock;
 }
 
 static void
@@ -303,7 +356,6 @@ canvas_snapshot_stroke_release(CanvasSnapshotStroke* stroke)
         free(stroke->data.pressures);
         free(stroke->data.angles);
         stroke_mask_free(stroke->data.mask);
-        bitmap_tip_release(stroke->data.brush.bitmap);
 #if STROKE_DEBUG_VIZ
         free(stroke->data.debug_flags);
 #endif
@@ -346,8 +398,8 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
     }
     const size_t extra = stroke->bristles ? sizeof(SpeckleMap) : 0;
     CanvasSnapshotStroke* copy = (CanvasSnapshotStroke*)calloc(1, sizeof(*copy) + extra);
-    if ( !copy ) { milton_die_gracefully("Cannot allocate canvas stroke snapshot."); }
-    SDL_AtomicSet(&copy->refs, 1);
+    if ( !copy ) { milton_die_gracefully(loc(TXT_fatal_stroke_snapshot)); }
+    SDL_SetAtomicInt(&copy->refs, 1);
     copy->key = tile_stroke_key(stroke, position);
     copy->data = *stroke;
     if ( stroke->bristles ) {
@@ -355,26 +407,25 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
         *map = *stroke->bristles;
         copy->data.bristles = map;
     }
-    bitmap_tip_retain(copy->data.brush.bitmap);
     copy->data.render_handle = 0;
     size_t count = (size_t)stroke->num_points;
     copy->data.points = (v2l*)calloc(count, sizeof(v2l));
     copy->data.pressures = (f32*)calloc(count, sizeof(f32));
     if ( !copy->data.points || !copy->data.pressures ) {
-        milton_die_gracefully("Cannot allocate canvas sample snapshot.");
+        milton_die_gracefully(loc(TXT_fatal_sample_snapshot));
     }
     memcpy(copy->data.points, stroke->points, count * sizeof(v2l));
     memcpy(copy->data.pressures, stroke->pressures, count * sizeof(f32));
     copy->data.angles = NULL;
     if ( stroke->angles ) {
         copy->data.angles = (f32*)calloc(count, sizeof(f32));
-        if ( !copy->data.angles ) { milton_die_gracefully("Cannot allocate canvas angle snapshot."); }
+        if ( !copy->data.angles ) { milton_die_gracefully(loc(TXT_fatal_angle_snapshot)); }
         memcpy(copy->data.angles, stroke->angles, count * sizeof(f32));
     }
     copy->data.mask = stroke_mask_copy(stroke->mask);
 #if STROKE_DEBUG_VIZ
     copy->data.debug_flags = (int*)calloc(count, sizeof(int));
-    if ( !copy->data.debug_flags ) { milton_die_gracefully("Cannot allocate stroke debug snapshot."); }
+    if ( !copy->data.debug_flags ) { milton_die_gracefully(loc(TXT_fatal_debug_copy)); }
     if ( stroke->debug_flags ) { memcpy(copy->data.debug_flags, stroke->debug_flags, count * sizeof(int)); }
 #endif
     return copy;
@@ -382,12 +433,12 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
 
 static bool
 canvas_snapshot_groups_match(const CanvasSnapshotLayer& old, LayerGroup* groups,
-                             i32 parent, i64* index, i64* effect_index)
+                             i64* index, i64* effect_index)
 {
     for ( LayerGroup* group = groups; group; group = group->next ) {
         if ( *index >= old.groups.count ) { return false; }
         const CanvasSnapshotLayer::Group& key = old.groups.data[(*index)++];
-        if ( key.id != group->id || key.parent != parent || key.alpha != group->alpha
+        if ( key.id != group->id || key.span != group->span || key.alpha != group->alpha
              || key.first_effect != *effect_index ) { return false; }
         i64 start = *effect_index;
         for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) {
@@ -395,18 +446,17 @@ canvas_snapshot_groups_match(const CanvasSnapshotLayer& old, LayerGroup* groups,
             ReplayCacheEffect value = {effect->type, effect->enabled, effect->blur.original_scale, effect->blur.kernel_size};
             if ( memcmp(&value, &old.group_effects.data[(*effect_index)++], sizeof(value)) != 0 ) { return false; }
         }
-        if ( key.effect_count != *effect_index - start
-             || !canvas_snapshot_groups_match(old, group->children, group->id, index, effect_index) ) { return false; }
+        if ( key.effect_count != *effect_index - start ) { return false; }
     }
     return true;
 }
 
 static void
-canvas_snapshot_copy_groups(CanvasSnapshotLayer* snapshot, LayerGroup* groups, i32 parent)
+canvas_snapshot_copy_groups(CanvasSnapshotLayer* snapshot, LayerGroup* groups)
 {
     for ( LayerGroup* group = groups; group; group = group->next ) {
         CanvasSnapshotLayer::Group key = {};
-        key.id = group->id; key.parent = parent; key.alpha = group->alpha;
+        key.id = group->id; key.span = group->span; key.alpha = group->alpha;
         key.first_effect = snapshot->group_effects.count;
         for ( LayerEffect* effect = group->effects; effect; effect = effect->next ) {
             push(&snapshot->group_effects, ReplayCacheEffect{effect->type, effect->enabled,
@@ -414,7 +464,6 @@ canvas_snapshot_copy_groups(CanvasSnapshotLayer* snapshot, LayerGroup* groups, i
         }
         key.effect_count = snapshot->group_effects.count - key.first_effect;
         push(&snapshot->groups, key);
-        canvas_snapshot_copy_groups(snapshot, group->children, group->id);
     }
 }
 
@@ -427,13 +476,18 @@ canvas_snapshot_matches(CanvasSnapshot* scene, RenderBackend* r)
         if ( index >= scene->layers.count ) { return false; }
         CanvasSnapshotLayer& old = scene->layers[index];
         if ( old.source != layer || old.id != layer->id || old.flags != layer->flags
-             || old.alpha != layer->alpha || old.strokes.count != layer->strokes.count ) { return false; }
+             || old.alpha != layer->alpha ) { return false; }
         StrokeIterator iterator = {};
         i64 position = 0;
+        int selected=0;
         for ( Stroke* stroke = stroke_iter_init(&layer->strokes, &iterator); stroke;
-              stroke = stroke_iter_next(&iterator), ++position ) {
-            if ( !canvas_snapshot_stroke_matches(old.strokes[position], stroke, position, false) ) { return false; }
+              stroke = stroke_iter_next(&iterator) ) {
+            if (moving_stroke(r->moving,layer,iterator.i,selected)) continue;
+            if (position>=old.strokes.count
+                || !canvas_snapshot_stroke_matches(old.strokes[position],stroke,position,false)) return false;
+            ++position;
         }
+        if (position!=old.strokes.count) return false;
         i64 effect_index = 0;
         for ( LayerEffect* effect = layer->effects; effect; effect = effect->next, ++effect_index ) {
             if ( effect_index >= old.effects.count ) { return false; }
@@ -442,7 +496,7 @@ canvas_snapshot_matches(CanvasSnapshot* scene, RenderBackend* r)
         }
         if ( effect_index != old.effects.count ) { return false; }
         i64 group_index = 0, group_effect = 0;
-        if ( !canvas_snapshot_groups_match(old, layer->groups, 0, &group_index, &group_effect)
+        if ( !canvas_snapshot_groups_match(old, layer->groups, &group_index, &group_effect)
              || group_index != old.groups.count || group_effect != old.group_effects.count ) { return false; }
     }
     if ( index != scene->layers.count ) { return false; }
@@ -455,8 +509,8 @@ static CanvasSnapshot*
 canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
 {
     CanvasSnapshot* scene = (CanvasSnapshot*)calloc(1, sizeof(*scene));
-    if ( !scene ) { milton_die_gracefully("Cannot allocate canvas snapshot."); }
-    SDL_AtomicSet(&scene->refs, 1);
+    if ( !scene ) { milton_die_gracefully(loc(TXT_fatal_canvas_snapshot)); }
+    SDL_SetAtomicInt(&scene->refs, 1);
     for ( Layer* source = r->tile_root; source; source = source->next ) {
         CanvasSnapshotLayer layer = {};
         layer.source = source; layer.id = source->id; layer.flags = source->flags; layer.alpha = source->alpha;
@@ -467,9 +521,11 @@ canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
             }
         }
         StrokeIterator iterator = {};
-        i64 position = 0;
+        int selected=0;
         for ( Stroke* stroke = stroke_iter_init(&source->strokes, &iterator); stroke;
-              stroke = stroke_iter_next(&iterator), ++position ) {
+              stroke = stroke_iter_next(&iterator) ) {
+            if (moving_stroke(r->moving,source,iterator.i,selected)) continue;
+            i64 position=layer.strokes.count;
             CanvasSnapshotStroke* prior = old && position < old->strokes.count ? old->strokes[position] : NULL;
             push(&layer.strokes, canvas_snapshot_stroke(stroke, position, prior));
         }
@@ -477,7 +533,7 @@ canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
             push(&layer.effects, ReplayCacheEffect{effect->type, effect->enabled,
                                                   effect->blur.original_scale, effect->blur.kernel_size});
         }
-        canvas_snapshot_copy_groups(&layer, source->groups, 0);
+        canvas_snapshot_copy_groups(&layer, source->groups);
         push(&scene->layers, layer);
     }
     if ( r->tile_working->num_points ) {
@@ -504,7 +560,7 @@ canvas_snapshot_continues_drawing(CanvasSnapshot* previous, CanvasSnapshot* scen
         for ( i64 j = 0; j < old.groups.count; ++j ) {
             const CanvasSnapshotLayer::Group& a = old.groups[j];
             const CanvasSnapshotLayer::Group& b = next.groups[j];
-            if ( a.id != b.id || a.parent != b.parent || a.alpha != b.alpha
+            if ( a.id != b.id || a.span != b.span || a.alpha != b.alpha
                  || a.first_effect != b.first_effect || a.effect_count != b.effect_count ) { return false; }
         }
         for ( i64 j = 0; j < old.group_effects.count; ++j ) {
@@ -543,8 +599,8 @@ static void
 canvas_worker_cancel(CanvasWorker* worker)
 {
     if ( !worker->requested ) { return; }
-    int generation = SDL_AtomicAdd(&worker->generation, 1) + 1;
-    SDL_AtomicSet(&worker->minimum_generation, generation);
+    int generation = SDL_AddAtomicInt(&worker->generation, 1) + 1;
+    SDL_SetAtomicInt(&worker->minimum_generation, generation);
     worker->requested = false;
     SDL_LockMutex(worker->mutex);
     CanvasSnapshot* pending = worker->pending;

@@ -1,9 +1,9 @@
-// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// Portions from upstream src/sdl_milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
 #define IMGUI_IMPL_OPENGL_LOADER_CUSTOM "gl.h"
 #include <imgui.h>
-#include "imgui_impl_sdl.h"
+#include "imgui_impl_sdl3.h"
 #include "imgui_impl_opengl3.h"
 
 #include "milton.h"
@@ -30,11 +30,11 @@ membrane_cursor_surface()
 
     const int width = max(1, (int)roundf(source_width*0.75f));
     const int height = max(1, (int)roundf(source_height*0.75f));
-    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width + 2, height + 2, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface* surface = SDL_CreateSurface(width + 2, height + 2, SDL_PIXELFORMAT_RGBA32);
     if ( surface ) {
-        SDL_FillRect(surface, NULL, 0);
-        const u32 white = SDL_MapRGBA(surface->format, 255, 255, 255, 255);
-        const u32 black = SDL_MapRGBA(surface->format, 0, 0, 0, 255);
+        SDL_FillSurfaceRect(surface, NULL, 0);
+        const u32 white = SDL_MapSurfaceRGBA(surface, 255, 255, 255, 255);
+        const u32 black = SDL_MapSurfaceRGBA(surface, 0, 0, 0, 255);
         auto pixel = [&](int x, int y) -> u32& {
             return ((u32*)((u8*)surface->pixels + y*surface->pitch))[x];
         };
@@ -76,7 +76,7 @@ create_membrane_cursor()
     if ( !surface ) { return NULL; }
     // The membrane glyph is centered around the sampling point.
     SDL_Cursor* cursor = SDL_CreateColorCursor(surface, surface->w/2, surface->h/2);
-    SDL_FreeSurface(surface);
+    SDL_DestroySurface(surface);
     return cursor;
 }
 
@@ -84,18 +84,18 @@ static SDL_Surface*
 pick_cursor_surface(i32 unit, bool swatch, u32 color)
 {
     const int size = (swatch ? 49 : 32) * unit;
-    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, size, size, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface* surface = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_RGBA32);
     if ( !surface ) {
         milton_log("Cannot allocate native eyedropper cursor: %s\n", SDL_GetError());
         return NULL;
     }
-    SDL_FillRect(surface, NULL, 0);
+    SDL_FillSurfaceRect(surface, NULL, 0);
     auto fill = [&](int x, int y, int w, int h, u32 value) {
         SDL_Rect rect = {x * unit, y * unit, w * unit, h * unit};
-        SDL_FillRect(surface, &rect, value);
+        SDL_FillSurfaceRect(surface, &rect, value);
     };
-    const u32 white = SDL_MapRGBA(surface->format, 255, 255, 255, 255);
-    const u32 black = SDL_MapRGBA(surface->format, 0, 0, 0, 255);
+    const u32 white = SDL_MapSurfaceRGBA(surface, 255, 255, 255, 255);
+    const u32 black = SDL_MapSurfaceRGBA(surface, 0, 0, 0, 255);
     for ( int pass = 0; pass < 2; ++pass ) {
         int t = pass == 0 ? 2 : 0;
         u32 value = pass == 0 ? white : black;
@@ -110,7 +110,7 @@ pick_cursor_surface(i32 unit, bool swatch, u32 color)
         const v4i c = color_u32_to_v4i(color);
         fill(33, 33, 16, 16, black);
         fill(34, 34, 14, 14, white);
-        fill(35, 35, 12, 12, SDL_MapRGBA(surface->format, (u8)c.r, (u8)c.g, (u8)c.b, 255));
+        fill(35, 35, 12, 12, SDL_MapSurfaceRGBA(surface, (u8)c.r, (u8)c.g, (u8)c.b, 255));
     }
     return surface;
 }
@@ -128,13 +128,13 @@ platform_update_eyedropper_cursor(PlatformState* platform, v3f rgb, f32 scale)
     if ( surface ) {
         cursor = SDL_CreateColorCursor(surface, 15 * unit, 15 * unit);
         if ( !cursor ) { milton_log("Cannot create native eyedropper cursor: %s; using the plain crosshair.\n", SDL_GetError()); }
-        SDL_FreeSurface(surface);
+        SDL_DestroySurface(surface);
     }
     SDL_Cursor* current = SDL_GetCursor();
     if ( current == platform->cursor_pick || (previous && current == previous) ) {
         cursor_set_and_show(cursor ? cursor : platform->cursor_pick);
     }
-    if ( previous ) { SDL_FreeCursor(previous); }
+    if ( previous ) { SDL_DestroyCursor(previous); }
     platform->cursor_eyedropper = cursor;
     platform->cursor_eyedropper_color = color;
     platform->cursor_eyedropper_scale = unit;
@@ -149,15 +149,15 @@ brush_cursor_surface(i32 radius, i32 shape, f32 aspect, f32 angle)
     if ( radius < 1 || radius * reach + 3 > 127 ) { return NULL; }
     int center = (int)ceilf(radius * reach) + 3;
     int size = 2 * center + 1;
-    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, size, size, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface* surface = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_RGBA32);
     if ( !surface ) {
         milton_log("Cannot allocate native brush cursor: %s\n", SDL_GetError());
         return NULL;
     }
-    SDL_FillRect(surface, NULL, 0);
+    SDL_FillSurfaceRect(surface, NULL, 0);
     float c = cosf(angle * 3.14159265f / 180), s = sinf(angle * 3.14159265f / 180);
-    u32 black = SDL_MapRGBA(surface->format, 0, 0, 0, 255);
-    u32 white = SDL_MapRGBA(surface->format, 255, 255, 255, 255);
+    u32 black = SDL_MapSurfaceRGBA(surface, 0, 0, 0, 255);
+    u32 white = SDL_MapSurfaceRGBA(surface, 255, 255, 255, 255);
     for ( int y = 0; y < size; ++y ) {
         u32* row = (u32*)((u8*)surface->pixels + y * surface->pitch);
         for ( int x = 0; x < size; ++x ) {
@@ -175,6 +175,9 @@ brush_cursor_surface(i32 radius, i32 shape, f32 aspect, f32 angle)
 bool
 platform_update_brush_cursor(PlatformState* platform, i32 radius, i32 shape, f32 aspect, f32 angle)
 {
+    // A native cursor follows the system mouse, which can be parked far
+    // from the tablet tip. Let the canvas draw the pen outline instead.
+    if ( platform->tablet.proximity ) { return false; }
     if ( !platform->cursor_brush_cached || platform->cursor_brush_radius != radius
          || platform->cursor_brush_shape != shape || platform->cursor_brush_aspect != aspect
          || platform->cursor_brush_angle != angle ) {
@@ -184,13 +187,13 @@ platform_update_brush_cursor(PlatformState* platform, i32 radius, i32 shape, f32
         if ( surface ) {
             outline = SDL_CreateColorCursor(surface, surface->w / 2, surface->h / 2);
             if ( !outline ) { milton_log("Cannot create native brush cursor: %s; using the native tip and canvas footprint.\n", SDL_GetError()); }
-            SDL_FreeSurface(surface);
+            SDL_DestroySurface(surface);
         }
         SDL_Cursor* current = SDL_GetCursor();
         if ( current == platform->cursor_brush || (previous && current == previous) ) {
             SDL_SetCursor(outline ? outline : platform->cursor_brush);
         }
-        if ( previous ) { SDL_FreeCursor(previous); }
+        if ( previous ) { SDL_DestroyCursor(previous); }
         platform->cursor_brush_outline = outline;
         platform->cursor_brush_radius = radius;
         platform->cursor_brush_shape = shape;
@@ -199,7 +202,7 @@ platform_update_brush_cursor(PlatformState* platform, i32 radius, i32 shape, f32
         platform->cursor_brush_cached = true;
     }
     return platform->cursor_brush_outline && SDL_GetCursor() == platform->cursor_brush_outline
-           && SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE;
+           && SDL_CursorVisible();
 }
 
 static void
@@ -207,7 +210,7 @@ platform_set_drawing_cursor(Milton* milton)
 {
     i32 shape = 0;
     f32 aspect = 1, angle = 0;
-    if ( get_outline_bitmap(milton) || get_outline_corner_radius(milton) > 0
+    if ( milton->platform->tablet.proximity || get_outline_corner_radius(milton) > 0
          || get_outline_shape(milton, &shape, &aspect, &angle) ) {
         platform_cursor_hide();
     } else {
@@ -220,7 +223,7 @@ platform_set_drawing_cursor(Milton* milton)
 static bool
 eyedropper_uses_tablet(Milton* milton, const MiltonInput* input)
 {
-    return EasyTab && EasyTab->PenInProximity
+    return ((milton->platform && milton->platform->tablet.proximity) || (EasyTab && EasyTab->PenInProximity))
            && (milton->current_mode == MiltonMode::EYEDROPPER || input->mode_to_set == MiltonMode::EYEDROPPER);
 }
 
@@ -230,9 +233,9 @@ get_current_keyboard_layout()
     LayoutType layout = LayoutType_QWERTY;  // Default to QWERTY bindings.
 
     char keys[] = {
-        (char)SDL_GetKeyFromScancode(SDL_SCANCODE_Q),
-        (char)SDL_GetKeyFromScancode(SDL_SCANCODE_R),
-        (char)SDL_GetKeyFromScancode(SDL_SCANCODE_Y),
+        (char)SDL_GetKeyFromScancode(SDL_SCANCODE_Q, SDL_KMOD_NONE, false),
+        (char)SDL_GetKeyFromScancode(SDL_SCANCODE_R, SDL_KMOD_NONE, false),
+        (char)SDL_GetKeyFromScancode(SDL_SCANCODE_Y, SDL_KMOD_NONE, false),
         '\0',
     };
 
@@ -245,7 +248,7 @@ get_current_keyboard_layout()
     else if ( strcmp(keys, "qrz") == 0 ) {
         layout = LayoutType_QWERTZ;
     }
-    else if ( strcmp(keys, "q,f") ) {
+    else if ( strcmp(keys, "q,f") == 0 ) {
         layout = LayoutType_DVORAK;
     }
     else if ( strcmp(keys, "qwj") == 0 ) {
@@ -267,8 +270,8 @@ static b32
 brush_scrub_pen_chord(Milton* milton)
 {
     if ( milton->settings->brush_scrub_trigger == 0 ) { return false; }
-    b32 ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
-    b32 alt  = (SDL_GetModState() & KMOD_ALT) != 0;
+    b32 ctrl = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+    b32 alt  = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
 #if defined(_WIN32)
     ctrl = ctrl || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     alt  = alt  || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
@@ -276,111 +279,38 @@ brush_scrub_pen_chord(Milton* milton)
     return ctrl && alt;
 }
 
-void
+static bool
+finish_held_actions(Milton* milton, PlatformState* platform, MiltonInput* input, const SDL_KeyboardEvent* key)
+{
+    return platform->held.finish(key,[&](int action) {
+        binding_dispatch_action(BindableAction(action),input,milton,platform->pointer);
+        platform->force_next_frame = true;
+    });
+}
+
+bool
 shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, MiltonInput* input, b32 is_keyup)
 {
     ImGuiIO& io = ImGui::GetIO();
-    SDL_Keymod m = (SDL_Keymod)event->key.keysym.mod;
+    bool consumed = false;
+    SDL_Keymod m = (SDL_Keymod)event->key.mod;
 
-    if (io.WantCaptureKeyboard) {
-        int key = event->key.keysym.scancode;
-        IM_ASSERT(key >= 0 && key < IM_ARRAYSIZE(io.KeysDown));
-        io.KeysDown[key] = (event->type == SDL_KEYDOWN);
-        io.KeyShift = ((m & KMOD_SHIFT) != 0);
-        io.KeyCtrl = ((m & KMOD_CTRL) != 0);
-        io.KeyAlt = ((m & KMOD_ALT) != 0);
-        io.KeySuper = ((m & KMOD_GUI) != 0);
-    }
-    else {
+    if (is_keyup) return finish_held_actions(milton,platform,input,&event->key);
+    if (!io.WantCaptureKeyboard) {
         MiltonBindings* bindings = &milton->settings->bindings;
 
-        SDL_Keycode k = event->key.keysym.sym;
+        SDL_Keycode k = event->key.key;
 
-        i8 active_key = 0;
-        if (k >= 1 && k <= 127) {
-            active_key = k;
-        }
-        else {
-            switch (k) {
-                case SDLK_F1:           { active_key = Binding::F1;  } break;
-                case SDLK_F2:           { active_key = Binding::F2;  } break;
-                case SDLK_F3:           { active_key = Binding::F3;  } break;
-                case SDLK_F4:           { active_key = Binding::F4;  } break;
-                case SDLK_F5:           { active_key = Binding::F5;  } break;
-                case SDLK_F6:           { active_key = Binding::F6;  } break;
-                case SDLK_F7:           { active_key = Binding::F7;  } break;
-                case SDLK_F8:           { active_key = Binding::F8;  } break;
-                case SDLK_F9:           { active_key = Binding::F9;  } break;
-                case SDLK_F10:          { active_key = Binding::F10; } break;
-                case SDLK_F11:          { active_key = Binding::F11; } break;
-                case SDLK_F12:          { active_key = Binding::F12; } break;
-                case SDLK_KP_0:         { active_key = Binding::KP_0; } break;
-                case SDLK_KP_1:         { active_key = Binding::KP_1; } break;
-                case SDLK_KP_2:         { active_key = Binding::KP_2; } break;
-                case SDLK_KP_3:         { active_key = Binding::KP_3; } break;
-                case SDLK_KP_4:         { active_key = Binding::KP_4; } break;
-                case SDLK_KP_5:         { active_key = Binding::KP_5; } break;
-                case SDLK_KP_6:         { active_key = Binding::KP_6; } break;
-                case SDLK_KP_7:         { active_key = Binding::KP_7; } break;
-                case SDLK_KP_8:         { active_key = Binding::KP_8; } break;
-                case SDLK_KP_9:         { active_key = Binding::KP_9; } break;
-                case SDLK_KP_PLUS:      { active_key = Binding::KP_PLUS; } break;
-                case SDLK_KP_MINUS:     { active_key = Binding::KP_MINUS; } break;
-                case SDLK_KP_PERIOD:    { active_key = Binding::KP_PERIOD; } break;
-                case SDLK_KP_DIVIDE:    { active_key = Binding::KP_DIVIDE; } break;
-                case SDLK_KP_MULTIPLY:  { active_key = Binding::KP_MULTIPLY; } break;
-                default: {  } break;
-            }
-        }
-
+        i8 active_key = i8(mlt::shortcut_key(k));
         u32 active_modifiers = 0;
 
-        if (m & KMOD_CTRL) { active_modifiers |= Modifier_CTRL; }
-        if (m & KMOD_SHIFT) { active_modifiers |= Modifier_SHIFT; }
-        if (m & KMOD_GUI) { active_modifiers |= Modifier_WIN; }
-        if (m & KMOD_ALT) { active_modifiers |= Modifier_ALT; }
+        if (m & SDL_KMOD_CTRL) { active_modifiers |= Modifier_CTRL; }
+        if (m & SDL_KMOD_SHIFT) { active_modifiers |= Modifier_SHIFT; }
+        if (m & SDL_KMOD_GUI) { active_modifiers |= Modifier_WIN; }
+        if (m & SDL_KMOD_ALT) { active_modifiers |= Modifier_ALT; }
         if (platform->is_space_down || k == SDLK_SPACE) { active_modifiers |= Modifier_SPACE; }
 
-        if (is_keyup) {
-
-            // Switch on k again, this time catching when some of the modifiers were released.
-            switch (k) {
-                case SDLK_LSHIFT:
-                case SDLK_RSHIFT: {
-                    active_modifiers |= Modifier_SHIFT;
-                } break;
-                case SDLK_LALT:
-                case SDLK_RALT: {
-                    active_modifiers |= Modifier_ALT;
-                } break;
-                case SDLK_LGUI:
-                case SDLK_RGUI: {
-                    active_modifiers |= Modifier_WIN;
-                } break;
-                case SDLK_LCTRL:
-                case SDLK_RCTRL: {
-                    active_modifiers |= Modifier_CTRL;
-                } break;
-            }
-
-            for (sz i = Action_COUNT + 1; i < Action_COUNT_WITH_RELEASE; ++i) {
-                Binding* b = &bindings->bindings[i];
-                if ( b->bound_key == Binding::UNBOUND && b->action != Action_DRAG_BRUSH_SIZE && b->action != Action_TRANSFORM &&
-                     b->action != ActionRelease_DRAG_BRUSH_SIZE && b->action != ActionRelease_TRANSFORM ) {
-                    continue;  // Unbound; only the modifier-only gestures may have no key.
-                }
-                if ( (!event->key.repeat || b->accepts_repeats) &&
-                     active_modifiers == b->modifiers &&
-                     active_key == b->bound_key &&
-                     b->on_release &&
-                     b->action != Action_NONE ) {
-                    binding_dispatch_action(b->action, input, milton, platform->pointer);
-                    platform->force_next_frame = true;
-                }
-            }
-        }
-        // keydown
-        else  {
+        {
             for (sz i = 0; i < Action_COUNT; ++i) {
                 Binding* b = &bindings->bindings[i];
                 if ( b->bound_key == Binding::UNBOUND && b->action != Action_DRAG_BRUSH_SIZE && b->action != Action_TRANSFORM &&
@@ -403,13 +333,12 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
                 }
                 if ( active_modifiers == b->modifiers && active_key == b->bound_key
                      && !b->on_release && b->action != Action_NONE ) {
-                    if ( b->action == Action_TOGGLE_GUI ) {
-                        // SDL has already forwarded the press to ImGui. Don't let the
-                        // visibility shortcut also tab into a control as the panes reappear.
-                        const int key = event->key.keysym.scancode;
-                        if ( key >= 0 && key < IM_ARRAYSIZE(io.KeysDown) ) { io.KeysDown[key] = false; }
-                    }
+                    consumed = true;
                     if ( !event->key.repeat || b->accepts_repeats ) {
+                        if (b->action >= Action_PEEK_OUT && b->action <= Action_TRANSFORM) {
+                            static_assert(Action_TRANSFORM-Action_PEEK_OUT == ActionRelease_TRANSFORM-ActionRelease_PEEK_OUT);
+                            platform->held.press(event->key,ActionRelease_PEEK_OUT+(b->action-Action_PEEK_OUT));
+                        }
                         binding_dispatch_action(b->action, input, milton, platform->pointer);
                         platform->force_next_frame = true;
                     }
@@ -421,6 +350,7 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
             platform->is_space_down = true;
         }
     }
+    return consumed;
 }
 
 #if defined(_WIN32)
@@ -428,17 +358,16 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
 static void
 window_set_dark_titlebar(SDL_Window* window, bool dark)
 {
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    if ( !SDL_GetWindowWMInfo(window, &info) ) { return; }
+    HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+    if ( !hwnd ) { return; }
     HMODULE dwm = LoadLibraryA("dwmapi.dll");
     if ( !dwm ) { return; }
     typedef HRESULT (WINAPI *SetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
     SetAttrFn fn = (SetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
     if ( fn ) {
         BOOL v = dark ? TRUE : FALSE;
-        if ( FAILED(fn(info.info.win.window, 20, &v, sizeof(v))) ) {
-            fn(info.info.win.window, 19, &v, sizeof(v));
+        if ( FAILED(fn(hwnd, 20, &v, sizeof(v))) ) {
+            fn(hwnd, 19, &v, sizeof(v));
         }
     }
     FreeLibrary(dwm);
@@ -486,7 +415,7 @@ panning_update(PlatformState* platform, b32 rotating)
         }
         else {
             // Ctrl+Space+drag is zoom, not pan.
-            b32 ctrl_down = (SDL_GetModState() & KMOD_CTRL) != 0;
+            b32 ctrl_down = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
             if ( (platform->is_space_down && !ctrl_down && platform->is_pointer_down)
                  || platform->is_middle_button_down ) {
                 platform->is_panning = true;
@@ -512,7 +441,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
     note_transform_input();
 
     b32 pointer_up = false;
-    b32 ink_stroke_ended = false;
+    b32 pen_stroke_ended = false;
 
     v2i input_point = {};
 
@@ -520,20 +449,52 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
     platform->num_point_results = 0;
     platform->keyboard_layout = get_current_keyboard_layout();
 
+    platform->pen_pressed = false;
+    int native_point = -1;
+    Uint64 native_time = 0;
+    auto& tablet = platform->tablet;
+    if (EasyTab) mlt::legacy_tablet_frame(*EasyTab, 0, tablet);
     SDL_Event event;
-    while ( SDL_PollEvent(&event) ) {
-        ImGui_ImplSDL2_ProcessEvent(&event);
+    while (true) {
+        // Leave a batch queued intact when a slow frame fills the buffer.
+        // Finish the last motion's pressure and tilt before yielding, even
+        // if SDL inserts a mouse alias between motion and axis events.
+        static_assert(MAX_INPUT_BUFFER_ELEMS >= mlt::TabletFrame::capacity);
+        if (platform->num_point_results > MAX_INPUT_BUFFER_ELEMS - mlt::TabletFrame::capacity) {
+            SDL_Event next{};
+            bool queued = SDL_PeepEvents(&next,1,SDL_PEEKEVENT,SDL_EVENT_FIRST,SDL_EVENT_LAST)==1;
+            bool axis = queued && next.type==SDL_EVENT_PEN_AXIS && native_point>=0
+                     && next.common.timestamp==native_time && next.paxis.which==platform->pen.sample.device
+                     && next.paxis.x==platform->pen.sample.x && next.paxis.y==platform->pen.sample.y;
+            bool alias = queued && next.type==SDL_EVENT_MOUSE_MOTION && next.motion.which==SDL_PEN_MOUSEID;
+            if (!axis && !alias) {
+                platform->force_next_frame = true;
+                SDL_FlushEvent(SDL_EVENT_POLL_SENTINEL);
+                break;
+            }
+        }
+        if (!SDL_PollEvent(&event)) break;
+        if (event.type != SDL_EVENT_KEY_DOWN && ImGui::GetIO().BackendPlatformUserData)
+            ImGui_ImplSDL3_ProcessEvent(&event);
 
-        Uint32 event_type = event.type;
+        // Let ImGui receive the synthesized mouse stream, but paint from pen events only.
+        if ( (event.type == SDL_EVENT_MOUSE_MOTION && event.motion.which == SDL_PEN_MOUSEID)
+             || ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+                 && event.button.which == SDL_PEN_MOUSEID) ) { continue; }
+        constexpr Uint32 tablet_event = SDL_EVENT_LAST + 1;
+        bool native_pen = !platform->legacy_tablet && platform->pen.process(event, platform->window_id);
+        bool history = platform->pen_history_event && event.type == platform->pen_history_event;
+        Uint32 event_type = native_pen || history || (platform->legacy_event && platform->legacy_event == event.type)
+                            ? tablet_event : event.type;
         bool ink_event = false;
 #if defined(_WIN32)
         ink_event = platform_is_ink_event(event);
-        if ( ink_event ) { event_type = SDL_SYSWMEVENT; }
+        if ( ink_event ) { event_type = tablet_event; }
 #endif
         SDL_Keymod keymod = SDL_GetModState();
 
 #if 0
-        if ( (keymod & KMOD_ALT) )
+        if ( (keymod & SDL_KMOD_ALT) )
         {
             milton_input.mode_to_set = MiltonMode_EYEDROPPER;
         }
@@ -545,16 +506,46 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 #pragma warning (disable : 4061)
 #endif
         switch ( event_type ) {
-            case SDL_QUIT: {
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                if (event.window.windowID != platform->window_id) break;
+                [[fallthrough]];
+            case SDL_EVENT_QUIT: {
                 platform_cursor_show();
                 milton_try_quit(milton);
             } break;
-            case SDL_SYSWMEVENT: {
+            case tablet_event: {
                 EasyTabResult er = EASYTAB_EVENT_NOT_HANDLED;
-                if (!EasyTab) { break; }
-
-                i32 bit_touch_old = (EasyTab->Buttons & EasyTab_Buttons_Pen_Touch);
-
+                const bool bit_touch_old = tablet.down;
+                if (history) {
+                    auto* batch = static_cast<mlt::TabletFrame*>(event.user.data1);
+                    // A focus change or missing down must never start a
+                    // stroke from supplementary samples alone.
+                    if (tablet.down && tablet.proximity && platform->pen.sample.proximity
+                        && event.user.windowID == platform->window_id) {
+                        tablet.count = batch->count;
+                        for (int i=0;i<tablet.count;++i) tablet.points[i] = batch->points[i];
+                        er = EASYTAB_OK;
+                    }
+                    SDL_free(batch);
+                    native_point = -1;
+                } else if (native_pen) {
+                    platform->pen.frame(event.type, tablet);
+                    // SDL supplies position before pressure and tilt. Fold
+                    // axes from the same packet into its existing point so
+                    // the smoothing filter runs once per hardware sample.
+                    if (event.type == SDL_EVENT_PEN_AXIS && native_point >= 0
+                        && event.common.timestamp == native_time && tablet.down) {
+                        v2l point = {i64(event.paxis.x),i64(event.paxis.y)};
+                        platform_point_to_pixel(platform,&point);
+                        if (milton_input.points[native_point] == point) {
+                            if (tablet.count) milton_input.pressures[native_point] = tablet.points[0].pressure;
+                            milton_input.tilt_angles[native_point] = tablet.tilt_degrees;
+                            milton_input.tilt_valid[native_point] = tablet.has_tilt;
+                            tablet.count = 0;
+                        }
+                    } else native_point = -1;
+                    er = EASYTAB_OK;
+                } else
 #if defined(_WIN32)
                 if ( ink_event ) {
                     v2i position = {};
@@ -566,32 +557,54 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                 } else
 #endif
                 {
-                    er = platform_handle_sysevent(platform, &event.syswm);
+                    er = platform_handle_sysevent(platform, event);
                 }
 
                 if ( er == EASYTAB_OK ) {
-                    i32 bit_touch = (EasyTab->Buttons & EasyTab_Buttons_Pen_Touch);
-                    i32 bit_lower = (EasyTab->Buttons & EasyTab_Buttons_Pen_Lower);
-                    i32 bit_upper = (EasyTab->Buttons & EasyTab_Buttons_Pen_Upper);
+                    if (!native_pen && !history && EasyTab)
+                        mlt::legacy_tablet_frame(*EasyTab, event.common.timestamp, tablet);
+                    const bool bit_touch = tablet.down;
+                    const bool bit_lower = tablet.lower;
+                    const bool bit_upper = tablet.upper;
+
+                    // Remember both ends even when down and motion arrive in
+                    // the same poll. Tilt-only events must not move the tip.
+                    if (bit_touch && (ink_event || tablet.count)) {
+                        auto position = [&](int index) {
+                            if (ink_event) return platform->pointer;
+                            v2i p = {tablet.points[index].x,tablet.points[index].y};
+                            platform_point_to_pixel_i(platform,&p);
+                            return p;
+                        };
+                        if (!bit_touch_old) {
+                            platform->pen_start = position(0);
+                            platform->pen_pressed = true;
+                        }
+                        platform->pen_point = position(tablet.count-1);
+                    }
+                    if (!bit_touch) platform->pen_zoom_hold = false;
+                    else if (milton->current_mode == MiltonMode::DRAG_ZOOM
+                             || (platform->is_space_down && (keymod & SDL_KMOD_CTRL)))
+                        platform->pen_zoom_hold = true;
 
                     // Pen in use but not drawing. A contact that resized the brush stays inert after Ctrl+Alt is released.
                     if ( !bit_touch ) { platform->pen_scrub_hold = false; }
                     else if ( brush_scrub_pen_chord(milton) ) { platform->pen_scrub_hold = true; }
-                    b32 scrub_chord = platform->pen_scrub_hold;
-                    b32 taking_pen_input = EasyTab->PenInProximity
+                    b32 scrub_chord = platform->pen_scrub_hold || platform->pen_zoom_hold;
+                    b32 taking_pen_input = tablet.proximity
                                            && bit_touch
                                            && !( bit_upper || bit_lower )
                                            && !scrub_chord;
 
-                    b32 pen_alt_pick = bit_touch && !bit_touch_old && (keymod & KMOD_ALT)
+                    b32 pen_alt_pick = bit_touch && !bit_touch_old && (keymod & SDL_KMOD_ALT)
                                        && !scrub_chord && !hud_picker_active(milton) && current_mode_is_for_drawing(milton)
                                        && !selection_lasso_armed(milton);
                     if ( taking_pen_input ) {
                         if ( !bit_touch_old ) {
                             milton_input.flags |= MiltonInputFlags_PRIMARY_PRESS;
                             v2i press = platform->pointer;
-                            if ( !ink_event && EasyTab->NumPackets > 0 ) {
-                                press = { EasyTab->PosX[0], EasyTab->PosY[0] };
+                            if ( !ink_event && tablet.count > 0 ) {
+                                press = { tablet.points[0].x, tablet.points[0].y };
                                 platform_point_to_pixel_i(platform, &press);
                             }
                             gui_background_picker_press(milton->gui, press, !pen_alt_pick);
@@ -600,8 +613,8 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     }
                     if ( pen_alt_pick ) {
                         milton_input.mode_to_set = MiltonMode::EYEDROPPER;
-                        if ( !ink_event && EasyTab->NumPackets > 0 ) {
-                            v2i p = { EasyTab->PosX[EasyTab->NumPackets-1], EasyTab->PosY[EasyTab->NumPackets-1] };
+                        if ( !ink_event && tablet.count > 0 ) {
+                            v2i p = { tablet.points[tablet.count-1].x, tablet.points[tablet.count-1].y };
                             platform_point_to_pixel_i(platform, &p);
                             platform->pointer = p;
                         }
@@ -609,20 +622,24 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                         // Ink release can still carry in-contact samples from before lift-off.
                         bool append_packets = taking_pen_input ||
                             (ink_event && !bit_touch && bit_touch_old && platform->is_pointer_down && !scrub_chord);
-                        for ( int pi = 0; append_packets && pi < EasyTab->NumPackets; ++pi ) {
-                            v2l point = { EasyTab->PosX[pi], EasyTab->PosY[pi] };
+                        for ( int pi = 0; append_packets && pi < tablet.count; ++pi ) {
+                            v2l point = { tablet.points[pi].x, tablet.points[pi].y };
 
                             platform_point_to_pixel(platform, &point);
 
                             if ( point.x >= 0 && point.y >= 0 ) {
                                 if ( platform->num_point_results < MAX_INPUT_BUFFER_ELEMS ) {
                                     int index = platform->num_point_results++;
+                                    if (native_pen) {
+                                        native_point = index;
+                                        native_time = event.common.timestamp;
+                                    }
                                     milton_input.points[index] = point;
-                                    milton_input.tilt_angles[index] = EasyTab->PacketTiltAngle[pi];
-                                    milton_input.tilt_valid[index] = EasyTab->PacketTiltValid[pi];
+                                    milton_input.tilt_angles[index] = tablet.points[pi].tilt_degrees;
+                                    milton_input.tilt_valid[index] = tablet.points[pi].has_tilt;
                                 }
                                 if ( platform->num_pressure_results < MAX_INPUT_BUFFER_ELEMS ) {
-                                    milton_input.pressures[platform->num_pressure_results++] = EasyTab->Pressure[pi];
+                                    milton_input.pressures[platform->num_pressure_results++] = tablet.points[pi].pressure;
                                 }
                             }
                         }
@@ -635,13 +652,13 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                         }
                         pointer_up = true;  // Wacom does not seem to send button-up messages after
                                             // using stylus buttons while stroking.
-                        ink_stroke_ended = ink_event;
+                        pen_stroke_ended = ink_event || native_pen || platform->legacy_tablet;
                         milton_input.flags |= MiltonInputFlags_PRIMARY_RELEASE;
                     }
 
 
-                    if ( !ink_event && EasyTab->NumPackets > 0 ) {
-                        v2i point = { EasyTab->PosX[EasyTab->NumPackets-1], EasyTab->PosY[EasyTab->NumPackets-1] };
+                    if ( !ink_event && tablet.count > 0 ) {
+                        v2i point = { tablet.points[tablet.count-1].x, tablet.points[tablet.count-1].y };
 
                         platform_point_to_pixel_i(platform, &point);
 
@@ -650,10 +667,10 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                 }
 
                 if (er == EASYTAB_NEEDS_REINIT) {
-                    platform_dialog("Tablet information changed. You might want to restart Milton", "Tablet info changed.");
+                    platform_dialog(loc(TXT_dialog_tablet_information_changed_you_might_want_to_restart), loc(TXT_dialog_tablet_info_changed));
                 }
             } break;
-            case SDL_MOUSEBUTTONDOWN: {
+            case SDL_EVENT_MOUSE_BUTTON_DOWN: {
                 if ( event.button.windowID != platform->window_id ) {
                     break;
                 }
@@ -667,14 +684,14 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     platform->is_right_button_down = true;
                 }
 
-                if (   (event.button.button == SDL_BUTTON_LEFT && ( EasyTab == NULL || !EasyTab->PenInProximity))
+                if (   (event.button.button == SDL_BUTTON_LEFT && ( !tablet.proximity))
                      || event.button.button == SDL_BUTTON_MIDDLE
                      // Ignoring right click events for now
                      /*|| event.button.button == SDL_BUTTON_RIGHT*/ ) {
 
                     bool want_capture = ImGui::GetIO().WantCaptureMouse;
                     if ( event.button.button == SDL_BUTTON_LEFT ) {
-                        v2i press = { event.button.x, event.button.y };
+                        v2i press = { (int)event.button.x, (int)event.button.y };
                         platform_point_to_pixel_i(platform, &press);
                         const bool picker_input = gui_picker_pointer_passthrough(milton->gui, press);
                         if ( brush_scrub_pen_chord(milton) && !hud_picker_active(milton)
@@ -682,7 +699,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                              && !selection_lasso_armed(milton) ) {
                             platform->mouse_scrub_hold = true;
                             platform->is_pointer_down = false;
-                            platform->pointer = { event.button.x, event.button.y };
+                            platform->pointer = { (int)event.button.x, (int)event.button.y };
                             platform_point_to_pixel_i(platform, &platform->pointer);
                             drag_brush_size_start(milton, platform->pointer);
                             if ( milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
@@ -694,7 +711,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                             break;
                         }
                         if ( picker_input || GImGui->OpenPopupStack.Size > 0 ) {
-                            if ( gui_background_picker_press(milton->gui, press, !(keymod & KMOD_ALT)) ) {
+                            if ( gui_background_picker_press(milton->gui, press, !(keymod & SDL_KMOD_ALT)) ) {
                                 want_capture = false;
                             }
                         }
@@ -704,14 +721,14 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                         platform->force_next_frame = true;
                     }
                     else {
-                        v2l long_point = { event.button.x, event.button.y };
+                        v2l long_point = { (int)event.button.x, (int)event.button.y };
 
                         platform_point_to_pixel(platform, &long_point);
 
                         v2i point = v2i{(int)long_point.x, (int)long_point.y};
 
                         if ( !platform->is_panning && point.x >= 0 && point.y > 0
-                             && event.button.button == SDL_BUTTON_LEFT && (keymod & KMOD_ALT)
+                             && event.button.button == SDL_BUTTON_LEFT && (keymod & SDL_KMOD_ALT)
                              && !hud_picker_active(milton)
                              && current_mode_is_for_drawing(milton) && !selection_lasso_armed(milton) ) {
                             // Alt+LMB: eyedropper, sampled live until release.
@@ -739,7 +756,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     }
                 }
             } break;
-            case SDL_MOUSEBUTTONUP: {
+            case SDL_EVENT_MOUSE_BUTTON_UP: {
                 if ( event.button.windowID != platform->window_id ) {
                     break;
                 }
@@ -765,8 +782,8 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     // Pen holds can generate mouse button aliases. Only the
                     // tablet's contact transition should finish that lasso.
                     if ( (selection_tracing_lasso(milton) && event.button.button != SDL_BUTTON_LEFT)
-                         || (selection_lasso_armed(milton) && EasyTab && EasyTab->PenInProximity
-                             && (EasyTab->Buttons & EasyTab_Buttons_Pen_Touch)) ) {
+                         || (selection_lasso_armed(milton) && tablet.proximity
+                             && tablet.down) ) {
                         break;
                     }
                     if ( ImGui::GetIO().WantCaptureMouse ) {
@@ -781,13 +798,16 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     milton_input.flags |= MiltonInputFlags_END_STROKE;
                 }
             } break;
-            case SDL_MOUSEMOTION: {
+            case SDL_EVENT_MOUSE_MOTION: {
                 if (event.motion.windowID != platform->window_id) {
                     break;
                 }
-                if ( eyedropper_uses_tablet(milton, &milton_input) ) { break; }
+                // Some drivers also report ordinary mouse motion on tip
+                // release. Only pen packets should reposition a hovering tip.
+                if ( (tablet.proximity && !platform->is_middle_button_down)
+                     || eyedropper_uses_tablet(milton, &milton_input) ) { break; }
 
-                input_point = {event.motion.x, event.motion.y};
+                input_point = {(int)event.motion.x, (int)event.motion.y};
 
                 platform_point_to_pixel_i(platform, &input_point);
 
@@ -797,7 +817,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                 // overflowing ;)) then we default to receiving WM_MOUSEMOVE. If we catch a single
                 // point, then it's fine. It will get filtered out in milton_stroke_input
 
-                if (EasyTab == NULL || !EasyTab->PenInProximity) {
+                if (!tablet.proximity) {
                     if (platform->is_pointer_down) {
                         if (!platform->is_panning &&
                             (input_point.x >= 0 && input_point.y >= 0)) {
@@ -812,7 +832,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                 }
                 break;
             }
-            case SDL_MOUSEWHEEL: {
+            case SDL_EVENT_MOUSE_WHEEL: {
                 if ( event.wheel.windowID != platform->window_id ) {
                     break;
                 }
@@ -828,49 +848,57 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 
                 break;
             }
-            case SDL_KEYDOWN: {
-                shortcut_handle_key(milton, platform, &event, &milton_input, /*is_keyup*/false);
+            case SDL_EVENT_KEY_DOWN: {
+                if (!shortcut_handle_key(milton, platform, &event, &milton_input, false)
+                    && ImGui::GetIO().BackendPlatformUserData)
+                    ImGui_ImplSDL3_ProcessEvent(&event);
             } break;
-            case SDL_KEYUP: {
+            case SDL_EVENT_KEY_UP: {
                 if ( event.key.windowID != platform->window_id ) {
                     break;
                 }
 
-                SDL_Keycode keycode = event.key.keysym.sym;
+                SDL_Keycode keycode = event.key.key;
 
                 if ( keycode == SDLK_SPACE ) {
                     platform->is_space_down = false;
                 }
                 shortcut_handle_key(milton, platform, &event, &milton_input, /*is_keyup*/true);
             } break;
-            case SDL_WINDOWEVENT: {
+            case SDL_EVENT_WINDOW_MOVED:
+            case SDL_EVENT_WINDOW_RESIZED:
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            case SDL_EVENT_WINDOW_MOUSE_ENTER:
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            case SDL_EVENT_WINDOW_FOCUS_LOST: {
                 if ( platform->window_id != event.window.windowID ) {
                     break;
                 }
-                switch ( event.window.event ) {
+                switch ( event.type ) {
                     // Just handle every event that changes the window size.
-                case SDL_WINDOWEVENT_MOVED:
+                case SDL_EVENT_WINDOW_MOVED:
                     if ( selection_tracing_lasso(milton) ) { break; }
                     platform->num_point_results = 0;
                     platform->num_pressure_results = 0;
                     platform->is_pointer_down = false;
                     platform->imgui_pointer_captured = false;
                     break;
-                case SDL_WINDOWEVENT_RESIZED:
-                case SDL_WINDOWEVENT_SIZE_CHANGED: {
+                case SDL_EVENT_WINDOW_RESIZED:
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
 
                     v2i size = { event.window.data1, event.window.data2 };
-                    platform_point_to_pixel_i(platform, &size);
+                    if (event.type == SDL_EVENT_WINDOW_RESIZED) platform_point_to_pixel_i(platform, &size);
 
                     platform->width = size.w;
                     platform->height = size.h;
 
 
                     milton_input.flags |= MiltonInputFlags_FULL_REFRESH;
-                    glViewport(0, 0, platform->width, platform->height);
+                    if (!vulkan_presenter.renderer) glViewport(0, 0, platform->width, platform->height);
                     break;
                 }
-                case SDL_WINDOWEVENT_LEAVE:
+                case SDL_EVENT_WINDOW_MOUSE_LEAVE:
                     if ( event.window.windowID != platform->window_id ) {
                         break;
                     }
@@ -879,14 +907,18 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     }
                     break;
                     // --- A couple of events we might want to catch later...
-                case SDL_WINDOWEVENT_ENTER:
+                case SDL_EVENT_WINDOW_MOUSE_ENTER:
                     {
                     } break;
                     break;
-                case SDL_WINDOWEVENT_FOCUS_GAINED:
+                case SDL_EVENT_WINDOW_FOCUS_GAINED:
                     platform->force_next_frame = true;
                     break;
-                case SDL_WINDOWEVENT_FOCUS_LOST:
+                case SDL_EVENT_WINDOW_FOCUS_LOST:
+                    finish_held_actions(milton,platform,&milton_input,nullptr);
+                    platform->pen = {};
+                    ImGui::GetIO().ClearInputKeys();
+                    ImGui::GetIO().ClearInputMouse();
                     milton_input.flags |= MiltonInputFlags_FOCUS_LOST;
                     if ( platform->is_pointer_down || platform->imgui_pointer_captured ) {
                         milton_input.flags |= MiltonInputFlags_END_STROKE | MiltonInputFlags_CLICKUP;
@@ -899,8 +931,10 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     platform->is_middle_button_down = false;
                     platform->is_right_button_down = false;
                     platform->mouse_scrub_hold = false;
+                    platform->pen_zoom_hold = platform->pen_scrub_hold = platform->pen_pressed = false;
                     platform->is_panning = false;
                     platform->force_next_frame = true;
+                    tablet = {};
                     if ( EasyTab ) {
                         EasyTab->Buttons = 0;
                         EasyTab->PenInProximity = EASYTAB_FALSE;
@@ -919,16 +953,11 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 #pragma warning (pop)
 #endif
         note_transform_input();
-        if ( platform->should_quit || ink_stroke_ended ) {
+        if ( platform->should_quit || pen_stroke_ended ) {
+            // An early return must not leave a poll boundary ahead of the next frame.
+            SDL_FlushEvent(SDL_EVENT_POLL_SENTINEL);
             break;
         }
-#if defined(_WIN32)
-        // Leave enough room for the next native pen batch, or process it next frame.
-        static_assert(MAX_INPUT_BUFFER_ELEMS >= EASYTAB_PACKETQUEUE_SIZE, "Input buffer must fit a pen batch");
-        if ( platform->num_point_results > MAX_INPUT_BUFFER_ELEMS - EASYTAB_PACKETQUEUE_SIZE ) {
-            break;
-        }
-#endif
     }  // ---- End of SDL event loop
 
     if ( pointer_up ) {
@@ -937,16 +966,14 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
         }
         platform->is_pointer_down = false;
 
-        if ( (!ink_stroke_ended && milton->current_mode != MiltonMode::MEMBRANE && !selection_tracing_lasso(milton))
+        if ( (!pen_stroke_ended && milton->current_mode != MiltonMode::MEMBRANE && !selection_tracing_lasso(milton))
              || platform->imgui_pointer_captured ) {
             platform->num_point_results = 0;
         }
         platform->imgui_pointer_captured = false;
     }
 
-    milton_input.ctrl_down = (SDL_GetModState() & KMOD_CTRL) != 0;
-    milton_input.shift_down = (SDL_GetModState() & KMOD_SHIFT) != 0;
+    milton_input.ctrl_down = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+    milton_input.shift_down = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
     return milton_input;
 }
-
-static void

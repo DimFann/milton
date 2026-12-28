@@ -34,7 +34,7 @@ static b32
 sel_eraser_is_opaque(Stroke* e)
 {
     return (e->flags & StrokeFlag_ERASER)
-        && !e->mask && !e->brush.bitmap
+        && !e->mask
         && !(e->flags & (StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
         && e->brush.alpha >= 0.999f
         && e->brush.shape == BrushShape_ROUND
@@ -104,7 +104,7 @@ sel_cleanup_layer(Milton* milton, Layer* l)
 {
     if ( !l || l->strokes.count < 2 ) { sel_toast(milton, 0); return; }
     if ( layer_has_replay_dependencies(l) ) {
-        platform_dialog("Cleanup could change the appearance of Blur strokes or isolated merged groups on this layer.", "Cannot clean up layer");
+        platform_dialog(loc(TXT_dialog_cleanup_could_change_the_appearance_of_blur_strokes), loc(TXT_dialog_cannot_clean_up_layer));
         return;
     }
     i64 count = l->strokes.count;
@@ -214,25 +214,26 @@ selection_auto_redo(Milton* milton, i64 hist_pos)
 
 // ---- Merge down
 
-static i32
-merge_max_group_id(LayerGroup* groups)
+// Only source-over paint can cross an isolation boundary without reading
+// the lower layer. A masked fill is still source-over paint.
+static bool
+merge_plain_paint(const Stroke& stroke)
 {
-    i32 maximum = 0;
-    for ( LayerGroup* group = groups; group; group = group->next ) {
-        maximum = max(maximum, group->id);
-        maximum = max(maximum, merge_max_group_id(group->children));
-    }
-    return maximum;
+    return !(stroke.flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH
+                           | StrokeFlag_PRESERVE_OPACITY | StrokeFlag_CUT));
 }
 
-static void
-merge_shift_groups(LayerGroup* groups, i32 offset)
+static bool
+merge_appendable(Layer* up, Layer* dn)
 {
-    for ( LayerGroup* group = groups; group; group = group->next ) {
-        group->id += offset;
-        merge_shift_groups(group->children, offset);
-    }
+    if (up->groups || up->effects || dn->effects || up->alpha != 1 || dn->alpha != 1) return false;
+    StrokeIterator it = {};
+    for (Stroke* s = stroke_iter_init(&up->strokes, &it); s; s = stroke_iter_next(&it))
+        if (!merge_plain_paint(*s)) return false;
+    return true;
 }
+
+#include "../merge_program.cc"
 
 b32
 layer_merge_down(Milton* milton)
@@ -240,51 +241,40 @@ layer_merge_down(Milton* milton)
     Layer* up = milton->canvas->working_layer;
     Layer* dn = up ? up->prev : NULL;
     if ( !dn || !(up->flags & LayerFlags_VISIBLE) || !(dn->flags & LayerFlags_VISIBLE) ) {
-        platform_dialog("Merge Down requires two visible layers.", "Cannot merge layers");
-        return false;
-    }
-    if ( max(layer::group_depth(up->groups), layer::group_depth(dn->groups)) >= MAX_LAYER_GROUP_DEPTH
-         || layer::group_count(up->groups) + layer::group_count(dn->groups) + 2 > MAX_LAYER_GROUP_COUNT ) {
-        platform_dialog("This merge would exceed the isolated group nesting or count limit.", "Cannot merge layers");
+        platform_dialog(loc(TXT_dialog_merge_down_requires_two_visible_layers), loc(TXT_dialog_cannot_merge_layers));
         return false;
     }
     selection_finish(milton);
-    i32 dn_max = merge_max_group_id(dn->groups);
-    i32 up_max = merge_max_group_id(up->groups);
-    i32 offset = dn_max + 1;
-    LayerGroup* lower = arena_alloc_elem(&milton->canvas->arena, LayerGroup);
-    LayerGroup* upper = arena_alloc_elem(&milton->canvas->arena, LayerGroup);
-    *lower = {};
-    *upper = {};
-    lower->id = dn_max + 1;
-    lower->alpha = dn->alpha;
-    lower->effects = dn->effects;
-    lower->children = dn->groups;
-    lower->next = upper;
-    upper->id = offset + up_max + 1;
-    upper->alpha = up->alpha;
-    upper->effects = up->effects;
-    upper->children = up->groups;
-    merge_shift_groups(up->groups, offset);
-    for ( i64 i = 0; i < dn->strokes.count; ++i ) {
-        Stroke* s = get(&dn->strokes, i);
-        if ( !s->group_id ) { s->group_id = lower->id; }
+    bool append = merge_appendable(up,dn);
+    // Isolated ranges carry their own paint order. A long upper chain
+    // can retain its buckets even though the lower layer owns the result.
+    bool retain_upper = !append && up->groups && up->strokes.count > dn->strokes.count;
+    if (!append) merge_programs(milton,dn,up);
+    Layer* result = retain_upper ? up : dn;
+    Layer* detached = retain_upper ? dn : up;
+    StrokeIterator it = {};
+    for (auto* s = stroke_iter_init(&detached->strokes,&it); s; s = stroke_iter_next(&it)) {
+        s->layer_id = dn->id;
+        push(&result->strokes,*s);
     }
-    i64 n = up->strokes.count;
-    for ( i64 i = 0; i < n; ++i ) {
-        Stroke s = *get(&up->strokes, i);
-        s.layer_id = dn->id;
-        s.group_id = s.group_id ? s.group_id + offset : upper->id;
-        push(&dn->strokes, s);
+    if (retain_upper) {
+        result->id = dn->id;
+        memcpy(result->name,dn->name,sizeof(dn->name));
+        result->flags = dn->flags;
+        result->groups = dn->groups;
+        result->alpha = dn->alpha;
+        result->effects = dn->effects;
     }
-    dn->groups = lower;
-    dn->alpha = 1;
-    dn->effects = NULL;
-    up->groups = NULL;
-    reset(&up->strokes);
-    dn->next = up->next;
-    if ( up->next ) { up->next->prev = dn; }
-    milton_set_working_layer(milton, dn);
+    result->prev = dn->prev;
+    result->next = up->next;
+    if (result->prev) result->prev->next = result;
+    else milton->canvas->root_layer = result;
+    if (result->next) result->next->prev = result;
+    detached->groups = nullptr;
+    reset(&detached->strokes);
+    detached->next = milton->canvas->merged_free;
+    milton->canvas->merged_free = detached;
+    milton_set_working_layer(milton,result);
 
     CanvasState* canvas = milton->canvas;
     reset(&canvas->history);
@@ -313,7 +303,7 @@ sel_angle_at(Stroke* stroke, i32 i, f32 t)
 {
     if ( !stroke->angles ) { return 0.0f; }
     f32 a = stroke->angles[i], b = stroke->angles[min(i + 1, stroke->num_points - 1)];
-    if ( stroke->brush.bitmap || stroke->bristles ) { return a + bitmap_angle_delta(a, b) * t; }
+    if ( stroke->bristles ) { return a + remainderf(b - a, 6.28318530718f) * t; }
     f32 delta = fmodf(b - a + 1.570796327f, 3.14159265f);
     if ( delta < 0 ) { delta += 3.14159265f; }
     delta -= 1.570796327f;
@@ -328,7 +318,7 @@ cut_points_push(CutPoints* b, v2l p, f32 q, f32 angle)
         b->p = (v2l*)realloc(b->p, sizeof(v2l) * (size_t)b->cap);
         b->q = (f32*)realloc(b->q, sizeof(f32) * (size_t)b->cap);
         b->angle = (f32*)realloc(b->angle, sizeof(f32) * (size_t)b->cap);
-        if ( !b->p || !b->q || !b->angle ) { milton_die_gracefully("Cannot allocate cut samples."); }
+        if ( !b->p || !b->q || !b->angle ) { milton_die_gracefully(loc(TXT_fatal_cut_samples)); }
     }
     b->p[b->n] = p;
     b->q[b->n] = q;

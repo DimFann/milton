@@ -17,8 +17,12 @@ ChangesAssociations=yes
 [Files]
 Source: "Milton.exe"; DestDir: "{app}"
 Source: "Carlito.ttf"; DestDir: "{app}"
+Source: "SDL3.LICENSE"; DestDir: "{app}"
+Source: "imgui.LICENSE"; DestDir: "{app}"
 Source: "Carlito.LICENSE"; DestDir: "{app}"
 Source: "LICENSE.txt"; DestDir: "{app}"
+Source: "THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"
+Source: "CREDITS.md"; DestDir: "{app}"
 Source: "milton_icon.ico"; DestDir: "{app}"
 
 [Icons]

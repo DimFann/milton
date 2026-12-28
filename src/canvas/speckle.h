@@ -3,24 +3,11 @@
 struct CanvasState;
 struct Stroke;
 
-// Coordinates and radii are thousandths of the master brush radius.
-struct Speckle
-{
-    i32 x, y, radius;
-    i32 minor, angle; // Zero minor means a circle; clockwise angle in degrees.
-    f32 radians() const { return angle * (3.14159265f / 180.0f); }
-};
-
-static constexpr i32 MAX_BRISTLES = 64;
-struct SpeckleMap
-{
-    i32 count;
-    Speckle tips[MAX_BRISTLES];
-};
-
-static constexpr SpeckleMap DEFAULT_BRISTLES = {4, {
-    {-540, -530, 170}, {470, -200, 115}, {-190, 180, 135}, {290, 590, 190}
-}};
+#include "brushes/speckle.h"
+using mlt::Speckle;
+using mlt::SpeckleMap;
+using mlt::DEFAULT_BRISTLES;
+using mlt::MAX_BRISTLES;
 
 bool speckle_map_valid(const SpeckleMap& map);
 bool speckle_map_equal(const SpeckleMap& a, const SpeckleMap& b);

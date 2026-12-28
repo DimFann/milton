@@ -7,7 +7,7 @@ gui_flight_video_dialog(Milton* milton)
     static bool previously_showed_command = false;
     ImGui::SetNextWindowSize(ImVec2(ui_scale * 560, ui_scale * 420),
                              shows_command && !previously_showed_command
-                             ? ImGuiSetCond_Always : ImGuiSetCond_FirstUseEver);
+                             ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
     if ( shows_command ) {
         ImGui::SetNextWindowSizeConstraints(
             ImVec2(ui_scale * 480, ui_scale * 360), ImGui::GetIO().DisplaySize);
@@ -15,7 +15,7 @@ gui_flight_video_dialog(Milton* milton)
     previously_showed_command = shows_command;
     const ImGuiWindowFlags window_flags = shows_command
         ? ImGuiWindowFlags_None : ImGuiWindowFlags_AlwaysAutoResize;
-    if ( !ImGui::Begin("Render Flight Path to Video", &open, window_flags) ) {
+    if ( !ImGui::Begin(loc_window(TXT_ui_render_flight_path_to_video), &open, window_flags) ) {
         if ( !open && export_->active ) { milton_flight_video_cancel(milton); }
         export_->dialog_open = open;
         ImGui::End();
@@ -24,35 +24,35 @@ gui_flight_video_dialog(Milton* milton)
 
     if ( export_->active ) {
         if ( export_->ffmpeg_running ) {
-            ImGui::Text("Encoding with FFmpeg...");
+            ImGui::Text("%s", loc(TXT_ui_encoding_with_ffmpeg));
             ImGui::ProgressBar(1.0f, ImVec2(-1, 0));
         } else {
             const float progress = export_->total_frames > 0
                                  ? (float)export_->frame / (float)export_->total_frames : 0.0f;
-            ImGui::Text("Rendering frame %d of %d", export_->frame, export_->total_frames);
+            ImGui::Text(loc(TXT_ui_rendering_frame_d_of_d), export_->frame, export_->total_frames);
             ImGui::ProgressBar(progress, ImVec2(-1, 0));
         }
-        if ( ImGui::Button("Cancel") ) { milton_flight_video_cancel(milton); }
-        ImGui::TextDisabled("Frames are rendered incrementally; FFmpeg runs after rendering completes.");
+        if ( ImGui::Button(loc(TXT_cancel)) ) { milton_flight_video_cancel(milton); }
+        ImGui::TextDisabled("%s", loc(TXT_ui_frames_are_rendered_incrementally_ffmpeg_runs_after));
     } else {
         static const char* resolution_items[] = {
             "360p (640x360)", "480p (854x480)", "720p (1280x720)",
             "1080p (1920x1080)", "1440p (2560x1440)", "4K (3840x2160)"
         };
         static const char* fps_items[] = {"24 fps", "30 fps", "60 fps"};
-        static const char* format_items[] = {
-            "PNG sequence", "JPEG sequence", "MJPEG AVI", "MP4 (FFmpeg)", "WebM (FFmpeg)"
+        const char* format_items[] = {
+            loc(TXT_ui_png_sequence), loc(TXT_ui_jpeg_sequence), "MJPEG AVI", "MP4 (FFmpeg)", "WebM (FFmpeg)"
         };
-        static const char* quality_items[] = {"High quality", "Balanced", "Smaller file"};
+        const char* quality_items[] = {loc(TXT_ui_high_quality), loc(TXT_ui_balanced), loc(TXT_ui_smaller_file)};
         export_->resolution = clamp(export_->resolution, 0, FlightVideoResolution_COUNT - 1);
         export_->fps_index = clamp(export_->fps_index, 0, 2);
         const i32 format_count = export_->ffmpeg_verified
                                ? FlightVideoFormat_COUNT : FlightVideoFormat_MJPEG_AVI + 1;
         export_->format = clamp(export_->format, 0, format_count - 1);
-        bool changed = ImGui::Combo("Resolution", &export_->resolution, resolution_items,
+        bool changed = ImGui::Combo(loc(TXT_ui_resolution), &export_->resolution, resolution_items,
                                     array_count(resolution_items));
-        changed |= ImGui::Combo("Framerate", &export_->fps_index, fps_items, array_count(fps_items));
-        changed |= ImGui::Combo("Format", &export_->format, format_items, format_count);
+        changed |= ImGui::Combo(loc(TXT_ui_framerate), &export_->fps_index, fps_items, array_count(fps_items));
+        changed |= ImGui::Combo(loc(TXT_ui_format), &export_->format, format_items, format_count);
         if ( changed ) {
             export_->output_selected = false;
             if ( !export_->custom_command ) { export_->command[0] = 0; }
@@ -63,17 +63,17 @@ gui_flight_video_dialog(Milton* milton)
                               ? milton->canvas->flight_path.data[keyframe_count - 1].time : 0.0;
         const i32 frame_rate = export_->fps_index == 0 ? 24
                              : export_->fps_index == 1 ? 30 : 60;
-        ImGui::TextDisabled("%.2f seconds - %d frames", duration, (int)ceil(duration * frame_rate));
+        ImGui::TextDisabled(loc(TXT_flight_duration), duration, (int)ceil(duration * frame_rate));
         if ( export_->format == FlightVideoFormat_MJPEG_AVI ) {
-            ImGui::TextWrapped("MJPEG AVI creates one video file without an external encoder; files are larger than MP4.");
+            ImGui::TextWrapped("%s", loc(TXT_ui_mjpeg_avi_creates_one_video_file_without));
         } else if ( export_->format < FlightVideoFormat_MP4 ) {
-            ImGui::TextWrapped("Numbered image files are written beside the selected output path.");
+            ImGui::TextWrapped("%s", loc(TXT_ui_numbered_image_files_are_written_beside_the));
         } else {
-            ImGui::Combo("Quality preset", &export_->quality_index, quality_items,
+            ImGui::Combo(loc(TXT_ui_quality_preset), &export_->quality_index, quality_items,
                          array_count(quality_items));
             export_->quality_index = clamp(export_->quality_index, 0, 2);
             bool custom = export_->custom_command != 0;
-            if ( ImGui::Checkbox("Custom FFmpeg command", &custom) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_custom_ffmpeg_command), &custom) ) {
                 export_->custom_command = custom;
                 if ( !custom ) { export_->command[0] = 0; }
             }
@@ -83,9 +83,9 @@ gui_flight_video_dialog(Milton* milton)
         }
 
         if ( !export_->ffmpeg_verified ) {
-            ImGui::TextWrapped("MP4/WebM become available after FFmpeg is verified in Settings.");
+            ImGui::TextWrapped("%s", loc(TXT_ui_mp4_webm_become_available_after_ffmpeg_is));
         }
-        if ( ImGui::Button("Output Path") ) {
+        if ( ImGui::Button(loc(TXT_ui_output_path)) ) {
             FileKind file_kind = export_->format == FlightVideoFormat_MJPEG_AVI ? FileKind_VIDEO_AVI
                                : export_->format == FlightVideoFormat_MP4 ? FileKind_VIDEO_MP4
                                : export_->format == FlightVideoFormat_WEBM ? FileKind_VIDEO_WEBM
@@ -108,12 +108,12 @@ gui_flight_video_dialog(Milton* milton)
 #else
         strncpy(output_path, export_->output_path, sizeof(output_path) - 1);
 #endif
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvailWidth());
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
         ImGui::InputText("##flight_output_path", output_path, sizeof(output_path),
                          ImGuiInputTextFlags_ReadOnly);
         ImGui::PopItemWidth();
         if ( keyframe_count < 2 ) {
-            ImGui::TextDisabled("Add at least two keyframes.");
+            ImGui::TextDisabled("%s", loc(TXT_ui_add_at_least_two_keyframes));
         }
         if ( export_->format >= FlightVideoFormat_MP4 ) {
             const float action_height = ImGui::GetFrameHeightWithSpacing()
@@ -123,18 +123,18 @@ gui_flight_video_dialog(Milton* milton)
             const ImGuiInputTextFlags flags = export_->custom_command
                                             ? ImGuiInputTextFlags_None
                                             : ImGuiInputTextFlags_ReadOnly;
-            ImGui::InputTextMultiline("FFmpeg command", export_->command, sizeof(export_->command),
+            ImGui::InputTextMultiline(loc(TXT_ui_ffmpeg_command), export_->command, sizeof(export_->command),
                                       ImVec2(-1, command_height), flags);
         }
-        if ( ImGui::Button("Render") && keyframe_count >= 2 && export_->output_selected ) {
+        if ( ImGui::Button(loc(TXT_ui_render)) && keyframe_count >= 2 && export_->output_selected ) {
             milton_flight_video_start(milton, export_->output_path);
         }
-        const float cancel_width = ImGui::CalcTextSize("Cancel").x
+        const float cancel_width = ImGui::CalcTextSize(loc(TXT_cancel)).x
                                  + ImGui::GetStyle().FramePadding.x * 2;
         ImGui::SameLine();
         ImGui::SetCursorPosX(ImGui::GetWindowWidth() - cancel_width
                             - ImGui::GetStyle().WindowPadding.x);
-        if ( ImGui::Button("Cancel") ) { open = false; }
+        if ( ImGui::Button(loc(TXT_cancel)) ) { open = false; }
     }
     ImGui::End();
     if ( !open && export_->active ) { milton_flight_video_cancel(milton); }
@@ -258,34 +258,34 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
     PerspectiveState* perspective = &milton->canvas->perspective;
     GuiPanePlacement& placement = gui->panes[GuiPane_PERSPECTIVE];
     const ImRect rect = gui_tool_pane_rect(gui, GuiPane_PERSPECTIVE, (f32)gui_menu_bar_height(gui->scale), attached_top);
-    const bool open = gui_begin_docked_panel("Perspective", rect.Min, rect.GetSize(), &gui->perspective_collapsed,
+    const bool open = gui_begin_docked_panel(loc_window(TXT_ui_perspective), rect.Min, rect.GetSize(), &gui->perspective_collapsed,
                                              true, gui, GuiPane_PERSPECTIVE, platform);
     const f32 height = ImGui::GetWindowHeight();
     if ( placement.height != height && platform ) { platform->force_next_frame = true; }
     placement.height = height;
     if ( open ) {
         bool enabled = perspective->enabled != 0;
-        if ( ImGui::Checkbox("Enabled", &enabled) ) {
+        if ( ImGui::Checkbox(loc(TXT_enabled), &enabled) ) {
             perspective->enabled = enabled;
             gui_perspective_ensure_initialized(milton);
             input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
         if ( ImGui::IsItemHovered() ) {
-            ImGui::SetTooltip("Show and use the current perspective guides.");
+            ImGui::SetTooltip("%s", loc(TXT_ui_show_and_use_the_current_perspective_guides));
         }
 
-        const char* perspective_modes[] = { "1-Point", "2-Point", "3-Point", "5-Point" };
+        const char* perspective_modes[] = { loc(TXT_ui_1_point), loc(TXT_ui_2_point), loc(TXT_ui_3_point), loc(TXT_ui_5_point) };
         ImGui::PushItemWidth(gui->scale * 180);
         perspective->mode = clamp(perspective->mode, 0, array_count(perspective_modes) - 1);
         i32 selected_mode = perspective->mode;
-        if ( ImGui::Combo("Type", &selected_mode,
+        if ( ImGui::Combo(loc(TXT_ui_type), &selected_mode,
                           perspective_modes, array_count(perspective_modes)) ) {
             gui_perspective_select_mode(milton, selected_mode);
             gui_perspective_ensure_initialized(milton);
             input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
         if ( ImGui::IsItemHovered() ) {
-            ImGui::SetTooltip("Choose the perspective construction.");
+            ImGui::SetTooltip("%s", loc(TXT_ui_choose_the_perspective_construction));
         }
         ImGui::PopItemWidth();
 
@@ -293,48 +293,48 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
              || perspective->mode == PerspectiveMode_3_POINT
              || perspective->mode == PerspectiveMode_5_POINT ) {
             bool horizon_lock = perspective->axis_horizon_lock != 0;
-            if ( ImGui::Checkbox("Axis Horizon Lock", &horizon_lock) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_axis_horizon_lock), &horizon_lock) ) {
                 perspective->axis_horizon_lock = horizon_lock;
                 input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Make Shift lock horizontal and vertical relative to the horizon or 5-point radius axis.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_make_shift_lock_horizontal_and_vertical_relative));
             }
         }
 
         bool snap = perspective->snap != 0;
-        if ( ImGui::Checkbox("Snap", &snap) ) {
+        if ( ImGui::Checkbox(loc(TXT_ui_snap), &snap) ) {
             perspective->snap = snap;
             input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
         if ( ImGui::IsItemHovered() ) {
-            ImGui::SetTooltip("Constrain eligible strokes to a perspective guide. Hold Ctrl to bypass.");
+            ImGui::SetTooltip("%s", loc(TXT_ui_constrain_eligible_strokes_to_a_perspective_guide));
         }
         bool snap_all_tools = perspective->snap_all_tools != 0;
-        if ( ImGui::Checkbox("Snap All Tools", &snap_all_tools) ) {
+        if ( ImGui::Checkbox(loc(TXT_ui_snap_all_tools), &snap_all_tools) ) {
             perspective->snap_all_tools = snap_all_tools;
             input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
         if ( ImGui::IsItemHovered() ) {
-            ImGui::SetTooltip("Apply snapping to erasers, blur, fill, and shape tools as well as the brush.");
+            ImGui::SetTooltip("%s", loc(TXT_ui_apply_snapping_to_erasers_blur_fill_and));
         }
         if ( perspective->mode == PerspectiveMode_2_POINT
              || perspective->mode == PerspectiveMode_3_POINT ) {
             bool snap_vertical = perspective->snap_vertical != 0;
-            if ( ImGui::Checkbox("Snap Vertical", &snap_vertical) ) {
+            if ( ImGui::Checkbox(loc(TXT_ui_snap_vertical), &snap_vertical) ) {
                 perspective->snap_vertical = snap_vertical;
                 input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
             }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Allow snapping to the line perpendicular to the horizon through the stroke start.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_allow_snapping_to_the_line_perpendicular_to));
             }
         }
         if ( perspective->mode == PerspectiveMode_5_POINT ) {
             ImGui::Spacing();
-            ImGui::Text("Horizontal Scalar");
+            ImGui::Text("%s", loc(TXT_ui_horizontal_scalar));
             float horizontal = clamp(perspective->horizontal_scalar, -1.0f, 1.0f) * 100.0f;
             const f32 horizontal_width = max(
-                1.0f, ImGui::GetContentRegionAvailWidth() - ImGui::GetFrameHeight()
+                1.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight()
                       - ImGui::GetStyle().ItemSpacing.x);
             ImGui::PushItemWidth(horizontal_width);
             if ( ImGui::SliderFloat("##five_point_horizontal", &horizontal, -100.0f, 100.0f, "%.0f%%") ) {
@@ -343,7 +343,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
             }
             ImGui::PopItemWidth();
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("-100%% centers the horizontal scalar, 0%% places it on the radius, and 100%% places it one diameter beyond.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_100_centers_the_horizontal_scalar_0_places));
             }
             ImGui::SameLine();
             if ( gui_small_icon_button("reset_five_point_horizontal",
@@ -351,11 +351,11 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
                 perspective->horizontal_scalar = 0.0f;
                 input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
             }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset horizontal scalar to 0%."); }
-            ImGui::Text("Vertical Scalar");
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_reset_horizontal_scalar_to_0)); }
+            ImGui::Text("%s", loc(TXT_ui_vertical_scalar));
             float vertical = clamp(perspective->vertical_scalar, -1.0f, 1.0f) * 100.0f;
             const f32 vertical_width = max(
-                1.0f, ImGui::GetContentRegionAvailWidth() - ImGui::GetFrameHeight()
+                1.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight()
                       - ImGui::GetStyle().ItemSpacing.x);
             ImGui::PushItemWidth(vertical_width);
             if ( ImGui::SliderFloat("##five_point_vertical", &vertical, -100.0f, 100.0f, "%.0f%%") ) {
@@ -364,7 +364,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
             }
             ImGui::PopItemWidth();
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("-100%% centers the vertical scalar, 0%% places it on the radius, and 100%% places it one diameter beyond.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_100_centers_the_vertical_scalar_0_places));
             }
             ImGui::SameLine();
             if ( gui_small_icon_button("reset_five_point_vertical",
@@ -372,13 +372,13 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
                 perspective->vertical_scalar = 0.0f;
                 input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
             }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset vertical scalar to 0%."); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_reset_vertical_scalar_to_0)); }
         }
         if ( perspective->mode == PerspectiveMode_2_POINT
              || perspective->mode == PerspectiveMode_3_POINT
              || perspective->mode == PerspectiveMode_5_POINT ) {
             ImGui::Spacing();
-            ImGui::Text("Guide Sample");
+            ImGui::Text("%s", loc(TXT_ui_guide_sample));
             const i32 sample_distances[] = {32, 64, 128, 256};
             MiltonSettings* settings = milton->settings;
             settings->perspective_snap_sample_index =
@@ -393,13 +393,13 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
             ImGui::PopItemWidth();
             if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(settings); }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("Distance sampled before selecting a guide. Larger values ignore longer starting contact motion.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_distance_sampled_before_selecting_a_guide_larger));
             }
         }
         if ( perspective->mode == PerspectiveMode_2_POINT
              || perspective->mode == PerspectiveMode_3_POINT ) {
             ImGui::Spacing();
-            ImGui::Text("Upward Bias");
+            ImGui::Text("%s", loc(TXT_ui_upward_bias));
             MiltonSettings* settings = milton->settings;
             if ( settings->perspective_upward_bias < 0.0f
                  || settings->perspective_upward_bias > 1.0f ) {
@@ -407,7 +407,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
             }
             float upward_bias = settings->perspective_upward_bias * 100.0f;
             const f32 upward_width = max(
-                1.0f, ImGui::GetContentRegionAvailWidth() - ImGui::GetFrameHeight()
+                1.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight()
                       - ImGui::GetStyle().ItemSpacing.x);
             ImGui::PushItemWidth(upward_width);
             if ( ImGui::SliderFloat("##upward_bias", &upward_bias, 0.0f, 100.0f, "%.0f%%") ) {
@@ -416,7 +416,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
             ImGui::PopItemWidth();
             if ( ImGui::IsItemDeactivatedAfterEdit() ) { milton_settings_save(settings); }
             if ( ImGui::IsItemHovered() ) {
-                ImGui::SetTooltip("50%% preserves the default tie-break. Higher values favor upward guide rays.");
+                ImGui::SetTooltip("%s", loc(TXT_ui_50_preserves_the_default_tie_break_higher));
             }
             ImGui::SameLine();
             if ( gui_small_icon_button("reset_upward_bias",
@@ -424,21 +424,21 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
                 settings->perspective_upward_bias = 0.5f;
                 milton_settings_save(settings);
             }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Reset upward bias to 50%."); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_reset_upward_bias_to_50)); }
         }
 
         ImGui::Spacing();
-        if ( ImGui::Button("Reset to View") ) {
+        if ( ImGui::Button(loc(TXT_ui_reset_to_view)) ) {
             gui_perspective_reset_to_view(milton);
             gui_perspective_remember_mode(milton, perspective->mode);
             input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
         if ( ImGui::IsItemHovered() ) {
-            ImGui::SetTooltip("Align the horizon with the current view and restore default control positions.");
+            ImGui::SetTooltip("%s", loc(TXT_ui_align_the_horizon_with_the_current_view));
         }
 
         ImGui::Separator();
-        ImGui::Text("Saved Guides");
+        ImGui::Text("%s", loc(TXT_ui_saved_guides));
         DArray<PerspectiveGuide>* guides = &milton->canvas->perspective_guides;
         const ImGuiStyle& style = ImGui::GetStyle();
         const f32 icon_w = ImGui::GetFrameHeight();
@@ -483,7 +483,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
                     input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
                 }
                 ImGui::PopStyleVar();
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Activate %s", guide->name); }
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip(loc(TXT_ui_activate_s), guide->name); }
             }
             ImGui::SameLine();
             if ( gui_small_icon_button("rename", GuiIcon_RENAME, "r") ) {
@@ -492,16 +492,16 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
                 strncpy(rename_buffer, guide->name, PERSPECTIVE_GUIDE_NAME_LEN - 1);
                 rename_buffer[PERSPECTIVE_GUIDE_NAME_LEN - 1] = 0;
             }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_rename)); }
             ImGui::SameLine();
             if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
                 guide->state = *perspective;
                 input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
             }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Update with the current guide configuration"); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_update_with_the_current_guide_configuration)); }
             ImGui::SameLine();
             if ( gui_small_icon_button("delete", GuiIcon_TRASH, "-") ) { delete_index = i; }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete"); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_delete)); }
             ImGui::PopID();
         }
         ImGui::EndChild();
@@ -515,7 +515,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
             PerspectiveGuide guide = {};
             guide.state = *perspective;
             for ( i64 n = guides->count + 1; ; ++n ) {
-                snprintf(guide.name, sizeof(guide.name), "Guide %lld", (long long)n);
+                snprintf(guide.name, sizeof(guide.name), loc(TXT_ui_guide_lld), (long long)n);
                 bool duplicate = false;
                 for ( i64 i = 0; i < guides->count; ++i ) {
                     duplicate |= strcmp((*guides)[i].name, guide.name) == 0;
@@ -526,7 +526,7 @@ gui_perspective_window(Milton* milton, MiltonInput* input, PlatformState* platfo
             input->flags |= MiltonInputFlags_PERSPECTIVE_CHANGED;
         }
         if ( !can_add ) { ImGui::PopStyleVar(); }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current guide configuration"); }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_save_the_current_guide_configuration)); }
         if ( delete_index >= 0 ) {
             for ( i64 i = delete_index; i + 1 < guides->count; ++i ) {
                 (*guides)[i] = (*guides)[i + 1];
@@ -633,11 +633,11 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
                 samples.push_back(ImVec2(p.x, p.y));
             }
             draw->AddPolyline(samples.Data, samples.Size, IM_COL32(0, 0, 0, 75),
-                              false, ui * 2.0f);
+                              ui * 2.0f);
             draw->AddPolyline(samples.Data, samples.Size,
                               curve == 0 ? IM_COL32(120, 220, 255, 120)
                                          : IM_COL32(255, 155, 90, 120),
-                              false, ui);
+                              ui);
         }
     }
     if ( point_count >= 2 ) {
@@ -763,7 +763,7 @@ gui_perspective_overlay(Milton* milton, PlatformState* platform)
                 boundary[segment] = c + horizontal * cosf(angle) + vertical * sinf(angle);
             }
             draw->AddPolyline(boundary.Data, boundary.Size, IM_COL32(255, 40, 180, 165),
-                              false, ui);
+                              ui);
             draw->AddCircle(horizontal_scalar, ui * 5.0f, IM_COL32(120, 220, 255, 190),
                             24, ui);
             draw->AddCircle(vertical_scalar, ui * 5.0f, IM_COL32(255, 155, 90, 190),

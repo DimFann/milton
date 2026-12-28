@@ -1,3 +1,6 @@
+// Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 milton_warn_navigation_limit(Milton* milton)
 {
     milton_log("Navigation stopped: canvas coordinate limit exceeded.\n");
@@ -209,7 +212,6 @@ settings_init(MiltonSettings* s, u64 dedicated_vram_bytes)
     s->perspective_gradient_transparency = 0.125f;
     s->perspective_upward_bias = 0.5f;
     s->perspective_snap_sample_index = 1;
-    s->enable_bitmap_brushes = 0;
     s->liquefy_fast_preview = 1;
     s->show_tile_boundaries = 0;
     s->high_precision_canvas = dedicated_vram_bytes >= 4ULL * 1024 * 1024 * 1024;
@@ -227,44 +229,8 @@ pressure_curve_reset(MiltonSettings* s)
 float
 pressure_curve_eval(const MiltonSettings* s, float x)
 {
-    int n = s->pressure_curve_count;
-    if ( n < 2 || n > PRESSURE_CURVE_MAX ) { return x; }
-    const float* px = s->pressure_curve_x;
-    const float* py = s->pressure_curve_y;
-    if ( x <= px[0] ) { return py[0]; }
-    if ( x >= px[n-1] ) { return py[n-1]; }
-
-    float delta[PRESSURE_CURVE_MAX];
-    float m[PRESSURE_CURVE_MAX];
-    for ( int i = 0; i < n-1; ++i ) {
-        float h = px[i+1] - px[i];
-        delta[i] = h > 1e-6f ? (py[i+1] - py[i]) / h : 0.0f;
-    }
-    m[0] = delta[0];
-    m[n-1] = delta[n-2];
-    for ( int i = 1; i < n-1; ++i ) {
-        m[i] = (delta[i-1] * delta[i] <= 0.0f) ? 0.0f : 0.5f * (delta[i-1] + delta[i]);
-    }
-    for ( int i = 0; i < n-1; ++i ) {
-        if ( delta[i] == 0.0f ) { m[i] = 0; m[i+1] = 0; continue; }
-        float a = m[i] / delta[i];
-        float b = m[i+1] / delta[i];
-        float r = a*a + b*b;
-        if ( r > 9.0f ) {
-            float t = 3.0f / sqrtf(r);
-            m[i] = t * a * delta[i];
-            m[i+1] = t * b * delta[i];
-        }
-    }
-
-    int k = 0;
-    while ( k < n-2 && x > px[k+1] ) { ++k; }
-    float h = px[k+1] - px[k];
-    float t = (x - px[k]) / h;
-    float t2 = t*t, t3 = t2*t;
-    float y = (2*t3 - 3*t2 + 1) * py[k] + (t3 - 2*t2 + t) * h * m[k]
-            + (-2*t3 + 3*t2) * py[k+1] + (t3 - t2) * h * m[k+1];
-    return clamp(y, 0.0f, 1.0f);
+    static_assert(PRESSURE_CURVE_MAX == mlt::curve_capacity, "Pressure curve capacity");
+    return mlt::map_pressure(s->pressure_curve_x, s->pressure_curve_y, s->pressure_curve_count, x);
 }
 
 int milton_save_thread(void* state_);  // forward

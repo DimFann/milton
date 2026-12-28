@@ -1,0 +1,699 @@
+#version 450
+// One list of ordered commands per 32x32 bin. Opacity is applied once
+// after gathering all overlapping dabs of a stroke at this pixel.
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer Commands { uint data[]; };
+#ifdef HIGH_PRECISION
+layout(set=1,binding=0,rgba16f) uniform writeonly image2D canvas;
+#else
+layout(set=1,binding=0,rgba8) uniform writeonly image2D canvas;
+#endif
+
+// Scratch planes hold suspended layer stacks, continuation and horizontal sums.
+// Each dispatch ends before another workgroup reads its output.
+layout(set=1,binding=1,std430) buffer Scratch { vec4 work[]; };
+// Per-run premultiplied contribution and accumulated replacement weight.
+layout(set=1,binding=2,std430) buffer BlurFields { vec4 field[]; };
+// Reused for one spectral footprint at a time, including its filter halo.
+layout(set=1,binding=3,std430) buffer Pigments { vec4 pigment[]; };
+// Saved straight-alpha paint before layer opacity and background.
+layout(set=1,binding=4,std430) buffer Paint { vec4 paint[]; };
+layout(set=1,binding=5,std430) buffer Coverage { uint maskBits[]; };
+layout(set=2,binding=0,std140) uniform Tile {
+    ivec4 area; // padded width, height, output origin x,y
+    int pad, levels, phase, cellSize;
+    ivec4 region;
+    int partial;
+    int building;
+    int stride;
+    int strandJobs;
+    ivec4 grid; // coarse field width, height, native origin
+    int spacing;
+    int checkpoint;
+    int pitch;
+    int expanded;
+};
+float number(uint i) { return uintBitsToFloat(data[i]); }
+vec4 over(vec4 dst,vec4 src,bool preserve) {
+    float a = src.a + dst.a*(1-src.a);
+    if (a<=0) return dst;
+    return vec4(mix(dst.rgb,src.rgb,src.a/a),preserve ? max(dst.a,src.a) : a);
+}
+
+float rectCoverage(vec2 q,float r,float aspect,float alpha,float corner,float hardness) {
+    float minor=r*aspect;
+    float profile=max(abs(q.x)/r,abs(q.y)/minor);
+    float c=minor*corner;
+    vec2 t=abs(q)-vec2(r,minor)+c;
+    float dist=length(max(t,vec2(0)))+min(max(t.x,t.y),0)-c;
+    if (corner>0.) profile=max(profile,1.+dist/minor);
+    float core=hardness*hardness;
+    float u=clamp((profile-core)/max(1.-core,0.0001),0.,1.);
+    float feather=hardness>=1. ? 1. : (exp(-4.*u*u)-exp(-4.))/(1.-exp(-4.));
+    return alpha*clamp(0.5-dist,0.,1.)*feather;
+}
+
+// Last position inside the four moving sides, traveling toward higher
+// opacity. The half-pixel inset also bounds the fully covered AA region.
+float coreEnd(vec2 q,vec2 h,float r,float dr,vec2 scale,float inset) {
+    vec4 limit=r*scale.xyxy-inset+vec4(q,-q);
+    vec4 rate=vec4(h,-h)-dr*scale.xyxy;
+    vec4 end=mix(vec4(1),limit/max(rate,vec4(1e-20)),greaterThan(rate,vec4(0)));
+    return min(min(end.x,end.y),min(end.z,end.w));
+}
+
+float dab(uint i,vec2 p,float hardness,float corner,bool rect) {
+    vec2 d = p-vec2(number(i),number(i+1));
+    float r=number(i+2), aspect=number(i+3), minor=r*aspect;
+    if (!rect && any(greaterThan(abs(d),vec2(r*1.5+1)))) return 0;
+    vec2 axis=vec2(number(i+4),number(i+5));
+    vec2 q=vec2(dot(d,axis),dot(d,vec2(-axis.y,axis.x)));
+    float dist;
+    if (rect) {
+        vec2 h=vec2(number(i+7),number(i+8));
+        float dr=number(i+9), da=number(i+10), a=number(i+6);
+        if (any(greaterThan(abs(q),abs(h)+(r+abs(dr))*vec2(1,aspect)+0.5))) return 0;
+        // In square tip space the closest point balances the two
+        // signed distances, clamped to the ends of the segment.
+        vec2 k=sign(h)*vec2(aspect,1);
+        float t=clamp(dot(q,k)/max(dot(h,k),1e-20),-1.,1.);
+        float value=rectCoverage(q-t*h,r+t*dr,aspect,a+t*da,corner,hardness);
+        if (corner>0. && dot(h,h)>0.) {
+            float radius=r+t*dr;
+            vec2 inset=radius*(vec2(1,aspect)-aspect*corner);
+            vec2 normal=vec2(h.y,-h.x);
+            vec2 offset=(dot(q,normal)>=0. ? 1. : -1.)*sign(normal)*inset;
+            float u=clamp(dot(q-offset,h)/dot(h,h),-1.,1.);
+            value=max(value,rectCoverage(q-u*h,r+u*dr,aspect,a+u*da,corner,hardness));
+        }
+        if (dr!=0. || da!=0. || corner>0.) {
+            value=max(value,rectCoverage(q+h,r-dr,aspect,a-da,corner,hardness));
+            value=max(value,rectCoverage(q-h,r+dr,aspect,a+da,corner,hardness));
+        }
+        // A pressure ramp can reach its strongest coverage between the
+        // closest point and the more opaque end. Intersect the four sides
+        // of the moving solid core in the direction of increasing opacity.
+        if (da!=0. && value<a+abs(da)) {
+            float dir=sign(da);
+            vec2 scale=vec2(1,aspect);
+            float core=hardness*hardness;
+            float end=coreEnd(q,dir*h,r,dir*dr,core*scale,0.);
+            if ((r-abs(dr))*aspect*(1.-core)<0.5)
+                end=min(end,coreEnd(q,dir*h,r,dir*dr,scale,0.5));
+            float u=dir*clamp(end,-1.,1.);
+            value=max(value,rectCoverage(q-u*h,r+u*dr,aspect,a+u*da,corner,hardness));
+        }
+        return value;
+    } else {
+        dist=length(vec2(q.x*number(i+3),q.y))-minor;
+    }
+    return number(i+6)*clamp((0.5-dist)/max(1.0,minor*(1-hardness)),0,1);
+}
+
+// The endpoint table is shared across the brush. Rotate and scale each
+// tip in registers instead of uploading a dense sequence of stamps.
+vec4 strandPoint(uint i,vec3 tip) {
+    vec2 axis=vec2(number(i+2),number(i+3));
+    vec2 p=vec2(number(i),number(i+1))+axis*tip.x+vec2(-axis.y,axis.x)*tip.y;
+    return vec4(p,number(i+4)*tip.z,number(i+5));
+}
+
+float profile(float x,float h) {
+    if (h>=1) return 1;
+    float u=clamp((x-h*h)/max(1.-h*h,0.0001),0.,1.);
+    return (exp(-4.*u*u)-0.018315639)/0.981684361;
+}
+
+vec4 segmentInfo(uint i,vec2 p,vec3 tip,float aspect,float angle,float h,
+                 float minimum,float mean,bool strand) {
+    vec4 a=strandPoint(i,tip),b=strandPoint(i+6,tip);
+    vec2 ab=b.xy-a.xy,q=p-a.xy;
+    if (any(greaterThan(abs(q-ab*0.5),abs(ab)*0.5+max(a.z,b.z)+0.75))) return vec4(0);
+    float inv=1./max(dot(ab,ab),1e-20);
+    float center=clamp(dot(q,ab)*inv,0.,1.);
+    float scale=1.;
+    mat2 basis=mat2(1);
+    if (aspect<1.) {
+        vec2 u=mix(vec2(number(i+2),number(i+3)),vec2(number(i+8),number(i+9)),center);
+        u=dot(u,u)>0 ? normalize(u) : vec2(1,0);
+        u=cos(angle)*u+sin(angle)*vec2(-u.y,u.x);
+        basis=mat2(aspect*u.x,-u.y,aspect*u.y,u.x);
+        vec2 motion=basis*ab;
+        center=clamp(dot(basis*q,motion)/max(dot(motion,motion),1e-20),0.,1.);
+        vec2 offset=basis*(q-ab*center);
+        if (length(offset)<0.0001) offset=vec2(-motion.y,motion.x);
+        if (dot(offset,offset)>0.) scale=length(normalize(offset)*vec2(aspect,1));
+    }
+    float radius=mix(a.z,b.z,center)*aspect;
+    float len=length(basis*ab);
+    float weight=min(len,radius)/max(2.*radius*mean,1e-8);
+    vec2 sum=vec2(0);
+    int samples=strand ? 4 : 1;
+    for (int s=0;s<samples;s++) {
+        vec2 v=q+(strand ? vec2(s&1,s>>1)*0.5-0.25 : vec2(0));
+        float raw=dot(v,ab)*inv;
+        float t=clamp(raw,0.,1.);
+        if (aspect<1.) t=clamp(dot(basis*v,basis*ab)/max(len*len,1e-20),0.,1.);
+        float r=mix(a.z,b.z,t)*aspect;
+        if (r<=0.) continue;
+        float d=length(basis*(v-ab*t));
+        float aa=strand ? scale*0.5 : 1.;
+        float cover=clamp(0.5+(r-d)/aa,0.,1.);
+        if (strand) cover-=clamp(0.5-(r+d)/aa,0.,1.);
+        float pressure=mix(a.w,b.w,t);
+        if (raw<0. || raw>1.) pressure=clamp(mix(a.w,b.w,raw),0.,raw<0. ? a.w : b.w);
+        float dist=strand ? min(d,max(0.,r-0.25*aa)) : d;
+        float f=profile(dist/r,h);
+        sum+=cover*mix(minimum,1.,pressure)*vec2(sqrt(max(f,0.)),f);
+    }
+    sum/=float(samples);
+    float limit=strand && sum.y>0. ? mix(minimum,1.,mix(a.w,b.w,center))*clamp(1.5-2.*radius/scale,0.,1.) : 0.;
+    return vec4(sum,limit,sum.y*weight);
+}
+
+vec2 tipCoverage(uint index,uint flags,uint k,inout uint cursor,uint end,vec2 p) {
+    uint table=data[index+4]+1;
+    uint sharedTips=flags>>16;
+    uint t=table+1+k*5;
+    vec3 tip=vec3(number(t),number(t+1),number(t+2));
+    vec4 info=vec4(0);
+    do {
+        uint refWord=data[cursor++];
+        uint i=refWord&0xffffffu;
+        uint last=i+6*((refWord>>24)&3);
+        for (;i<=last;i+=6) {
+            vec4 v=segmentInfo(i,p,tip,number(t+3),number(t+4),number(index+3),
+                               number(table-1),number(table),(flags&1024)!=0);
+            info.rgb=max(info.rgb,v.rgb);
+            info.a+=v.a;
+        }
+    } while (cursor<end && (sharedTips>0 || (data[cursor]>>26)==k));
+    return vec2(max(info.g,min(info.r,info.a)),info.b);
+}
+
+vec4 drawSegments(vec4 dst,uint index,uint cursor,uint count,vec2 p,uint flags,uint job) {
+    vec4 ink=unpackUnorm4x8(data[index+1]).abgr;
+    bool filterMask=(flags&32)!=0;
+    if (filterMask) ink.a=1.;
+    bool isolated=(flags&2048)!=0;
+    bool preserve=!filterMask && (isolated || (flags&4)!=0);
+    vec4 result=isolated ? vec4(0) : dst;
+    uint first=cursor,end=cursor+count;
+    uint sharedTips=flags>>16,tipIndex=0;
+    while (cursor<end) {
+        uint k=sharedTips>0 ? tipIndex : data[cursor]>>26;
+        vec2 contribution;
+        if (job<uint(strandJobs)) {
+            // Replay can resume inside a filter rectangle with a different
+            // workgroup origin. Use the original tile pixel within the bin.
+            uvec2 local=uvec2(p)%8u;
+            uint addr=uint(area.x*area.y)+(job*64+k)*128+2*(local.y*8+local.x);
+            contribution=vec2(uintBitsToFloat(maskBits[addr]),uintBitsToFloat(maskBits[addr+1]));
+            cursor=end;
+        } else contribution=tipCoverage(index,flags,k,cursor,end,p);
+        if (++tipIndex<sharedTips) cursor=first;
+        float alpha=ink.a*contribution.x;
+        if (alpha<=0.) continue;
+        if ((flags&2)!=0) result.a*=1.-alpha;
+        else {
+            float total=alpha+result.a*(1.-alpha);
+            result=over(result,vec4(ink.rgb,alpha),preserve);
+            if (preserve) result.a+=0.625*max(0.,min(total,contribution.y*ink.a)-result.a);
+        }
+    }
+    return isolated ? over(dst,result,false) : result;
+}
+
+bool intersectMasks(uint i,vec2 pixel,inout bool parity) {
+    uint header=data[i++];
+    uint masks=header&0x7fffffffu;
+    bool centered=(header>>31)!=0;
+    // Grid positions coincide with native pixel origins. Keep the
+    // half-pixel selection offset in native units on the reduced grid.
+    if (centered) pixel+=building!=0 ? 0.5/float(spacing) : 0.5;
+    vec2 q=(pixel-vec2(number(1),number(2)))*vec2(number(6),1);
+    vec2 p=mat2(number(3),number(4),-number(4),number(3))*q;
+    if (!centered) p=round(p*number(5))/number(5);
+    for (uint m=0;m<masks;++m) {
+        uint count=data[i++];
+        uint flags=data[i++];
+        bool inside=(flags&2)!=0 ? parity : (flags&1)!=0;
+        if (count==0xffffffffu) {
+            vec2 low=vec2(number(i),number(i+1)),high=vec2(number(i+2),number(i+3));
+            if (inside==(all(greaterThanEqual(p,low)) && all(lessThan(p,high)))) return false;
+            i+=4;
+            continue;
+        }
+        uint last=i;
+        if (count>0) i+=2;
+        for (uint j=0;j<count;j+=16) {
+            uint end=i+2+2*min(16u,count-j);
+            if (p.y>=number(i) && p.y<number(i+1)) {
+                vec2 b=vec2(number(last),number(last+1));
+                for (uint k=i+2;k<end;k+=2) {
+                    vec2 a=vec2(number(k),number(k+1));
+                    if ((a.y>p.y)!=(b.y>p.y) && a.x-p.x+(p.y-a.y)/(b.y-a.y)*(b.x-a.x)>0)
+                        inside=!inside;
+                    b=a;
+                }
+            }
+            last=end-2;
+            i=end;
+        }
+        if ((flags&4)!=0) parity=inside;
+        else if (!inside) return false;
+    }
+    return true;
+}
+
+bool selected(uint mask,ivec2 pixel) {
+    if ((mask>>31)!=0) return (maskBits[pixel.y*area.x+pixel.x] & (mask&0x7fffffffu))!=0;
+    bool parity=false;
+    return intersectMasks(mask,vec2(pixel),parity);
+}
+
+// Seven pigment bands, luminance weight, RGB correction and alpha.
+// Spectral.js portions Copyright (c) 2025 Ronald van Wijnen (MIT, see THIRD_PARTY_NOTICES.txt).
+// Coefficients and the spectral model are shared with brushes/pigment.h.
+struct Spectrum { vec4 lo, hi, color; };
+vec3 matching(uint i) { return vec3(number(56+i),number(63+i),number(70+i)); }
+Spectrum encode(vec4 v,bool spectral) {
+    Spectrum s=Spectrum(vec4(0),vec4(0),vec4(v.rgb*v.a,v.a));
+    if (!spectral || v.a<=0) return s;
+    vec3 c=mix(pow((v.rgb+0.055)/1.055,vec3(2.4)),v.rgb/12.92,lessThanEqual(v.rgb,vec3(0.04045)));
+    float w=min(c.r,min(c.g,c.b));
+    vec3 secondary=min(c.gbr,c.brg)-w;
+    vec3 primary=max(c-max(c.gbr,c.brg),vec3(0));
+    float weight=v.a*sqrt(max(0.025,dot(c,vec3(0.2126,0.7152,0.0722))));
+    s.hi.w=weight;
+    for (uint i=0;i<7;++i) {
+        float r=w*number(7+i)
+              +dot(secondary,vec3(number(14+i),number(21+i),number(28+i)))
+              +dot(primary,vec3(number(35+i),number(42+i),number(49+i)));
+        r=0.005+0.995*clamp(r,0,1);
+        float k=weight*(1-r)*(1-r)/(2*r);
+        if (i<4) s.lo[i]=k; else s.hi[i-4]=k;
+        c-=r*matching(i);
+    }
+    s.color.rgb=c*weight;
+    return s;
+}
+
+vec4 decode(Spectrum s,bool spectral) {
+    float alpha=clamp(s.color.a,0,1);
+    if (alpha<0.000001) return vec4(0);
+    if (!spectral) return vec4(clamp(s.color.rgb/alpha,0,1),alpha);
+    if (s.hi.w<=0.000001) return vec4(0,0,0,alpha);
+    vec3 c=s.color.rgb/s.hi.w;
+    for (uint i=0;i<7;++i) {
+        float k=max(0.0,i<4 ? s.lo[i] : s.hi[i-4])/s.hi.w;
+        c+=matching(i)/(1+k+sqrt(k*(k+2)));
+    }
+    c=clamp(c,0,1);
+    return vec4(mix(1.055*pow(c,vec3(1.0/2.4))-0.055,12.92*c,lessThanEqual(c,vec3(0.0031308))),alpha);
+}
+
+// Keep common layers local. Deep isolation scopes live in tile scratch
+// and survive filter submissions without enlarging every invocation.
+vec4 stack[9];
+// Borrow pigment storage first so root layers can still read shared fields. Keep the
+// horizontal pass and continuation in the ordinary scratch binding.
+vec4 suspended(int d,int n,int pos) {
+    if (expanded==0) return work[d*n+pos];
+    if (d<2) return pigment[d*n+pos];
+    if (d<4) return paint[(d-2)*n+pos];
+    return field[(d-4)*n+pos];
+}
+void suspendLayers(int n,int pos) {
+    for (int i=0;i<min(9,levels);i++) {
+        if (expanded==0) work[i*n+pos]=stack[i];
+        else if (i<2) pigment[i*n+pos]=stack[i];
+        else if (i<4) paint[(i-2)*n+pos]=stack[i];
+        else field[(i-4)*n+pos]=stack[i];
+    }
+}
+vec4 loadLayer(int d,int n,int pos) {
+    if (d<9) return stack[d];
+    return work[d*n+pos];
+}
+void storeLayer(int d,int n,int pos,vec4 v) {
+    if (d<9) stack[d]=v;
+    else work[d*n+pos]=v;
+}
+
+vec4 sampleField(int plane,vec2 q) {
+    ivec2 a=ivec2(floor(q));
+    vec2 f=fract(q);
+    int k=plane*grid.x*grid.y+a.y*grid.x+a.x;
+    return mix(mix(field[k],field[k+1],f.x),
+               mix(field[k+grid.x],field[k+grid.x+1],f.x),f.y);
+}
+
+#ifdef STROKE_PAGE
+// A single oversized brush owns the stream. Its two ordinary suspension
+// planes are free until the last page schedules the actual filter.
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,area.xy))) return;
+    int n=area.x*area.y,pos=p.y*area.x+p.x;
+    int meta=(expanded==0 ? levels*n : 0)+pos;
+    int cols=(area.x+cellSize-1)/cellSize;
+    int bin=(p.y/cellSize)*cols+p.x/cellSize;
+    uint index=78+uint(cols*((area.y+cellSize-1)/cellSize));
+    uint flags=data[index+2],part=data[index+7];
+    int depth=int(data[index])-128;
+    if (phase==0) {
+        for (int i=0;i<levels;i++) storeLayer(i,n,pos,vec4(0));
+        ivec2 q=p+area.zw-pad;
+        if (checkpoint==1 && all(greaterThanEqual(q,ivec2(0))) && all(lessThan(q,imageSize(canvas))))
+            stack[1]=paint[q.y*pitch+q.x];
+    } else {
+        for (int i=0;i<min(9,levels);i++) stack[i]=suspended(i,n,pos);
+    }
+    vec4 dst=loadLayer(depth,n,pos);
+    bool filterMask=(flags&32)!=0, isolated=(flags&2048)!=0;
+    vec4 result=(part&1)!=0 ? (isolated || filterMask ? vec4(0) : dst) : work[meta+n];
+    vec4 info=(part&2)!=0 ? vec4(0) : work[meta];
+    uint end=data[78+bin];
+    for (uint j=data[77+bin];j<end;++j) {
+        uint i=data[j];
+        if ((flags&512)!=0) {
+            uint t=index+8;
+            vec4 v=segmentInfo(i,vec2(p),vec3(number(t),number(t+1),number(t+2)),
+                number(t+3),number(t+4),number(index+3),number(t+5),number(t+6),(flags&1024)!=0);
+            info.rgb=max(info.rgb,v.rgb);
+            info.a+=v.a;
+        } else {
+            info.g=max(info.g,dab(i,vec2(p),number(index+3),number(index+4),(flags&1)!=0));
+        }
+    }
+    vec4 ink=unpackUnorm4x8(data[index+1]).abgr;
+    if ((part&4)!=0) {
+        float alpha=max(info.g,min(info.r,info.a))*(filterMask ? 1. : ink.a);
+        if ((flags&16)!=0 && info.g>0.) result=vec4(0);
+        else if ((flags&2)!=0) result.a*=1.-alpha;
+        else if (alpha>0.) {
+            bool preserve=!filterMask && (isolated || (flags&4)!=0);
+            float total=alpha+result.a*(1.-alpha);
+            result=over(result,vec4(ink.rgb,alpha),preserve);
+            if (preserve && (flags&512)!=0)
+                result.a+=0.625*max(0.,min(total,info.b*ink.a)-result.a);
+        }
+    }
+    if ((part&8)==0) {
+        work[meta]=info;
+        work[meta+n]=result;
+    } else {
+        uint mask=data[index+6];
+        bool accepted=mask==0 || selected(mask,p);
+        if (filterMask) work[meta]=vec4(end,index,(accepted || (flags&256)!=0) ? result.a*ink.a : 0.,accepted ? 0. : 1.);
+        else if (accepted) storeLayer(depth,n,pos,isolated ? over(dst,result,false) : result);
+    }
+    suspendLayers(n,pos);
+}
+#else
+void main() {
+    ivec2 id=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p=region.xy+id;
+    if (phase==9) {
+        uint job=gl_WorkGroupID.y,k=gl_WorkGroupID.x;
+        int cols=(area.x+7)/8;
+        uint table=data[77+cols*((area.y+7)/8)]+2*job;
+        uint start=data[table],brush=data[start]&0x7fffffffu;
+        int bin=int(data[table+1]);
+        ivec2 pixel=8*ivec2(bin%cols,bin/cols)+ivec2(gl_LocalInvocationID.xy);
+        uint flags=data[brush+2],cursor=start+3;
+        if (k>=(flags>>16)) return;
+        vec2 result=tipCoverage(brush,flags,k,cursor,start+3+data[start+2],vec2(pixel));
+        uint addr=uint(area.x*area.y)+(job*64+k)*128+2*gl_LocalInvocationIndex;
+        maskBits[addr]=floatBitsToUint(result.x);
+        maskBits[addr+1]=floatBitsToUint(result.y);
+        return;
+    }
+    if (phase==8) {
+        if (any(greaterThanEqual(p,area.xy))) return;
+        int index=p.y*area.x+p.x;
+        uint bit=data[7];
+        uint state=data[8]==2 ? 0 : maskBits[index];
+        bool parity=(state>>31)!=0;
+        bool accepted=data[8]!=1 || (state&bit)!=0;
+        if (accepted) accepted=intersectMasks(9,vec2(p),parity);
+        maskBits[index]=(state&~(bit|0x80000000u)) | (accepted ? bit : 0u)
+                        | (parity ? 0x80000000u : 0u);
+        return;
+    }
+    // Pack horizontal samples and vertical results side by side in the
+    // horizontal plane. Include both ends even on clipped edge tiles.
+    if (stride>1 && (phase==6 || phase==7)) {
+        ivec2 count=(region.zw-2)/stride+2;
+        if (id.x>=count.x || id.y>=(phase==6 ? region.w : count.y)) return;
+        ivec2 q=min(id*ivec2(stride,phase==6 ? 1 : stride),region.zw-1);
+        int n=area.x*area.y;
+        int pos=(q.y+region.y)*area.x+q.x+region.x;
+        int meta=(expanded==0 ? levels*n : 0);
+        int base=meta+n+region.y*area.x+region.x;
+        uint index=uint(work[meta+pos].y);
+        uint table=data[index+5];
+        int radius=int(data[table]);
+        vec4 sum=vec4(0);
+        if (phase==6) {
+            int depth=int(data[index])-128;
+            for (int j=max(-radius,-q.x);j<=min(radius,region.z-1-q.x);++j) {
+                vec4 v=suspended(depth,n,pos+j);
+                sum+=number(table+1+uint(abs(j)))*vec4(v.rgb*v.a,v.a);
+            }
+            work[base+id.y*area.x+id.x]=sum;
+        } else {
+            for (int j=max(-radius,-q.y);j<=min(radius,region.w-1-q.y);++j)
+                sum+=number(table+1+uint(abs(j)))*work[base+(q.y+j)*area.x+id.x];
+            work[base+id.y*area.x+count.x+id.x]=sum;
+        }
+        return;
+    }
+    if (any(greaterThanEqual(p,area.xy))) return;
+    int n=area.x*area.y, pos=p.y*area.x+p.x;
+    int meta=(expanded==0 ? levels*n : 0)+pos, horizontal=meta+n;
+    int cell=(p.y/cellSize)*((area.x+cellSize-1)/cellSize)+p.x/cellSize;
+    uint cursor=data[77+cell], end=data[78+cell];
+    if (phase==0) for (int i=9;i<levels;i++) work[i*n+pos]=vec4(0);
+    for (int i=0;i<9;i++) stack[i]=vec4(0);
+    ivec2 outPixel=p+area.zw-pad;
+    bool core=all(greaterThanEqual(p,ivec2(pad))) && all(lessThan(p,area.xy-pad));
+    // A filter can read across tile boundaries. Only writes are core-only.
+    if (phase==0 && checkpoint==1 && all(greaterThanEqual(outPixel,ivec2(0)))
+        && all(lessThan(outPixel,imageSize(canvas))))
+        stack[1]=paint[outPixel.y*pitch+outPixel.x];
+    uint consumed=0;
+    float coverage=0;
+    if (phase==4) {
+        for (int i=0;i<min(9,levels);i++) stack[i]=suspended(i,n,pos);
+    } else if (phase==3) {
+        vec4 state=work[meta];
+        cursor=uint(state.x);
+        consumed=uint(state.y);
+        coverage=state.z;
+        for (int i=0;i<min(9,levels);i++) stack[i]=suspended(i,n,pos);
+    } else if (phase!=0) {
+        vec4 state=work[meta];
+        cursor=uint(state.x);
+        uint index=uint(state.y), flags=data[index+2];
+        uint table=data[index+5];
+        int depth=int(data[index])-128, radius=int(data[table]);
+        bool spectral=(flags&64)!=0;
+        int size=region.z*region.w;
+        int local=(p.y-region.y)*region.z+p.x-region.x;
+        if (phase==5) {
+            Spectrum s=encode(work[depth*n+pos],true);
+            pigment[local+2*size]=s.lo;
+            pigment[local+3*size]=s.hi;
+            pigment[local+4*size]=s.color;
+            return;
+        }
+        Spectrum sum=Spectrum(vec4(0),vec4(0),vec4(0));
+        if (phase==1) {
+            for (int j=max(-radius,region.x-p.x);j<=min(radius,min(area.x,region.x+region.z)-1-p.x);++j) {
+                float tap=number(table+1+uint(abs(j)));
+                if (spectral) {
+                    sum.lo+=tap*pigment[local+2*size+j];
+                    sum.hi+=tap*pigment[local+3*size+j];
+                    sum.color+=tap*pigment[local+4*size+j];
+                } else {
+                    vec4 v=suspended(depth,n,pos+j);
+                    sum.color+=tap*vec4(v.rgb*v.a,v.a);
+                }
+            }
+            work[horizontal]=sum.color;
+            if (spectral) { pigment[local]=sum.lo; pigment[local+size]=sum.hi; }
+            return;
+        }
+        for (int i=0;i<min(9,levels);i++) stack[i]=suspended(i,n,pos);
+        if (state.z>0) {
+            if (stride>1) {
+                ivec2 count=(region.zw-2)/stride+2;
+                ivec2 cellIndex=min(id/stride,count-2);
+                ivec2 start=cellIndex*stride;
+                vec2 f=vec2(id-start)/vec2(min(ivec2(stride),region.zw-1-start));
+                int a=horizontal+(cellIndex.y-id.y)*area.x+count.x+cellIndex.x-id.x;
+                int b=a+area.x;
+                sum.color=mix(mix(work[a],work[a+1],f.x),mix(work[b],work[b+1],f.x),f.y);
+            } else for (int j=max(-radius,region.y-p.y);j<=min(radius,min(area.y,region.y+region.w)-1-p.y);++j) {
+                int k=horizontal+j*area.x;
+                float tap=number(table+1+uint(abs(j)));
+                sum.color+=tap*work[k];
+                if (spectral) {
+                    int row=local+j*region.z;
+                    sum.lo+=tap*pigment[row];
+                    sum.hi+=tap*pigment[row+size];
+                }
+            }
+            vec4 old=loadLayer(depth,n,pos);
+            if ((flags&128)!=0) {
+                if (old.a>0.0001) old.a=mix(old.a,clamp(sum.color.a,0.05,0.95),state.z);
+            } else {
+                Spectrum base=encode(old,false);
+                if (spectral) base=Spectrum(pigment[local+2*size],pigment[local+3*size],pigment[local+4*size]);
+                sum.lo=mix(base.lo,sum.lo,state.z);
+                sum.hi=mix(base.hi,sum.hi,state.z);
+                sum.color=mix(base.color,sum.color,state.z);
+                vec4 result=decode(sum,spectral);
+                // Pigment decoding is nonlinear. Store the change in
+                // premultiplied paint after decoding, retaining the native
+                // part of the input for partially covered pixels.
+                if ((flags&256)!=0) {
+                    vec4 before=vec4(old.rgb*old.a,old.a);
+                    vec4 after=vec4(result.rgb*result.a,result.a);
+                    stack[0]=after-(before-stack[0])*(1.-state.z);
+                    stack[1].x=mix(stack[1].x,1.,state.z);
+                }
+                old=result;
+            }
+            // Runs have a common mask. Extend the replacement field across
+            // its boundary for interpolation, but keep the source layer
+            // clipped for subsequent filters. Native playback tests the
+            // mask again, even for slivers narrower than a field cell.
+            if (state.w==0.) storeLayer(depth,n,pos,old);
+        }
+    }
+    uint lastMask=0;
+    bool inMask=false;
+    while (cursor<end) {
+        uint index=data[cursor++];
+        uint job=0xffffffffu;
+        if ((index>>31)!=0) {
+            index&=0x7fffffffu;
+            job=data[cursor++];
+        }
+        int depth=int(data[index]);
+        if (depth==257) {
+            int plane=2*int(data[index+1]);
+            field[plane*n+pos]=stack[0];
+            field[(plane+1)*n+pos]=stack[1];
+            stack[0]=stack[1]=vec4(0);
+        } else if (depth>=258) {
+            int target=depth-257;
+            uint mask=data[index+2];
+            if (mask!=0 && !selected(mask,p)) continue;
+            vec2 q=vec2(p+area.zw-pad-grid.zw)/float(spacing);
+            if (all(greaterThanEqual(q,vec2(0))) && all(lessThan(q,vec2(grid.xy-1)))) {
+                int plane=2*int(data[index+1]);
+                float weight=sampleField(plane+1,q).x;
+                if (weight>0.) {
+                    vec4 v=loadLayer(target,n,pos);
+                    v=vec4(v.rgb*v.a,v.a)*(1.-weight)+sampleField(plane,q);
+                    storeLayer(target,n,pos,v.a>0.000001 ? vec4(clamp(v.rgb/v.a,0,1),clamp(v.a,0,1)) : vec4(0));
+                }
+            }
+        } else if (depth<=128) {
+            vec4 layer=loadLayer(depth,n,pos);
+            if (checkpoint==2 && depth==1 && core) paint[outPixel.y*pitch+outPixel.x]=layer;
+            layer.a*=number(index+1);
+            uint action=data[index+2];
+            if (action==1u) {
+                storeLayer(depth,n,pos,layer);
+                continue;
+            }
+            vec4 parent=loadLayer(depth-1,n,pos);
+            storeLayer(depth-1,n,pos,action==2u ? over(layer,parent,false) : over(parent,layer,false));
+            storeLayer(depth,n,pos,vec4(0));
+        } else {
+            depth-=128;
+            uint flags=data[index+2];
+            float a=(flags&8)!=0 ? 1 : coverage;
+            uint count=data[cursor++];
+            if ((flags&512)!=0) {
+                uint mask=data[index+6];
+                if (mask!=0 && mask!=lastMask) {
+                    inMask=selected(mask,p);
+                    lastMask=mask;
+                }
+                bool filterMask=(flags&32)!=0;
+                bool accepted=mask==0 || inMask;
+                bool extendField=!accepted && (flags&256)!=0;
+                vec4 result=vec4(0);
+                if (accepted || extendField) {
+                    if (!filterMask) result=loadLayer(depth,n,pos);
+                    result=drawSegments(result,index,cursor,count,vec2(p),flags,job);
+                }
+                if (filterMask) {
+                    suspendLayers(n,pos);
+                    work[meta]=vec4(cursor+count,index,result.a*unpackUnorm4x8(data[index+1]).r,extendField ? 1. : 0.);
+                    return;
+                }
+                if (accepted) storeLayer(depth,n,pos,result);
+                cursor+=count;
+                continue;
+            }
+            uint stop=min(consumed+8192u,count);
+            for (uint j=consumed;j<stop && a<1;j++)
+                a=max(a,dab(data[cursor+j],vec2(p),number(index+3),number(index+4),(flags&1)!=0));
+            // Even a fully covered pixel must consume every scheduled
+            // continuation so that a later filter sees the right state.
+            if (stop<count) {
+                suspendLayers(n,pos);
+                work[meta]=vec4(cursor-2,stop,a,0);
+                return;
+            }
+            coverage=0;
+            consumed=0;
+            cursor+=count;
+            vec4 ink=unpackUnorm4x8(data[index+1]).abgr;
+            uint mask=data[index+6];
+            bool extendField=false;
+            if (a>0 && mask!=0) {
+                if (mask!=lastMask) {
+                    inMask=selected(mask,p);
+                    lastMask=mask;
+                }
+                if (!inMask) {
+                    extendField=(flags&256)!=0;
+                    if (!extendField) a=0;
+                }
+            }
+            ink.a*=a;
+            if ((flags&32)!=0) {
+                suspendLayers(n,pos);
+                work[meta]=vec4(cursor,index,ink.a,extendField ? 1. : 0.);
+                return;
+            }
+            vec4 dst=loadLayer(depth,n,pos);
+            if ((flags&16)!=0 && a>0) dst=vec4(0);
+            else if ((flags&2)!=0) dst.a*=1-ink.a;
+            else dst=over(dst,ink,(flags&4)!=0);
+            storeLayer(depth,n,pos,dst);
+        }
+    }
+    if (partial!=0) {
+        suspendLayers(n,pos);
+        return;
+    }
+    if (building!=0) return;
+    if (any(lessThan(p,ivec2(pad))) || any(greaterThanEqual(p,area.xy-pad))) return;
+    vec4 bg=unpackUnorm4x8(data[0]).abgr;
+    vec4 result=over(bg,stack[0],false);
+    if (result.a<=0) result=vec4(0);
+#ifndef HIGH_PRECISION
+    result=floor(clamp(result,0,1)*255.0+0.5)/255.0;
+#endif
+    imageStore(canvas,p+area.zw-pad,result);
+}
+#endif

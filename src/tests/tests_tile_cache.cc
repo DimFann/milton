@@ -3,7 +3,7 @@ test_tile_cache()
     setvbuf(stdout, NULL, _IONBF, 0);
     const int size = 768;
     const size_t bytes = (size_t)size * size * 4;
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Tile cache: cannot initialize SDL video: %s\n", SDL_GetError());
         return false;
     }
@@ -12,12 +12,12 @@ test_tile_cache()
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
-    SDL_Window* window = SDL_CreateWindow("Tile cache test", 0, 0, size, size,
+    SDL_Window* window = SDL_CreateWindow("Tile cache test", size, size,
                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Tile cache: cannot initialize OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -38,7 +38,7 @@ test_tile_cache()
     if ( !gpu_init(r, view, &milton.gui->picker) ) {
         fprintf(stderr, "Tile cache: cannot initialize renderer\n");
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return false;
@@ -257,6 +257,10 @@ test_tile_cache()
     add(upper, StrokeFlag_ERASER, {1, 1, 1}, 0.8f, 20, {350, 325}, {415, 450}, 1, 1);
     add(upper, StrokeFlag_BLUR, {1, 1, 1}, 0.9f, 48, {280, 390}, {490, 390}, 1, 1);
 
+    test_tile_core=128;
+    aligned("split output with full blur halo");
+    test_tile_core=CANVAS_TILE_SIZE;
+    gpu_clear_tile_cache(r);
     if ( draw_tiles("cold render") ) {
         check(r->tile_builds > 0 && r->tile_composites > 0, "cold render must build and composite tiles");
         check(!gpu_tile_cache_pending(r), "unlimited cold render must finish rebuilding");
@@ -577,6 +581,46 @@ test_tile_cache()
           "stationary redo rebuilds just the changed tile");
     read(tiled);
     check(memcmp(before, tiled, bytes) == 0, "stationary redo reproduces the warm tiled frame");
+
+    // Both edits change existing geometry without changing stroke order.
+    // Exercise the real input history path with a warm, stationary camera.
+    auto* selection=milton.selection;
+    for (int shift : {28,288,0}) {
+        if (shift==0) {
+            std::vector<LiquefySample> samples;
+            selection->liquefy_layer_id=upper->id;
+            LiquefyIndex lookup;
+            check(liquefy_batch(&milton,upper,{{raster_to_canvas(view,{160,150}),0,6.*view->scale}},
+                                8*view->scale,lookup,samples),"liquefy fixture must bend the stroke");
+            list_refresh_bounds(upper);
+            check(liquefy_finish(&milton),"record liquefy edit");
+        } else {
+            selection->active=true;
+            selection->layer_id=upper->id;
+            selection->n=1;
+            selection->items=(SelItem*)calloc(1,sizeof(SelItem));
+            selection->items[0].index=i32(upper->strokes.count-1);
+            sel_snapshot(&milton);
+            selection->cx+=shift*view->scale;
+            check(sel_apply(&milton),"move selection for history replay");
+            sel_deselect(&milton);
+        }
+        r->flags=RenderBackendFlags_NONE;
+        clip_scene();
+        gpu_render(r,0,0,size,size);
+        read(reference);
+        check(memcmp(before,reference,bytes)!=0,"geometry edit changes visible ink");
+        for (int action : {MiltonInputFlags_UNDO,MiltonInputFlags_REDO,MiltonInputFlags_UNDO}) {
+            history_action(action);
+            read(tiled);
+            check((r->flags & RenderBackendFlags_LOCAL_STROKE_HISTORY)
+                  && !(r->flags & RenderBackendFlags_NAVIGATION_PREVIEW)
+                  && r->tile_builds==(shift==288 ? 2 : 1) && r->tile_hits>0 && !gpu_tile_cache_pending(r),
+                  shift==0 ? "local liquefy undo/redo" : "local selection move undo/redo");
+            check(!memcmp(tiled,action==MiltonInputFlags_UNDO ? before : reference,bytes),
+                  "geometry undo/redo reproduces the exact warm image");
+        }
+    }
     history_action(MiltonInputFlags_UNDO);
     reset(&milton.canvas->redo_stack);
     clear_stroke_redo(&milton);
@@ -852,9 +896,9 @@ test_tile_cache()
     r->flags &= ~RenderBackendFlags_NAVIGATION_PREVIEW;
     r->tile_cache_unlimited = false;
     SDL_Event pending_key = {};
-    pending_key.type = SDL_KEYDOWN;
+    pending_key.type = SDL_EVENT_KEY_DOWN;
     pending_key.key.windowID = SDL_GetWindowID(window);
-    pending_key.key.keysym.sym = SDLK_SPACE;
+    pending_key.key.key = SDLK_SPACE;
     check(SDL_PushEvent(&pending_key) == 1, "input-priority test must queue a key event");
     clip_scene();
     gpu_render(r, 0, 0, size, size);
@@ -862,9 +906,9 @@ test_tile_cache()
           && r->tiles->display_preview && !r->tiles->can_build,
           "input arriving after polling must preempt even the first background tile job");
     SDL_Event queued_key = {};
-    check(SDL_PeepEvents(&queued_key, 1, SDL_GETEVENT, SDL_KEYDOWN, SDL_KEYDOWN) == 1
+    check(SDL_PeepEvents(&queued_key, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN) == 1
           && queued_key.key.windowID == pending_key.key.windowID
-          && queued_key.key.keysym.sym == SDLK_SPACE,
+          && queued_key.key.key == SDLK_SPACE,
           "background reconstruction must leave the key event intact for normal input handling");
     bool complete = false;
     bool saw_pending = false;
@@ -1021,7 +1065,7 @@ test_tile_cache()
     gpu_free_strokes(r, milton.canvas);
     gpu_release_data(r);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     fprintf(passed ? stdout : stderr, "Tile cache integration: %s\n", passed ? "passed" : "FAILED");

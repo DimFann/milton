@@ -1,3 +1,6 @@
+// Portions from upstream src/gui.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 color_button_as_rect(const ColorButton* button)
 {
     Rect rect = {};
@@ -473,7 +476,7 @@ gui_background_picker_press(MiltonGui* gui, v2i point, b32 can_open)
     if ( !gui || gui->hud_visible || !gui_picker_shown(gui) || !gui_point_hovers(gui, point) ) { return false; }
     if ( g.OpenPopupStack.Size > 0 ) {
         // ImGui would otherwise spend the whole press closing the popup.
-        const ImGuiPopupRef& top = g.OpenPopupStack.back();
+        const ImGuiPopupData& top = g.OpenPopupStack.back();
         if ( top.PopupId != gui->background_picker_popup_id ) { return false; }
         if ( top.Window && top.Window->Rect().Contains(ImVec2((f32)point.x, (f32)point.y)) ) { return false; }
         ImGui::ClosePopupToLevel(g.OpenPopupStack.Size - 1, false);

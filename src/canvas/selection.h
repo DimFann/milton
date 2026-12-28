@@ -10,6 +10,7 @@ struct StrokeMask;
 
 bool liquefy_active(const Milton* milton);
 bool liquefy_target_valid(const Milton* milton);
+u64 liquefy_refresh_deadline(const Milton* milton);
 bool liquefy_finish(Milton* milton);
 void liquefy_input(Milton* milton, const MiltonInput* input);
 
@@ -46,15 +47,15 @@ StrokeMask* selection_region(Milton* milton);
 const StrokeMask* selection_export_region(const Milton* milton);
 bool        selection_export_bounds(CanvasView* view, const StrokeMask* region, Rect* bounds);
 void        selection_clip_export(CanvasView* view, const StrokeMask* region, Rect bounds,
-                                  v2i resolution, u8* pixels, v4f background);
+                                  v2i resolution, u8* pixels, v4f background, i32 first_row=0, i32 rows=-1);
 void        selection_disarm_lasso(Milton* milton);  // Called when another tool is activated
 // Cursor the selection wants at the pointer: 0 = none (normal tool cursor), 1 = lasso, 2 = regular arrow.
 i32         selection_cursor(Milton* milton);
 b32         selection_take_dirty(Milton* milton);  // True once after an edit that should trigger a save
 
 // Undo/redo for HistoryElement_SELECTION_OP. Return false if there was nothing to do.
-b32         selection_undo_op(Milton* milton);
-b32         selection_redo_op(Milton* milton);
+b32         selection_undo_op(Milton* milton, bool* geometry_only = nullptr);
+b32         selection_redo_op(Milton* milton, bool* geometry_only = nullptr);
 void        selection_clear_redo(Milton* milton);
 
 // Drop all selection state (and op stacks). Used when a canvas is reset or loaded.

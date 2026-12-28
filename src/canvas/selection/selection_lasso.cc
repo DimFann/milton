@@ -32,7 +32,7 @@ sel_polygon_bridges(const v2l* points, i64 n)
 {
     if ( n < 3 ) { return NULL; }
     SelEdgeKey* keys = (SelEdgeKey*)malloc(sizeof(SelEdgeKey) * (size_t)n);
-    if ( !keys ) { milton_die_gracefully("Cannot allocate selection outline."); }
+    if ( !keys ) { milton_die_gracefully(loc(TXT_fatal_selection_outline)); }
     for ( i64 i = 0; i < n; ++i ) { keys[i] = SelEdgeKey{ points[i], points[(i + 1) % n] }; }
     qsort(keys, (size_t)n, sizeof(SelEdgeKey), sel_compare_edge_keys);
     u8* flags = NULL;
@@ -42,7 +42,7 @@ sel_polygon_bridges(const v2l* points, i64 n)
         if ( bsearch(&reverse, keys, (size_t)n, sizeof(SelEdgeKey), sel_compare_edge_keys) ) {
             if ( !flags ) {
                 flags = (u8*)calloc((size_t)n, 1);
-                if ( !flags ) { milton_die_gracefully("Cannot allocate selection outline."); }
+                if ( !flags ) { milton_die_gracefully(loc(TXT_fatal_selection_outline)); }
             }
             flags[i] = 1;
         }
@@ -181,7 +181,7 @@ sel_mask_side(StrokeMask* mask, StrokeMask* region)
 {
     if ( !region ) { return 0; }
     for ( ; mask; mask = mask->parent ) {
-        if ( mask->shape == region->shape ) { return mask->inverted ? -1 : 1; }
+        if ( sel_same_outline(mask,region) ) { return mask->inverted ? -1 : 1; }
     }
     return 0;
 }
@@ -289,6 +289,16 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
         if ( !in_bounds ) { ++new_index; continue; }
         i32 side = sel_mask_side(st->mask, s->region);
         if ( side == 0 ) { side = sel_lasso_footprint_side(st, poly, g, margin); }
+        if (side>=0 && s->region && (st->mask || side==0)) {
+            Rect inside=sel_paint_box(st);
+            if (!sel_clip_area(inside,st->mask,s->region)) side=-1;
+            else if (!side && st->mask) {
+                // Only skip a cut if the existing masks alone guarantee
+                // containment, including antialiasing at other zooms.
+                Rect outside=mask_unbounded_rect();
+                if (!sel_clip_area(outside,st->mask,s->region,true)) side=1;
+            }
+        }
         if ( side != 0 ) {
             if ( side > 0 ) {
                 if ( npicked == cap_picked ) { cap_picked *= 2; picked = (i32*)realloc(picked, sizeof(i32) * (size_t)cap_picked); }
@@ -328,9 +338,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
         b32 cur_in = false;
         b32 touched = false;
         b32 any_in = false;
-        double piece_phase = st->brush.bitmap_phase;
-        const double spacing = st->brush.bitmap ? bitmap_dab_spacing(st->brush.radius, st->brush.bitmap_spacing, st->brush.bitmap_draw_scale) : 0.0;
-        double segment_phase = piece_phase;
         auto break_piece = [&]() {
             if ( cur.n == 0 ) { return; }
             if ( cur.n >= 2 || st->num_points == 1 ) {
@@ -341,7 +348,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
                 }
                 CutPiece pc;
                 pc.n = cur.n;
-                pc.bitmap_phase = piece_phase;
                 pc.p = (v2l*)malloc(sizeof(v2l) * (size_t)cur.n);
                 pc.q = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
                 pc.angle = NULL;
@@ -349,7 +355,7 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
                 memcpy(pc.q, cur.q, sizeof(f32) * (size_t)cur.n);
                 if ( st->angles ) {
                     pc.angle = (f32*)malloc(sizeof(f32) * (size_t)cur.n);
-                    if ( !pc.angle ) { milton_die_gracefully("Cannot allocate lasso angles."); }
+                    if ( !pc.angle ) { milton_die_gracefully(loc(TXT_fatal_lasso_angles)); }
                     memcpy(pc.angle, cur.angle, sizeof(f32) * (size_t)cur.n);
                 }
                 piece_in[n_pieces] = cur_in;
@@ -376,12 +382,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
             double Bx = canvas_coordinate_difference(st->points[i + 1].x, g.origin.x);
             double By = canvas_coordinate_difference(st->points[i + 1].y, g.origin.y);
             double Dx = Bx - Ax, Dy = By - Ay;
-            const double phase_at_start = segment_phase;
-            double segment_length = 0.0;
-            if ( spacing ) {
-                segment_length = hypot(Dx, Dy);
-                segment_phase = bitmap_dab_phase(segment_phase, segment_length, spacing);
-            }
             double segment_extent = max(fabs(Dx), fabs(Dy));
             // A fixed parameter tolerance would discard small pieces of long segments.
             double t_epsilon = segment_extent > 0 ? min(1e-9, 0.25 / segment_extent) : 1e-9;
@@ -437,7 +437,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
                 if ( cur.n > 0 && in != cur_in ) { break_piece(); touched = true; }
                 if ( cur.n == 0 ) {
                     cur_in = in;
-                    if ( spacing ) { piece_phase = bitmap_dab_phase(phase_at_start, t0 * segment_length, spacing); }
                     cut_points_push(&cur, p0, q0, sel_angle_at(st, i, (f32)t0));
                 }
                 cut_points_push(&cur, p1, q1, sel_angle_at(st, i, (f32)t1));
@@ -471,7 +470,6 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
 
         for ( i32 pi = 0; pi < n_pieces; ++pi ) {
             Stroke ns_ = *st;
-            ns_.brush.bitmap_phase = pieces[pi].bitmap_phase;
             ns_.num_points = pieces[pi].n;
             ns_.points = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, v2l);
             ns_.pressures = arena_alloc_array(&milton->canvas->arena, pieces[pi].n, f32);
@@ -621,6 +619,10 @@ sel_pick_from_lasso(Milton* milton)
             for ( i64 e = 0; e < s->lasso.count && !hit; ++e ) {
                 hit = sel_mask_contains(st->mask, s->lasso.data[e]);
             }
+        }
+        if (hit && st->mask && s->region) {
+            Rect visible=sel_paint_box(st);
+            hit=sel_clip_area(visible,st->mask,s->region);
         }
         if ( hit ) { picked[npicked++] = (i32)si; }
     }

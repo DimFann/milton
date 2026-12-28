@@ -1,3 +1,6 @@
+// Portions from upstream src/persist.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 platform_settings_load(PlatformSettings* prefs)
 {
     b32 loaded = false;
@@ -206,7 +209,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     }
     loaded.perspective_snap_sample_index =
         clamp(loaded.perspective_snap_sample_index, 0, 3);
-    loaded.enable_bitmap_brushes = loaded.enable_bitmap_brushes == 1;
+    loaded.reserved_brush_byte = 0;
     if ( struct_size + missing * sizeof(Binding) <= offsetof(MiltonSettings, liquefy_fast_preview) ) {
         loaded.liquefy_fast_preview = 1;
     }
@@ -249,15 +252,12 @@ milton_settings_load(MiltonSettings* settings)
             PATH_CHAR backup[MAX_PATH] = TO_PATH_STR("user_settings.invalid.bin");
             platform_fname_at_config(backup, MAX_PATH);
             if ( !platform_move_file(settings_fname, backup) ) {
-                milton_die_gracefully("Could not preserve unreadable user settings. See milton.log.");
+                milton_die_gracefully(loc(TXT_fatal_settings_backup));
             }
-            platform_dialog("User settings were unreadable or incompatible. A copy was saved as "
-                            "user_settings.invalid.bin in the configuration folder. "
-                            "Milton will use defaults; see milton.log.",
-                            "Settings recovery");
+            platform_dialog(loc(TXT_settings_invalid), loc(TXT_settings_recovery));
         }
     } else if ( errno != ENOENT ) {
-        milton_die_gracefully("Could not open user settings. Check configuration folder permissions.");
+        milton_die_gracefully(loc(TXT_fatal_settings_open));
     }
     if ( !ok ) {
         milton_log("Warning: Failed to read settings file\n");
@@ -289,7 +289,6 @@ void milton_settings_save(MiltonSettings* settings)
     }
     if ( !ok ) {
         milton_log("Warning: could not correctly save settings file\n");
-        platform_dialog("Could not save user settings. The previous settings file was kept. "
-                        "See milton.log.", "Settings save error");
+        platform_dialog(loc(TXT_dialog_could_not_save_user_settings_the_previous_settings), loc(TXT_dialog_settings_save_error));
     }
 }

@@ -1,4 +1,4 @@
-// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
 #include "shaders.gen.h"
@@ -48,18 +48,30 @@ enum RenderElementFlags
     RenderElementFlags_BRISTLE              = 1<<13,
     RenderElementFlags_MORE_TIPS            = 1<<14,
     RenderElementFlags_BRISTLE_ISOLATED     = 1<<15,
+    RenderElementFlags_KEEP                 = 1<<16,
+    RenderElementFlags_UNDER                = 1<<17,
 };
 
 struct RenderMask
 {
-    GLuint  vbo;     // Triangle fans of the stroke's clip chain, relative to render_center.
+    static constexpr i32 page_size=65536;
+    GLuint* pages;
+    i32 page_count,page_capacity;
+    void release_pages() {
+        if (page_count) glDeleteBuffers(page_count,pages);
+        page_count=0;
+    }
     i32     enabled; // Non-zero: pixels are limited by the clip chain.
     i32     hidden;  // The clip chain excludes the whole stroke.
-    i32     levels;  // Fans in vbo; level k uses stencil bit k.
-    i32     ref;     // Stencil bits that must be set (non-inverted levels); the others must be clear.
-    i32     first[STROKE_MASK_MAX_DEPTH];
-    i32     count[STROKE_MASK_MAX_DEPTH];
+    struct Fan { i32 page,first,count; bool inverted; };
+    i32 inverse_start;
+    i32 levels, capacity;
+    Fan* fans;  // Owned by the render element arena.
+    i32 ref;    // Expected stencil value for short chains.
 };
+
+// Four vertices per segment. Rebase the attributes at each 16-bit index page.
+static constexpr int stroke_page_segments = 1 << 14;
 
 struct RenderElement
 {
@@ -92,8 +104,6 @@ struct RenderElement
         struct {  // For when element is a stroke.
             v4f     color;
             i64     radius;
-            const BitmapTip* bitmap;
-            f32     bitmap_spacing;
             f32     min_opacity;
             f32     hardness;
             i32     shape;
@@ -122,7 +132,7 @@ struct StrokeShaderLocations
     GLint u_brush_color, u_radius, u_shape, u_dynamic_angle;
     GLint u_size_pressure, u_size_min, u_shape_axis, u_shape_aspect, u_corner_radius;
     GLint u_use_pressure, u_use_distance, u_master_alpha, u_opacity_min, u_hardness;
-    GLint u_from_info, u_aa_rim, u_bristle, u_bitmap_tip, u_bitmap_tip_size, u_bitmap_spacing, u_use_bitmap;
+    GLint u_from_info, u_aa_rim, u_bristle;
 };
 
 static void
@@ -150,10 +160,6 @@ cache_stroke_shader_locations(GLuint program, StrokeShaderLocations* loc)
     loc->u_from_info = glGetUniformLocation(program, "u_from_info");
     loc->u_aa_rim = glGetUniformLocation(program, "u_aa_rim");
     loc->u_bristle = glGetUniformLocation(program, "u_bristle");
-    loc->u_bitmap_tip = glGetUniformLocation(program, "u_bitmap_tip");
-    loc->u_bitmap_tip_size = glGetUniformLocation(program, "u_bitmap_tip_size");
-    loc->u_bitmap_spacing = glGetUniformLocation(program, "u_bitmap_spacing");
-    loc->u_use_bitmap = glGetUniformLocation(program, "u_use_bitmap");
 }
 
 struct StrokePatch
@@ -197,23 +203,40 @@ struct GroupRenderTextures
 };
 
 struct CanvasTileCache;
+static bool tile_interrupted(CanvasTileCache* cache);
 struct CanvasWorker;
 static void canvas_worker_invalidate(RenderBackend* r);
 static bool canvas_worker_has_result(RenderBackend* r);
 
-struct BitmapTipTexture
-{
-    u32 serial;
-    GLuint texture;
-};
+struct PortableCanvas;
+static void portable_invalidate(RenderBackend* r);
+static bool portable_sample(RenderBackend* r);
 
+// Selection indices are sorted in stroke-list order. Keep a separate
+// cursor for each layer traversal, including clipped/skipped buckets.
+static bool moving_stroke(const Selection* s,const Layer* layer,i64 index,int& cursor)
+{
+    if (!s || s->layer_id!=layer->id) return false;
+    while (cursor<s->n && s->items[cursor].index<index) ++cursor;
+    return cursor<s->n && s->items[cursor].index==index;
+}
 struct RenderBackend
 {
-    BitmapTipTexture bitmap_textures[8];
-    u32 bitmap_texture_next;
+    bool portable_canvas;
+    bool portable_precision;
+    bool portable_pending;
+    PortableCanvas* portable;
+    PortableCanvas* video_surface;
+    Selection* moving;  // Borrowed on the editor thread only. Worker snapshots own their strokes.
+    GLuint moving_texture;
+    CanvasView moving_view;
+    bool moving_visible;
     CanvasWorker* canvas_worker;
     bool background_context;
-    SDL_atomic_t* cancel_generation;
+    CanvasTileCache* poll_cache;
+    mutable unsigned poll_counter;
+    mutable bool tile_aborted;
+    SDL_AtomicInt* cancel_generation;
     int request_generation;
     CanvasTileCache* tiles;
     Arena* tile_arena;
@@ -289,8 +312,6 @@ struct RenderBackend
 
     u32 imm_flags;  // ImmediateFlag
     bool brush_outline_visible;
-    bool brush_outline_bitmap;
-    BitmapTipTexture brush_outline_tip;
 
     // Objects used in rendering.
     GLint color_format;
@@ -353,7 +374,7 @@ struct RenderBackend
         CanvasView view;
         v2i saved_size;
         u32 started, completed;
-        bool started_fade, visible, presented;
+        bool started_fade, visible, presented, replay_pending;
     } opening;
 
     v3f background_color;
@@ -382,7 +403,11 @@ struct RenderBackend
 static bool
 gpu_render_cancelled(const RenderBackend* r)
 {
-    return r->cancel_generation && r->request_generation < SDL_AtomicGet(r->cancel_generation);
+    if (r->poll_cache) {
+        if ((r->poll_counter++ & 31u)==0) r->tile_aborted |= tile_interrupted(r->poll_cache);
+        if (r->tile_aborted) return true;
+    }
+    return r->cancel_generation && r->request_generation < SDL_GetAtomicInt(r->cancel_generation);
 }
 
 enum GLVendor
@@ -467,13 +492,19 @@ get_render_element(RenderHandle handle)
     return e;
 }
 
+static void
+gpu_default_budgets(RenderBackend* p)
+{
+    p->stroke_budget = 128ULL * 1024 * 1024;
+    p->minimum_open_animation = true;
+    p->navigation_cache_budget = 512ULL * 1024 * 1024;
+}
+
 RenderBackend*
 gpu_allocate_render_backend(Arena* arena)
 {
     RenderBackend* p = arena_alloc_elem(arena, RenderBackend);
-    p->stroke_budget = 128ULL * 1024 * 1024;
-    p->minimum_open_animation = true;
-    p->navigation_cache_budget = 512ULL * 1024 * 1024;
+    gpu_default_budgets(p);
     return p;
 }
 
@@ -584,12 +615,17 @@ gpu_upload_picker(RenderBackend* r, GLuint program, GLuint vbo, GLuint vbo_norm,
 void
 gpu_update_picker(RenderBackend* r, ColorPicker* picker)
 {
+    if (r->portable_canvas) return;
     gpu_upload_picker(r, r->picker_program, r->vbo_picker, r->vbo_picker_norm, picker, false);
 }
 
 void
 gpu_update_hud_picker(RenderBackend* r, ColorPicker* picker)
 {
+    if (r->portable_canvas) {
+        if (picker) draw_sdl_picker(ImGui::GetForegroundDrawList(),*picker,true);
+        return;
+    }
     r->hud_picker_visible = picker != NULL;
     if ( !picker ) { return; }
     if ( r->vbo_hud_picker == 0 ) {
@@ -666,5 +702,28 @@ GL_DEBUG_CALLBACK(milton_gl_debug_callback)
         case GL_DEBUG_SOURCE_APPLICATION: {
             milton_log("[OpenGl Debug message (severity: %d)]: %s\n", severity, message);
         } break;
+    }
+}
+
+// Compare magnification and minification symmetrically. A recent overview
+// must not obscure a cached image close to the requested resolution.
+static double canvas_scale_error(double source,double target)
+{
+    return source>target ? source/target : target/source;
+}
+
+// The small list of intersecting views is already in recency order.
+// Preserve that order for equal resolutions.
+template<class T,class Before>
+static void canvas_order_views(std::vector<T>& views,Before before)
+{
+    for (size_t i=1;i<views.size();++i) {
+        T entry=views[i];
+        size_t j=i;
+        while (j && before(entry,views[j-1])) {
+            views[j]=views[j-1];
+            --j;
+        }
+        views[j]=entry;
     }
 }

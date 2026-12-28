@@ -4,6 +4,7 @@
 uniform sampler2D u_canvas;
 uniform vec2 u_screen_size;
 uniform int u_dither_output;
+uniform vec4 u_export_transform;
 
 vec4 FxaaPixelShader(
     vec2 pos,
@@ -32,11 +33,12 @@ main()
     float ph = 1 / u_screen_size.y;
     vec2 coord = gl_FragCoord.xy / u_screen_size;
 
+    if (u_export_transform.x>0.0) coord=gl_FragCoord.xy*u_export_transform.xy+u_export_transform.zw;
     out_color = texture(u_canvas, coord, 0);
     out_color.rgb = FxaaPixelShader(
         // Use noperspective interpolation here (turn off perspective interpolation).
         // {xy} = center of pixel
-        gl_FragCoord.xy / u_screen_size, // FxaaFloat2 pos,
+        coord, // FxaaFloat2 pos,
         //
         // Used only for FXAA Console, and not used on the 360 version.
         // Use noperspective interpolation here (turn off perspective interpolation).

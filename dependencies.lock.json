@@ -1,0 +1,12 @@
+{
+  "SDL3": {
+    "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.zip",
+    "commit": "4efb4a0d95e8187a77f2574d197e6843e483c5bf",
+    "sha256": "a1835e60125cce9a84ebc6f8cc45895b548d6d4303ff6a35567440b21d3d0fe8"
+  },
+  "imgui": {
+    "url": "https://codeload.github.com/ocornut/imgui/zip/1ddd7ee13d12cf2663ca175141e38398fab39711",
+    "commit": "1ddd7ee13d12cf2663ca175141e38398fab39711",
+    "sha256": "899ad58f468c6a931220eb14f325d8fb09e4bdbf3a001afa76855523d1b0dc4e"
+  }
+}

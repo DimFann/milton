@@ -31,20 +31,16 @@ win32_unhandled_exception(EXCEPTION_POINTERS* exception)
             dump_error = GetLastError();
         }
     }
-    wchar_t message[1024] = {};
-    if ( dumped ) {
-        _snwprintf(message, array_count(message) - 1,
-                   L"Milton encountered an unexpected error (0x%08lx).\n\n"
-                   L"Crash dump:\n%s\n\nLog:\n%s\n\nClick OK to close.",
-                   (unsigned long)code, g_win32_dump_path, g_win32_log_path);
+    wchar_t message[1024] = {}, format[512] = {}, title[128] = {};
+    MultiByteToWideChar(CP_UTF8,0,loc(TXT_fatal_crash_title),-1,title,array_count(title));
+    MultiByteToWideChar(CP_UTF8,0,loc(dumped ? TXT_fatal_crash_dump : TXT_fatal_crash_no_dump),
+                        -1,format,array_count(format));
+    if (dumped) {
+        _snwprintf(message,array_count(message)-1,format,(unsigned long)code,g_win32_dump_path,g_win32_log_path);
     } else {
-        _snwprintf(message, array_count(message) - 1,
-                   L"Milton encountered an unexpected error (0x%08lx).\n\n"
-                   L"Could not write a crash dump (Windows error %lu).\n"
-                   L"Log:\n%s\n\nClick OK to close.",
-                   (unsigned long)code, (unsigned long)dump_error, g_win32_log_path);
+        _snwprintf(message,array_count(message)-1,format,(unsigned long)code,(unsigned long)dump_error,g_win32_log_path);
     }
-    MessageBoxW(NULL, message, L"Milton crash", MB_OK | MB_ICONERROR | MB_TASKMODAL);
+    MessageBoxW(NULL,message,title,MB_OK | MB_ICONERROR | MB_TASKMODAL);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 

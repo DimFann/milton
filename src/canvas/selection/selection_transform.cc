@@ -3,7 +3,7 @@
 static void
 box_to_canvas(Selection* s, double ux, double uy, double* ox, double* oy)
 {
-    double cs = cos(s->theta), sn = sin(s->theta);
+    double cs = cos(s->box_angle+s->theta), sn = sin(s->box_angle+s->theta);
     double lx = s->h0x * s->sx * ux;
     double ly = s->h0y * s->sy * uy;
     *ox = s->cx + lx * cs - ly * sn;
@@ -53,7 +53,7 @@ sel_begin_drag(Milton* milton, v2l cur_raster, v2l m)
     }
 
     // Inside the box: translate. Outside: rotate.
-    double cs = cos(s->theta), sn = sin(s->theta);
+    double cs = cos(s->box_angle+s->theta), sn = sin(s->box_angle+s->theta);
     double rx = s->drag_mx - s->cx, ry = s->drag_my - s->cy;
     double lx = rx * cs + ry * sn;
     double ly = -rx * sn + ry * cs;
@@ -91,14 +91,14 @@ sel_update_drag(Milton* milton, v2l cur_raster)
         s->theta = s->s_theta + (a - s->rot_start);
     }
     else {
-        double cs = cos(s->theta), sn = sin(s->theta);
+        double cs = cos(s->box_angle+s->theta), sn = sin(s->box_angle+s->theta);
         double rx = mx - s->anchor_x, ry = my - s->anchor_y;
         double dx = rx * cs + ry * sn;
         double dy = -rx * sn + ry * cs;
         double nsx = s->s_sx, nsy = s->s_sy;
         if ( s->hx != 0 ) { nsx = max(0.02, s->hx * dx / (2.0 * s->h0x)); }
         if ( s->hy != 0 ) { nsy = max(0.02, s->hy * dy / (2.0 * s->h0y)); }
-        if ( s->hx != 0 && s->hy != 0 && (SDL_GetModState() & KMOD_SHIFT) ) {
+        if ( s->hx != 0 && s->hy != 0 && (SDL_GetModState() & SDL_KMOD_SHIFT) ) {
             double f = max(nsx / s->s_sx, nsy / s->s_sy);
             nsx = s->s_sx * f;
             nsy = s->s_sy * f;
@@ -156,7 +156,7 @@ sel_distant_point_definitely_outside(Selection* s, v2l point)
     double x = fabs(canvas_coordinate_difference(point.x, s->origin.x));
     double y = fabs(canvas_coordinate_difference(point.y, s->origin.y));
     double extent = fabs(s->h0x * s->sx) + fabs(s->h0y * s->sy);
-    double cs = cos(s->theta), sn = sin(s->theta);
+    double cs = cos(s->box_angle+s->theta), sn = sin(s->box_angle+s->theta);
     return (x > limit || y > limit)
            && fabs(s->cx) + extent <= limit * 0.5
            && fabs(s->cy) + extent <= limit * 0.5

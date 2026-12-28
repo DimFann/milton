@@ -14,6 +14,7 @@ static constexpr u32 MLT_VERSION_BITMAP_CONTROLS = 16;
 static constexpr u32 MLT_VERSION_BITMAP_DRAW_SCALE = 17;
 static constexpr u32 MLT_VERSION_ROUNDED_RECT = 18;
 static constexpr u32 MLT_VERSION_SPECKLE_MAPS = 19;
+static constexpr u32 MLT_VERSION_MERGE_PROGRAM = 20;
 static constexpr u32 MLT_RESOLUTION_LEGACY = 1;
 // Deep documents use this many canvas units for each legacy unit.
 static constexpr u32 MLT_RESOLUTION_DEEP = 256;
@@ -40,7 +41,6 @@ PATH_CHAR* milton_get_last_canvas_fname();
 void milton_load(Milton* milton, b32 confirm_upgrade = true, b32 upgrade_resolution = true);
 u64 milton_save(Milton* milton);
 
-void milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h);
 
 b32  platform_settings_load(PlatformSettings* prefs);
 void platform_settings_save(PlatformSettings* prefs);

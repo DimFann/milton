@@ -1,3 +1,13 @@
+// The main loop starts the job after the current ImGui frame is presented.
+struct PendingImageExport {
+    PATH_CHAR* path;
+    Rect bounds;
+    v2i size;
+    float alpha;
+    const StrokeMask* selection;
+};
+static PendingImageExport pending_image;
+
 static v2i
 export_linked_resolution(v2l extent, v2i limits, i32 axis, i64 requested)
 {
@@ -32,7 +42,7 @@ gui_export_resolution(Exporter* exporter, v2l extent, v2i limits)
     if ( exporter->resolution.w == 0 ) { return false; }
 
     ImGui::TextUnformatted(loc(TXT_final_image_resolution));
-    const char* labels[] = {"Width (px)", "Height (px)"};
+    const char* labels[] = {loc(TXT_ui_width_px), loc(TXT_ui_height_px)};
     for ( i32 i = 0; i < 2; ++i ) {
         char* value = exporter->resolution_text[i];
         size_t capacity = sizeof(exporter->resolution_text[i]);
@@ -53,10 +63,10 @@ gui_export_resolution(Exporter* exporter, v2l extent, v2i limits)
     }
 
     bool halve = ImGui::Button("-##export_resolution");
-    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Half resolution"); }
+    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_half_resolution)); }
     ImGui::SameLine();
     bool double_size = ImGui::Button("+##export_resolution");
-    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Double resolution"); }
+    if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_double_resolution)); }
     if ( halve || double_size ) {
         axis = exporter->resolution_axis;
         i64 value = exporter->resolution.d[axis];

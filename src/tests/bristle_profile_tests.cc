@@ -30,8 +30,8 @@ profile_bristle_zoom(Milton* m, SDL_Window* window)
         u64 last_frame = SDL_GetPerformanceCounter();
         int generation = worker->requested_generation;
         int frames = 1;
-        while ( SDL_AtomicGet(&worker->completed) != generation ) {
-            if ( SDL_AtomicGet(&worker->status) < 0 || canvas_profile_elapsed(start) > 15000 ) { return false; }
+        while ( SDL_GetAtomicInt(&worker->completed) != generation ) {
+            if ( SDL_GetAtomicInt(&worker->status) < 0 || canvas_profile_elapsed(start) > 15000 ) { return false; }
             SDL_Delay(4);
             double elapsed = frame();
             worst = max(worst, elapsed);
@@ -92,7 +92,6 @@ profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample
     if ( milton_brush_smoothing_enabled(milton) ) { milton_toggle_brush_smoothing(milton); }
     library.bristles = *sample->bristles;
     milton->brushes[BrushEnum_PEN] = sample->brush;
-    milton->brushes[BrushEnum_PEN].bitmap = NULL;
     milton->brush_sizes[BrushEnum_PEN] = max(1, (int)round((double)sample->brush.radius / view->scale));
     milton_update_brushes(milton);
     if ( !gpu_start_canvas_worker(r, window) ) {
@@ -102,7 +101,7 @@ profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample
         return false;
     }
     CanvasWorker* worker = r->canvas_worker;
-    SDL_AtomicSet(&worker->disable_peripheral, 1);
+    SDL_SetAtomicInt(&worker->disable_peripheral, 1);
     auto update = [&](const v2l* points, int count, int flags) {
         MiltonInput input = {};
         input.mode_to_set = MiltonMode::MODE_COUNT;
@@ -121,9 +120,9 @@ profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample
     };
     auto wait = [&](int generation) {
         u32 start = SDL_GetTicks();
-        while ( SDL_AtomicGet(&worker->completed) != generation && SDL_AtomicGet(&worker->status) > 0
+        while ( SDL_GetAtomicInt(&worker->completed) != generation && SDL_GetAtomicInt(&worker->status) > 0
                 && (u32)(SDL_GetTicks() - start) < 15000 ) { SDL_Delay(1); }
-        return SDL_AtomicGet(&worker->completed) == generation;
+        return SDL_GetAtomicInt(&worker->completed) == generation;
     };
     if ( const char* history = getenv("MILTON_PROFILE_UNDO") ) {
         milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
@@ -173,9 +172,9 @@ profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample
         for ( int i = n-1; ok && i >= 0; --i ) { ok = change(MiltonInputFlags_UNDO, "undo", i); }
         for ( int i = 0; ok && i < n; ++i ) { ok = change(MiltonInputFlags_REDO, "redo", i); }
         if ( ok ) {
-            SDL_AtomicSet(&worker->hold, 1);
+            SDL_SetAtomicInt(&worker->hold, 1);
             for ( int i = 1; i < n; ++i ) { update(nullptr, 0, MiltonInputFlags_UNDO); }
-            SDL_AtomicSet(&worker->hold, 0);
+            SDL_SetAtomicInt(&worker->hold, 0);
             ok = change(MiltonInputFlags_UNDO, "burst", 0);
         }
         gpu_stop_canvas_worker(r);
@@ -185,18 +184,18 @@ profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample
     }
     auto wait_for_idle_preview = [&]() {
         u32 start = SDL_GetTicks();
-        while ( SDL_AtomicGet(&worker->rendering) && (u32)(SDL_GetTicks() - start) < 5000 ) { SDL_Delay(1); }
-        while ( !SDL_AtomicGet(&worker->rendering) && (u32)(SDL_GetTicks() - start) < 5000 ) { SDL_Delay(1); }
-        return SDL_AtomicGet(&worker->rendering) != 0;
+        while ( SDL_GetAtomicInt(&worker->rendering) && (u32)(SDL_GetTicks() - start) < 5000 ) { SDL_Delay(1); }
+        while ( !SDL_GetAtomicInt(&worker->rendering) && (u32)(SDL_GetTicks() - start) < 5000 ) { SDL_Delay(1); }
+        return SDL_GetAtomicInt(&worker->rendering) != 0;
     };
     u64 cold_started = SDL_GetPerformanceCounter();
     double cold_foreground = update(NULL, 0, 0);
     int cold_generation = worker->requested_generation;
     u32 entered_at = SDL_GetTicks();
-    while ( SDL_AtomicGet(&worker->entered) != cold_generation && SDL_AtomicGet(&worker->status) > 0
+    while ( SDL_GetAtomicInt(&worker->entered) != cold_generation && SDL_GetAtomicInt(&worker->status) > 0
             && (u32)(SDL_GetTicks() - entered_at) < 5000 ) { SDL_Delay(1); }
     fprintf(stdout, "Cold initial frame: foreground %.2f ms, GPU complete %.2f ms, worker active %d\n",
-            cold_foreground, canvas_profile_elapsed(cold_started), SDL_AtomicGet(&worker->rendering));
+            cold_foreground, canvas_profile_elapsed(cold_started), SDL_GetAtomicInt(&worker->rendering));
     platform.is_pointer_down = true;
     v2l cold_point = canvas_to_raster(view, sample->points[0]);
     u64 cold_input_started = SDL_GetPerformanceCounter();
@@ -263,7 +262,7 @@ profile_bristle_latency(Milton* milton, SDL_Window* window, const Stroke* sample
         }
         if ( !passed ) { break; }
         platform.is_pointer_down = false;
-        SDL_AtomicSet(&worker->disable_peripheral, 0);
+        SDL_SetAtomicInt(&worker->disable_peripheral, 0);
         i64 before = milton->canvas->working_layer->strokes.count;
         u64 start = SDL_GetPerformanceCounter();
         double foreground = update(NULL, 0, MiltonInputFlags_END_STROKE);

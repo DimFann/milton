@@ -124,7 +124,7 @@ selection_tick(Milton* milton, MiltonInput const* input)
     // Ctrl+drag on an area starts a Ctrl+T transform and drags its gizmo right away.
     SDL_Keymod press_mods = SDL_GetModState();
     b32 ctrl_transform = !s->xform_mode && !s->active && s->region
-                         && (press_mods & KMOD_CTRL) && !(press_mods & KMOD_ALT);
+                         && (press_mods & SDL_KMOD_CTRL) && !(press_mods & SDL_KMOD_ALT);
 
     b32 rejected = false;
     switch ( s->state ) {
@@ -165,8 +165,8 @@ selection_tick(Milton* milton, MiltonInput const* input)
                 if ( s->armed ) {
                     // Shift adds to the area and Alt removes from it; a plain drag replaces it.
                     SDL_Keymod mods = SDL_GetModState();
-                    s->lasso_op = (mods & KMOD_SHIFT) ? SelLasso_ADD
-                                  : (mods & KMOD_ALT) ? SelLasso_SUBTRACT : SelLasso_REPLACE;
+                    s->lasso_op = (mods & SDL_KMOD_SHIFT) ? SelLasso_ADD
+                                  : (mods & SDL_KMOD_ALT) ? SelLasso_SUBTRACT : SelLasso_REPLACE;
                     reset(&s->lasso);
                     push(&s->lasso, c);
                     s->last_lasso_raster = v2f{(f32)cur.x, (f32)cur.y};
@@ -363,7 +363,7 @@ sel_overlay_path(ImDrawList* dl, CanvasView* view, const v2l* points, i64 count,
     if ( capacity < sampled ) {
         free(pts);
         pts = (ImVec2*)malloc(sizeof(ImVec2) * (size_t)sampled);
-        if ( !pts ) { milton_die_gracefully("Cannot allocate selection overlay points."); }
+        if ( !pts ) { milton_die_gracefully(loc(TXT_fatal_selection_points)); }
         capacity = sampled;
     }
     b32 normal = true;
@@ -382,8 +382,8 @@ sel_overlay_path(ImDrawList* dl, CanvasView* view, const v2l* points, i64 count,
         if ( n == 1 && single_radius > 0 ) {
             dl->AddCircle(pts[0], single_radius, color, 12, width);
         } else if ( n > 1 ) {
-            if ( under_width > 0 ) { dl->AddPolyline(pts, (int)n, under_color, closed, under_width); }
-            dl->AddPolyline(pts, (int)n, color, closed, width);
+            if ( under_width > 0 ) { dl->AddPolyline(pts, (int)n, under_color, under_width, closed ? ImDrawFlags_Closed : ImDrawFlags_None); }
+            dl->AddPolyline(pts, (int)n, color, width, closed ? ImDrawFlags_Closed : ImDrawFlags_None);
         }
         return;
     }
@@ -506,7 +506,7 @@ selection_draw_overlay(Milton* milton)
     Selection* s = milton->selection;
     CanvasView* view = milton->view;
     f32 ui = milton->gui->scale;
-    ImDrawList* dl = ImGui::GetOverlayDrawList();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
 
     const ImU32 dark = IM_COL32(0, 0, 0, 220);
     const ImU32 light = IM_COL32(255, 255, 255, 230);
@@ -553,33 +553,33 @@ selection_draw_overlay(Milton* milton)
             }
         }
         if ( s->toast_until && (i32)(s->toast_until - SDL_GetTicks()) > 0 ) {
-            char msg[64];
+            char msg[256];
             if ( s->toast_n == -12 ) {
-                snprintf(msg, sizeof(msg), "Membrane needs a completed view of the canvas");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_membrane_wait));
             } else if ( s->toast_n == -11 ) {
-                snprintf(msg, sizeof(msg), "Membrane selection exceeds size or precision limits");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_membrane_limit));
             } else if ( s->toast_n == -10 ) {
-                snprintf(msg, sizeof(msg), "Cannot fill a hidden layer");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_fill_hidden));
             } else if ( s->toast_n == -9 ) {
-                snprintf(msg, sizeof(msg), "Fill needs an active selection");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_fill_empty));
             } else if ( s->toast_n == -8 ) {
-                snprintf(msg, sizeof(msg), "Fill exceeds canvas limits");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_fill_limit));
             } else if ( s->toast_n == -7 ) {
-                snprintf(msg, sizeof(msg), "No strokes in the selection");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_empty_strokes));
             } else if ( s->toast_n == -6 ) {
-                snprintf(msg, sizeof(msg), "Selection cancelled: coordinate or precision limit");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_selection_limit));
             } else if ( s->toast_n == -5 ) {
-                snprintf(msg, sizeof(msg), "Navigation stopped: canvas coordinate limit");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_navigation_limit));
             } else if ( s->toast_n == -4 ) {
-                snprintf(msg, sizeof(msg), "Stroke cancelled: invalid grid dimensions");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_invalid_grid));
             } else if ( s->toast_n == -3 ) {
-                snprintf(msg, sizeof(msg), "Stroke cancelled: canvas coordinate limit");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_stroke_limit));
             } else if ( s->toast_n == -2 ) {
-                snprintf(msg, sizeof(msg), "Lasso exceeds precision limits");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_lasso_limit));
             } else if ( s->toast_n < 0 ) {
-                snprintf(msg, sizeof(msg), "Selection transform exceeds canvas limits");
+                snprintf(msg, sizeof(msg), "%s", loc(TXT_transform_limit));
             } else {
-                snprintf(msg, sizeof(msg), s->toast_n ? "Removed %d fully erased strokes" : "No fully erased strokes found", s->toast_n);
+                snprintf(msg, sizeof(msg), s->toast_n ? loc(TXT_removed_strokes) : loc(TXT_none_removed), s->toast_n);
             }
             ImVec2 ts = ImGui::CalcTextSize(msg);
             dl->AddText(ImVec2((ImGui::GetIO().DisplaySize.x - ts.x) * 0.5f, ui * 8 + ((milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED) ? ui * 48 : 0.0f)), light, msg);
@@ -593,7 +593,7 @@ selection_draw_overlay(Milton* milton)
     }
 
     if ( milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED ) {
-        const char* msg = "Autosave paused - press Ctrl+S to save";
+        const char* msg = loc(TXT_autosave_paused);
         ImVec2 ts = ImGui::CalcTextSize(msg);
         ImVec2 ds = ImGui::GetIO().DisplaySize;
         f32 top = (milton->gui->menu_visible ? ImGui::GetFrameHeight() : 0.0f) + ui * 6;
@@ -668,8 +668,8 @@ selection_draw_overlay(Milton* milton)
     if ( normal_box ) {
         ImVec2 box[4];
         for ( i32 i = 0; i < 4; ++i ) { box[i] = {(f32)corners[i].x, (f32)corners[i].y}; }
-        dl->AddPolyline(box, 4, dark, true, ui * 3);
-        dl->AddPolyline(box, 4, light, true, ui * 1.5f);
+        dl->AddPolyline(box, 4, dark, ui * 3, ImDrawFlags_Closed);
+        dl->AddPolyline(box, 4, light, ui * 1.5f, ImDrawFlags_Closed);
     } else {
         for ( i32 i = 0; i < 4; ++i ) {
             i32 j = (i + 1) % 4;
@@ -698,7 +698,7 @@ selection_draw_overlay(Milton* milton)
                  || point.y < -hs || point.y > view->screen_size.y + hs ) { continue; }
             ImVec2 c = {(f32)point.x, (f32)point.y};
             dl->AddRectFilled(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), light);
-            dl->AddRect(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), dark, 0.0f, ImDrawCornerFlags_All, ui * 1.5f);
+            dl->AddRect(ImVec2(c.x - hs, c.y - hs), ImVec2(c.x + hs, c.y + hs), dark, 0.0f, ui * 1.5f);
         }
     }
     sel_overlay_set_limited(milton, overlay_limited);

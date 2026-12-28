@@ -1,3 +1,6 @@
+// Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 reset_working_stroke(Milton* milton)
 {
     milton->working_stroke.group_id = 0;
@@ -5,7 +8,6 @@ reset_working_stroke(Milton* milton)
     milton->working_stroke.angles = NULL;
     milton->working_stroke.bristles = nullptr;
     milton->working_stroke.mask = NULL;
-    milton->working_stroke.brush.bitmap = NULL;
     if ( milton->gui ) {
         milton->gui->perspective_snap_pending = false;
         milton->gui->perspective_snap_active = false;
@@ -106,8 +108,9 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
     init_view(milton->view, milton_default_background_color(milton->settings), width, height, milton_initial_scale(milton));
     gui_anchor_picker_top_right(milton->gui, width);
     if ( init_graphics ) {
-        gpu_init(milton->renderer, milton->view, &milton->gui->picker,
-                 milton->settings->high_precision_canvas != 0);
+        if (!gpu_init(milton->renderer, milton->view, &milton->gui->picker,
+                      milton->settings->high_precision_canvas != 0))
+            milton_die_gracefully(loc(TXT_fatal_shader));
     }
 
     if (init_graphics) { gpu_update_background(milton->renderer, milton->view->background_color); }
@@ -197,7 +200,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
 
 #if MILTON_SAVE_ASYNC
     milton->save_mutex = SDL_CreateMutex();
-    milton->save_cond = SDL_CreateCond();
+    milton->save_cond = SDL_CreateCondition();
     milton->save_thread = SDL_CreateThread(milton_save_thread, "Save thread", (void*)milton);
 #endif
 }
@@ -231,12 +234,18 @@ milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
         f32 x = milton->view->flipped ? -(f32)pan_delta.x : (f32)pan_delta.x;
         f32 y = pan_delta.y;
 
-        f32 cos_angle = cosf(milton->view->angle);
-        f32 sin_angle = sinf(milton->view->angle);
-
-        v2f deltaf = v2f{x * cos_angle - y * sin_angle, y * cos_angle + x * sin_angle };
-        double dx = -trunc((double)deltaf.x) * (double)milton->view->scale;
-        double dy = -trunc((double)deltaf.y) * (double)milton->view->scale;
+        double dx,dy;
+        if (vulkan_presenter.renderer && milton->view->angle!=0) {
+            // Preserve whole screen pixels for the Vulkan pan cache. Round
+            // only after converting the rotated drag to canvas units.
+            double c=cos(double(milton->view->angle)), s=sin(double(milton->view->angle));
+            dx=-std::round((x*c-y*s)*milton->view->scale);
+            dy=-std::round((y*c+x*s)*milton->view->scale);
+        } else {
+            f32 c=cosf(milton->view->angle), s=sinf(milton->view->angle);
+            dx=-trunc(double(x*c-y*s))*milton->view->scale;
+            dy=-trunc(double(y*c+x*s))*milton->view->scale;
+        }
         v2l pan_center;
         const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
         if ( milton->view->scale > 0 && milton->view->scale <= INT32_MAX
@@ -251,7 +260,7 @@ milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
         if ( resized ) { upload_gui(milton); }
         else if ( milton->gl ) { gpu_update_canvas(milton->renderer, milton->canvas, milton->view); }
     } else {
-        milton_die_gracefully("Fatal error. Screen size is more than Milton can handle.");
+        milton_die_gracefully(loc(TXT_fatal_display_size));
     }
 }
 
@@ -282,10 +291,7 @@ milton_reset_canvas(Milton* milton)
     release(&canvas->perspective_guides);
     for ( i64 i = 0; i < canvas->masks.count; ++i ) { stroke_mask_free(canvas->masks.data[i]); }
     release(&canvas->masks);
-    for (BitmapTip* tip : canvas->bitmap_tips) { bitmap_tip_release(tip); }
-    release(&canvas->bitmap_tips);
     release(&canvas->speckle_maps);
-    milton->working_stroke.brush.bitmap = NULL;
     milton->working_stroke.bristles = nullptr;
     release(&canvas->stroke_graveyard);
 
@@ -439,7 +445,7 @@ milton_kill_save_thread(Milton* milton)
 
     // Do a save tick.
     SDL_LockMutex(milton->save_mutex);
-    SDL_CondSignal(milton->save_cond);
+    SDL_SignalCondition(milton->save_cond);
     SDL_UnlockMutex(milton->save_mutex);
 
     SDL_WaitThread(milton->save_thread, NULL);
@@ -460,7 +466,7 @@ milton_save_thread(void* state_)
         SDL_LockMutex(milton->save_mutex);
 
         if ( milton->save_flag != SaveEnum_KILL ) {
-            SDL_CondWait(milton->save_cond, milton->save_mutex);
+            SDL_WaitCondition(milton->save_cond, milton->save_mutex);
         }
 
         if ( milton->save_flag == SaveEnum_KILL ) {
@@ -518,7 +524,12 @@ void
 milton_new_layer_with_id(Milton* milton, i32 new_id)
 {
     CanvasState* canvas = milton->canvas;
-    Layer* layer = arena_alloc_elem(&canvas->arena, Layer);
+    Layer* layer = canvas->merged_free;
+    if (layer) {
+        canvas->merged_free = layer->next;
+        layer->prev = layer->next = nullptr;
+        layer->effects = nullptr;
+    } else layer = arena_alloc_elem(&canvas->arena, Layer);
     {
         layer->id = new_id;
         layer->flags = LayerFlags_VISIBLE;
@@ -526,7 +537,7 @@ milton_new_layer_with_id(Milton* milton, i32 new_id)
         layer->alpha = 1.0f;
         strokelist_init_bucket(&layer->strokes.root);
     }
-    snprintf(layer->name, MAX_LAYER_NAME_LEN, "Layer %d", layer->id);
+    snprintf(layer->name, MAX_LAYER_NAME_LEN, loc(TXT_layer_format), layer->id);
 
     if ( canvas->root_layer != NULL ) {
         Layer* top = layer::get_topmost(canvas->root_layer);
@@ -615,7 +626,10 @@ milton_validate(Milton* milton)
     i64 stroke_count = layer::count_strokes(milton->canvas->root_layer);
     // Operations such as Merge Down intentionally clear old stroke history.
     // Do not discard subsequent background edits or invent older undo steps.
-    if ( history_count != stroke_count && !has_background_history ) {
+    // Modern MLT files can deliberately contain just a suffix of adds
+    // following a merge. Rebuilding would also discard joined undo steps.
+    if ( history_count != stroke_count && !has_background_history
+         && (history_count > stroke_count || milton->persist->mlt_binary_version < MLT_VERSION_WIDE_BRUSH) ) {
         milton_log("WARNING: Recreating history. File says History: %d(max %d) Actual strokes: %d\n",
                    history_count, milton->canvas->history.count,
                    stroke_count);

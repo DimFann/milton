@@ -20,32 +20,15 @@ Older files with this bit set use the same rendering. Bit 6 denotes blur.
 Bit 10 on a blur stroke selects spectral pigment mixing.
 No stroke layout or file-format version change is required.
 
-### Isolated layer merges (MLT minor version 11)
+### Legacy isolated layer merges (MLT versions 11 through 19)
 
-Merge Down exposes one layer while retaining the original vector strokes in
-ordered compositing groups. Each group retains its original opacity and effects;
-its historical erasers only affect that group's paint. Groups can contain earlier
-merges. New strokes belong to group zero and act on the combined result.
-
-After each layer's existing effect records, version 11 writes an `int32` group
-count followed by preorder group records: `int32` ID, `int32` parent ID (zero for
-root groups), `float32` opacity, `int64` effect count, and effects in the existing
-effect-record format. One `int32` group ID per saved stroke follows the records.
-IDs must be unique and positive, parents must precede children, and all nonzero
-stroke group IDs must exist. Limits are 4,096 groups per layer and 64 levels.
-Older canvases load with no groups; version 10 and older readers reject version 11.
-
-The merged layer's opacity starts at 100%; its original opacities and effects
-remain inside the groups. Merge still clears undo/redo and pauses autosave until
-an explicit save. Cleanup retains grouped layers. Optimization retains their
-paint but can remove erasers proved not to touch earlier paint in their group
-or its descendants. Grouped layers
-use full replay on the rendering worker, including the blur-prefix cache, rather
-than the per-layer tile cache. Unmodified full-opacity groups reuse their exact
-child composite to avoid low-alpha rounding changes, including in transparent
-exports. The paint-prefix cache is used when drawing on the combined result.
-Merging preserves vectors, not a raster snapshot, and should not be treated as a
-redraw-cost optimization.
+After each layer's effect records, an `int32` group count precedes records
+containing an `int32` ID, `int32` parent ID (zero for roots), `float32`
+opacity, `int64` effect count and the effects. One `int32` group ID per
+stroke follows. IDs must be unique and positive. Parents precede children.
+The legacy reader checks for at most 4,096 groups and 64 levels. It
+converts valid records to the version 20 operation order in memory.
+Versions through 10 have no groups.
 
 ### Background color history (MLT minor version 12)
 
@@ -68,13 +51,13 @@ Version 14 adds a `uint32` coordinate-resolution factor immediately after the
 magic number and version. Factor 1 stores legacy canvas units; factor 256 stores
 deep-zoom units, where the same artwork uses 256 times larger coordinates, radii,
 view scale and blur `original_scale`. The view scale must be between 4 and
-`INT32_MAX`. Other factors are rejected. New drawings are saved as version 14
-with factor 256.
+`INT32_MAX`. Other factors are rejected. New drawings use factor 256. Saves use version 14 unless a feature
+requires a later format.
 
 When Milton opens a legacy drawing (version 13 or older, or factor 1), it offers
 to upgrade it. Before converting, it writes a byte-identical backup next to the
 file as `<name>.pre-deep-zoom.mlt` (or `-2` to `-99` if that name holds a
-different file). Geometry is converted in memory and written as version 14,
+different file). Geometry is converted in memory and written as version 14 or later,
 factor 256 on the next save. If the user declines, the backup fails, or any
 value would overflow, the drawing opens unchanged in legacy mode with the old
 zoom limits and keeps its original format when saved.
@@ -123,30 +106,105 @@ of the currently imported map. Bristles apply to the freehand pen; primitive too
 continue to use ordinary solid strokes. Brush-library version 5 extends version 4 with the
 active map followed by one map per bristle preset, using the same binary tip records.
 
-### Bitmap tips (MLT version 15)
+### Isolated merge operations (MLT version 20)
 
-Version 15 introduced bitmap strokes and retains the version-14 main
-records. A required `BTP1` footer stores a `uint32` tip count, then each
-tip's width and height as `uint32` values and its row-major 8-bit coverage
-pixels. A `uint64` reference count follows, with each record storing the
-`int32` layer ID, `int64` stroke index, `uint32` zero-based tip index,
-and `float64` starting dab phase as a fraction of one spacing interval.
-Only referenced tips are written. Tips are shared across strokes, and the
-existing brush record supplies the orientation, radius, and pressure options.
-The dab spacing is the greater of one canvas unit or 3/8 of the stored radius.
-Overlapping dabs contribute peak coverage. Canvases without bitmap strokes
-continue to use their existing format up to version 14.
+A layer with isolated paint requires version 20. Older builds reject this
+version. Autosave pauses when opening an older file that still needs
+isolation after conversion. Save a separate copy to retain compatibility.
 
-Version 16 appends a `float32` spacing percentage to each `BTP1` reference.
-The percentage measures the distance between dab centers relative to the
-full-pressure brush diameter, from 1% through 200%. Version 15 reads as
-18.75%. Bitmap strokes can also use the existing per-sample tilt records
-in version 16. Tilt interpolates over a full turn because bitmap tips can
-be asymmetric.
+After each layer's effects, write an `int32` operation count, followed by
+that many records in postfix order. Each record contains its consecutive
+`int32` ID starting at 1, an `int32` span, `float32` opacity in [0, 1],
+an `int64` effect count and the existing effect records. A span counts
+immediately preceding records consumed by this operation. It must cover
+whole results. A span of zero starts with transparent paint.
 
-Version 17 appends an `int64` drawing scale in canvas units per screen pixel
-at pen-down. At 1% the renderer targets approximately one pixel at this scale
-and blends back to diameter-based spacing by 3%. It raises the interval for
-tips wider than roughly 4,096 pixels at the drawing scale to bound dab sampling.
-Versions 15 and 16 use the saved view scale as the drawing scale because the
-original stroke zoom was never recorded.
+One `int32` operation ID per saved stroke follows the records. Composite
+the inputs in order, draw that ID's strokes in storage order, apply its
+effects and opacity once, then make the result available to later operations.
+Composite the remaining results in order and draw ID zero strokes on top
+before applying the layer's own effects and opacity. An eraser inside a
+range leaves earlier independent results intact. A new eraser acts on
+the combined paint. Merge Down still clears undo and pauses autosave.
+
+Brush records and footers follow version 19. With no embedded bristles,
+the required SPK1 footer has zero maps and zero references.
+
+### Retired bitmap tips (MLT versions 15–19)
+
+The reader validates the legacy `BTP1` footer and skips its coverage bytes.
+Versions 15–17 require a nonempty footer. Versions 18 and 19 retain the
+footer for layout compatibility. New saves in these versions write zero
+tips and zero references.
+
+The footer contains a uint32 tip count, then two uint32 dimensions and
+one byte per pixel for each tip. A uint64 reference count follows. Each
+reference contains an int32 layer ID, int64 stroke index, uint32 tip index
+and float64 starting phase. Version 16 adds a float32 spacing percentage.
+Version 17 adds an int64 drawing scale.
+
+After all indexed footers have been read, Milton warns if any strokes
+will be removed. It drops referenced strokes, matching undo entries and
+the cached preview. Matching starts at the end of each layer because a
+merge can leave only a suffix of the original history. Unrelated layer
+and background entries keep their order.
+
+## Archived MLTA framework draft, version 2
+
+Milton opens and saves MLT. The experimental MLTA export command has
+been retired. This section documents copies made with earlier builds.
+The example codec reads versions 1 and 2 and writes version 2. To view
+an existing copy, run `minimal_canvas opengl drawing.mlta` or
+`minimal_canvas vulkan drawing.mlta`.
+
+The draft excludes bitmap tips, merged groups and multiple active effects
+on one layer. Soft tips, translucent strokes, bristle overlap and blur can
+render differently in the example. Keep the original MLT file.
+
+### Encoding
+
+The eight-byte header contains ASCII `MLTA` and the little-endian u32 version.
+Each chunk has a four-byte ASCII tag, a u32 payload length in bytes and
+the payload with no padding. All numbers are little-endian. Floating point
+values are IEEE 754 binary32. Coordinates are signed 64-bit integers.
+Unknown chunks are skipped. An invalid document leaves the destination
+document and presentation unchanged. Undo and preview state stay in memory.
+
+### Version 2 chunks
+
+- `LAYR` defines a layer in bottom-to-top order. The payload contains a
+  unique u32 ID, u32 flags (bit 0 visible, bit 1 active), f32 opacity in
+  [0, 1], i64 nonnegative blur radius and up to 65535 bytes of name text.
+  Layers precede strokes, with exactly one active layer and at most 4096 layers.
+- `VIEW` optionally stores the saved viewport. Its 52 bytes contain the
+  canvas center x and y, pixel anchor x and y, and units per pixel as
+  five i64 values, followed by f32 rotation in radians, u32 horizontal
+  mirror (0 or 1) and u32 background RGBA.
+- `STRK` begins with a u32 layer ID, u32 mode (0 paint, 1 erase, 2 cut,
+  3 blur, 4 spectral blur, 5 fill), then f32 hardness, minimum opacity
+  and corner radius fractions. A u32 tip count precedes up to 64 bristle
+  records. Each holds five signed 32-bit integers for x, y, major radius,
+  minor radius and angle. Distances use thousandths of the brush radius.
+  Angles are degrees. A zero minor radius indicates a circle.
+  Next comes a u32 mask count and up to eight polygons. Each has a u32
+  inversion flag (0 or 1), u32 vertex count (at least three) and i64 x,y
+  pairs. Intersect the masks using the even-odd rule for each polygon.
+  Fill requires at least one mask. The common stroke record follows.
+
+### Common stroke record
+
+Version 1 uses this record alone for each `STRK` on a single implicit layer.
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | u32 | Tip, 0 round, 1 rectangle, 2 bristle, 3 speckle |
+| 4 | i64 | Positive radius in canvas units |
+| 12 | u32 | Straight color, most significant byte red, then green, blue, alpha |
+| 16 | f32 | Minimum size fraction in [0, 1] |
+| 20 | f32 | Aspect ratio in (0, 1] |
+| 24 | u32 | Bit 0 pressure sizing, bit 1 preserve opacity (version 2) |
+| 28 | u32 | Nonzero sample count |
+
+Each 24-byte sample has i64 x, i64 y, f32 pressure in [0, 1] and a finite
+f32 tilt angle in radians. The decoder permits at most 1,048,576 strokes
+and 8,388,608 samples including mask vertices.

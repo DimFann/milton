@@ -1,7 +1,7 @@
 canvas_worker_has_result(RenderBackend* r)
 {
-    return SDL_AtomicGet(&r->canvas_worker->result_ready)
-           || SDL_AtomicGet(&r->canvas_worker->status) < 0;
+    return SDL_GetAtomicInt(&r->canvas_worker->result_ready)
+           || SDL_GetAtomicInt(&r->canvas_worker->status) < 0;
 }
 
 static bool
@@ -40,7 +40,7 @@ canvas_worker_install(RenderBackend* r, Arena* arena, DArray<CanvasWorkerLayer*>
         }
         if ( !target ) {
             target = (CanvasWorkerLayer*)calloc(1, sizeof(*target));
-            if ( !target ) { milton_die_gracefully("Cannot allocate worker layer."); }
+            if ( !target ) { milton_die_gracefully(loc(TXT_fatal_worker_layer)); }
             target->layer.strokes.arena = arena;
             push(owned, target);
         }
@@ -88,7 +88,7 @@ canvas_worker_install(RenderBackend* r, Arena* arena, DArray<CanvasWorkerLayer*>
         }
         for ( const CanvasSnapshotLayer::Group& source : snapshot.groups ) {
             LayerGroup copy = {};
-            copy.id = source.id; copy.alpha = source.alpha;
+            copy.id = source.id; copy.span = source.span; copy.alpha = source.alpha;
             if ( source.effect_count ) {
                 copy.effects = &target->group_effects[source.first_effect];
                 for ( i64 i = 0; i < source.effect_count; ++i ) {
@@ -98,18 +98,9 @@ canvas_worker_install(RenderBackend* r, Arena* arena, DArray<CanvasWorkerLayer*>
             }
             push(&target->groups, copy);
         }
-        layer->groups = NULL;
-        for ( i64 i = 0; i < snapshot.groups.count; ++i ) {
-            LayerGroup** tail = &layer->groups;
-            i32 parent = snapshot.groups[i].parent;
-            if ( parent ) {
-                LayerGroup* found = layer::find_group(layer->groups, parent);
-                mlt_assert(found != NULL);
-                tail = &found->children;
-            }
-            while ( *tail ) { tail = &(*tail)->next; }
-            *tail = &target->groups[i];
-        }
+        layer->groups = target->groups.count ? target->groups.data : nullptr;
+        for (i64 i = 1; i < target->groups.count; ++i)
+            target->groups[i-1].next = &target->groups[i];
         layer->flags = snapshot.flags; layer->alpha = snapshot.alpha;
         layer->prev = last; layer->next = NULL;
         if ( last ) { last->next = layer; } else { root = layer; }
@@ -237,11 +228,11 @@ static bool
 canvas_worker_idle(CanvasWorker* worker, int generation)
 {
     SDL_LockMutex(worker->mutex);
-    bool idle = !worker->pending && !SDL_AtomicGet(&worker->stop) && SDL_AtomicGet(&worker->status) > 0
-                && generation >= SDL_AtomicGet(&worker->minimum_generation);
+    bool idle = !worker->pending && !SDL_GetAtomicInt(&worker->stop) && SDL_GetAtomicInt(&worker->status) > 0
+                && generation >= SDL_GetAtomicInt(&worker->minimum_generation);
 #if defined(TESTING)
-    idle &= SDL_AtomicGet(&worker->hold) == 0;
-    idle &= SDL_AtomicGet(&worker->disable_peripheral) == 0;
+    idle &= SDL_GetAtomicInt(&worker->hold) == 0;
+    idle &= SDL_GetAtomicInt(&worker->disable_peripheral) == 0;
 #endif
     SDL_UnlockMutex(worker->mutex);
     return idle;
@@ -275,14 +266,14 @@ canvas_worker_publish_peripheral(CanvasWorker* worker, RenderBackend* r, Arena* 
         return false;
     }
     SDL_LockMutex(worker->mutex);
-    if ( !worker->pending && !SDL_AtomicGet(&worker->stop)
-         && generation >= SDL_AtomicGet(&worker->minimum_generation) ) {
+    if ( !worker->pending && !SDL_GetAtomicInt(&worker->stop)
+         && generation >= SDL_GetAtomicInt(&worker->minimum_generation) ) {
         swap(texture, worker->peripheral[slot].texture);
         worker->peripheral[slot].view = view;
         worker->peripheral[slot].scene = scene;
-        SDL_AtomicSet(&worker->result_ready, 1);
+        SDL_SetAtomicInt(&worker->result_ready, 1);
 #if defined(TESTING)
-        if ( slot == 1 ) { SDL_AtomicSet(&worker->peripheral_completed, generation); }
+        if ( slot == 1 ) { SDL_SetAtomicInt(&worker->peripheral_completed, generation); }
 #endif
     }
     SDL_UnlockMutex(worker->mutex);
@@ -295,15 +286,15 @@ static int
 canvas_worker_thread(void* data)
 {
     CanvasWorker* worker = (CanvasWorker*)data;
-    if ( SDL_GL_MakeCurrent(worker->window, worker->context) != 0 ) {
+    if ( !SDL_GL_MakeCurrent(worker->window, worker->context) ) {
         milton_log("Cannot activate background canvas context: %s\n", SDL_GetError());
         SDL_LockMutex(worker->mutex);
-        SDL_AtomicSet(&worker->status, -1);
-        SDL_CondSignal(worker->condition);
+        SDL_SetAtomicInt(&worker->status, -1);
+        SDL_SignalCondition(worker->condition);
         SDL_UnlockMutex(worker->mutex);
         return 1;
     }
-    if ( SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW) != 0 ) {
+    if ( !SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW) ) {
         milton_log("Cannot lower canvas worker priority; using normal priority: %s\n", SDL_GetError());
     }
     Arena arena = arena_init(1024 * 1024);
@@ -318,8 +309,8 @@ canvas_worker_thread(void* data)
         milton_log("Background canvas initialization OpenGL error: 0x%x\n", startup_error);
     }
     SDL_LockMutex(worker->mutex);
-    SDL_AtomicSet(&worker->status, initialized && startup_error == GL_NO_ERROR ? 1 : -1);
-    SDL_CondSignal(worker->condition);
+    SDL_SetAtomicInt(&worker->status, initialized && startup_error == GL_NO_ERROR ? 1 : -1);
+    SDL_SignalCondition(worker->condition);
     SDL_UnlockMutex(worker->mutex);
     DArray<CanvasWorkerLayer*> layers = {};
     DArray<CanvasWorkerLayer*> peripheral_layers = {};
@@ -333,28 +324,29 @@ canvas_worker_thread(void* data)
     Stroke working = {};
     u64 revision = 0;
     for ( ;; ) {
-        if ( SDL_AtomicGet(&worker->status) < 0 ) { break; }
+        if ( SDL_GetAtomicInt(&worker->status) < 0 ) { break; }
         SDL_LockMutex(worker->mutex);
-        while ( !worker->pending && !SDL_AtomicGet(&worker->stop) ) {
-            SDL_CondWait(worker->condition, worker->mutex);
+        while ( !worker->pending && !SDL_GetAtomicInt(&worker->stop) ) {
+            SDL_WaitCondition(worker->condition, worker->mutex);
         }
         CanvasSnapshot* scene = worker->pending;
         CanvasView view = worker->pending_view;
         int generation = worker->pending_generation;
         bool preview = worker->pending_preview;
+        bool complete_only = worker->pending_complete_only;
         u64 scene_revision = worker->pending_scene;
         r->stroke_budget = worker->pending_stroke_budget;
-        SDL_AtomicSet(&worker->rendering, scene != NULL);
+        SDL_SetAtomicInt(&worker->rendering, scene != NULL);
         worker->pending = NULL;
         SDL_UnlockMutex(worker->mutex);
-        if ( SDL_AtomicGet(&worker->stop) ) { canvas_snapshot_release(scene); break; }
+        if ( SDL_GetAtomicInt(&worker->stop) ) { canvas_snapshot_release(scene); break; }
 #if defined(TESTING)
-        SDL_AtomicSet(&worker->entered, generation);
-        SDL_AtomicSet(&worker->render_thread, (int)SDL_ThreadID());
-        while ( SDL_AtomicGet(&worker->hold) && !SDL_AtomicGet(&worker->stop) ) { SDL_Delay(1); }
+        SDL_SetAtomicInt(&worker->entered, generation);
+        SDL_SetAtomicInt(&worker->render_thread, (int)SDL_GetCurrentThreadID());
+        while ( SDL_GetAtomicInt(&worker->hold) && !SDL_GetAtomicInt(&worker->stop) ) { SDL_Delay(1); }
 #endif
-        if ( generation < SDL_AtomicGet(&worker->minimum_generation) ) {
-            SDL_AtomicSet(&worker->rendering, 0);
+        if ( generation < SDL_GetAtomicInt(&worker->minimum_generation) ) {
+            SDL_SetAtomicInt(&worker->rendering, 0);
             canvas_snapshot_release(scene);
             continue;
         }
@@ -391,12 +383,13 @@ canvas_worker_thread(void* data)
 #endif
         bool failed = false;
         u64 published_revision = 0;
-        while ( !SDL_AtomicGet(&worker->stop) && generation >= SDL_AtomicGet(&worker->minimum_generation) ) {
+        bool finish_geometry = complete_only;
+        while ( !SDL_GetAtomicInt(&worker->stop) && generation >= SDL_GetAtomicInt(&worker->minimum_generation) ) {
 #if defined(TESTING)
-            while ( SDL_AtomicGet(&worker->hold) && !SDL_AtomicGet(&worker->stop)
-                    && generation >= SDL_AtomicGet(&worker->minimum_generation) ) { SDL_Delay(1); }
-            if ( SDL_AtomicGet(&worker->stop) || generation < SDL_AtomicGet(&worker->minimum_generation) ) { break; }
-            r->tile_job_limit = SDL_AtomicGet(&worker->single_tile_batches);
+            while ( SDL_GetAtomicInt(&worker->hold) && !SDL_GetAtomicInt(&worker->stop)
+                    && generation >= SDL_GetAtomicInt(&worker->minimum_generation) ) { SDL_Delay(1); }
+            if ( SDL_GetAtomicInt(&worker->stop) || generation < SDL_GetAtomicInt(&worker->minimum_generation) ) { break; }
+            r->tile_job_limit = SDL_GetAtomicInt(&worker->single_tile_batches);
             u64 render_started = SDL_GetPerformanceCounter();
             r->replay_cache_hit = false;
             r->blur_filter_runs = 0;
@@ -406,13 +399,18 @@ canvas_worker_thread(void* data)
             // Tile replay repeats all tips per affected tile and resamples subpixel bristles.
             bool use_tiles = !canvas_worker_has_bristles(canvas.root_layer, &working);
 #if defined(TESTING)
-            use_tiles = use_tiles && SDL_AtomicGet(&worker->reference_only) == 0;
+            use_tiles = use_tiles && SDL_GetAtomicInt(&worker->reference_only) == 0;
 #endif
             bool tiled = !preview && use_tiles && gpu_render_tile_cache(r, 0, 0, r->width, r->height);
             if ( !tiled ) {
-                if ( !preview && !use_tiles ) {
+                if ( !preview && !use_tiles && !finish_geometry ) {
+                    // Keep the first progressive bristle preview. For filtered
+                    // scenes finish geometry on the next pass, otherwise each
+                    // batch of tips replays the entire filter stack. Inspect
+                    // the visible scene before clipping to the cook budget.
+                    finish_geometry = gpu_needs_navigation_preview(r);
 #if defined(TESTING)
-                    gpu_set_cook_budget(r, SDL_AtomicGet(&worker->single_tile_batches) ? 0.0000001f : 0.016f);
+                    gpu_set_cook_budget(r, SDL_GetAtomicInt(&worker->single_tile_batches) ? 0.0000001f : 0.016f);
 #else
                     gpu_set_cook_budget(r, 0.016f);
 #endif
@@ -439,8 +437,11 @@ canvas_worker_thread(void* data)
                 milton_log("Background canvas renderer OpenGL error: 0x%x\n", error);
                 failed = true; break;
             }
-            if ( generation < SDL_AtomicGet(&worker->minimum_generation) ) { break; }
+            if ( generation < SDL_GetAtomicInt(&worker->minimum_generation) ) { break; }
             bool complete = tiled ? !r->tiles->pending : r->cook_pending == 0;
+            // A partial batch can contain empty tiles or omit expensive
+            // strokes. Keep the previous complete image throughout the edit.
+            if (complete_only && !complete) continue;
             if ( tiled && !complete && r->tiles->display_revision == published_revision ) { continue; }
             if ( tiled ) { published_revision = r->tiles->display_revision; }
 #if defined(TESTING)
@@ -477,7 +478,7 @@ canvas_worker_thread(void* data)
                 failed = true; break;
             }
             SDL_LockMutex(worker->mutex);
-            if ( generation >= SDL_AtomicGet(&worker->minimum_generation) && !SDL_AtomicGet(&worker->stop) ) {
+            if ( generation >= SDL_GetAtomicInt(&worker->minimum_generation) && !SDL_GetAtomicInt(&worker->stop) ) {
                 retired_bytes = (size_t)canvas_raster_bytes(worker->result_view);
                 swap(texture, worker->result);
                 swap(pixels, worker->result_pixels);
@@ -486,17 +487,17 @@ canvas_worker_thread(void* data)
                 worker->result_preview = preview || (!tiled && !complete);
                 worker->result_partial = tiled && !complete;
                 worker->result_scene = scene_revision;
-                SDL_AtomicSet(&worker->result_ready, 1);
+                SDL_SetAtomicInt(&worker->result_ready, 1);
 #if defined(TESTING)
                 worker->profile = profile;
                 if ( !complete ) {
-                    SDL_AtomicSet(&worker->partial_completed, generation);
-                    if ( SDL_AtomicCAS(&worker->hold_after_partial, 1, 0) ) { SDL_AtomicSet(&worker->hold, 1); }
+                    SDL_SetAtomicInt(&worker->partial_completed, generation);
+                    if ( SDL_CompareAndSwapAtomicInt(&worker->hold_after_partial, 1, 0) ) { SDL_SetAtomicInt(&worker->hold, 1); }
                 }
                 if ( complete ) {
-                    SDL_AtomicSet(&worker->completed, generation);
-                    if ( SDL_AtomicCAS(&worker->hold_after_completion, 1, 0) ) {
-                        SDL_AtomicSet(&worker->hold, 1);
+                    SDL_SetAtomicInt(&worker->completed, generation);
+                    if ( SDL_CompareAndSwapAtomicInt(&worker->hold_after_completion, 1, 0) ) {
+                        SDL_SetAtomicInt(&worker->hold, 1);
                     }
                 }
 #endif
@@ -506,21 +507,18 @@ canvas_worker_thread(void* data)
             if ( texture ) { glDeleteTextures(1, &texture); }
             canvas_worker_wake(worker);
             if ( complete ) { break; }
-            if ( SDL_AtomicGet(&worker->generation) != generation ) { break; }
+            if ( SDL_GetAtomicInt(&worker->generation) != generation ) { break; }
         }
-        SDL_AtomicSet(&worker->rendering, 0);
-        if ( failed ) { SDL_AtomicSet(&worker->status, -1); canvas_worker_wake(worker); break; }
+        SDL_SetAtomicInt(&worker->rendering, 0);
+        if ( failed ) { SDL_SetAtomicInt(&worker->status, -1); canvas_worker_wake(worker); break; }
         if ( !preview && !scene->working && canvas_worker_idle(worker, generation) ) {
             SDL_LockMutex(worker->mutex);
-            if ( !worker->pending && !SDL_AtomicGet(&worker->stop) ) {
-                if ( SDL_CondWaitTimeout(worker->condition, worker->mutex, 200) < 0 ) {
-                    milton_log("Cannot wait for idle canvas coverage: %s\n", SDL_GetError());
-                    SDL_AtomicSet(&worker->status, -1);
-                }
+            if ( !worker->pending && !SDL_GetAtomicInt(&worker->stop) ) {
+                SDL_WaitConditionTimeout(worker->condition, worker->mutex, 200);
             }
             SDL_UnlockMutex(worker->mutex);
             for ( int slot = 0; slot < 2 && canvas_worker_idle(worker, generation); ++slot ) {
-                SDL_AtomicSet(&worker->rendering, 1);
+                SDL_SetAtomicInt(&worker->rendering, 1);
                 CanvasView peripheral_view;
                 if ( !canvas_peripheral_view(view, scene, slot == 1, &peripheral_view) ) {
                     milton_log("Skipping peripheral canvas preview: camera exceeds coordinate or precision limits.\n");
@@ -532,7 +530,7 @@ canvas_worker_thread(void* data)
                     peripheral_renderer->background_context = true;
                     if ( !gpu_init(peripheral_renderer, &peripheral_view, NULL, high_precision_canvas) ) {
                         milton_log("Cannot initialize peripheral canvas rendering.\n");
-                        SDL_AtomicSet(&worker->status, -1);
+                        SDL_SetAtomicInt(&worker->status, -1);
                         break;
                     }
                 }
@@ -544,15 +542,15 @@ canvas_worker_thread(void* data)
                 peripheral_scene = scene;
                 if ( !canvas_worker_publish_peripheral(worker, peripheral_renderer, &arena, &peripheral_canvas,
                                                         peripheral_view, generation, scene_revision, slot) ) {
-                    SDL_AtomicSet(&worker->status, -1);
+                    SDL_SetAtomicInt(&worker->status, -1);
                     break;
                 }
             }
-            SDL_AtomicSet(&worker->rendering, 0);
-            if ( SDL_AtomicGet(&worker->status) < 0 ) { canvas_worker_wake(worker); break; }
+            SDL_SetAtomicInt(&worker->rendering, 0);
+            if ( SDL_GetAtomicInt(&worker->status) < 0 ) { canvas_worker_wake(worker); break; }
         }
     }
-    SDL_AtomicSet(&worker->rendering, 0);
+    SDL_SetAtomicInt(&worker->rendering, 0);
     canvas_worker_release_layers(r, &layers, &working);
     if ( peripheral_renderer ) {
         canvas_worker_release_layers(peripheral_renderer, &peripheral_layers, &peripheral_working);
@@ -562,7 +560,7 @@ canvas_worker_thread(void* data)
     canvas_snapshot_release(active);
     canvas_worker_release_renderer(r);
     arena_free(&arena);
-    if ( SDL_GL_MakeCurrent(worker->window, NULL) != 0 ) {
+    if ( !SDL_GL_MakeCurrent(worker->window, NULL) ) {
         milton_log("Cannot release background canvas context: %s\n", SDL_GetError());
     }
     return 0;
@@ -573,11 +571,11 @@ gpu_stop_canvas_worker(RenderBackend* r)
 {
     CanvasWorker* worker = r->canvas_worker;
     if ( !worker ) { return; }
-    SDL_AtomicSet(&worker->stop, 1);
-    int generation = SDL_AtomicAdd(&worker->generation, 1) + 1;
-    SDL_AtomicSet(&worker->minimum_generation, generation);
+    SDL_SetAtomicInt(&worker->stop, 1);
+    int generation = SDL_AddAtomicInt(&worker->generation, 1) + 1;
+    SDL_SetAtomicInt(&worker->minimum_generation, generation);
     SDL_LockMutex(worker->mutex);
-    SDL_CondSignal(worker->condition);
+    SDL_SignalCondition(worker->condition);
     SDL_UnlockMutex(worker->mutex);
     if ( worker->thread ) { SDL_WaitThread(worker->thread, NULL); }
     canvas_snapshot_release(worker->pending);
@@ -590,8 +588,11 @@ gpu_stop_canvas_worker(RenderBackend* r)
     canvas_raster_trim(worker, 0);
     release(&worker->history);
     release(&worker->coverage);
-    SDL_GL_DeleteContext(worker->context);
-    SDL_DestroyCond(worker->condition);
+    SDL_GL_DestroyContext(worker->context);
+#if defined(__linux__)
+    SDL_DestroyWindow(worker->window);
+#endif
+    SDL_DestroyCondition(worker->condition);
     SDL_DestroyMutex(worker->mutex);
     free(worker);
     r->canvas_worker = NULL;
@@ -604,46 +605,59 @@ gpu_start_canvas_worker(RenderBackend* r, SDL_Window* window)
     if ( r->canvas_worker ) { return true; }
     SDL_GLContext foreground = SDL_GL_GetCurrentContext();
     int sharing = 0;
-    if ( SDL_GL_GetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, &sharing) != 0
-         || SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1) != 0 ) {
+    if ( !SDL_GL_GetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, &sharing)
+         || !SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1) ) {
         milton_log("Cannot enable canvas context sharing: %s\n", SDL_GetError());
         return false;
     }
-    SDL_GLContext context = SDL_GL_CreateContext(window);
-    if ( SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, sharing) != 0 ) {
+    // EGL surfaces can only be current on one thread. Keep the worker's
+    // drawable separate while sharing textures with the foreground context.
+    SDL_Window* drawable = window;
+#if defined(__linux__)
+    drawable = SDL_CreateWindow("Canvas worker", 1, 1, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+#endif
+    SDL_GLContext context = drawable ? SDL_GL_CreateContext(drawable) : NULL;
+    if ( !SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, sharing) ) {
         milton_log("Cannot restore OpenGL context-sharing attribute: %s\n", SDL_GetError());
     }
-    if ( SDL_GL_MakeCurrent(window, foreground) != 0 ) {
-        milton_die_gracefully("Cannot restore foreground OpenGL context.");
+    if ( !SDL_GL_MakeCurrent(window, foreground) ) {
+        milton_die_gracefully(loc(TXT_fatal_gl_restore));
     }
     if ( !context ) {
         milton_log("Cannot create background canvas context: %s\n", SDL_GetError());
+#if defined(__linux__)
+        if (drawable) SDL_DestroyWindow(drawable);
+#endif
         return false;
     }
     CanvasWorker* worker = (CanvasWorker*)calloc(1, sizeof(*worker));
-    if ( !worker ) { milton_die_gracefully("Cannot allocate background canvas worker."); }
-    worker->window = window; worker->context = context;
+    if ( !worker ) { milton_die_gracefully(loc(TXT_fatal_worker_alloc)); }
+    worker->window = drawable; worker->context = context;
     worker->initial_view = r->tile_view;
     worker->initial_view.screen_size = {r->width, r->height};
     worker->color_format = r->color_format;
     worker->mutex = SDL_CreateMutex();
-    worker->condition = SDL_CreateCond();
+    worker->condition = SDL_CreateCondition();
     worker->wake_event = SDL_RegisterEvents(1);
-    if ( !worker->mutex || !worker->condition || worker->wake_event == (Uint32)-1 ) {
+    if ( !worker->mutex || !worker->condition || worker->wake_event == 0 ) {
         milton_log("Cannot initialize background canvas synchronization: %s\n", SDL_GetError());
-        if ( worker->condition ) { SDL_DestroyCond(worker->condition); }
+        if ( worker->condition ) { SDL_DestroyCondition(worker->condition); }
         if ( worker->mutex ) { SDL_DestroyMutex(worker->mutex); }
-        SDL_GL_DeleteContext(context); free(worker);
+        SDL_GL_DestroyContext(context);
+#if defined(__linux__)
+        SDL_DestroyWindow(drawable);
+#endif
+        free(worker);
         return false;
     }
     r->canvas_worker = worker;
     worker->thread = SDL_CreateThread(canvas_worker_thread, "Canvas renderer", worker);
     if ( worker->thread ) {
         SDL_LockMutex(worker->mutex);
-        while ( SDL_AtomicGet(&worker->status) == 0 ) { SDL_CondWait(worker->condition, worker->mutex); }
+        while ( SDL_GetAtomicInt(&worker->status) == 0 ) { SDL_WaitCondition(worker->condition, worker->mutex); }
         SDL_UnlockMutex(worker->mutex);
     }
-    if ( !worker->thread || SDL_AtomicGet(&worker->status) < 0 ) {
+    if ( !worker->thread || SDL_GetAtomicInt(&worker->status) < 0 ) {
         milton_log("Cannot start background canvas renderer: %s\n", SDL_GetError());
         gpu_stop_canvas_worker(r);
         return false;
@@ -655,10 +669,11 @@ gpu_start_canvas_worker(RenderBackend* r, SDL_Window* window)
 bool
 gpu_canvas_rendering(RenderBackend* r)
 {
+    if (r->portable_pending) return true;
     if ( r->canvas_worker ) {
         CanvasWorker* worker = r->canvas_worker;
         SDL_LockMutex(worker->mutex);
-        bool rendering = worker->pending != NULL || SDL_AtomicGet(&worker->rendering);
+        bool rendering = worker->pending != NULL || SDL_GetAtomicInt(&worker->rendering);
         SDL_UnlockMutex(worker->mutex);
         return rendering;
     }
@@ -669,8 +684,8 @@ static bool
 canvas_worker_render(RenderBackend* r)
 {
     CanvasWorker* worker = r->canvas_worker;
-    if ( SDL_AtomicGet(&worker->status) < 0 ) {
-        platform_dialog("Background canvas rendering failed. Using foreground rendering; see the log.", "Rendering error");
+    if ( SDL_GetAtomicInt(&worker->status) < 0 ) {
+        platform_dialog(loc(TXT_worker_failure), loc(TXT_render_error));
         gpu_stop_canvas_worker(r);
         return false;
     }
@@ -680,8 +695,8 @@ canvas_worker_render(RenderBackend* r)
     r->tile_builds = r->tile_composites = r->tile_hits = 0;
 #endif
     bool navigating = (r->flags & RenderBackendFlags_NAVIGATION_PREVIEW) != 0;
-    bool scene_control = (r->flags & (RenderBackendFlags_HISTORY_CHANGED
-                                     | RenderBackendFlags_SELECTION_TRANSFORMING)) != 0
+    bool scene_control = (r->flags & RenderBackendFlags_HISTORY_CHANGED)
+                         || (!r->moving && (r->flags & RenderBackendFlags_SELECTION_TRANSFORMING))
                          || (worker->requested && r->tile_view.background_color != worker->requested_view.background_color);
     if ( scene_control ) {
         ++worker->scene_revision;
@@ -714,36 +729,45 @@ canvas_worker_render(RenderBackend* r)
         bool view_changed = memcmp(&worker->requested_view, &r->tile_view, sizeof(CanvasView)) != 0;
         bool mode_changed = worker->requested_preview != camera_preview;
         if ( changed || !worker->requested || view_changed || mode_changed ) {
-            SDL_AtomicAdd(&worker->generation, 1);
-            worker->requested_generation = SDL_AtomicGet(&worker->generation);
+            SDL_AddAtomicInt(&worker->generation, 1);
+            worker->requested_generation = SDL_GetAtomicInt(&worker->generation);
             bool compatible = camera_preview && worker->requested_preview && (!changed || continuing);
             compatible |= !camera_preview && continuing && !view_changed;
+            // Finish one deformation while the pending slot coalesces
+            // subsequent pen packets. Camera or history changes still cancel.
+            bool liquefy = (r->flags & RenderBackendFlags_LIQUEFY_EDIT) && !navigating;
+            compatible |= liquefy && worker->requested_liquefy && !view_changed;
+            worker->requested_liquefy = liquefy;
             if ( !compatible || !worker->requested || mode_changed || scene_control ) {
-                SDL_AtomicSet(&worker->minimum_generation, worker->requested_generation);
+                SDL_SetAtomicInt(&worker->minimum_generation, worker->requested_generation);
             }
             worker->requested_view = r->tile_view;
             worker->requested = true;
             worker->requested_preview = camera_preview;
             worker->requested_local_history = (r->flags & RenderBackendFlags_LOCAL_STROKE_HISTORY) != 0;
-            SDL_AtomicIncRef(&worker->scene->refs);
+            bool restored=!navigating && !changed && !scene_control && !liquefy &&
+                          !worker->scene->working && canvas_raster_restore(r);
+            if (!restored) SDL_AtomicIncRef(&worker->scene->refs);
             SDL_LockMutex(worker->mutex);
             CanvasSnapshot* obsolete = worker->pending;
-            worker->pending = worker->scene;
+            worker->pending = restored ? nullptr : worker->scene;
             worker->pending_view = r->tile_view;
             worker->pending_generation = worker->requested_generation;
             worker->pending_preview = camera_preview;
+            worker->pending_complete_only = liquefy || (worker->requested_local_history && worker->front
+                && !memcmp(&r->tile_view,&worker->front_view,sizeof(CanvasView)));
             worker->pending_scene = worker->scene_revision;
             worker->pending_stroke_budget = r->stroke_budget;
-            SDL_CondSignal(worker->condition);
+            SDL_SignalCondition(worker->condition);
             SDL_UnlockMutex(worker->mutex);
             canvas_snapshot_release(obsolete);
         }
     }
-    if ( worker->refinement && worker->refinement_generation < SDL_AtomicGet(&worker->minimum_generation) ) {
+    if ( worker->refinement && worker->refinement_generation < SDL_GetAtomicInt(&worker->minimum_generation) ) {
         glDeleteTextures(1, &worker->refinement); worker->refinement = 0;
     }
     if ( !navigating && !changed && !scene_control
-         && (!worker->front || worker->front_generation < SDL_AtomicGet(&worker->minimum_generation)) ) {
+         && (!worker->front || worker->front_generation < SDL_GetAtomicInt(&worker->minimum_generation)) ) {
         gpu_capture_navigation(r);
     }
     SDL_LockMutex(worker->mutex);
@@ -758,13 +782,13 @@ canvas_worker_render(RenderBackend* r)
     worker->peripheral[0] = {}; worker->peripheral[1] = {};
     worker->result = 0;
     worker->result_pixels = NULL;
-    SDL_AtomicSet(&worker->result_ready, 0);
+    SDL_SetAtomicInt(&worker->result_ready, 0);
     SDL_UnlockMutex(worker->mutex);
     for ( int slot = 0; slot < 2; ++slot ) {
         canvas_raster_retain(r, &peripheral[slot].texture, peripheral[slot].view, true, peripheral[slot].scene, (u8)(slot + 1));
     }
     if ( result ) {
-        if ( worker->requested && generation >= SDL_AtomicGet(&worker->minimum_generation) ) {
+        if ( worker->requested && generation >= SDL_GetAtomicInt(&worker->minimum_generation) ) {
             if ( result_partial ) {
                 if ( worker->refinement ) { glDeleteTextures(1, &worker->refinement); }
                 worker->refinement = result;
@@ -789,7 +813,8 @@ canvas_worker_render(RenderBackend* r)
     }
     free(result_pixels);
     bool ready = !navigating && worker->requested && !worker->requested_preview && worker->front
-                 && worker->front_generation >= SDL_AtomicGet(&worker->minimum_generation);
+                 && worker->front_generation >= SDL_GetAtomicInt(&worker->minimum_generation)
+                 && (!worker->requested_liquefy || worker->front_generation==worker->requested_generation);
     const bool retain_history_front = !ready && !navigating && worker->requested_local_history && worker->front
                                      && memcmp(&r->tile_view, &worker->front_view, sizeof(r->tile_view)) == 0;
     cache->capture_ready = ready;

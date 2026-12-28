@@ -3,6 +3,11 @@ static void gui_brush_preview_slider(MiltonSettings* settings, bool compact = fa
 static GLuint
 gui_upload_thumbnail(const u8* pixels, int size, GLuint texture = 0)
 {
+    if (vulkan_presenter.renderer) {
+        if (!texture) texture = vulkan_presenter.next_icon++;
+        vulkan_presenter.upload(texture,pixels,size,size);
+        return texture;
+    }
     GLint previous_texture = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
     if ( !texture ) { glGenTextures(1, &texture); }
@@ -56,19 +61,20 @@ gui_stamp_coverage(const NamedBrushPreset& p, f32 x, f32 y)
     return (expf(-4.0f*t*t) - cutoff) / (1.0f - cutoff);
 }
 
+struct GuiStamp {
+    GLuint texture;
+    i32 shape;
+    f32 aspect, corner, hardness;
+    SpeckleMap bristles;
+};
+static GuiStamp gui_stamps[MAX_BRUSH_PRESETS] = {};
+
 static GLuint
 gui_stamp_texture(int index, const NamedBrushPreset& p)
 {
     // Reuse each library slot even after a preset is overwritten or removed.
     // Angle and opacity are applied at draw time.
-    struct Stamp {
-        GLuint texture;
-        i32 shape;
-        f32 aspect, corner, hardness;
-        SpeckleMap bristles;
-    };
-    static Stamp stamps[MAX_BRUSH_PRESETS] = {};
-    Stamp& stamp = stamps[index];
+    GuiStamp& stamp = gui_stamps[index];
     if ( stamp.texture && stamp.shape == p.shape && stamp.aspect == p.shape_aspect
          && stamp.corner == p.corner_radius && stamp.hardness == p.hardness
          && (p.shape != BrushShape_BRISTLE || speckle_map_equal(stamp.bristles, p.bristles)) ) {
@@ -117,11 +123,11 @@ gui_preset_preview(int index, const NamedBrushPreset& p, f32 side)
     const ImVec2 center = (pos + end) * 0.5f;
     const ImVec2 u(cosf(angle) * radius, sinf(angle) * radius);
     const ImVec2 v(-u.y, u.x);
-    draw->AddImageQuad((ImTextureID)(intptr_t)gui_stamp_texture(index, p),
+    draw->AddImageQuad(gui_texture_id(gui_stamp_texture(index, p)),
                        center - u - v, center + u - v, center + u + v, center - u + v,
                        ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1),
                        ImGui::GetColorU32(ImGuiCol_Text, clamp(p.alpha, 0.0f, 1.0f)));
     draw->AddRect(pos, end, ImGui::GetColorU32(ImGuiCol_Text, hovered ? 1.0f : 0.5f));
-    if ( hovered ) { ImGui::SetTooltip("Use %s", p.name); }
+    if ( hovered ) { ImGui::SetTooltip(loc(TXT_ui_use_s), p.name); }
     return pressed;
 }

@@ -1,5 +1,6 @@
 // Unity fragment group; keep includes in this order.
 #include "selection_state.cc"
+#include "selection_coverage.cc"
 #include "selection_strokes.cc"
 #include "selection_erase.cc"
 #include "selection_cut.cc"

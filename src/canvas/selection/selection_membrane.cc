@@ -18,77 +18,17 @@ membrane_grid_valid(const MembraneGrid& grid)
     return grid.width > 0 && grid.height > 0 && (i64)grid.width*grid.height <= k_membrane_max_pixels;
 }
 
-// Separable square dilation (grow) or erosion (shrink) in viewport pixels.
-static void
-membrane_offset(const MembraneGrid& grid, std::vector<u8>& mask, i32 radius, bool grow)
-{
-    if ( radius == 0 ) { return; }
-    std::vector<u8> rows(grid.size());
-    auto pass = [&](const std::vector<u8>& source, std::vector<u8>& dest, i32 line_count,
-                    i32 line_length, size_t line_step, size_t pixel_step) {
-        for ( i32 line = 0; line < line_count; ++line ) {
-            const size_t base = (size_t)line*line_step;
-            i32 count = 0;
-            for ( i32 i = 0; i <= radius && i < line_length; ++i ) { count += source[base + i*pixel_step]; }
-            for ( i32 i = 0; i < line_length; ++i ) {
-                dest[base + i*pixel_step] = grow ? count > 0 : count == 2*radius + 1;
-                if ( i >= radius ) { count -= source[base + (i - radius)*pixel_step]; }
-                if ( i + radius + 1 < line_length ) { count += source[base + (i + radius + 1)*pixel_step]; }
-            }
-        }
-    };
-    pass(mask, rows, grid.height, grid.width, grid.width, 1);
-    pass(rows, mask, grid.width, grid.height, 1, grid.width);
-}
+#include "tools/membrane.h"
 
-static void
-membrane_close_gaps(const MembraneGrid& grid, std::vector<u8>& mask, i32 radius)
-{
-    if ( radius == 0 ) { return; }
-    std::vector<u8> closed = mask;
-    membrane_offset(grid, closed, radius, true);
-    membrane_offset(grid, closed, radius, false);
-    // Preserve walls and artwork that meet the cropped edge.
-    for ( size_t i = 0; i < mask.size(); ++i ) { mask[i] |= closed[i]; }
-}
+using mlt::membrane::membrane_offset;
+using mlt::membrane::membrane_close_gaps;
 
-// In a mask with solid pixels marked 1, mark reachable empty pixels 2. Four-neighbor
-// connectivity keeps diagonally adjacent wall pixels from leaking into an enclosure.
 static bool
 membrane_flood(const MembraneGrid& grid, std::vector<u8>& mask, const v2i* seed)
 {
-    std::vector<i32> queue;
-    auto visit = [&](i32 x, i32 y) {
-        const size_t index = grid.index(x, y);
-        if ( mask[index] == 0 ) {
-            mask[index] = 2;
-            queue.push_back((i32)index);
-        }
-    };
-    if ( seed ) {
-        visit(seed->x, seed->y);
-    } else {
-        for ( i32 x = 0; x < grid.width; ++x ) {
-            visit(x, 0);
-            visit(x, grid.height - 1);
-        }
-        for ( i32 y = 0; y < grid.height; ++y ) {
-            visit(0, y);
-            visit(grid.width - 1, y);
-        }
-    }
-    for ( size_t i = 0; i < queue.size(); ++i ) {
-        const i32 x = queue[i] % grid.width;
-        const i32 y = queue[i] / grid.width;
-        if ( seed && (x == 0 || y == 0 || x == grid.width - 1 || y == grid.height - 1) ) {
-            return true;
-        }
-        if ( x > 0 ) { visit(x - 1, y); }
-        if ( y > 0 ) { visit(x, y - 1); }
-        if ( x + 1 < grid.width ) { visit(x + 1, y); }
-        if ( y + 1 < grid.height ) { visit(x, y + 1); }
-    }
-    return false;
+    mlt::membrane::Seed start{};
+    if (seed) start = {seed->x,seed->y};
+    return mlt::membrane::membrane_flood(grid,mask,seed ? &start : nullptr);
 }
 
 static b32 sel_overlay_project(CanvasView* view, double dx, double dy, b32 truncate, SelOverlayPoint* point);

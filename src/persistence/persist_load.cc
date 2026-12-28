@@ -1,3 +1,24 @@
+// Portions from upstream src/persist.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
+// Check unusually large payloads before reserving contiguous arena space.
+// Ordinary strokes stay on the sequential read path.
+static bool
+persist_has_payload(FILE* file, i64 bytes)
+{
+#if defined(_WIN32)
+    const auto tell_file = _ftelli64;
+    const auto seek_file = _fseeki64;
+#else
+    const auto tell_file = ftello;
+    const auto seek_file = fseeko;
+#endif
+    const auto start = tell_file(file);
+    if (start < 0 || seek_file(file,0,SEEK_END)) return false;
+    const auto end = tell_file(file);
+    return !seek_file(file,start,SEEK_SET) && end >= start && end-start >= bytes;
+}
+
 static bool
 read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
 {
@@ -19,6 +40,7 @@ read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
         }
         StrokeMask* parent_mask = parent >= 0 ? canvas->masks[first + parent] : NULL;
         if ( parent_mask && parent_mask->depth >= STROKE_MASK_MAX_DEPTH ) { return false; }
+        if (count > 16384 && !persist_has_payload(fd,i64(count)*sizeof(v2l))) return false;
         v2l* points = (v2l*)mlt_calloc((size_t)count, sizeof(v2l), "Persist");
         if ( !points ) { return false; }
         bool read = fread_checked(points, sizeof(v2l), (size_t)count, fd);
@@ -149,6 +171,7 @@ void
 milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 {
     // Declare variables here to silence compiler warnings about using GOTO.
+    RetiredStrokes retired;
     i32 history_count = 0;
     i32 num_layers = 0;
     i32 saved_working_layer_id = 0;
@@ -163,6 +186,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
     milton_log("Loading file %s\n", milton->persist->mlt_file_path);
     // Reset the canvas.
     milton_reset_canvas(milton);
+    milton->flags &= ~MiltonStateFlags_AUTOSAVE_BLOCKED;
     // Files without a resolution tag use legacy coordinates.
     milton->persist->coordinate_resolution = MLT_RESOLUTION_LEGACY;
 
@@ -184,7 +208,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 
         if (ok) {
             if ( milton_binary_version < MILTON_MINOR_VERSION ) {
-                if ( !confirm_upgrade || platform_dialog_yesno ("This file will be updated to the new version of Milton. Older versions won't be able to open it. Is this OK?", "File format change") ) {
+                if ( !confirm_upgrade || platform_dialog_yesno (loc(TXT_upgrade_confirm), loc(TXT_upgrade_title)) ) {
                     milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
                     milton_log("Updating this file to latest mlt version.\n");
                 } else {
@@ -197,8 +221,8 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
         }
 
-        if ( milton_binary_version > MLT_VERSION_SPECKLE_MAPS ) {
-            platform_dialog("This file was created with a newer version of Milton.", "Could not open.");
+        if ( milton_binary_version > MLT_VERSION_MERGE_PROGRAM ) {
+            platform_dialog(loc(TXT_dialog_this_file_was_created_with_a_newer_version), loc(TXT_dialog_could_not_open));
 
             // Stop loading, but exit without prompting.
             ok = false;
@@ -211,7 +235,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             READ(&resolution, sizeof(resolution), 1, fd);
             if ( resolution != MLT_RESOLUTION_LEGACY && resolution != MLT_RESOLUTION_DEEP ) {
                 milton_log("Unsupported canvas coordinate resolution %u.\n", resolution);
-                platform_dialog("This canvas uses an unsupported coordinate resolution.", "Could not open.");
+                platform_dialog(loc(TXT_dialog_this_canvas_uses_an_unsupported_coordinate_resolution), loc(TXT_dialog_could_not_open));
                 ok = false;
                 handled = true;
                 goto END;
@@ -274,7 +298,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         saved_working_layer_id = milton->view->working_layer_id;
 
         if ( milton_magic != MILTON_MAGIC_NUMBER ) {
-            platform_dialog("MLT file could not be loaded. Magic number mismatch.", "Problem");
+            platform_dialog(loc(TXT_dialog_mlt_file_could_not_be_loaded_magic_number), loc(TXT_dialog_problem));
             milton_unset_last_canvas_fname();
             ok = false;
             goto END;
@@ -342,27 +366,12 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 
                     READ(&stroke.num_points, sizeof(i32), 1, fd);
 
-                    if ( stroke.num_points > STROKE_MAX_POINTS || stroke.num_points <= 0 ) {
-                        milton_log("ERROR: File has a stroke with %d points\n",
-                                   stroke.num_points);
-                        // Older versions have a possible off-by-one bug here.
-                        if (stroke.num_points == STROKE_MAX_POINTS)  {
-                            stroke.points = arena_alloc_array(&canvas->arena, stroke.num_points, v2l);
-                            READ(stroke.points, sizeof(v2l), (size_t)stroke.num_points, fd);
-                            stroke.pressures = arena_alloc_array(&canvas->arena, stroke.num_points, f32);
-                            READ(stroke.pressures, sizeof(f32), (size_t)stroke.num_points, fd);
-                            READ(&stroke.layer_id, sizeof(i32), 1, fd);
-#if STROKE_DEBUG_VIZ
-                            stroke.debug_flags = arena_alloc_array(&canvas->arena, stroke.num_points, int);
-#endif
-
-                            stroke.bounding_rect = bounding_box_for_stroke(&stroke);
-
-                            layer::layer_push_stroke(layer, stroke);
-                        } else {
-                            ok = false;
-                            goto END;
-                        }
+                    if (stroke.num_points<=0 || stroke.num_points>STROKE_EDIT_POINTS ||
+                        (stroke.num_points>16384 && !persist_has_payload(fd,i64(stroke.num_points)*
+                            (sizeof(f32)+(milton_binary_version>=4 ? sizeof(v2l) : sizeof(v2i)))))) {
+                        milton_log("Invalid stroke point count %d\n",stroke.num_points);
+                        ok=false;
+                        goto END;
                     } else {
                         if ( milton_binary_version >= 4 ) {
                             stroke.points = arena_alloc_array(&canvas->arena, stroke.num_points, v2l);
@@ -439,11 +448,12 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     }
                 }
             }
-            if ( milton_binary_version >= 11 && !read_layer_groups(layer, &canvas->arena, fd) ) {
+            if ( milton_binary_version >= 11 && !read_layer_groups(layer, &canvas->arena, fd, milton_binary_version) ) {
                 milton_log("Corrupt isolated layer groups in canvas.\n");
                 ok = false;
                 goto END;
             }
+            merge_compact_groups(layer);
         }
         milton->view->working_layer_id = saved_working_layer_id;
 
@@ -627,7 +637,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 }
               } else if ( footer_magic == SPECKLE_MAPS_FOOTER_MAGIC ) {
                 ok = milton_binary_version >= MLT_VERSION_SPECKLE_MAPS && !read_speckle_maps
-                     && read_speckle_maps_footer(canvas, fd);
+                     && read_speckle_maps_footer(canvas, fd, milton_binary_version >= MLT_VERSION_MERGE_PROGRAM);
                 if ( !ok ) {
                     milton_log("Invalid embedded speckle map footer.\n");
                     goto END;
@@ -635,7 +645,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 read_speckle_maps = true;
               } else if ( footer_magic == BITMAP_TIPS_FOOTER_MAGIC ) {
                 ok = milton_binary_version >= MLT_VERSION_BITMAP_TIPS && !read_bitmap_tips
-                     && read_bitmap_tips_footer(canvas, fd, milton_binary_version, milton->view->scale);
+                     && read_retired_tips(canvas, fd, milton_binary_version, retired);
                 if ( !ok ) {
                     milton_log("Invalid bitmap tip footer.\n");
                     goto END;
@@ -1115,10 +1125,16 @@ END:
         // Finished loading
         if ( !ok ) {
             if ( !handled ) {
-                platform_dialog("Tried to load a corrupt Milton file or there was an error reading from disk.", "Error");
+                platform_dialog(loc(TXT_dialog_tried_to_load_a_corrupt_milton_file_or), loc(TXT_error));
             }
             milton_reset_canvas_and_set_default(milton);
         } else {
+            if (!retired.empty()) {
+                platform_dialog(loc(TXT_retired_strokes),loc(TXT_dialog_problem));
+                drop_retired_strokes(canvas,retired);
+                free(milton->save_frame.pixels);
+                milton->save_frame = {};
+            }
             milton->canvas->background_color_set = true;
             i32 id = milton->view->working_layer_id;
             {  // Use working_layer_id to make working_layer point to the correct thing
@@ -1132,6 +1148,12 @@ END:
                 }
             }
             milton->canvas->layer_guid = layer_guid;
+            // Replaying a legacy file must not silently replace it with
+            // a program that the originating build cannot read.
+            if (milton_binary_version < MLT_VERSION_MERGE_PROGRAM) {
+                for (Layer* l=canvas->root_layer; l; l=l->next)
+                    if (l->groups) milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
+            }
 
             if ( upgrade_resolution && milton->persist->coordinate_resolution == MLT_RESOLUTION_LEGACY ) {
                 upgrade_loaded_legacy_resolution(milton, confirm_upgrade);

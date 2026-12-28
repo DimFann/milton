@@ -9,7 +9,6 @@
 #define IMPL_MISSING mlt_assert(!"IMPLEMENT")
 
 
-extern "C" void* glXGetProcAddressARB(const GLubyte * procName);
 
 float
 perf_count_to_sec(u64 counter)
@@ -33,20 +32,45 @@ perf_counter()
     return tp.tv_nsec;
 }
 
-void
-platform_init(PlatformState* platform, SDL_SysWMinfo* sysinfo)
+static bool SDLCALL
+legacy_x11(void* data, XEvent* x)
 {
-    mlt_assert(sysinfo->subsystem == SDL_SYSWM_X11);
+    auto* platform = (PlatformState*)data;
+    if (EasyTab && (x->type == EasyTab->MotionType || x->type == EasyTab->ProximityTypeIn
+        || x->type == EasyTab->ProximityTypeOut || x->type == EasyTab->ButtonTypePress
+        || x->type == EasyTab->ButtonTypeRelease)) {
+        SDL_Event event = {};
+        event.type = platform->legacy_event;
+        event.user.data1 = new XEvent(*x);
+        if (!SDL_PushEvent(&event)) delete (XEvent*)event.user.data1;
+    }
+    return true;
+}
+
+void
+platform_init(PlatformState* platform, SDL_Window* window)
+{
     gtk_init(NULL, NULL);
-    EasyTab_Load(sysinfo->info.x11.display, sysinfo->info.x11.window);
+    if (!platform->legacy_tablet) return;
+    auto props = SDL_GetWindowProperties(window);
+    auto* display = (Display*)SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    auto xid = SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+    if (display && xid && EasyTab_Load(display, xid) == EASYTAB_OK)
+        SDL_SetX11EventHook(legacy_x11, platform);
+    else {
+        free(EasyTab);
+        EasyTab = NULL;
+        platform->legacy_tablet = false;
+    }
 }
 
 EasyTabResult
-platform_handle_sysevent(PlatformState* platform, SDL_SysWMEvent* sysevent)
+platform_handle_sysevent(PlatformState* platform, const SDL_Event& native_event)
 {
-    mlt_assert(sysevent->msg->subsystem == SDL_SYSWM_X11);
-    EasyTabResult res = EasyTab_HandleEvent(&sysevent->msg->msg.x11.event);
-    return res;
+    auto* x = (XEvent*)native_event.user.data1;
+    auto result = EasyTab_HandleEvent(x);
+    delete x;
+    return result;
 }
 
 void
@@ -103,38 +127,33 @@ linux_set_GTK_filter(GtkFileChooser* chooser, GtkFileFilter* filter, FileKind ki
 {
     switch ( kind ) {
     case FileKind_IMAGE: {
-            gtk_file_filter_set_name(filter, "jpeg images (.jpg, .jpeg)");
+            gtk_file_filter_set_name(filter, loc(TXT_filter_jpeg));
             gtk_file_filter_add_pattern(filter, "*.[jJ][pP][gG]");
             gtk_file_filter_add_pattern(filter, "*.[jJ][pP][eE][gG]");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
-    case FileKind_BRUSH_PATTERN: {
-            gtk_file_filter_set_name(filter, "PNG images (.png)");
-            gtk_file_filter_add_pattern(filter, "*.[pP][nN][gG]");
-            gtk_file_chooser_add_filter(chooser, filter);
-        } break;
     case FileKind_SPECKLE_MAP: {
-            gtk_file_filter_set_name(filter, "Speckle maps (.spkl)");
+            gtk_file_filter_set_name(filter, loc(TXT_filter_spkl));
             gtk_file_filter_add_pattern(filter, "*.[sS][pP][kK][lL]");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
     case FileKind_MILTON_CANVAS: {
-            gtk_file_filter_set_name(filter, "milton canvases (.mlt)");
+            gtk_file_filter_set_name(filter, loc(TXT_filter_mlt));
             gtk_file_filter_add_pattern(filter, "*.[mM][lL][tT]");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
     case FileKind_VIDEO_AVI: {
-            gtk_file_filter_set_name(filter, "AVI videos (.avi)");
+            gtk_file_filter_set_name(filter, loc(TXT_filter_avi));
             gtk_file_filter_add_pattern(filter, "*.[aA][vV][iI]");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
     case FileKind_VIDEO_MP4: {
-            gtk_file_filter_set_name(filter, "MP4 videos (.mp4)");
+            gtk_file_filter_set_name(filter, loc(TXT_filter_mp4));
             gtk_file_filter_add_pattern(filter, "*.[mM][pP]4");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
     case FileKind_VIDEO_WEBM: {
-            gtk_file_filter_set_name(filter, "WebM videos (.webm)");
+            gtk_file_filter_set_name(filter, loc(TXT_filter_webm));
             gtk_file_filter_add_pattern(filter, "*.[wW][eE][bB][mM]");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
@@ -152,10 +171,11 @@ platform_dialog(const char* info, const char* title)
             NULL,
             (GtkDialogFlags)0,
             GTK_MESSAGE_INFO,
-            GTK_BUTTONS_OK,
+            GTK_BUTTONS_NONE,
             "%s",
             info
             );
+    gtk_dialog_add_buttons(GTK_DIALOG(dialog), loc(TXT_ok), GTK_RESPONSE_OK, NULL);
     gtk_window_set_title(GTK_WINDOW(dialog), title);
     gtk_window_set_keep_above(GTK_WINDOW(dialog), TRUE);
     gtk_dialog_run(GTK_DIALOG(dialog));
@@ -170,10 +190,11 @@ platform_dialog_yesno(const char* info, const char* title)
             NULL,
             (GtkDialogFlags)0,
             GTK_MESSAGE_QUESTION,
-            GTK_BUTTONS_YES_NO,
+            GTK_BUTTONS_NONE,
             "%s",
             info
             );
+    gtk_dialog_add_buttons(GTK_DIALOG(dialog), loc(TXT_yes), GTK_RESPONSE_YES, loc(TXT_no), GTK_RESPONSE_NO, NULL);
     gtk_window_set_title(GTK_WINDOW(dialog), title);
     gtk_window_set_keep_above(GTK_WINDOW(dialog), TRUE);
     if ( gtk_dialog_run(GTK_DIALOG(dialog)) != GTK_RESPONSE_YES ) {
@@ -198,9 +219,9 @@ platform_dialog_yesnocancel(const char* info, const char* title)
             );
     gtk_dialog_add_buttons(
         GTK_DIALOG(dialog),
-        "Yes", GTK_RESPONSE_YES,
-        "No", GTK_RESPONSE_NO,
-        "Cancel", GTK_RESPONSE_CANCEL,
+        loc(TXT_yes), GTK_RESPONSE_YES,
+        loc(TXT_no), GTK_RESPONSE_NO,
+        loc(TXT_cancel), GTK_RESPONSE_CANCEL,
         NULL
         );
 
@@ -301,11 +322,11 @@ platform_open_dialog(FileKind kind)
 {
     platform_cursor_show();
     GtkWidget *dialog = gtk_file_chooser_dialog_new(
-            "Open File",
+            loc(TXT_open_file),
             NULL,
             GTK_FILE_CHOOSER_ACTION_OPEN,
-            "Cancel", GTK_RESPONSE_CANCEL,
-            "Open", GTK_RESPONSE_ACCEPT,
+            loc(TXT_cancel), GTK_RESPONSE_CANCEL,
+            loc(TXT_Action_OPEN), GTK_RESPONSE_ACCEPT,
             NULL
             );
     GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
@@ -343,11 +364,11 @@ platform_save_dialog(FileKind kind)
 {
     platform_cursor_show();
     GtkWidget *dialog = gtk_file_chooser_dialog_new(
-            "Save File",
+            loc(TXT_save_file),
             NULL,
             GTK_FILE_CHOOSER_ACTION_SAVE,
-            "Cancel", GTK_RESPONSE_CANCEL,
-            "Save", GTK_RESPONSE_ACCEPT,
+            loc(TXT_cancel), GTK_RESPONSE_CANCEL,
+            loc(TXT_Action_SAVE), GTK_RESPONSE_ACCEPT,
             NULL
             );
     GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
@@ -390,16 +411,20 @@ platform_get_walltime()
     return wt;
 }
 
-void*
-platform_get_gl_proc(char* name)
-{
-    return glXGetProcAddressARB((GLubyte*)name);
-}
-
 void
 platform_deinit(PlatformState* platform)
 {
-
+    if (platform->legacy_tablet) {
+        SDL_SetX11EventHook(NULL, NULL);
+        SDL_Event event;
+        while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, platform->legacy_event, platform->legacy_event) == 1)
+            delete (XEvent*)event.user.data1;
+        EasyTab_Unload((Display*)SDL_GetPointerProperty(SDL_GetWindowProperties(platform->window),
+                                                       SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL));
+    } else {
+        free(EasyTab);
+    }
+    EasyTab = NULL;
 }
 
 void
@@ -413,7 +438,9 @@ platform_cursor_get_position(PlatformState* platform)
 {
     v2i pos;
 
-    SDL_GetMouseState(&pos.x, &pos.y);
+    float x, y;
+    SDL_GetMouseState(&x, &y);
+    pos = { (int)x, (int)y };
     return pos;
 }
 
@@ -423,8 +450,8 @@ platform_cursor_set_position(PlatformState* platform, v2i pos)
     SDL_WarpMouseInWindow(platform->window, pos.x, pos.y);
     // Pending mouse move events will have the cursor close
     // to where it was before we set it.
-    SDL_FlushEvent(SDL_MOUSEMOTION);
-    SDL_FlushEvent(SDL_SYSWMEVENT);
+    SDL_FlushEvent(SDL_EVENT_MOUSE_MOTION);
+    SDL_FlushEvents(SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_AXIS);
 }
 
 void

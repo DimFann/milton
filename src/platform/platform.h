@@ -10,6 +10,8 @@
 #include "system_includes.h"
 #include "utils.h"
 #include "vector.h"
+#include "input/sdl3_pen.h"
+#include "input/shortcuts.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -50,10 +52,15 @@ struct PlatformState
     v2i pointer;
 
     b32 is_space_down;
+    mlt::HeldActions<4> held;
     b32 is_pointer_down;
     b32 is_middle_button_down;
     b32 is_right_button_down;
     b32 imgui_pointer_captured;  // A captured contact stays off the canvas until release.
+    // Window pixel coordinates, independent of hover and mouse aliases.
+    v2i pen_start, pen_point;
+    b32 pen_pressed;
+    b32 pen_zoom_hold;
     b32 pen_scrub_hold;          // Pen contact used for Ctrl+Alt brush resize; ignored until the tip lifts.
     b32 mouse_scrub_hold;        // LMB used for Ctrl+Alt resize stays inert until release.
 
@@ -96,6 +103,11 @@ struct PlatformState
     LayoutType keyboard_layout;
 
     SDL_Window* window;
+    mlt::SDL3Pen pen;
+    mlt::TabletFrame tablet;
+    bool legacy_tablet;
+    Uint32 legacy_event;
+    Uint32 pen_history_event;
 
     PlatformSpecific* specific;
 
@@ -119,7 +131,7 @@ typedef struct TabletState_s TabletState;
 
 int milton_main(bool is_fullscreen, char* file_to_open);
 
-void    platform_init(PlatformState* platform, SDL_SysWMinfo* sysinfo);
+void    platform_init(PlatformState* platform, SDL_Window* window);
 void    platform_deinit(PlatformState* platform);
 
 void    platform_setup_cursor(Arena* arena, PlatformState* platform);
@@ -132,7 +144,7 @@ void    platform_cursor_set_position(PlatformState* platform, v2i pos);
 // Get cursor position in client-rect space, whether or not it is within the client rect.
 v2i     platform_cursor_get_position(PlatformState* platform);
 
-EasyTabResult platform_handle_sysevent(PlatformState* platform, SDL_SysWMEvent* sysevent);
+EasyTabResult platform_handle_sysevent(PlatformState* platform, const SDL_Event& native_event);
 #if defined(_WIN32)
 bool          platform_is_ink_event(const SDL_Event& event);
 EasyTabResult platform_handle_ink_event(const SDL_Event& event, v2i* position);
@@ -166,7 +178,6 @@ enum FileKind
     FileKind_VIDEO_MP4,
     FileKind_VIDEO_WEBM,
 
-    FileKind_BRUSH_PATTERN,
     FileKind_SPECKLE_MAP,
     FileKind_COUNT,
 };
@@ -247,7 +258,6 @@ enum YesNoCancelAnswer
 };
 YesNoCancelAnswer platform_dialog_yesnocancel(const char* info, const char* title);
 
-void*   platform_get_gl_proc(char* name);
 void    platform_load_gl_func_pointers();
 
 void    platform_fname_at_exe(PATH_CHAR* fname, size_t len);

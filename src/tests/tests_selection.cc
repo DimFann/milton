@@ -48,7 +48,7 @@ test_selection_overlay_coordinates()
     io.Fonts->AddFontDefault();
     io.Fonts->Build();
     ImGui::NewFrame();
-    ImDrawList* dl = ImGui::GetOverlayDrawList();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
     v2l ordinary[] = {{-40, -20}, {0, 0}, {40, 20}};
     b32 limited = false;
     int start = dl->VtxBuffer.Size;
@@ -60,7 +60,7 @@ test_selection_overlay_coordinates()
         v2l raster = canvas_to_raster(&view, ordinary[i]);
         reference[i] = {(f32)raster.x, (f32)raster.y};
     }
-    dl->AddPolyline(reference, 3, color, false, 1.5f);
+    dl->AddPolyline(reference, 3, color, 1.5f);
     int end = dl->VtxBuffer.Size;
     bool same = !limited && middle - start == end - middle;
     for ( int i = 0; i < middle - start && same; ++i ) {
@@ -116,7 +116,7 @@ test_selection_overlay_coordinates()
     sel_snapshot(&milton);
     ImGui::NewFrame();
     selection_draw_overlay(&milton);
-    dl = ImGui::GetOverlayDrawList();
+    dl = ImGui::GetForegroundDrawList();
     check(!selection.overlay_precision_limited && dl->VtxBuffer.Size > 0,
           "selection overlay renders a long representable crossing");
     for ( int i = 0; i < dl->VtxBuffer.Size; ++i ) {
@@ -135,7 +135,7 @@ test_selection_overlay_coordinates()
     ImGui::Render();
     ImGui::NewFrame();
     selection_draw_overlay(&milton);
-    check(ImGui::GetOverlayDrawList()->VtxBuffer.Size > 0,
+    check(ImGui::GetForegroundDrawList()->VtxBuffer.Size > 0,
           "persistent overlay limitation displays its warning");
     ImGui::Render();
     get(&layer->strokes, 0)->points = ordinary;
@@ -170,7 +170,7 @@ test_selection_overlay_coordinates()
     milton.working_stroke.brush.radius = 4;
     ImGui::NewFrame();
     selection_draw_overlay(&milton);
-    check(!selection.overlay_precision_limited && ImGui::GetOverlayDrawList()->VtxBuffer.Size > 0,
+    check(!selection.overlay_precision_limited && ImGui::GetForegroundDrawList()->VtxBuffer.Size > 0,
           "cut preview clips a long crossing segment");
     ImGui::Render();
     milton.working_stroke.points = extreme;
@@ -903,6 +903,74 @@ test_selection_mask_region()
           && contains(600, 0) && !contains(600, 1000) && !contains(-1100, 0),
           "curved outlines combine through repeated adds and removals");
 
+    // A large, previously clipped eraser must not enlarge a new transform.
+    reset(&layer->strokes);
+    lasso_rect(100,100,120,120,SelLasso_REPLACE);
+    stroke.mask=selection.region;
+    stroke.flags=StrokeFlag_ERASER;
+    stroke.points=crossing_pts;
+    stroke.brush.radius=200;
+    stroke.bounding_rect=bounding_box_for_stroke(&stroke);
+    push(&layer->strokes,stroke);
+    stroke.mask=nullptr;
+    stroke.flags=StrokeFlag_BLUR;
+    stroke.brush.radius=2;
+    stroke.bounding_rect=bounding_box_for_stroke(&stroke);
+    push(&layer->strokes,stroke);
+    lasso_rect(-10,-10,10,10,SelLasso_REPLACE);
+    sel_enter_transform(&milton);
+    check(selection.n==1 && layer->strokes.count==3 && selection.h0x<=10 && selection.h0y<=10
+          && (stroke_at(selection.items[0].index)->flags & StrokeFlag_BLUR),
+          "only the visible blur intersects the lasso");
+    sel_do_delete(&milton);
+    check(layer->strokes.count==2 && selection_undo_op(&milton) && layer->strokes.count==3
+          && selection_redo_op(&milton) && layer->strokes.count==2,"undo and redo clipped deletion");
+    for (int whole : {0,1}) {
+        settings.lasso_whole=whole;
+        for (int extent : {10,8}) {
+            lasso_rect(extent,extent,-extent,-extent,SelLasso_REPLACE);
+            auto before=canvas.masks.count;
+            sel_pick_from_region(&milton);
+            check(!selection.active && layer->strokes.count==2 && canvas.masks.count==before,
+                  "redrawing a deleted region in either mode creates no new pieces");
+        }
+    }
+    stroke.flags=0;
+    settings.lasso_whole=false;
+    // In a rotated view an axis-aligned canvas box would protrude past
+    // the lasso. Its scale handles must still act along the displayed axes.
+    {
+        reset(&layer->strokes);
+        CanvasView rotated{};
+        rotated.angle=0.785398163f;
+        rotated.scale=1;
+        milton.view=&rotated;
+        v2l diamond[]={{0,-10},{10,0},{0,10},{-10,0}};
+        reset(&selection.lasso);
+        for (auto p:diamond) push(&selection.lasso,p);
+        sel_set_region_from_lasso(&milton);
+        stroke.mask=selection.region;
+        stroke.flags=StrokeFlag_ERASER;
+        stroke.brush.radius=100;
+        stroke.bounding_rect=bounding_box_for_stroke(&stroke);
+        push(&layer->strokes,stroke);
+        sel_enter_transform(&milton);
+        double x=0,y=0;
+        box_to_canvas(&selection,1,-1,&x,&y);
+        check(selection.active && fabs(selection.h0x-sqrt(50.))<.001
+              && fabs(x+selection.origin.x-10)<.001 && fabs(y+selection.origin.y)<.001,
+              "handles follow the clipped polygon in a rotated view");
+        selection.sx=2;
+        v2l p{};
+        check(sel_transformed_point(&selection,{5,5},1,0,&p) && p==v2l{10,10}
+              && sel_transformed_point(&selection,{-5,5},1,0,&p) && p==v2l{-5,5},
+              "nonuniform scaling follows the handle axes");
+        selection.sx=1;
+        sel_deselect(&milton);
+        milton.view=nullptr;
+        stroke.mask=nullptr;
+        stroke.flags=0;
+    }
     // Strokes near the bridge between separate outlines are neither picked nor sliced.
     lasso_rect(-10, -10, 10, 10, SelLasso_REPLACE);
     lasso_rect(40, 40, 50, 50, SelLasso_ADD);
@@ -966,7 +1034,7 @@ test_selection_mask_region()
             v2l corners[] = {a, {b.x, a.y}, b, {a.x, b.y}};
             for ( int i = 0; i < 4; ++i ) { tick(true, &corners[i]); }
             tick(false, NULL, MiltonInputFlags_END_STROKE | MiltonInputFlags_PRIMARY_RELEASE);
-            SDL_SetModState(KMOD_NONE);
+            SDL_SetModState(SDL_KMOD_NONE);
         };
         auto canvas_at = [&](i64 x, i64 y) {
             v2l c = {};
@@ -1002,15 +1070,15 @@ test_selection_mask_region()
                   && canvas.history.count == history + 1, "losing focus discards the pending path");
             selection_undo_op(&milton);
         }
-        drag(v2l{10, 10}, v2l{30, 30}, KMOD_NONE);
+        drag(v2l{10, 10}, v2l{30, 30}, SDL_KMOD_NONE);
         check(selection.armed && raster_contains(20, 20) && !raster_contains(35, 35),
               "the lasso stays armed after an outline");
-        drag(v2l{20, 20}, v2l{40, 40}, KMOD_LSHIFT);
+        drag(v2l{20, 20}, v2l{40, 40}, SDL_KMOD_LSHIFT);
         check(selection.armed && raster_contains(15, 15) && raster_contains(35, 35), "Shift+drag adds");
-        drag(v2l{22, 22}, v2l{28, 28}, KMOD_LALT);
+        drag(v2l{22, 22}, v2l{28, 28}, SDL_KMOD_LALT);
         check(selection.armed && !raster_contains(25, 25) && raster_contains(15, 15) && raster_contains(35, 35),
               "Alt+drag removes");
-        drag(v2l{50, 50}, v2l{70, 70}, KMOD_NONE);
+        drag(v2l{50, 50}, v2l{70, 70}, SDL_KMOD_NONE);
         check(raster_contains(60, 60) && !raster_contains(15, 15), "a plain drag replaces the area");
 
         v2l c = canvas_at(60, 60);
@@ -1023,13 +1091,13 @@ test_selection_mask_region()
         selection_command(&milton, SelCmd_TRANSFORM);
         tick(false, NULL);
         check(selection.xform_mode && !selection.armed, "Ctrl+T suspends the lasso");
-        SDL_SetModState(KMOD_LSHIFT);
+        SDL_SetModState(SDL_KMOD_LSHIFT);
         v2l grab = {60, 60}, moved_to = {64, 60};
         tick(true, &grab);
         check(selection.state == SelState_XFORM_DRAG, "Shift+drag during Ctrl+T transforms instead of adding");
         tick(true, &moved_to);
         tick(false, NULL, MiltonInputFlags_END_STROKE);
-        SDL_SetModState(KMOD_NONE);
+        SDL_SetModState(SDL_KMOD_NONE);
         check(selection.xform_mode && selection.region != before, "the transform moved the area");
         selection_command(&milton, SelCmd_COMMIT);
         tick(false, NULL);
@@ -1065,8 +1133,8 @@ test_selection_mask_region()
             MiltonInput key = {};
             binding_dispatch_action(Action_SELECT_INVERT, &key, &milton, {});
             check(selection.pending == SelCmd_NONE, "invert without a selection does nothing");
-            drag({-10, 10}, {40, 60}, KMOD_NONE);
-            drag({10, 20}, {30, 40}, KMOD_LALT);
+            drag({-10, 10}, {40, 60}, SDL_KMOD_NONE);
+            drag({10, 20}, {30, 40}, SDL_KMOD_LALT);
             StrokeMask* initial = selection.region;
             binding_dispatch_action(Action_SELECT_INVERT, &key, &milton, {});
             tick(false, NULL);
@@ -1081,7 +1149,7 @@ test_selection_mask_region()
             tick(false, NULL);
             check(raster_contains(35, 50) && !raster_contains(20, 30) && !raster_contains(90, 70)
                   && !raster_contains(-5, 20), "inverting twice keeps only the original visible area");
-            drag({0, 0}, {100, 80}, KMOD_NONE);
+            drag({0, 0}, {100, 80}, SDL_KMOD_NONE);
             selection_command(&milton, SelCmd_INVERT);
             tick(false, NULL);
             check(!selection.region, "inverting the entire view clears the selection");
@@ -1123,28 +1191,28 @@ test_selection_mask_region()
         // Ctrl+drag on an area behaves like Ctrl+T followed by a gizmo drag.
         selection_command(&milton, SelCmd_ARM_LASSO);
         tick(false, NULL);
-        drag(v2l{50, 50}, v2l{70, 70}, KMOD_NONE);
+        drag(v2l{50, 50}, v2l{70, 70}, SDL_KMOD_NONE);
         before = selection.region;
-        SDL_SetModState(KMOD_LCTRL);
+        SDL_SetModState(SDL_KMOD_LCTRL);
         tick(true, &grab);
         check(selection.xform_mode && selection.state == SelState_XFORM_DRAG && !selection.armed,
               "Ctrl+drag starts a transform drag");
         tick(true, &moved_to);
         tick(false, NULL, MiltonInputFlags_END_STROKE);
-        SDL_SetModState(KMOD_NONE);
+        SDL_SetModState(SDL_KMOD_NONE);
         check(selection.xform_mode && selection.region != before, "Ctrl+drag moved the area");
         selection_command(&milton, SelCmd_COMMIT);
         tick(false, NULL);
         check(!selection.xform_mode && selection.armed, "the lasso resumes after a Ctrl+drag transform");
-        drag(v2l{100, 100}, v2l{120, 120}, KMOD_NONE);
-        SDL_SetModState(KMOD_LCTRL);
+        drag(v2l{100, 100}, v2l{120, 120}, SDL_KMOD_NONE);
+        SDL_SetModState(SDL_KMOD_LCTRL);
         v2l empty_grab = {110, 110};
         b32 consumed = tick(true, &empty_grab);
         consumed = consumed && tick(true, &empty_grab);
         check(consumed && !selection.xform_mode && selection.state == SelState_IDLE,
               "Ctrl+drag on an empty area does not paint or lasso");
         tick(false, NULL, MiltonInputFlags_END_STROKE);
-        SDL_SetModState(KMOD_NONE);
+        SDL_SetModState(SDL_KMOD_NONE);
         selection_command(&milton, SelCmd_CANCEL);
         tick(false, NULL);
 
@@ -1175,7 +1243,7 @@ test_selection_mask_region()
         settings.fill_preserve_opacity = 1;
         selection_command(&milton, SelCmd_ARM_LASSO);
         tick(false, NULL);
-        drag(v2l{10, 10}, v2l{70, 25}, KMOD_NONE);
+        drag(v2l{10, 10}, v2l{70, 25}, SDL_KMOD_NONE);
         StrokeMask* area = selection.region;
         i64 history_before_fill = canvas.history.count;
         MiltonInput hotkey = {};

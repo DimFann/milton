@@ -3,7 +3,7 @@
 static bool
 test_brush_cursor()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Native cursor SDL initialization failed: %s\n", SDL_GetError());
         return false;
     }
@@ -15,7 +15,7 @@ test_brush_cursor()
         int x = surface->w / 2 + dx, y = surface->h / 2 + dy;
         u32 pixel = ((u32*)((u8*)surface->pixels + y * surface->pitch))[x];
         u8 r, g, b, a;
-        SDL_GetRGBA(pixel, surface->format, &r, &g, &b, &a);
+        SDL_GetRGBA(pixel, SDL_GetPixelFormatDetails(surface->format), NULL, &r, &g, &b, &a);
         return a;
     };
     SDL_Surface* circle = brush_cursor_surface(12, 0, 1, 0);
@@ -24,7 +24,7 @@ test_brush_cursor()
         check(alpha(circle, 12, 0) == 255 && alpha(circle, 0, 12) == 255
               && alpha(circle, 0, 0) == 0 && alpha(circle, 14, 0) == 0,
               "round outline must surround a transparent center at the brush radius");
-        SDL_FreeSurface(circle);
+        SDL_DestroySurface(circle);
     }
     for ( int angle = 0; angle <= 90; angle += 90 ) {
         SDL_Surface* rectangle = brush_cursor_surface(12, 1, 0.25f, (float)angle);
@@ -34,7 +34,7 @@ test_brush_cursor()
                        ? alpha(rectangle, 0, 3) == 255 && alpha(rectangle, 0, 8) == 0
                        : alpha(rectangle, 3, 0) == 255 && alpha(rectangle, 8, 0) == 0),
                   "rectangular outline must retain aspect and rotation");
-            SDL_FreeSurface(rectangle);
+            SDL_DestroySurface(rectangle);
         }
     }
     PlatformState platform = {};
@@ -59,19 +59,27 @@ test_brush_cursor()
         milton.current_mode = MiltonMode::PEN;
         milton.brushes[BrushEnum_PEN].shape = BrushShape_RECTANGLE;
         platform_set_drawing_cursor(&milton);
-        check(SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE && SDL_GetCursor() == platform.cursor_brush_outline,
+        check(SDL_CursorVisible() && SDL_GetCursor() == platform.cursor_brush_outline,
               "a rectangular brush must show its native outline");
+        platform.tablet.proximity = true;
+        platform_set_drawing_cursor(&milton);
+        check(!SDL_CursorVisible() && !platform_update_brush_cursor(&platform, 12, 0, 1, 0),
+              "hovering pen must keep the brush on the canvas after lift");
+        platform.tablet.proximity = false;
+        platform_set_drawing_cursor(&milton);
+        check(SDL_CursorVisible() && SDL_GetCursor() == platform.cursor_brush_outline,
+              "leaving pen proximity must restore the native mouse outline");
         milton.brushes[BrushEnum_PEN].shape = BrushShape_BRISTLE;
         platform_set_drawing_cursor(&milton);
-        check(SDL_ShowCursor(SDL_QUERY) == SDL_DISABLE,
+        check(!SDL_CursorVisible(),
               "bristle preview must hide the previous native brush outline");
         milton.brushes[BrushEnum_PEN].shape = BrushShape_RECTANGLE;
         platform_set_drawing_cursor(&milton);
-        check(SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE && SDL_GetCursor() == platform.cursor_brush_outline,
+        check(SDL_CursorVisible() && SDL_GetCursor() == platform.cursor_brush_outline,
               "switching back must restore the native outline");
         SDL_SetCursor(original_cursor);
-        if ( platform.cursor_brush_outline ) { SDL_FreeCursor(platform.cursor_brush_outline); }
-        SDL_FreeCursor(platform.cursor_brush);
+        if ( platform.cursor_brush_outline ) { SDL_DestroyCursor(platform.cursor_brush_outline); }
+        SDL_DestroyCursor(platform.cursor_brush);
     }
     fprintf(passed ? stdout : stderr, "Native brush cursor shape, rotation, caching and oversized fallback: %s\n",
             passed ? "passed" : "FAILED");
@@ -83,19 +91,19 @@ test_brush_cursor()
 static bool
 test_long_segment_precision()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if USE_GL_3_2
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int size = 128;
-    SDL_Window* window = SDL_CreateWindow("Long segment precision", 0, 0, size, size,
+    SDL_Window* window = SDL_CreateWindow("Long segment precision", size, size,
                                            SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize long segment OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -111,7 +119,7 @@ test_long_segment_precision()
     if ( !passed ) {
         fprintf(stderr, "Cannot initialize long segment renderer\n");
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return false;
@@ -275,18 +283,18 @@ test_long_segment_precision()
     bool worker_ok = gpu_start_canvas_worker(r, window);
     int worker_worst = 0;
     if ( worker_ok ) {
-        SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1);
+        SDL_SetAtomicInt(&r->canvas_worker->disable_peripheral, 1);
         gpu_clip_strokes_and_update(&milton.root_arena, r, view, view->scale, layer,
                                     &milton.working_stroke, 0, 0, size, size, ClipFlags_TILE_SCENE);
         gpu_render(r, 0, 0, size, size);
         int generation = r->canvas_worker->requested_generation;
         u32 started = SDL_GetTicks();
-        while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+        while ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation
                 && (u32)(SDL_GetTicks() - started) < 10000 ) {
             SDL_PumpEvents();
             SDL_Delay(1);
         }
-        worker_ok = SDL_AtomicGet(&r->canvas_worker->completed) == generation;
+        worker_ok = SDL_GetAtomicInt(&r->canvas_worker->completed) == generation;
         if ( worker_ok ) {
             gpu_render(r, 0, 0, size, size);
             glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
@@ -312,7 +320,7 @@ test_long_segment_precision()
     gpu_free_strokes(r, milton.canvas);
     gpu_release_data(r);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return passed;

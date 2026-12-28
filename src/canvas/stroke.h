@@ -2,16 +2,12 @@
 // License: https://github.com/serge-rgb/milton#license
 
 #pragma once
+#include "brushes/speckle.h"
 
 #include "utils.h"
-#include "renderer.h"  // TODO: Stroke has a RenderElement
-                       // member. Refactor to eliminate this
-                       // dependency
-
 static const f32 k_max_hardness = 10.0f;
 
 
-struct BitmapTip;
 
 struct Brush
 {
@@ -29,10 +25,6 @@ struct Brush
     f32 shape_axis_x;   // Canvas-space direction of the long axis for fixed-angle strokes.
     f32 shape_axis_y;
     i32 tilt_angle;     // Non-zero: pen tilt direction rotates the rectangle tip.
-    BitmapTip* bitmap;  // Immutable tip owned by the canvas.
-    f32 bitmap_spacing;  // Percentage of the full-pressure diameter.
-    i64 bitmap_draw_scale;  // Canvas units per screen pixel at pen-down.
-    double bitmap_phase;  // Fraction of one dab interval elapsed at the start of this stroke.
 };
 
 static inline bool
@@ -46,9 +38,7 @@ brush_equal(const Brush& a, const Brush& b)
         && a.pressure_size_min == b.pressure_size_min && a.shape_aspect == b.shape_aspect
         && a.corner_radius == b.corner_radius
         && a.shape_angle == b.shape_angle && a.shape_axis_x == b.shape_axis_x
-        && a.shape_axis_y == b.shape_axis_y && a.tilt_angle == b.tilt_angle
-        && a.bitmap == b.bitmap && a.bitmap_spacing == b.bitmap_spacing && a.bitmap_phase == b.bitmap_phase
-        && a.bitmap_draw_scale == b.bitmap_draw_scale;
+        && a.shape_axis_y == b.shape_axis_y && a.tilt_angle == b.tilt_angle;
 }
 
 enum BrushShape
@@ -78,7 +68,7 @@ enum StrokeFlag
 };
 
 static constexpr i32 MAX_STROKE_MASK_POINTS = 1 << 24;
-enum { STROKE_MASK_MAX_DEPTH = 8 };  // One stencil bit per chain level.
+enum { STROKE_MASK_MAX_DEPTH = 1024 };  // Bound recursion in legacy editing and persistence.
 
 // Immutable canvas-space selection polygon that clips a stroke's pixels (even-odd fill).
 // A pixel passes when it is inside the polygon (outside when inverted) and passes the parent chain.
@@ -103,7 +93,7 @@ void        stroke_mask_free(StrokeMask* mask);
 
 struct Stroke
 {
-    const struct SpeckleMap* bristles; // Immutable map owned by the canvas.
+    const mlt::SpeckleMap* bristles; // Immutable map owned by the canvas.
     i32             id;
 
     Brush           brush;
@@ -114,7 +104,7 @@ struct Stroke
     i32             layer_id;
     i32             group_id;  // Zero: new strokes acting on the complete layer.
     Rect            bounding_rect;
-    RenderHandle    render_handle;
+    u64             render_handle;  // Opaque runtime cache key.
     u64             content_revision;  // Runtime only; independent of GPU geometry eviction.
     StrokeMask*     mask;  // Optional clip region, owned by CanvasState::masks.
 

@@ -4,101 +4,46 @@
 #include "canvas.h"
 #include "utils.h"
 
+#include "canvas/viewport/viewport.h"
+#include "brushes/brush.h"
+
+static mlt::Viewport canvas_viewport(const CanvasView& view, i64 scale)
+{
+    static_assert(CANVAS_LOCAL_TRANSFORM_LIMIT == mlt::Viewport::local_limit, "Transform limit mismatch");
+    return {{view.pan_center.x, view.pan_center.y}, {view.zoom_center.x, view.zoom_center.y},
+            scale, view.angle, view.flipped != 0};
+}
+
 double
 canvas_coordinate_difference(i64 a, i64 b)
 {
-    if ( a >= b ) { return (double)((u64)a - (u64)b); }
-    return -(double)((u64)b - (u64)a);
+    return mlt::distance_axis(a, b);
 }
 
 b32
 canvas_add_integral_offset(i64 origin, double offset, i64* result)
 {
-    if ( !(offset > -18446744073709551616.0 && offset < 18446744073709551616.0)
-         || trunc(offset) != offset ) {
-        return false;
-    }
-    if ( offset >= 0 ) {
-        u64 amount = (u64)offset;
-        u64 to_zero = origin < 0 ? (u64)0 - (u64)origin : 0;
-        if ( origin < 0 && amount < to_zero ) {
-            u64 remaining = to_zero - amount;
-            *result = remaining == ((u64)1 << 63) ? INT64_MIN : -(i64)remaining;
-        } else {
-            u64 positive = amount - to_zero;
-            if ( origin >= 0 ) {
-                if ( positive > (u64)INT64_MAX - (u64)origin ) { return false; }
-                positive += (u64)origin;
-            } else if ( positive > (u64)INT64_MAX ) {
-                return false;
-            }
-            *result = (i64)positive;
-        }
-    } else {
-        u64 amount = (u64)-offset;
-        u64 to_zero = origin > 0 ? (u64)origin : 0;
-        if ( origin > 0 && amount < to_zero ) {
-            *result = origin - (i64)amount;
-        } else {
-            u64 negative = amount - to_zero;
-            if ( origin <= 0 ) {
-                u64 initial = (u64)0 - (u64)origin;
-                if ( negative > ((u64)1 << 63) - initial ) { return false; }
-                negative += initial;
-            } else if ( negative > ((u64)1 << 63) ) {
-                return false;
-            }
-            *result = negative == ((u64)1 << 63) ? INT64_MIN : -(i64)negative;
-        }
-    }
+    std::int64_t value;
+    if (!mlt::translate(origin, offset, value)) return false;
+    *result = value;
     return true;
 }
 
 b32
-try_raster_to_canvas_with_scale(CanvasView* view, v2l raster_point, i64 scale, v2l* result)
+try_raster_to_canvas_with_scale(CanvasView* view, v2l pixel, i64 scale, v2l* result)
 {
-    if ( scale <= 0 || scale > INT32_MAX ) { return false; }
-    double x = canvas_coordinate_difference(raster_point.x, view->zoom_center.x);
-    double y = canvas_coordinate_difference(raster_point.y, view->zoom_center.y);
-    // Keep intermediate products well below double's unit-resolution limit.
-    const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
-    if ( !(fabs(x) <= limit / scale && fabs(y) <= limit / scale) ) { return false; }
-    if ( view->flipped ) { x = -x; }
-    double cos_angle = cos((double)view->angle);
-    double sin_angle = sin((double)view->angle);
-    double dx = (x * cos_angle - y * sin_angle) * scale;
-    double dy = (y * cos_angle + x * sin_angle) * scale;
-    if ( !(fabs(dx) <= limit && fabs(dy) <= limit) ) { return false; }
-    v2l point;
-    if ( !canvas_add_integral_offset(view->pan_center.x, round(dx), &point.x)
-         || !canvas_add_integral_offset(view->pan_center.y, round(dy), &point.y) ) {
-        return false;
-    }
-    *result = point;
+    mlt::Point point;
+    if (!canvas_viewport(*view, scale).to_canvas({pixel.x, pixel.y}, point)) return false;
+    *result = {point.x, point.y};
     return true;
 }
 
 b32
-try_canvas_to_raster_with_scale(CanvasView* view, v2l canvas_point, i64 scale, v2l* result)
+try_canvas_to_raster_with_scale(CanvasView* view, v2l point, i64 scale, v2l* result)
 {
-    if ( scale <= 0 || scale > INT32_MAX ) { return false; }
-    double x = canvas_coordinate_difference(canvas_point.x, view->pan_center.x);
-    double y = canvas_coordinate_difference(canvas_point.y, view->pan_center.y);
-    const double limit = (double)CANVAS_LOCAL_TRANSFORM_LIMIT;
-    if ( !(fabs(x) <= limit && fabs(y) <= limit) ) { return false; }
-    double cos_angle = cos(-(double)view->angle);
-    double sin_angle = sin(-(double)view->angle);
-    double dx = (x * cos_angle - y * sin_angle) / scale;
-    double dy = (y * cos_angle + x * sin_angle) / scale;
-    if ( !(fabs(dx) <= limit && fabs(dy) <= limit) ) { return false; }
-    dx = trunc(dx);
-    if ( view->flipped ) { dx = -dx; }
-    v2l point;
-    if ( !canvas_add_integral_offset(view->zoom_center.x, dx, &point.x)
-         || !canvas_add_integral_offset(view->zoom_center.y, trunc(dy), &point.y) ) {
-        return false;
-    }
-    *result = point;
+    mlt::Point pixel;
+    if (!canvas_viewport(*view, scale).to_pixel({point.x, point.y}, pixel)) return false;
+    *result = {pixel.x, pixel.y};
     return true;
 }
 
@@ -654,7 +599,6 @@ namespace layer
     {
         for ( LayerGroup* group = groups; group; group = group->next ) {
             if ( group->id == id ) { return group; }
-            if ( LayerGroup* found = find_group(group->children, id) ) { return found; }
         }
         return NULL;
     }
@@ -663,20 +607,8 @@ namespace layer
     group_count(LayerGroup* groups)
     {
         i32 count = 0;
-        for ( LayerGroup* group = groups; group; group = group->next ) {
-            count += 1 + group_count(group->children);
-        }
+        for (; groups; groups = groups->next) ++count;
         return count;
-    }
-
-    i32
-    group_depth(LayerGroup* groups)
-    {
-        i32 depth = 0;
-        for ( LayerGroup* group = groups; group; group = group->next ) {
-            depth = max(depth, 1 + group_depth(group->children));
-        }
-        return depth;
     }
 
     i64

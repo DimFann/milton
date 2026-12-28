@@ -1,11 +1,11 @@
-// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// Portions from upstream src/platform_windows.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
 
 #include "platform.h"
 
 #include "memory.h"
-#include <SDL_system.h>
+#include <SDL3/SDL_system.h>
 #include <dxgi1_4.h>
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -17,6 +17,9 @@ static FILE* g_win32_logfile;
 static HWND g_win32_window;
 static bool wintab_active = false;
 static void ink_init(HWND hwnd);
+static void pen_history_init(PlatformState* platform);
+static void pen_history_deinit(PlatformState* platform);
+static bool SDLCALL legacy_message(void*, MSG*);
 static void ink_deinit();
 
 struct PlatformSpecific
@@ -41,29 +44,26 @@ GET_DPI_FOR_MONITOR_PROC( GetDpiForMonitorStub )
 }
 
 void
-platform_init(PlatformState* platform, SDL_SysWMinfo* sysinfo)
+platform_init(PlatformState* platform, SDL_Window* window)
 {
-    platform->specific = (PlatformSpecific*)platform_allocate(sizeof(PlatformSpecific));
-    platform->specific->win_dpi_api = (WinDpiApi*)mlt_calloc(1, sizeof(WinDpiApi), "Setup");
-    win_load_dpi_api(platform->specific->win_dpi_api);
-
-    platform->specific->win_dpi_api->SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
-
-    mlt_assert(sysinfo->subsystem == SDL_SYSWM_WINDOWS);
+    bool startup = !platform->specific;
+    if (startup) {
+        platform->specific = (PlatformSpecific*)platform_allocate(sizeof(PlatformSpecific));
+        platform->specific->win_dpi_api = (WinDpiApi*)mlt_calloc(1, sizeof(WinDpiApi), "Setup");
+        win_load_dpi_api(platform->specific->win_dpi_api);
+        platform->specific->win_dpi_api->SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+    }
 
     // Handle the case where the window was too big for the screen.
-    HWND hwnd = sysinfo->info.win.window;
+    HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
     g_win32_window = hwnd;
-    // TODO: Fullscreen
-    // if (!is_fullscreen) {
-    {
+    platform->specific->hwnd = hwnd;
+    if (startup) {
         RECT res_rect;
         RECT win_rect;
         HWND dhwnd = GetDesktopWindow();
         GetWindowRect(dhwnd, &res_rect);
         GetClientRect(hwnd, &win_rect);
-
-        platform->specific->hwnd = hwnd;
 
         i32 snap_threshold = 300;
         if (win_rect.right != platform->width
@@ -85,12 +85,17 @@ platform_init(PlatformState* platform, SDL_SysWMinfo* sysinfo)
             }
         }
     }
+    if (!platform->legacy_tablet) {
+        pen_history_init(platform);
+        return;
+    }
     // Load EasyTab
     EasyTabResult easytab_res = EasyTab_Load(platform->specific->hwnd);
     if (easytab_res != EASYTAB_OK) {
         milton_log("EasyTab failed to load. Code %d\n", easytab_res);
     }
     ink_init(hwnd);
+    SDL_SetWindowsMessageHook(legacy_message, platform);
 
 }
 
@@ -98,6 +103,9 @@ void
 platform_deinit(PlatformState* platform)
 {
     ink_deinit();
+    wintab_active = false;
+    if (platform->legacy_tablet) SDL_FlushEvent(platform->legacy_event);
+    pen_history_deinit(platform);
     EasyTab_Unload();
     g_win32_window = NULL;
 }
@@ -249,7 +257,7 @@ typedef BOOL (WINAPI GetPointerPenInfoHistoryProc)(UINT32, UINT32*, POINTER_PEN_
 static GetPointerTypeProc*           ink_GetPointerType = NULL;
 static GetPointerPenInfoProc*        ink_GetPointerPenInfo = NULL;
 static GetPointerPenInfoHistoryProc* ink_GetPointerPenInfoHistory = NULL;
-static Uint32 ink_event_type = (Uint32)-1;
+static Uint32 ink_event_type = 0;
 
 struct InkEvent
 {
@@ -326,7 +334,7 @@ ink_capture_message(void* userdata, void* window, unsigned int msg, Uint64 wpara
     ScreenToClient(hwnd, &p);
     batch->position = v2i{p.x, p.y};
 
-    // The history is tied to the native message, not the later SDL_SYSWMEVENT.
+    // Read pointer history while the native message is current.
     // Capture it before SDL retrieves another Windows message.
     POINTER_PEN_INFO history[EASYTAB_PACKETQUEUE_SIZE];
     UINT32 count = EASYTAB_PACKETQUEUE_SIZE;
@@ -353,8 +361,26 @@ ink_capture_message(void* userdata, void* window, unsigned int msg, Uint64 wpara
     }
 }
 
+static bool SDLCALL
+legacy_message(void* data, MSG* msg)
+{
+    auto* platform = (PlatformState*)data;
+    HWND hwnd = platform->specific->hwnd;
+    if (msg->hwnd != hwnd) return true;
+    if (ink_event_type) ink_capture_message(hwnd, hwnd, msg->message, msg->wParam, msg->lParam);
+    if (EasyTab && EasyTab->Dll && msg->message >= WT_PACKET && msg->message < WT_PACKET + 16) {
+        SDL_Event event = {};
+        event.type = platform->legacy_event;
+        event.user.code = msg->message;
+        event.user.data1 = (void*)msg->wParam;
+        event.user.data2 = (void*)msg->lParam;
+        SDL_PushEvent(&event);
+    }
+    return true;
+}
+
 static void
-ink_init(HWND hwnd)
+load_pointer_api()
 {
     HMODULE user32 = GetModuleHandleA("user32.dll");
     if ( user32 ) {
@@ -362,11 +388,19 @@ ink_init(HWND hwnd)
         ink_GetPointerPenInfo = (GetPointerPenInfoProc*)GetProcAddress(user32, "GetPointerPenInfo");
         ink_GetPointerPenInfoHistory = (GetPointerPenInfoHistoryProc*)GetProcAddress(user32, "GetPointerPenInfoHistory");
     }
+}
+
+#include "windows_pen_history.cc"
+
+static void
+ink_init(HWND hwnd)
+{
+    load_pointer_api();
     if ( !ink_GetPointerType || !ink_GetPointerPenInfo ) {
         return;
     }
     ink_event_type = SDL_RegisterEvents(1);
-    if ( ink_event_type == (Uint32)-1 ) {
+    if ( ink_event_type == 0 ) {
         milton_log("Could not register Windows Ink events: %s\n", SDL_GetError());
         return;
     }
@@ -374,9 +408,7 @@ ink_init(HWND hwnd)
     if ( !EasyTab ) {
         EasyTab = (EasyTabInfo*)calloc(1, sizeof(EasyTabInfo));
     }
-    if ( EasyTab ) {
-        SDL_SetWindowsMessageHook(ink_capture_message, hwnd);
-    } else {
+    if ( !EasyTab ) {
         milton_log("Could not allocate Windows Ink state\n");
     }
 }
@@ -385,12 +417,12 @@ static void
 ink_deinit()
 {
     SDL_SetWindowsMessageHook(NULL, NULL);
-    if ( ink_event_type != (Uint32)-1 ) {
+    if ( ink_event_type != 0 ) {
         SDL_Event event;
         while ( SDL_PeepEvents(&event, 1, SDL_GETEVENT, ink_event_type, ink_event_type) == 1 ) {
             free(event.user.data1);
         }
-        ink_event_type = (Uint32)-1;
+        ink_event_type = 0;
     }
 }
 
@@ -458,10 +490,9 @@ platform_handle_ink_event(const SDL_Event& event, v2i* position)
 }
 
 EasyTabResult
-platform_handle_sysevent(PlatformState* platform, SDL_SysWMEvent* sysevent)
+platform_handle_sysevent(PlatformState* platform, const SDL_Event& native_event)
 {
     EasyTabResult res = EASYTAB_EVENT_NOT_HANDLED;
-    mlt_assert(sysevent->msg->subsystem == SDL_SYSWM_WINDOWS);
     if ( !EasyTab ) {
         return res;
     }
@@ -469,11 +500,11 @@ platform_handle_sysevent(PlatformState* platform, SDL_SysWMEvent* sysevent)
     if ( EasyTab->Dll == NULL ) {
         return EASYTAB_EVENT_NOT_HANDLED;
     }
-    res = EasyTab_HandleEvent(sysevent->msg->msg.win.hwnd,
-                              sysevent->msg->msg.win.msg,
-                              sysevent->msg->msg.win.lParam,
-                              sysevent->msg->msg.win.wParam);
-    if ( res == EASYTAB_OK && sysevent->msg->msg.win.msg == WT_PACKET ) {
+    res = EasyTab_HandleEvent(platform->specific->hwnd,
+                              native_event.user.code,
+                              (LPARAM)native_event.user.data2,
+                              (WPARAM)native_event.user.data1);
+    if ( res == EASYTAB_OK && native_event.user.code == WT_PACKET ) {
         wintab_active = true;  // Real Wintab data is flowing; stop listening to Windows Ink.
     }
     return res;
@@ -482,34 +513,6 @@ platform_handle_sysevent(PlatformState* platform, SDL_SysWMEvent* sysevent)
 void
 platform_event_tick()
 {
-}
-
-void*
-platform_get_gl_proc(char* name)
-{
-    void* func = NULL;
-    func = (void*)wglGetProcAddress(name);
-    if ( func == NULL )  {
-        static HMODULE dll_handle = LoadLibraryA("OpenGL32.dll");
-        if (dll_handle) {
-            func = (void*)GetProcAddress(dll_handle, name);
-        }
-
-        if (func) {
-            milton_log("Loaded %s from OpenGL32.dll\n", name);
-        }
-        else {
-            static const sz msglen = 128;
-            char msg[msglen] = {};
-            snprintf(msg, msglen, "Could not load function %s\nYour GPU does not support Milton :(", name);
-            milton_log(msg);
-            milton_die_gracefully(msg);
-        }
-    }
-    else {
-        milton_log("Loaded %s rom WGL\n", name);
-    }
-    return func;
 }
 
 void
@@ -647,7 +650,10 @@ milton_fatal(const char* message)
     milton_log("*** [FATAL] ***: \n\t");
     milton_log("%s\n", message);
 #if !defined(TESTING)
-    MessageBoxA(g_win32_window, message, "Milton fatal error (see milton.log)", MB_OK | MB_ICONERROR);
+    wchar_t body[2048] = {}, title[128] = {};
+    MultiByteToWideChar(CP_UTF8,0,message,-1,body,array_count(body));
+    MultiByteToWideChar(CP_UTF8,0,loc(TXT_fatal_title),-1,title,array_count(title));
+    MessageBoxW(g_win32_window,body,title,MB_OK | MB_ICONERROR);
 #endif
     exit(EXIT_FAILURE);
 }
@@ -657,25 +663,3 @@ milton_die_gracefully(char* message)
 {
     milton_fatal(message);
 }
-
-static PATH_CHAR* win32_filter_strings_image =
-    L"PNG file\0" L"*.png\0"
-    L"JPEG file\0" L"*.jpg\0"
-    L"\0";
-
-static PATH_CHAR* win32_filter_strings_milton =
-    L"MLT file\0" L"*.mlt\0"
-    L"\0";
-
-static PATH_CHAR* win32_filter_strings_avi =
-    L"AVI video\0" L"*.avi\0"
-    L"\0";
-static PATH_CHAR* win32_filter_strings_mp4 =
-    L"MP4 video\0" L"*.mp4\0"
-    L"\0";
-static PATH_CHAR* win32_filter_strings_webm =
-    L"WebM video\0" L"*.webm\0"
-    L"\0";
-
-void
-win32_set_OFN_filter(OPENFILENAMEW* ofn, FileKind kind)

@@ -1,3 +1,7 @@
+// Portions from upstream src/sdl_milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
+static void
 suppress_imgui_pointer_input(PlatformState* platform, b32 capture, int* input_flags)
 {
     if ( capture ) {
@@ -24,12 +28,14 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
         milton_log("Running Milton %d.%d.%d (%s) \n", MILTON_MAJOR_VERSION, MILTON_MINOR_VERSION, MILTON_MICRO_VERSION, release_string);
     }
+    init_localization();
+    load_language();
     // Note: Possible crash regarding SDL_main entry point.
     // Note: Event handling, File I/O and Threading are initialized by default
     milton_log("Initializing SDL... ");
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         milton_log("SDL initialization failed: %s\n", SDL_GetError());
-        milton_die_gracefully("Could not initialize SDL video. See milton.log.");
+        milton_die_gracefully(loc(TXT_fatal_sdl_video));
     }
     SDL_EnableScreenSaver();
     milton_log("Done.\n");
@@ -54,14 +60,14 @@ milton_main(bool is_fullscreen, char* file_to_open)
             else {
                 // TODO: Does this work on retina mac?
                 milton_log("Running fullscreen\n");
-                SDL_DisplayMode dm = {};
-                if ( SDL_GetDesktopDisplayMode(0, &dm) != 0 ) {
+                const SDL_DisplayMode* dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+                if ( !dm ) {
                     milton_log("Display query failed: %s\n", SDL_GetError());
-                    milton_die_gracefully("Could not query the desktop display. See milton.log.");
+                    milton_die_gracefully(loc(TXT_fatal_display_query));
                 }
 
-                window_width = dm.w;
-                window_height = dm.h;
+                window_width = dm->w;
+                window_height = dm->h;
             }
         }
     }
@@ -72,50 +78,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
     platform.keyboard_layout = get_current_keyboard_layout();
 
-#if USE_GL_3_2
-    i32 gl_version_major = 3;
-    i32 gl_version_minor = 2;
-    milton_log("Requesting OpenGL 3.2 context.\n");
-#else
-    i32 gl_version_major = 2;
-    i32 gl_version_minor = 1;
-    milton_log("Requesting OpenGL 2.1 context.\n");
-#endif
-
-    SDL_Window* window = NULL;
-    milton_log("Creating Milton Window\n");
-
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, gl_version_major);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, gl_version_minor);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, true);
-    #if USE_GL_3_2
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    #endif
-    #if MILTON_DEBUG
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
-    #endif
-
-    Uint32 sdl_window_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI;
-
-    if (is_fullscreen) {
-        sdl_window_flags |= SDL_WINDOW_FULLSCREEN;
-    }
-    else {
-        sdl_window_flags |= SDL_WINDOW_RESIZABLE;
-    }
-
-    window = SDL_CreateWindow("Milton",
-                              SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-                              window_width, window_height,
-                              sdl_window_flags);
-
-    if ( !window ) {
-        milton_log("SDL Error: %s\n", SDL_GetError());
-        milton_die_gracefully("SDL could not create window\n");
-    }
-
+    auto backend = BackendSettings::startup(load_backend_preference(),SDL_getenv("MILTON_RENDERER"));
+    EditorPresentation presentation;
+    presentation.open(backend,window_width,window_height,is_fullscreen);
+    SDL_Window* window = presentation.window;
     platform.window = window;
 
     // Milton works in pixels, but macOS works distinguishing "points" and
@@ -127,67 +93,18 @@ milton_main(bool is_fullscreen, char* file_to_open)
     platform.width = size_px.w;
     platform.height = size_px.h;
 
-    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
-
-    if ( !gl_context ) {
-        milton_log("OpenGL context creation failed: %s\n", SDL_GetError());
-        milton_die_gracefully("Could not create OpenGL context\n");
-    }
-
-    if ( !gl::load() ) {
-        milton_die_gracefully("Milton could not load the necessary OpenGL functionality. Exiting.");
-    }
-
-    // Init ImGUI
-    ImGui::CreateContext();
-
-
-#if USE_GL_3_2
-    const char* gl_version = "#version 330 \n";
-#else
-    const char* gl_version = "#version 120 \n";
-#endif
-
-    ImGui_ImplSDL2_InitForOpenGL(window, &gl_context);
-    ImGui_ImplOpenGL3_Init(gl_version);
-
-    SDL_GL_SetSwapInterval(1);
-
-    int actual_major = 0;
-    int actual_minor = 0;
-    glGetIntegerv(GL_MAJOR_VERSION, &actual_major);
-    glGetIntegerv(GL_MINOR_VERSION, &actual_minor);
-    if ( !(actual_major == 0 && actual_minor == 0)
-         && (actual_major < gl_version_major
-             || (actual_major == gl_version_major && actual_minor < gl_version_minor)) ) {
-        milton_die_gracefully("This graphics driver does not support OpenGL 2.1+");
-    }
-    milton_log("Created OpenGL context with version %s\n", glGetString(GL_VERSION));
-    milton_log("    and GLSL %s\n", glGetString(GL_SHADING_LANGUAGE_VERSION));
-
     // ==== Initialize milton
 
     Milton* milton = arena_bootstrap(Milton, root_arena, 1024*1024);
 
-    // Ask for native events to poll tablet events.
-    SDL_EventState(SDL_SYSWMEVENT, SDL_ENABLE);
-
-    SDL_SysWMinfo sysinfo;
-    SDL_VERSION(&sysinfo.version);
-
-    // Platform-specific setup
-#if defined(_MSC_VER)
-#pragma warning (push, 0)
-#endif
-    if ( SDL_GetWindowWMInfo( window, &sysinfo ) ) {
-        platform_init(&platform, &sysinfo);
+    const char* tablet = SDL_getenv("MILTON_TABLET");
+    const bool prefer_legacy = tablet_preference(false);
+    platform.legacy_tablet = tablet ? strcmp(tablet, "legacy") == 0 : prefer_legacy;
+    if ( platform.legacy_tablet ) {
+        platform.legacy_event = SDL_RegisterEvents(1);
+        platform.legacy_tablet = platform.legacy_event != 0;
     }
-    else {
-        milton_die_gracefully("Can't get system info!\n");
-    }
-#if defined(_MSC_VER)
-#pragma warning (pop)
-#endif
+    platform_init(&platform, window);
 
     platform.ui_scale = platform_ui_scale(&platform);
     milton_log("UI scale is %f\n", platform.ui_scale);
@@ -203,14 +120,16 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
     milton_init(milton, platform.width, platform.height, platform.ui_scale, (PATH_CHAR*)file_to_open_);
     milton->platform = &platform;
+    milton->gui->backend = backend;
+    milton->gui->prefer_legacy_tablet = milton->gui->pending_legacy_tablet = prefer_legacy;
     milton->gui->menu_visible = true;
     if ( is_fullscreen ) {
         milton->gui->menu_visible = false;
     }
 
     milton_resize_and_pan(milton, {}, {platform.width, platform.height});
-    if ( !gpu_start_canvas_worker(milton->renderer, window) ) {
-        platform_dialog("Background canvas rendering is unavailable. Using foreground rendering; see the log.", "Rendering error");
+    if ( !presentation.vulkan && !gpu_start_canvas_worker(milton->renderer, presentation.drawable) ) {
+        platform_dialog(loc(TXT_worker_failure), loc(TXT_render_error));
     }
 
     platform.window_id = SDL_GetWindowID(window);
@@ -230,50 +149,13 @@ milton_main(bool is_fullscreen, char* file_to_open)
         SDL_SetWindowPosition(window, min(max(0, x), platform.width - pixel_padding), min(max(pixel_padding, y), platform.height  - pixel_padding));
     }
 
-    // ImGui setup
-    {
-        milton_log("ImGUI setup\n");
-        ImGuiIO& io = ImGui::GetIO();
-        io.IniFilename = NULL;  // Don't save any imgui.ini file
-        gui_load_icons();
-        PATH_CHAR fname[MAX_PATH] = TO_PATH_STR("Carlito.ttf");
-        platform_fname_at_exe(fname, MAX_PATH);
-        FILE* fd = platform_fopen(fname, TO_PATH_STR("rb"));
-
-        if ( fd ) {
-            size_t  ttf_sz = 0;
-            void*   ttf_data = NULL;
-            //ImFont* im_font =  io.Fonts->ImFontAtlas::AddFontFromFileTTF("carlito.ttf", 14);
-            // Load file to memory
-            if ( fseek(fd, 0, SEEK_END) == 0 ) {
-                long ttf_sz_long = ftell(fd);
-                if ( ttf_sz_long != -1 ) {
-                    ttf_sz = (size_t)ttf_sz_long;
-                    if ( fseek(fd, 0, SEEK_SET) == 0 ) {
-                        ttf_data = ImGui::MemAlloc(ttf_sz);
-                        if ( ttf_data ) {
-                            if ( fread(ttf_data, 1, ttf_sz, fd) == ttf_sz ) {
-                                ImFont* im_font = io.Fonts->ImFontAtlas::AddFontFromMemoryTTF(ttf_data, (int)ttf_sz, int(14*platform.ui_scale));
-                            }
-                            else {
-                                milton_log("WARNING: Error reading TTF file\n");
-                            }
-                        }
-                        else {
-                            milton_log("WARNING: could not allocate data for font!\n");
-                        }
-                    }
-                }
-            }
-            fclose(fd);
-        }
-    }
+    setup_editor_ui(platform);
     // Initialize system cursors
     {
-        platform.cursor_default   = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
-        platform.cursor_hand      = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND);
+        platform.cursor_default   = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+        platform.cursor_hand      = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
         platform.cursor_crosshair = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
-        platform.cursor_sizeall   = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_SIZEALL);
+        platform.cursor_sizeall   = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_MOVE);
 
         platform.cursor_pick = platform.cursor_crosshair;
         SDL_Surface* surf = pick_cursor_surface(1, false, 0);
@@ -281,7 +163,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
             SDL_Cursor* cur = SDL_CreateColorCursor(surf, 15, 15);
             if ( cur ) { platform.cursor_pick = cur; }
             else { milton_log("Cannot create pick crosshair: %s\n", SDL_GetError()); }
-            SDL_FreeSurface(surf);
+            SDL_DestroySurface(surf);
         }
 
         cursor_set_and_show(platform.cursor_default);
@@ -310,30 +192,32 @@ milton_main(bool is_fullscreen, char* file_to_open)
         }
 
         // Handle pen orientation to switch to eraser or pen.
-        if ( EasyTab != NULL && EasyTab->PenInProximity ) {
+        if ( platform.tablet.proximity && !platform.pen_scrub_hold && !platform.pen_zoom_hold
+             && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE
+             && milton->current_mode != MiltonMode::DRAG_ZOOM ) {
             static int previous_orientation = 0;
 
             // TODO: This logic needs to handle primitives, not just eraser/pen
             bool changed = false;
-            if ( EasyTab->Orientation.Altitude < 0 && previous_orientation >= 0 ) {
+            if ( platform.tablet.orientation < 0 && previous_orientation >= 0 ) {
                 milton_input.mode_to_set = MiltonMode::ERASER;
                 changed = true;
             }
-            else if ( EasyTab->Orientation.Altitude > 0 && previous_orientation <= 0 ) {
+            else if ( platform.tablet.orientation > 0 && previous_orientation <= 0 ) {
                 milton_input.mode_to_set = MiltonMode::PEN;
                 changed = true;
             }
             if ( changed ) {
-                previous_orientation = EasyTab->Orientation.Altitude;
+                previous_orientation = platform.tablet.orientation;
             }
         }
 
         // Shift+Alt shows a translucent picker centered on the cursor for as long as the chord is held.
         {
             SDL_Keymod mods = SDL_GetModState();
-            b32 shift = (mods & KMOD_SHIFT) != 0;
-            b32 alt = (mods & KMOD_ALT) != 0;
-            b32 ctrl = (mods & KMOD_CTRL) != 0;
+            b32 shift = (mods & SDL_KMOD_SHIFT) != 0;
+            b32 alt = (mods & SDL_KMOD_ALT) != 0;
+            b32 ctrl = (mods & SDL_KMOD_CTRL) != 0;
 #if defined(_WIN32)
             alt = alt || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             ctrl = ctrl || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -355,8 +239,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
         // Alt + pen tip down starts the eyedropper (level-triggered so it doesn't depend on seeing the touch edge).
         {
             static b32 pen_pick_latched = false;
-            b32 touching = EasyTab != NULL && EasyTab->PenInProximity && (EasyTab->Buttons & EasyTab_Buttons_Pen_Touch);
-            b32 alt_down = (SDL_GetModState() & KMOD_ALT) != 0;
+            b32 touching = platform.tablet.proximity && platform.tablet.down;
+            b32 alt_down = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
 #if defined(_WIN32)
             alt_down = alt_down || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 #endif
@@ -385,8 +269,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
             const u32 pen_scrub_grace_ms = 150;
 
             b32 trigger = milton->settings->brush_scrub_trigger;
-            b32 in_proximity = EasyTab != NULL && EasyTab->PenInProximity;
-            b32 pen_touching = in_proximity && (EasyTab->Buttons & EasyTab_Buttons_Pen_Touch);
+            b32 in_proximity = platform.tablet.proximity;
+            b32 pen_touching = in_proximity && platform.tablet.down;
             b32 chord = brush_scrub_pen_chord(milton);
             if ( !chord || !in_proximity ) {
                 pen_scrub_session = false;
@@ -406,7 +290,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     }
                 }
             }
-            b32 rmb_scrub = trigger != 1 && (SDL_GetModState() & KMOD_ALT) && platform.is_right_button_down;
+            b32 rmb_scrub = trigger != 1 && (SDL_GetModState() & SDL_KMOD_ALT) && platform.is_right_button_down;
             b32 mouse_scrub = chord && platform.mouse_scrub_hold;
             b32 want_scrub = rmb_scrub || pen_scrub || mouse_scrub;
             if ( want_scrub && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE ) {
@@ -431,10 +315,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
             static b32 rotating_by_key = false;
             b32 want_rotate = false;
             if ( !ImGui::GetIO().WantCaptureKeyboard &&
-                 !(SDL_GetModState() & (KMOD_CTRL | KMOD_ALT | KMOD_SHIFT | KMOD_GUI)) ) {
-                const Uint8* keys = SDL_GetKeyboardState(NULL);
+                 !(SDL_GetModState() & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI)) ) {
+                const bool* keys = SDL_GetKeyboardState(NULL);
                 auto held = [&](char key) {
-                    return key != 0 && keys[SDL_GetScancodeFromKey((SDL_Keycode)key)] != 0;
+                    return key != 0 && keys[SDL_GetScancodeFromKey((SDL_Keycode)key, NULL)] != 0;
                 };
                 want_rotate = held(milton->settings->rotate_key) || held(milton->settings->rotate_alt_key);
             }
@@ -450,7 +334,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
         // Ctrl+Space enters drag-zoom; releasing either key leaves it.
         {
-            b32 want_zoom = (SDL_GetModState() & KMOD_CTRL) && platform.is_space_down;
+            b32 want_zoom = (SDL_GetModState() & SDL_KMOD_CTRL) && platform.is_space_down;
             if ( want_zoom && milton->current_mode != MiltonMode::DRAG_ZOOM ) {
                 drag_zoom_start(milton, platform.pointer);
             }
@@ -470,14 +354,17 @@ milton_main(bool is_fullscreen, char* file_to_open)
         {
             int x = 0;
             int y = 0;
-            SDL_GetMouseState(&x, &y);
+            float mx, my;
+            SDL_GetMouseState(&mx, &my);
+            x = (int)mx;
+            y = (int)my;
 
             // Convert x,y to pixels
             {
                 v2l v = { (long)x, (long)y };
                 platform_point_to_pixel(&platform, &v);
-                x = v.x;
-                y = v.y;
+                x = platform.tablet.proximity ? platform.pointer.x : v.x;
+                y = platform.tablet.proximity ? platform.pointer.y : v.y;
             }
 
             // NOTE: Calling SDL_SetCursor more than once seems to cause flickering.
@@ -487,11 +374,14 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     static b32 was_exporting = false;
 
                     // Outside the client area (OS title bar, borders) the cursor must be visible.
-                    int gmx = 0, gmy = 0, wx = 0, wy = 0, ww = 0, wh = 0;
+                    float gmx = 0, gmy = 0;
+                    int wx = 0, wy = 0, ww = 0, wh = 0;
                     SDL_GetGlobalMouseState(&gmx, &gmy);
                     SDL_GetWindowPosition(window, &wx, &wy);
                     SDL_GetWindowSize(window, &ww, &wh);
-                    b32 pointer_outside_client = gmx < wx || gmy < wy || gmx >= wx + ww || gmy >= wy + wh;
+                    b32 pointer_outside_client = platform.tablet.proximity
+                        ? (x < 0 || y < 0 || x >= platform.width || y >= platform.height)
+                        : (gmx < wx || gmy < wy || gmx >= wx + ww || gmy >= wy + wh);
 
                     if ( pointer_outside_client && !platform.is_pointer_down && !platform.is_panning ) {
                         cursor_set_and_show(platform.cursor_default);
@@ -516,7 +406,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     else if ( ImGui::GetIO().WantCaptureMouse ) {
                         cursor_set_and_show(platform.cursor_default);
                     }
-                    else if ( (SDL_GetModState() & KMOD_CTRL)
+                    else if ( (SDL_GetModState() & SDL_KMOD_CTRL)
                               && milton_perspective_control_hovered(milton, {x, y}) ) {
                         cursor_set_and_show(platform.cursor_sizeall);
                     }
@@ -529,7 +419,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                         was_exporting = false;
                     }
                     else if ( milton->current_mode == MiltonMode::EYEDROPPER
-                              || (current_mode_is_for_drawing(milton) && (SDL_GetModState() & KMOD_ALT)
+                              || (current_mode_is_for_drawing(milton) && (SDL_GetModState() & SDL_KMOD_ALT)
                                   && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE
                                   && !platform.is_right_button_down && !selection_lasso_armed(milton)) ) {
                         cursor_set_and_show(milton->current_mode == MiltonMode::EYEDROPPER && platform.cursor_eyedropper
@@ -588,8 +478,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
         i32 input_flags = (i32)milton_input.flags;
 
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplSDL2_NewFrame(window);
+        presentation.new_frame();
         if ( milton->gui->hud_visible ) {
             // The Shift+Alt picker takes every click; keep ImGui from hovering or grabbing under it.
             ImGuiIO& io = ImGui::GetIO();
@@ -659,7 +548,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
             static v2l last_raw = {};
             static v2l anchor = {};
             static int axis = 0;  // 0 undecided, 1 horizontal, 2 vertical
-            b32 shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
+            b32 shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
             b32 drawing_mode = (milton->current_mode == MiltonMode::PEN || milton->current_mode == MiltonMode::ERASER
                                 || milton->current_mode == MiltonMode::BLUR)
                                && !selection_lasso_armed(milton)  // Shift adds to the lasso area instead.
@@ -768,9 +657,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
         // ==== Update and render
         PROFILE_GRAPH_END(polling);
         PROFILE_GRAPH_BEGIN(GL);
+        presentation.resize(platform);
         milton_update_and_render(milton, &milton_input);
         if ( milton->settings->show_tile_boundaries ) {
-            ImDrawList* overlay = ImGui::GetOverlayDrawList();
+            ImDrawList* overlay = ImGui::GetForegroundDrawList();
             tile_visit_grid_lines(milton->renderer->tile_view, [&](v2f a, v2f b) {
                 const ImVec2 start(a.x, a.y), end(b.x, b.y);
                 overlay->AddLine(start, end, IM_COL32(0, 0, 0, 160), 3.0f);
@@ -788,24 +678,29 @@ milton_main(bool is_fullscreen, char* file_to_open)
         if ( !(milton->flags & MiltonStateFlags_RUNNING) ) {
             platform.should_quit = true;
         }
-        {
-            ImGuiIO& io = ImGui::GetIO(); (void)io;
-            ImGui::Render();
-            SDL_GL_MakeCurrent(window, gl_context);
-            PUSH_GRAPHICS_GROUP("ImGui");
-            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-            POP_GRAPHICS_GROUP();
-            gpu_render_hud_picker(milton->renderer);
-        }
+        presentation.compose(milton->renderer,platform.width > 0 && platform.height > 0);
         PROFILE_GRAPH_END(GL);
         PROFILE_GRAPH_BEGIN(system);
-        {
-            static i32 applied_vsync = -1;
-            i32 want = milton->settings->vsync_off ? 0 : 1;
-            if ( want != applied_vsync ) { SDL_GL_SetSwapInterval(want); applied_vsync = want; }
-        }
-        SDL_GL_SwapWindow(window);
+        presentation.present(milton->settings->vsync_off ? 0 : 1);
         gpu_open_preview_presented(milton->renderer);
+        if (pending_image.path) {
+            run_image_export(milton,presentation,pending_image);
+            mlt_free(pending_image.path,"Strings");
+            pending_image={};
+            platform.force_next_frame=true;
+            milton->render_settings.do_full_redraw=true;
+        }
+
+        auto& graphics=milton->gui->backend;
+        if (graphics.switch_queued && !platform.should_quit && !milton->flight_video->active
+            && !milton->working_stroke.num_points && !liquefy_active(milton)
+            && platform.width>0 && platform.height>0) {
+            graphics.switch_queued=false;
+            auto error=switch_editor_backend(milton,presentation,platform,save_backend_preference);
+            window=platform.window;
+            if (error!=TXT_Count) platform_dialog(loc(error),loc(TXT_settings));
+            platform.force_next_frame=true;
+        }
 
         platform_event_tick();
 
@@ -843,17 +738,17 @@ milton_main(bool is_fullscreen, char* file_to_open)
     gui_save_tool_state(milton);
     if ( platform.cursor_eyedropper ) {
         SDL_SetCursor(platform.cursor_default);
-        SDL_FreeCursor(platform.cursor_eyedropper);
+        SDL_DestroyCursor(platform.cursor_eyedropper);
     }
 #if MILTON_HARDWARE_BRUSH_CURSOR
     if ( platform.cursor_brush_outline ) {
         SDL_SetCursor(platform.cursor_default);
-        SDL_FreeCursor(platform.cursor_brush_outline);
+        SDL_DestroyCursor(platform.cursor_brush_outline);
     }
 #endif
     if ( platform.cursor_membrane ) {
         SDL_SetCursor(platform.cursor_default);
-        SDL_FreeCursor(platform.cursor_membrane);
+        SDL_DestroyCursor(platform.cursor_membrane);
     }
     platform_deinit(&platform);
 
@@ -867,6 +762,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
     prefs.height = size.h;
     platform_settings_save(&prefs);
 
+    presentation.close();
     SDL_Quit();
 
     return 0;

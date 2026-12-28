@@ -1,7 +1,19 @@
+// Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 void
 gpu_release_data(RenderBackend* r)
 {
+    if (r->portable_canvas) {
+        gpu_cancel_open_preview(r);
+        portable_invalidate(r);
+        release(&r->liquefy_preview_dabs);
+        free(r->sampling_pixels);
+        r->sampling_pixels = nullptr;
+        return;
+    }
     gpu_cancel_open_preview(r);
+    if (r->moving_texture) glDeleteTextures(1,&r->moving_texture);
     if ( r->opening.icon ) { glDeleteTextures(1, &r->opening.icon); }
     if ( r->opening.program ) { glDeleteProgram(r->opening.program); }
     r->opening = {};
@@ -20,7 +32,6 @@ gpu_release_data(RenderBackend* r)
     r->sampling_pixels = NULL;
     gpu_stop_canvas_worker(r);
     gpu_clear_tile_cache(r);
-    gpu_release_bitmap_textures(r);
     release(&r->clip_array);
     release(&r->replay_elements);
     release(&r->replay_effects);

@@ -271,10 +271,10 @@ gui_flight_path_overlay(Milton* milton, PlatformState* platform, MiltonInput* in
             input->flags |= MiltonInputFlags_IMGUI_GRABBED_INPUT;
         }
         if ( !drag.active ) {
-            ImGui::SetTooltip(handle == FlightPathOverlayHandle_MOVE
-                              ? "Drag frame outline or center to move keyframe"
+            ImGui::SetTooltip("%s", handle == FlightPathOverlayHandle_MOVE
+                              ? loc(TXT_ui_drag_frame_outline_or_center_to_move_keyframe)
                               : handle == FlightPathOverlayHandle_SCALE
-                              ? "Drag to zoom keyframe" : "Drag to rotate keyframe");
+                              ? loc(TXT_ui_drag_to_zoom_keyframe) : loc(TXT_ui_drag_to_rotate_keyframe));
         }
     }
 
@@ -314,14 +314,14 @@ gui_flight_path_overlay(Milton* milton, PlatformState* platform, MiltonInput* in
     FlightPathOverlayFrame frame;
     if ( milton_flight_path_sample(milton, path->playhead, &sample)
          && gui_flight_path_frame(milton, sample, &frame) ) {
-        draw->AddPolyline(frame.corners, 4, red, true, ui * 2);
+        draw->AddPolyline(frame.corners, 4, red, ui * 2, ImDrawFlags_Closed);
     }
     const i32 editable_index = gui_flight_path_editable_keyframe(milton);
     for ( i64 i = 0; i < keyframes.count; ++i ) {
         if ( !gui_flight_path_frame(milton, keyframes[i], &frame) ) { continue; }
         const bool editable = i == editable_index;
         if ( editable ) {
-            draw->AddPolyline(frame.corners, 4, red, true, ui * 2);
+            draw->AddPolyline(frame.corners, 4, red, ui * 2, ImDrawFlags_Closed);
             for ( i32 corner = 0; corner < 4; ++corner ) {
                 const ImVec2 control = frame.scale_controls[corner];
                 draw->AddLine(frame.corners[corner], control, IM_COL32(245, 65, 65, 100), ui);
@@ -330,7 +330,7 @@ gui_flight_path_overlay(Milton* milton, PlatformState* platform, MiltonInput* in
                 draw->AddRectFilled(control - ImVec2(ui * 5, ui * 5),
                                      control + ImVec2(ui * 5, ui * 5), IM_COL32(255, 255, 255, 255));
                 draw->AddRect(control - ImVec2(ui * 5, ui * 5),
-                               control + ImVec2(ui * 5, ui * 5), red, 0, ~0, ui * 2);
+                               control + ImVec2(ui * 5, ui * 5), red, 0.f, ui * 2);
             }
             draw->AddLine((frame.corners[0] + frame.corners[1]) * 0.5f, frame.rotation, red, ui);
             draw->AddCircleFilled(frame.rotation, ui * 8, IM_COL32(0, 0, 0, 220), 20);
@@ -353,9 +353,9 @@ gui_flight_path_window(Milton* milton)
 {
     FlightPath* path = milton->flight_path;
     const f32 ui_scale = milton->gui->scale;
-    ImGui::SetNextWindowSize(ImVec2(ui_scale * 720, ui_scale * 300), ImGuiSetCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui_scale * 720, ui_scale * 300), ImGuiCond_FirstUseEver);
     bool open = milton->gui->show_flight_path != 0;
-    if ( !ImGui::Begin("Flight Path", &open) ) {
+    if ( !ImGui::Begin(loc_window(TXT_ui_flight_path), &open) ) {
         milton->gui->show_flight_path = open;
         ImGui::End();
         return;
@@ -363,24 +363,24 @@ gui_flight_path_window(Milton* milton)
     milton->gui->show_flight_path = open;
 
     bool show_path = path->show_path != 0;
-    if ( ImGui::Checkbox("Show Flight Path", &show_path) ) { path->show_path = show_path; }
+    if ( ImGui::Checkbox(loc(TXT_ui_show_flight_path), &show_path) ) { path->show_path = show_path; }
     if ( ImGui::IsItemHovered() ) {
-        ImGui::SetTooltip("Show the path and red 16:9 camera frame.\nDrag its outline or center dot to move.\nWhite corner handles zoom; the round top handle rotates.\nHandles appear on the selected or paused keyframe.");
+        ImGui::SetTooltip("%s", loc(TXT_ui_show_the_path_and_red_16_9));
     }
 
     DArray<FlightPathKeyframe>* keyframes = &milton->canvas->flight_path;
     const bool had_keyframes = keyframes->count > 0;
     bool has_selected_keyframe = path->selected_count > 0;
-    ImGui::TextDisabled("Keyframes");
-    if ( ImGui::Button("Add") ) { milton_flight_path_add_keyframe(milton); }
+    ImGui::TextDisabled("%s", loc(TXT_ui_keyframes));
+    if ( ImGui::Button(loc(TXT_ui_add)) ) { milton_flight_path_add_keyframe(milton); }
     ImGui::SameLine();
-    if ( ImGui::Button("Update") ) {
+    if ( ImGui::Button(loc(TXT_ui_update)) ) {
         if ( has_selected_keyframe ) {
             milton_flight_path_update_keyframe(milton, path->selected_keyframe);
         }
     }
     ImGui::SameLine();
-    if ( ImGui::Button("Delete") && has_selected_keyframe ) {
+    if ( ImGui::Button(loc(TXT_delete)) && has_selected_keyframe ) {
         u8 selected[MAX_FLIGHT_PATH_KEYFRAMES] = {};
         memcpy(selected, path->selected_frames, (size_t)min(keyframes->count,
                                                             (i64)MAX_FLIGHT_PATH_KEYFRAMES));
@@ -392,7 +392,7 @@ gui_flight_path_window(Milton* milton)
         has_selected_keyframe = false;
     }
     ImGui::SameLine();
-    const char* frame_type_items[] = {"Ease", "Flythrough", "Scene"};
+    const char* frame_type_items[] = {loc(TXT_ui_ease), loc(TXT_ui_flythrough), loc(TXT_ui_scene)};
     int frame_type = has_selected_keyframe
                    ? ((*keyframes)[path->selected_keyframe].scene ? 2
                       : (*keyframes)[path->selected_keyframe].flythrough ? 1 : 0)
@@ -402,7 +402,7 @@ gui_flight_path_window(Milton* milton)
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f);
     }
     ImGui::PushItemWidth(ui_scale * 95);
-    const bool frame_type_changed = ImGui::Combo("Frame type", &frame_type,
+    const bool frame_type_changed = ImGui::Combo(loc(TXT_ui_frame_type), &frame_type,
                                                  frame_type_items, array_count(frame_type_items));
     ImGui::PopItemWidth();
     if ( frame_type_changed && has_selected_keyframe ) {
@@ -415,11 +415,11 @@ gui_flight_path_window(Milton* milton)
         ImGui::PopItemFlag();
     }
     if ( ImGui::IsItemHovered() ) {
-        ImGui::SetTooltip("Ease stops at the keyframe. Flythrough smoothly blends position, zoom, and rotation through it; frame spacing sets travel time. Scene snaps at its timestamp.");
+        ImGui::SetTooltip("%s", loc(TXT_ui_ease_stops_at_the_keyframe_flythrough_smoothly));
     }
     ImGui::SameLine();
     bool snap_to_keyframes = path->snap_to_keyframes != 0;
-    if ( ImGui::Checkbox("Snap to Selection", &snap_to_keyframes) ) {
+    if ( ImGui::Checkbox(loc(TXT_ui_snap_to_selection), &snap_to_keyframes) ) {
         path->snap_to_keyframes = snap_to_keyframes;
         if ( snap_to_keyframes && has_selected_keyframe ) {
             milton_flight_path_seek(milton, (*keyframes)[path->selected_keyframe].time);
@@ -434,7 +434,7 @@ gui_flight_path_window(Milton* milton)
     path->pixels_per_second = 40.0f;
     const double last_keyframe_time = keyframes->count > 0
                                     ? (*keyframes)[keyframes->count - 1].time : 0.0;
-    const f32 visible_width = ImGui::GetContentRegionAvailWidth();
+    const f32 visible_width = ImGui::GetContentRegionAvail().x;
     path->duration = max(last_keyframe_time,
                          (double)visible_width / path->pixels_per_second);
     const f32 timeline_width = max(visible_width,
@@ -451,7 +451,7 @@ gui_flight_path_window(Milton* milton)
         milton_flight_path_seek(milton, min(scrub_time, path->duration));
     }
     if ( ImGui::IsItemHovered() ) {
-        ImGui::SetTooltip("Drag here to scrub the playhead");
+        ImGui::SetTooltip("%s", loc(TXT_ui_drag_here_to_scrub_the_playhead));
     }
     ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + ruler_h));
     ImGui::InvisibleButton("##flight_key_lane", ImVec2(timeline_width, lane_h));
@@ -555,10 +555,10 @@ gui_flight_path_window(Milton* milton)
     for ( i64 i = 0; i < keyframes->count; ++i ) {
         FlightPathKeyframe* keyframe = &(*keyframes)[i];
         const f32 x = origin.x + (f32)keyframe->time * path->pixels_per_second;
-        const char* frame_type = keyframe->scene ? "Scene"
-                               : keyframe->flythrough ? "Flythrough" : "Ease";
+        const char* frame_type = keyframe->scene ? loc(TXT_ui_scene)
+                               : keyframe->flythrough ? loc(TXT_ui_flythrough) : loc(TXT_ui_ease);
         if ( hovered_keyframe == i ) {
-            ImGui::SetTooltip("Keyframe %lld - %s\n%.2f seconds",
+            ImGui::SetTooltip(loc(TXT_ui_keyframe_lld_s_n_2f_seconds),
                               (long long)(i + 1), frame_type, keyframe->time);
         }
         const ImU32 type_color = keyframe->scene ? IM_COL32(225, 75, 75, 255)
@@ -600,13 +600,13 @@ gui_flight_path_window(Milton* milton)
                             ImVec2(play_x, origin.y + ui_scale*7), IM_COL32(245, 90, 85, 255));
     ImGui::EndChild();
 
-    ImGui::TextDisabled("Playback");
-    if ( ImGui::Button(path->playing ? "Pause" : "Play") && had_keyframes ) {
+    ImGui::TextDisabled("%s", loc(TXT_ui_playback));
+    if ( ImGui::Button(path->playing ? loc(TXT_ui_pause) : loc(TXT_ui_play)) && had_keyframes ) {
         if ( path->playing ) { milton_flight_path_stop(milton); }
         else { milton_flight_path_play(milton, path->loop); }
     }
     ImGui::SameLine();
-    if ( ImGui::Button("Rewind") ) {
+    if ( ImGui::Button(loc(TXT_ui_rewind)) ) {
         milton_flight_path_stop(milton);
         milton_flight_path_clear_selection(milton);
         milton_flight_path_seek(milton, 0.0);
@@ -614,24 +614,24 @@ gui_flight_path_window(Milton* milton)
     ImGui::SameLine();
     bool loop = path->loop != 0;
     bool render_during_playback = path->render_during_playback != 0;
-    if ( ImGui::Checkbox("Render Preview", &render_during_playback) ) {
+    if ( ImGui::Checkbox(loc(TXT_ui_render_preview), &render_during_playback) ) {
         path->render_during_playback = render_during_playback;
         path->last_preview_ms = 0;
         path->preview_frame_pending = render_during_playback && path->playing;
     }
     if ( ImGui::IsItemHovered() ) {
-        ImGui::SetTooltip("Requests a full canvas render about 12 times per second during playback.");
+        ImGui::SetTooltip("%s", loc(TXT_ui_requests_a_full_canvas_render_about_12));
     }
     ImGui::SameLine();
-    if ( ImGui::Checkbox("Loop", &loop) ) { path->loop = loop; }
+    if ( ImGui::Checkbox(loc(TXT_ui_loop), &loop) ) { path->loop = loop; }
 
     ImGui::Separator();
-    ImGui::TextDisabled("Manage");
-    if ( ImGui::Button("Delete All") && had_keyframes ) {
+    ImGui::TextDisabled("%s", loc(TXT_ui_manage));
+    if ( ImGui::Button(loc(TXT_ui_delete_all)) && had_keyframes ) {
         milton_flight_path_delete_all(milton);
     }
     ImGui::SameLine();
-    if ( ImGui::Button("Render to Video") ) {
+    if ( ImGui::Button(loc(TXT_ui_render_to_video)) ) {
         milton->flight_video->dialog_open = true;
     }
     ImGui::End();

@@ -1,5 +1,9 @@
+// Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 gpu_update_canvas(RenderBackend* r, CanvasState* canvas, CanvasView* view)
 {
+    if (r->portable_canvas) return;
     r->replay_valid = false;
     i64 chunk = gpu_render_chunk_size(view->scale);
     v2l center = {(view->pan_center.x / chunk) * chunk, (view->pan_center.y / chunk) * chunk};
@@ -24,7 +28,6 @@ struct ClippedSegment
     v2f a, b;
     f32 pressure_a, pressure_b;
     f32 angle_a, angle_b;
-    double start_fraction;
 };
 
 static bool
@@ -107,11 +110,6 @@ gpu_clip_segment(RenderBackend* r, Stroke* stroke, i64 index, ClippedSegment* cl
         f32 piece_end = (f32)(piece + 1) / angle_pieces;
         angle_a = angle_b = angle_a + angle_delta * (piece_start + piece_end) * 0.5f;
     }
-    if ( stroke->brush.bitmap && stroke->angles ) {
-        const f32 delta = bitmap_angle_delta(angle_a, angle_b);
-        angle_b = angle_a + delta * (f32)t1;
-        angle_a += delta * (f32)t0;
-    }
     // The info pass weights segments by min(length, radius); preserve its saturated weight.
     double clipped_length = sqrt(dx * dx + dy * dy) * (t1 - t0);
     if ( clipped_length < 2.0 * stroke->brush.radius ) { return false; }
@@ -123,7 +121,6 @@ gpu_clip_segment(RenderBackend* r, Stroke* stroke, i64 index, ClippedSegment* cl
     clipped->pressure_b = (f32)(pressure_a + pressure_delta * t1);
     clipped->angle_a = angle_a;
     clipped->angle_b = angle_b;
-    clipped->start_fraction = t0;
     return true;
 }
 
@@ -169,8 +166,6 @@ gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
         return false;
     }
     if ( !element || !element->vbo_stroke || element->padding_scale < r->scale
-         || (stroke->brush.bitmap && element->bitmap_spacing
-             != (f32)bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing, stroke->brush.bitmap_draw_scale))
          || (element->precision_clip_extent
              && (!r->precision_view_extent || element->precision_clip_extent < r->precision_view_extent
                  || (i64)r->scale * 2 < element->precision_tested_scale
@@ -195,49 +190,8 @@ gpu_stroke_needs_cook(RenderElement* element, RenderBackend* r, Stroke* stroke)
     return false;
 }
 
-// Clips a mask polygon to the window [lo, hi] (relative to render_center). Returns the vertex count; *out is malloc'd.
-static i64
-gpu_clip_mask_polygon(RenderBackend* r, const StrokeMask* mask, double lo_x, double hi_x, double lo_y, double hi_y,
-                      double** out_points)
-{
-    i64 n = mask->count;
-    double* in = (double*)malloc((size_t)n * 2 * sizeof(double));
-    if ( !in ) { milton_die_gracefully("Cannot allocate mask geometry."); }
-    for ( i64 i = 0; i < n; ++i ) {
-        in[2*i] = canvas_coordinate_difference(mask->points[i].x, r->render_center.x);
-        in[2*i + 1] = canvas_coordinate_difference(mask->points[i].y, r->render_center.y);
-    }
-    // Sutherland-Hodgman against a convex window preserves the even-odd fill inside the window.
-    for ( int edge = 0; edge < 4 && n > 0; ++edge ) {
-        int axis = edge / 2;
-        double bound = edge == 0 ? lo_x : edge == 1 ? hi_x : edge == 2 ? lo_y : hi_y;
-        double sign = (edge % 2 == 0) ? 1.0 : -1.0;
-        double* out = (double*)malloc((size_t)n * 4 * sizeof(double));  // At most two outputs per input.
-        if ( !out ) { milton_die_gracefully("Cannot allocate mask geometry."); }
-        i64 m = 0;
-        for ( i64 i = 0; i < n; ++i ) {
-            double* a = &in[2*i];
-            double* b = &in[2*((i + 1) % n)];
-            double da = (a[axis] - bound) * sign;
-            double db = (b[axis] - bound) * sign;
-            if ( da >= 0 ) { out[2*m] = a[0]; out[2*m + 1] = a[1]; ++m; }
-            if ( (da >= 0) != (db >= 0) ) {
-                double t = da / (da - db);
-                out[2*m] = a[0] + (b[0] - a[0]) * t;
-                out[2*m + 1] = a[1] + (b[1] - a[1]) * t;
-                ++m;
-            }
-        }
-        free(in);
-        in = out;
-        n = m;
-    }
-    *out_points = in;
-    return n;
-}
-
 static void
-gpu_cook_stroke_mask(RenderBackend* r, Stroke* stroke, RenderMask* re, GLenum hint)
+gpu_cook_stroke_mask(Arena* arena, RenderBackend* r, Stroke* stroke, RenderMask* re, GLenum hint)
 {
     StrokeMask* mask = stroke->mask;
     re->enabled = mask != NULL;
@@ -245,7 +199,7 @@ gpu_cook_stroke_mask(RenderBackend* r, Stroke* stroke, RenderMask* re, GLenum hi
     re->levels = 0;
     re->ref = 0;
     if ( !mask ) {
-        if ( re->vbo ) { glDeleteBuffers(1, &re->vbo); re->vbo = 0; }
+        re->release_pages();
         return;
     }
     // Clip to the stroke footprint (and the precise view window) so the f32 fans stay accurate.
@@ -259,28 +213,66 @@ gpu_cook_stroke_mask(RenderBackend* r, Stroke* stroke, RenderMask* re, GLenum hi
         lo_x = max(lo_x, -limit); hi_x = min(hi_x, limit);
         lo_y = max(lo_y, -limit); hi_y = min(hi_y, limit);
     }
-    DArray<v3f> fan = {};
-    for ( StrokeMask* level = mask; level && !re->hidden; level = level->parent ) {
-        double* points = NULL;
-        i64 n = gpu_clip_mask_polygon(r, level, lo_x, hi_x, lo_y, hi_y, &points);
-        if ( n < 3 ) {
-            // The window misses the polygon: an inverted level passes everything, a normal one nothing.
-            if ( !level->inverted ) { re->hidden = true; }
-        } else if ( re->levels < STROKE_MASK_MAX_DEPTH ) {
-            i32 k = re->levels++;
-            re->first[k] = (i32)fan.count;
-            re->count[k] = (i32)n;
-            if ( !level->inverted ) { re->ref |= 1 << k; }
-            for ( i64 i = 0; i < n; ++i ) { push(&fan, v3f{ (f32)points[2*i], (f32)points[2*i + 1], 0.0f }); }
+    int levels=0;
+    for (auto* level=mask;level;level=level->parent) ++levels;
+    if (levels>re->capacity) {
+        re->capacity=levels;
+        re->fans=arena_alloc_array(arena,levels,RenderMask::Fan);
+    }
+    // Keep the origin and last rim vertex across page boundaries.
+    // This partitions the original triangles without closing a sub-polygon.
+    std::vector<v3f> fan;
+    int page=0;
+    auto flush=[&] {
+        if (fan.empty()) return;
+        if (page==re->page_capacity) {
+            re->page_capacity=page ? page*2 : 1;
+            auto* ids=arena_alloc_array(arena,re->page_capacity,GLuint);
+            if (page) memcpy(ids,re->pages,page*sizeof(GLuint));
+            re->pages=ids;
         }
-        free(points);
+        if (page==re->page_count) glGenBuffers(1,&re->pages[re->page_count++]);
+        glBindBuffer(GL_ARRAY_BUFFER,re->pages[page++]);
+        glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(fan.size()*sizeof(v3f)),fan.data(),hint);
+        fan.clear();
+    };
+    std::vector<mlt::ClipVertex> points;
+    for (auto* level=mask;level && !re->hidden;level=level->parent) {
+        points.clear();
+        for (i32 i=0;i<level->count;++i)
+            points.push_back({canvas_coordinate_difference(level->points[i].x,r->render_center.x),
+                              canvas_coordinate_difference(level->points[i].y,r->render_center.y)});
+        mlt::clip_polygon(points,lo_x,lo_y,hi_x,hi_y);
+        if (points.size()<3) {
+            if (!level->inverted) re->hidden=true;
+            continue;
+        }
+        int k=re->levels++;
+        if (fan.size()+3>RenderMask::page_size) flush();
+        re->fans[k]={page,(i32)fan.size(),(i32)points.size(),!!level->inverted};
+        if (k<8 && !level->inverted) re->ref |= 1<<k;
+        for (auto pt:points) {
+            if (fan.size()==RenderMask::page_size) {
+                v3f prior=fan.back();
+                flush();
+                fan.push_back(v3f{(f32)points.front().x,(f32)points.front().y,0});
+                fan.push_back(prior);
+            }
+            fan.push_back(v3f{(f32)pt.x,(f32)pt.y,0});
+        }
     }
-    if ( !re->hidden && fan.count ) {
-        if ( !re->vbo ) { glGenBuffers(1, &re->vbo); }
-        glBindBuffer(GL_ARRAY_BUFFER, re->vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(fan.count * sizeof(v3f)), fan.data, hint);
+    // For a long chain an inverted fan toggles the entire clip first.
+    if (re->levels>8) {
+        if (fan.size()+4>RenderMask::page_size) flush();
+        re->inverse_start=(i32)fan.size();
+        fan.push_back(v3f{(f32)lo_x,(f32)lo_y,0});
+        fan.push_back(v3f{(f32)hi_x,(f32)lo_y,0});
+        fan.push_back(v3f{(f32)hi_x,(f32)hi_y,0});
+        fan.push_back(v3f{(f32)lo_x,(f32)hi_y,0});
     }
-    release(&fan);
+    if (!re->hidden) flush();
+    if (page<re->page_count) glDeleteBuffers(re->page_count-page,re->pages+page);
+    re->page_count=page;
 }
 
 // Tip paths have identical topology. Keep their independent draws and depth values,
@@ -332,7 +324,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             }
             first->precision_uncut_max_distance = extent;
             gpu_set_bristle_tips(r, stroke, render_element);
-            gpu_cook_stroke_mask(r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
+            gpu_cook_stroke_mask(arena, r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
             render_element->revision = ++r->stroke_revision;
             return;
         }
@@ -340,7 +332,8 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
         std::vector<f32> angles(stroke->num_points);
         // Bound temporary storage even for very long paths. Fixed groups keep buffer
         // ownership stable as the working stroke grows.
-        constexpr i32 batch_size = STROKE_DEBUG_VIZ ? 1 : 16;
+        const i32 batch_size = STROKE_DEBUG_VIZ ? 1 :
+            max(1,min(16,16*stroke_page_segments/max(1,stroke->num_points-1)));
         size_t vertices = 4 * (size_t)max(1, stroke->num_points - 1);
         std::vector<v4f> attributes(3 * vertices * min(batch_size, render_element->bristle_count));
         for ( i32 i = 0; i < render_element->bristle_count; ++i ) {
@@ -350,7 +343,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             }
             Stroke strand = {};
             if ( !bristle_strand(*stroke, stroke->bristles->tips[i], points.data(), angles.data(), &strand) ) {
-                milton_die_gracefully("Bristle geometry exceeds canvas limits.");
+                milton_die_gracefully(loc(TXT_fatal_bristle_bounds));
             }
             strand.mask = nullptr;
             strand.render_handle = reinterpret_cast<RenderHandle>(&render_element->bristle_elements[i]);
@@ -364,7 +357,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             return;
         }
         // The selection clips the whole stroke. All tips use the same stencil fans.
-        gpu_cook_stroke_mask(r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
+        gpu_cook_stroke_mask(arena, r, stroke, &render_element->mask, GL_DYNAMIC_DRAW);
         render_element->revision = ++r->stroke_revision;
         return;
     }
@@ -403,7 +396,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
 
             // 6 (3 * 2 from count_attribs)
             // N-1 (num segments)
-            const size_t count_indices = 6*((size_t)npoints-1);
+            const size_t count_indices = 6*(size_t)min(stroke_page_segments,npoints-1);
 
             size_t count_debug = 0;
             v4f* bounds;
@@ -434,10 +427,13 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             i64 padding_scale = gpu_stroke_padding_scale(r->scale);
             i64 precision_clip_extent = 0;
             double precision_uncut_max_distance = 0.0;
-            const double bitmap_spacing = stroke->brush.bitmap
-                ? bitmap_dab_spacing(stroke->brush.radius, stroke->brush.bitmap_spacing, stroke->brush.bitmap_draw_scale) : 0.0;
-            double bitmap_phase = stroke->brush.bitmap_phase;
             for ( i64 i=0; i < npoints-1; ++i ) {
+                // A single imported path can span many thousands of
+                // segments. No GL buffers have been written at this point.
+                if ((i&1023)==1023 && gpu_render_cancelled(r)) {
+                    arena_pop(&scratch_arena);
+                    return;
+                }
                 v2l source_i = stroke->points[i];
                 v2l source_j = stroke->points[i+1];
                 v2f point_i = {(f32)canvas_coordinate_difference(source_i.x, r->render_center.x),
@@ -468,15 +464,11 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 }
 
                 Brush brush = stroke->brush;
-                f32 dab_phase = 0.0f;
-                if ( brush.bitmap ) {
-                    const double dx = canvas_coordinate_difference(source_j.x, source_i.x);
-                    const double dy = canvas_coordinate_difference(source_j.y, source_i.y);
-                    const double length = sqrt(dx * dx + dy * dy);
-                    const double offset = was_clipped ? length * clipped.start_fraction : 0.0;
-                    dab_phase = (f32)bitmap_dab_phase(bitmap_phase, offset, bitmap_spacing);
-                    if ( !was_clipped && stroke->angles ) { angle_b = angle_a + bitmap_angle_delta(angle_a, angle_b); }
-                    bitmap_phase = bitmap_dab_phase(bitmap_phase, length, bitmap_spacing);
+                // A half turn describes the same symmetric tip. Keep identical
+                // endpoints bitwise equal before interpolation on different GPUs.
+                if ((brush.shape == BrushShape_RECTANGLE || brush.shape == BrushShape_ELLIPSE)
+                    && angle_a != angle_b && fabsf(remainderf(angle_b-angle_a,3.14159265f)) < 0.000001f) {
+                    angle_a = angle_b = remainderf(angle_a,3.14159265f);
                 }
                 // Pad by one pixel so the anti-aliased rim is inside the geometry.
                 float pad = (float)padding_scale;
@@ -485,13 +477,12 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 if ( brush.shape == BrushShape_RECTANGLE ) {
                     reach = sqrtf(1.0f + brush.shape_aspect*brush.shape_aspect);
                 }
-                const float smin = clamp(brush.pressure_size_min, 0.0f, 1.0f);
-                float size_p_i = brush.pressure_size ? smin + (1.0f - smin)*pressure_a : 1.0f;
-                float size_p_j = brush.pressure_size ? smin + (1.0f - smin)*pressure_b : 1.0f;
+                float size_p_i = mlt::pressure_factor(pressure_a, brush.pressure_size_min, brush.pressure_size);
+                float size_p_j = mlt::pressure_factor(pressure_b, brush.pressure_size_min, brush.pressure_size);
                 float radius_i = size_p_i*brush.radius*reach + pad;
                 float radius_j = size_p_j*brush.radius*reach + pad;
 
-                u16 idx = (u16)bounds_i;
+                mlt_assert(bounds_i+4<=count_attribs);
                 if ( compact ) {
                     gpu_pack_master_segment(r, source_i, source_j, &point_i, &point_j, bounds + bounds_i);
                     bounds_i += 4;
@@ -503,12 +494,11 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
 
                     // Bounding geometry and attributes
 
-                    mlt_assert (bounds_i < ((1<<16)-4));
 
-                    bounds[bounds_i++] = { (float)min_x, (float)min_y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { (float)min_x, (float)max_y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { (float)max_x, (float)max_y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { (float)max_x, (float)min_y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { (float)min_x, (float)min_y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { (float)min_x, (float)max_y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { (float)max_x, (float)max_y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { (float)max_x, (float)min_y, (float)stroke_z, 0.0f };
                 } else {
                     // Points are different. Do a coordinate change for a tighter box.
                     double dx = canvas_coordinate_difference(source_j.x, source_i.x);
@@ -538,21 +528,12 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                     v2f C = basis_change(v2f{ max_x, max_y });
                     v2f D = basis_change(v2f{ max_x, min_y });
 
-                    mlt_assert (bounds_i < ((1<<16)-4));
 
-                    bounds[bounds_i++] = { A.x, A.y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { B.x, B.y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { C.x, C.y, (float)stroke_z, dab_phase };
-                    bounds[bounds_i++] = { D.x, D.y, (float)stroke_z, dab_phase };
+                    bounds[bounds_i++] = { A.x, A.y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { B.x, B.y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { C.x, C.y, (float)stroke_z, 0.0f };
+                    bounds[bounds_i++] = { D.x, D.y, (float)stroke_z, 0.0f };
                 }
-
-                indices[indices_i++] = (u16)(idx + 0);
-                indices[indices_i++] = (u16)(idx + 1);
-                indices[indices_i++] = (u16)(idx + 2);
-
-                indices[indices_i++] = (u16)(idx + 2);
-                indices[indices_i++] = (u16)(idx + 0);
-                indices[indices_i++] = (u16)(idx + 3);
 
                 // Add attributes for each new vertex.
                 for ( int repeat = 0; repeat < 4; ++repeat ) {
@@ -572,6 +553,11 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 }
             }
 
+            // Reuse one index page for every run of four-vertex segments.
+            for (size_t j=0;j<count_indices/6;++j) {
+                u16 idx=u16(j*4);
+                for (int delta:{0,1,2,2,0,3}) indices[indices_i++]=u16(idx+delta);
+            }
             mlt_assert(bounds_i == count_attribs);
             mlt_assert(apoints_i == bpoints_i);
             mlt_assert(apoints_i == bounds_i);
@@ -614,8 +600,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
                 upload(re->vbo_debug, debug_i * sizeof(v3f), debug);
 #endif
             }
-            re->count = (i64)(indices_i);
-            gpu_cook_stroke_mask(r, stroke, &re->mask, hint);
+            re->count = (i64)(bounds_i/4)*6;
             re->padding_scale = padding_scale;
             re->precision_clip_extent = precision_clip_extent;
             re->precision_tested_extent = r->precision_view_extent;
@@ -623,8 +608,6 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             re->precision_uncut_max_distance = precision_uncut_max_distance;
             re->color = { stroke->brush.color.r, stroke->brush.color.g, stroke->brush.color.b, stroke->brush.color.a };
             re->radius = stroke->brush.radius;
-            re->bitmap = stroke->brush.bitmap;
-            re->bitmap_spacing = (f32)bitmap_spacing;
             re->min_opacity = stroke->brush.pressure_opacity_min;
             re->hardness = stroke->brush.hardness;
             re->shape = stroke->brush.shape;
@@ -667,6 +650,7 @@ gpu_cook_geometry(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt 
             mlt_assert(re->count > 1);
 
             arena_pop(&scratch_arena);
+            gpu_cook_stroke_mask(arena, r, stroke, &re->mask, hint);
         }
     }
 }
@@ -692,8 +676,8 @@ gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* r, bool content_chan
             }
         }
         u64 content_revision = re ? re->content_revision + (content_changed ? 1 : 0) : 0;
-        if ( re && re->mask.vbo ) {
-            glDeleteBuffers(1, &re->mask.vbo);
+        if ( re && re->mask.page_count ) {
+            re->mask.release_pages();
             re->mask = {};
         }
         if ( re && re->vbo_stroke && !re->borrows_buffers ) {

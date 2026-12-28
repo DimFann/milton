@@ -1,4 +1,4 @@
-// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
 #include "milton.h"
@@ -232,9 +232,11 @@ eyedropper_sample(Milton* milton)
 
 // Screen-space tip angle in degrees. With tilt enabled the long axis is perpendicular to the pen's lean.
 static f32
-brush_effective_angle(f32 angle, bool tilt)
+brush_effective_angle(const Milton* milton, f32 angle, bool tilt)
 {
-    if ( tilt && EasyTab != NULL && EasyTab->PenInProximity && EasyTab->TiltValid ) {
+    if (tilt && milton->platform && milton->platform->tablet.proximity && milton->platform->tablet.has_tilt) {
+        angle += milton->platform->tablet.tilt_degrees + 90.0f;
+    } else if ( tilt && EasyTab != NULL && EasyTab->PenInProximity && EasyTab->TiltValid ) {
         angle += EasyTab->TiltAngleDeg + 90.0f;
     }
     return angle;
@@ -269,7 +271,7 @@ milton_get_brush(Milton const* milton)
     }
 
     // The angle is relative to the screen; strokes store the axis in canvas space.
-    const float rad = brush_effective_angle(brush.shape_angle, brush.tilt_angle != 0) * 3.14159265f / 180.0f;
+    const float rad = brush_effective_angle(milton, brush.shape_angle, brush.tilt_angle != 0) * 3.14159265f / 180.0f;
     v2f dir = { cosf(rad), sinf(rad) };
     CanvasView local = *milton->view;
     local.pan_center = {};
@@ -292,7 +294,7 @@ get_outline_shape(Milton const* milton, i32* shape, f32* aspect, f32* angle)
         Brush const& b = milton->brushes[brush_enum];
         *shape = b.shape;
         *aspect = clamp(b.shape_aspect, 0.05f, 1.0f);
-        *angle = brush_effective_angle(b.shape_angle, b.tilt_angle != 0);
+        *angle = brush_effective_angle(milton, b.shape_angle, b.tilt_angle != 0);
         if ( brush_enum == BrushEnum_PEN && b.shape == BrushShape_BRISTLE ) {
             return milton->brush_library ? &milton->brush_library->bristles : &DEFAULT_BRISTLES;
         }
@@ -307,18 +309,6 @@ get_outline_corner_radius(const Milton* milton)
     const Brush& brush = milton->brushes[kind];
     return (kind == BrushEnum_PEN || kind == BrushEnum_ERASER) && brush.shape == BrushShape_RECTANGLE
            ? brush.corner_radius : 0.0f;
-}
-
-static const BrushPattern*
-get_outline_bitmap(Milton const* milton)
-{
-    const BrushLibrary* library = milton->brush_library;
-    const int kind = milton_get_brush_enum(milton);
-    if ( !library || !milton->settings->enable_bitmap_brushes
-         || (kind != BrushEnum_PEN && kind != BrushEnum_ERASER)
-         || (kind == BrushEnum_ERASER && milton->settings->eraser_cut) ) { return nullptr; }
-    const i32 index = library->bitmap_patterns[kind];
-    return index > 0 ? &library->patterns[index - 1] : nullptr;
 }
 
 static bool
@@ -418,7 +408,7 @@ milton_commit_background_color(Milton* milton, v3f background_color)
 {
     if ( milton->view->background_color == background_color ) { return; }
     if ( milton->canvas->background_changes.count >= MAX_BACKGROUND_HISTORY ) {
-        milton_die_gracefully("Cannot record another background color change.");
+        milton_die_gracefully(loc(TXT_fatal_background_history));
     }
     BackgroundColorChange change = {milton->view->background_color, background_color};
     i32 index = (i32)milton->canvas->background_changes.count;

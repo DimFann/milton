@@ -2,6 +2,7 @@
 // License: https://github.com/serge-rgb/milton#license
 
 #pragma once
+#include "brushes/speckle.h"
 
 #include "common.h"
 #include "system_includes.h"
@@ -21,6 +22,8 @@ enum RenderBackendFlags
     RenderBackendFlags_SELECTION_TRANSFORMING = 1<<5,
     RenderBackendFlags_LOCAL_STROKE_HISTORY = 1<<6,
     RenderBackendFlags_LIQUEFY_DRAG = 1<<7,
+    RenderBackendFlags_LIQUEFY_SETTLE = 1<<9, // Refresh the warp during a pause.
+    RenderBackendFlags_LIQUEFY_EDIT = 1<<8, // Full stroke replay, without the fast texture warp.
 };
 
 typedef u64 RenderHandle;
@@ -33,7 +36,6 @@ struct CanvasView;
 struct Exporter;
 struct StrokeMask;
 struct Stroke;
-struct BrushPattern;
 struct Layer;
 struct Milton;
 struct CanvasState;
@@ -63,8 +65,8 @@ void gpu_update_brush_outline(RenderBackend* renderer, i32 cx, i32 cy, i32 radiu
                               BrushOutlineEnum outline_enum = BrushOutline_NO_FILL,
                               v4f color = {},
                               i32 shape = 0, f32 shape_aspect = 1.0f, f32 shape_angle_deg = 0.0f,
-                              const BrushPattern* bitmap = nullptr, bool flipped = false, f32 corner_radius = 0.0f,
-                              const struct SpeckleMap* bristles = nullptr);
+                              f32 corner_radius = 0.0f,
+                              const mlt::SpeckleMap* bristles = nullptr);
 
 
 
@@ -113,6 +115,8 @@ enum ClipFlags
     ClipFlags_JUST_CLIP         = 1<<1,
     ClipFlags_NAVIGATION_PREVIEW = 1<<2,
     ClipFlags_TILE_SCENE         = 1<<3,
+    ClipFlags_SELECTION_ONLY     = 1<<4,
+    ClipFlags_SELECTION_BASE     = 1<<5,
 };
 void gpu_set_cook_budget(RenderBackend* renderer, float seconds);
 void gpu_get_cook_progress(RenderBackend* renderer, i64* pending, i64* done);
@@ -141,6 +145,8 @@ void gpu_begin_open_preview(RenderBackend* r, const CanvasView& view, v2i saved_
 void gpu_cancel_open_preview(RenderBackend* r);
 void gpu_open_preview_presented(RenderBackend* r);
 bool gpu_get_last_rendered_canvas(RenderBackend* renderer, const u8** pixels, CanvasView* view);
+void gpu_begin_video_frames(RenderBackend* r);
+void gpu_end_video_frames(RenderBackend* r);
 bool gpu_render_to_buffer(Milton* milton, u8* buffer, i32 scale, i32 x, i32 y, i32 w, i32 h, f32 background_alpha);
 bool gpu_render_image_to_buffer(Milton* milton, u8* buffer, Rect bounds, v2i resolution,
                                 f32 background_alpha, const StrokeMask* selection);

@@ -26,9 +26,9 @@ test_legacy_resolution_migration()
     group_effect.blur.original_scale = 1024;
     layer->effects = &effect;
     LayerGroup parent = {}, child = {};
-    parent.children = &child;
+    parent.span = 1; child.next = &parent;
     child.effects = &group_effect;
-    layer->groups = &parent;
+    layer->groups = &child;
     v2l points[] = {{-100, 200}, {500, -600}};
     f32 pressures[] = {0.25f, 0.75f};
     f32 angles[] = {0.3f, 0.8f};
@@ -239,6 +239,16 @@ test_deep_zoom_documents()
           && loaded->brush.radius == 10 * MILTON_DEFAULT_SCALE * deep
           && milton_max_scale(&restored) == (i64)VIEW_SCALE_LIMIT * MLT_RESOLUTION_DEEP,
           "legacy drawing must upgrade to deep coordinates");
+    EditorScene scene{};
+    check(editor_scene(restored.canvas,*restored.view,scene) && scene.document.size() == 1
+          && scene.document.stroke(0).samples.size() == 2
+          && scene.document.stroke(0).samples[1].point.x == 500*deep
+          && scene.document.stroke(0).masks.size() == 2
+          && scene.document.stroke(0).masks[0].inverted
+          && !scene.document.stroke(0).masks[1].inverted
+          && scene.document.stroke(0).masks[1].points[0].x == -60*deep
+          && scene.view.units_per_pixel == restored.view->scale,
+          "framework must read the loaded MLT scene with its mask and deep coordinates");
     check(restored.canvas->bookmarks.count == 1
           && strcmp(restored.canvas->bookmarks[0].name, "Legacy spot") == 0
           && restored.canvas->bookmarks[0].center == v2l{30 * deep, -40 * deep}
@@ -280,6 +290,24 @@ test_deep_zoom_documents()
           && loaded->mask->parent->points[2] == v2l{60 * deep, 60 * deep},
           "saved deep drawing must reload without another upgrade");
     persist_remove_file(backup);
+
+    // Keep one logical stroke across multiple GL index pages and MLT I/O.
+    loaded->num_points=32771;
+    loaded->points=arena_alloc_array(&restored.canvas->arena,loaded->num_points,v2l);
+    loaded->pressures=arena_alloc_array(&restored.canvas->arena,loaded->num_points,f32);
+    loaded->angles=arena_alloc_array(&restored.canvas->arena,loaded->num_points,f32);
+    for (int i=0;i<loaded->num_points;++i) {
+        loaded->points[i]={i,2*i};
+        loaded->pressures[i]=.75f;
+        loaded->angles[i]=.5f;
+    }
+    loaded->bounding_rect=bounding_box_for_stroke(loaded);
+    check(milton_save(&restored)>0,"write extended geometry");
+    milton_load(&restored,false);
+    loaded=get(&restored.canvas->working_layer->strokes,0);
+    check(restored.canvas->working_layer->strokes.count==1 && loaded->num_points==32771
+          && loaded->points[32770]==v2l{32770,65540} && loaded->pressures[16385]==.75f
+          && loaded->angles[32770]==.5f && loaded->mask,"extended geometry survives reload");
 
     // Geometry that cannot be multiplied stays legacy, untouched and without a backup.
     v2l distant = {INT64_MAX / deep + 1, 0};

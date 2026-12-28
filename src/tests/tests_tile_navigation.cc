@@ -3,7 +3,7 @@ static bool
 test_navigation_drawing()
 {
     const int size = 256;
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Navigation drawing test: SDL initialization failed: %s\n", SDL_GetError());
         return false;
     }
@@ -12,12 +12,12 @@ test_navigation_drawing()
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
-    SDL_Window* window = SDL_CreateWindow("Navigation drawing test", 0, 0, size, size,
+    SDL_Window* window = SDL_CreateWindow("Navigation drawing test", size, size,
                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Navigation drawing test: OpenGL initialization failed: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -37,6 +37,23 @@ test_navigation_drawing()
     auto check = [&](bool condition, const char* message) {
         if ( !condition ) { fprintf(stderr, "Navigation drawing FAILED: %s\n", message); passed = false; }
     };
+    {
+        RenderSettings::WheelZoom path{};
+        i64 scale=151097;
+        for (int direction : {1,-1}) {
+            i64 steps[8];
+            for (int i=0;i<8;++i) {
+                steps[i]=scale;
+                scale=wheel_zoom_scale(path,scale,direction,1,INT32_MAX);
+            }
+            for (int i=7;i>=0;--i) {
+                scale=wheel_zoom_scale(path,scale,-direction,1,INT32_MAX);
+                check(scale==steps[i],"wheel reversal restores each exact cached scale");
+            }
+        }
+        wheel_zoom_scale(path,scale,1,1,INT32_MAX);
+        check(wheel_zoom_scale(path,2,-1,1,100)<10,"external zoom resets the wheel path");
+    }
     if ( passed ) {
         gpu_resize(r, milton.view);
         gpu_update_canvas(r, milton.canvas, milton.view);
@@ -696,11 +713,11 @@ test_navigation_drawing()
         *milton.view = before_distant_view;
         gpu_update_canvas(r, milton.canvas, milton.view);
     }
-    if ( platform.cursor_eyedropper ) { SDL_FreeCursor(platform.cursor_eyedropper); }
+    if ( platform.cursor_eyedropper ) { SDL_DestroyCursor(platform.cursor_eyedropper); }
     gpu_free_strokes(r, milton.canvas);
     gpu_release_data(r);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     fprintf(passed ? stdout : stderr, "Navigation drawing input: %s\n", passed ? "passed" : "FAILED");

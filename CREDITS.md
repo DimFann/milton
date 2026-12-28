@@ -1,7 +1,9 @@
 
 * [EasyTab](https://github.com/ApoorvaJ/EasyTab)  - [Apoorva Joshi](http://apoorvaj.io)
 * Linux port - [Mio Iwakura](http://miotatsu.github.io). Check out [RISCy Business](https://www.youtube.com/user/BathtubBlogger/videos)
-* Milton's logo - [Perla Fierro](http://portafolio.eclat-studio.com/)
+* Original Milton logo - [Perla Fierro](http://portafolio.eclat-studio.com/)
+* This fork's application icon, logo and other new icons - [DimFann](https://github.com/DimFann)
+* Brush patterns based on an original stamp by [DimFann](https://github.com/DimFann)
 
 * Code - fixes / improvements
     * [Andrew Johnson](https://github.com/AndrewJDR)

@@ -1,3 +1,6 @@
+// Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 canvas_view_changed(const RenderSettings* settings, const CanvasView& view, i64 scale)
 {
     const CanvasView& previous = settings->previous_view;
@@ -35,6 +38,27 @@ block_drawing_for_interaction(Milton* milton, MiltonInput const* input)
     }
     milton->drawing_interaction_active = active;
     return blocked;
+}
+
+static i64
+wheel_zoom_scale(RenderSettings::WheelZoom& path, i64 scale, int direction, i64 minimum, i64 maximum)
+{
+    if (path.last != scale) path.count = 0;
+    if ((direction > 0 && scale <= minimum) || (direction < 0 && scale >= maximum)) return scale;
+    if (path.count && path.direction != direction) {
+        i64 back = path.scales[--path.count];
+        if (back >= minimum && back <= maximum) return path.last = back;
+        path.count = 0;
+    }
+    // 128 entries cover the full 32-bit scale range at the wheel ratio.
+    if (path.count == array_count(path.scales)) path.count = 0;
+    path.direction = direction;
+    path.scales[path.count++] = scale;
+    if (direction > 0) {
+        i64 next = (i64)ceil(double(scale) / SCALE_FACTOR);
+        return path.last = max(minimum, min(next, scale - 1));
+    }
+    return path.last = min(maximum, (i64)(double(scale) * SCALE_FACTOR) + 1);
 }
 
 static bool
@@ -282,6 +306,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     b32 brush_outline_should_draw = false;
     int render_flags = RenderBackendFlags_NONE;
     bool stroke_history_only = true;
+    bool geometry_history = false;
 
     b32 draw_custom_rectangle = false;  // Custom rectangle used for new strokes, undo/redo.
 
@@ -329,20 +354,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( input->scale ) {
         milton->render_settings.do_full_redraw = true;
 
-        f32 scale_factor = SCALE_FACTOR;
-        i64 view_scale_limit = milton_max_scale(milton);
-
-        i64 min_scale = milton_min_scale(milton);
-
-        if ( input->scale > 0 && milton->view->scale > min_scale ) {
-            // At small scales the ratio alone can round back to the same value, so always step by at least 1.
-            i64 next = (i64)(ceil((double)milton->view->scale / scale_factor));
-            if ( next >= milton->view->scale ) { next = milton->view->scale - 1; }
-            milton->view->scale = max(next, min_scale);
-        }
-        else if ( input->scale < 0 && milton->view->scale < view_scale_limit ) {
-            milton->view->scale = (i64)((double)milton->view->scale * scale_factor) + 1;
-        }
+        milton->view->scale = wheel_zoom_scale(milton->render_settings.wheel,
+            milton->view->scale, input->scale > 0 ? 1 : -1, milton_min_scale(milton), milton_max_scale(milton));
 
         milton_update_brushes(milton);
         gpu_update_scale(milton->renderer, milton->view->scale);
@@ -379,7 +392,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             while ( milton->canvas->history.count > 0 ) {
                 HistoryElement h = pop(&milton->canvas->history);
                 if ( h.type == HistoryElement_SELECTION_OP ) {
-                    if ( selection_undo_op(milton) ) {
+                    if ( selection_undo_op(milton, &geometry_history) ) {
                         stroke_history_only = false;
                         push(&milton->canvas->redo_stack, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
@@ -425,7 +438,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 HistoryElement h = pop(&milton->canvas->redo_stack);
                 switch ( h.type ) {
                 case HistoryElement_SELECTION_OP: {
-                    if ( selection_redo_op(milton) ) {
+                    if ( selection_redo_op(milton, &geometry_history) ) {
                         stroke_history_only = false;
                         push(&milton->canvas->history, h);
                         render_flags |= RenderBackendFlags_HISTORY_CHANGED;
@@ -504,7 +517,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                                      preview_pos.x, preview_pos.y,
                                      milton_get_brush_radius(milton), BrushOutline_FILL, color,
                                      outline_shape, outline_aspect, outline_angle,
-                                     get_outline_bitmap(milton), milton->view->flipped,
                                      get_outline_corner_radius(milton), bristles);
         }
     } else {
@@ -661,6 +673,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         transform_tick(milton, input);
     }
 
+    // Include the release packet, which may contain the last deformation.
+    const bool liquefy_edit = liquefy_mode && liquefy_active(milton)
+                              && !milton->settings->liquefy_fast_preview;
     if ( liquefy_mode && (end_stroke || drawing_blocked || sel_consumed
                           || !(milton->flags & MiltonStateFlags_RUNNING)) ) {
         should_save = liquefy_finish(milton) || should_save;
@@ -795,7 +810,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( selection_cursor(milton) != 0 ) {
         brush_outline_should_draw = false;
     }
-    if ( (SDL_GetModState() & KMOD_ALT) && current_mode_is_for_drawing(milton) && !selection_lasso_armed(milton)
+    if ( (SDL_GetModState() & SDL_KMOD_ALT) && current_mode_is_for_drawing(milton) && !selection_lasso_armed(milton)
          && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE && !milton->platform->is_right_button_down ) {
         brush_outline_should_draw = false;  // Alt primes the eyedropper
     }
@@ -815,7 +830,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             if ( drag->by_distance && drag->distance_engaged && radius > 0 ) {
                 // SAI-style guide: a circle whose diameter spans the start point and the cursor,
                 // filled with a preview of the brush at its new size.
-                const v2i cursor = platform_cursor_get_position(milton->platform);
+                const v2i cursor = drag_brush_position(milton);
                 brush_point = v2i{ (drag->outline_point.x + cursor.x) / 2, (drag->outline_point.y + cursor.y) / 2 };
                 outline_fill = BrushOutline_FILL;
                 outline_color.rgb = milton->view->background_color;
@@ -830,7 +845,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     const ImVec2 b = ImVec2((f32)cursor.x, (f32)cursor.y);
                     const ImVec2 mid = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
                     const f32 thickness = max(1.0f, milton->gui->scale);
-                    ImDrawList* dl = ImGui::GetOverlayDrawList();
+                    ImDrawList* dl = ImGui::GetForegroundDrawList();
                     dl->AddCircle(mid, 0.5f * sqrtf(dx*dx + dy*dy), IM_COL32(0, 0, 0, 150), 64, thickness + 2);
                     dl->AddCircle(mid, 0.5f * sqrtf(dx*dx + dy*dy), IM_COL32(255, 255, 255, 230), 64, thickness);
                     dl->AddLine(a, b, IM_COL32(255, 255, 255, 140), thickness);
@@ -841,10 +856,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
         i32 outline_shape = 0; f32 outline_aspect = 1.0f; f32 outline_angle = 0.0f;
         const SpeckleMap* bristles = get_outline_shape(milton, &outline_shape, &outline_aspect, &outline_angle);
-        const BrushPattern* bitmap = get_outline_bitmap(milton);
         const f32 corner_radius = get_outline_corner_radius(milton);
 #if MILTON_HARDWARE_BRUSH_CURSOR
-        if ( !bitmap && !bristles && corner_radius == 0 && radius > 0 && platform_update_brush_cursor(milton->platform, (i32)radius,
+        if ( milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE && !bristles && corner_radius == 0 && radius > 0 && platform_update_brush_cursor(milton->platform, (i32)radius,
                                                        outline_shape, outline_aspect, outline_angle) ) {
             radius = -1;
         }
@@ -852,7 +866,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         gpu_update_brush_outline(milton->renderer,
                                 brush_point.x, brush_point.y,
                                 radius, outline_fill, outline_color,
-                                outline_shape, outline_aspect, outline_angle, bitmap, milton->view->flipped,
+                                outline_shape, outline_aspect, outline_angle,
                                 corner_radius, bristles);
     }
 
@@ -866,12 +880,13 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
 
     b32 skip_write = false;
-    if ( (input->flags & (MiltonInputFlags_SAVE_FILE | MiltonInputFlags_OPEN_FILE)) ) {
+    bool paused_before_save = (milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED) != 0;
+    if ( input->flags & MiltonInputFlags_SAVE_FILE ) {
         milton->flags &= ~MiltonStateFlags_AUTOSAVE_BLOCKED;
     }
     if ( (milton->flags & MiltonStateFlags_AUTOSAVE_BLOCKED) ) {
         if ( !(milton->flags & MiltonStateFlags_RUNNING) ) {
-            if ( platform_dialog_yesno("You have unsaved changes from an irreversible operation (autosave was paused). Save now?", "Save?") ) {
+            if ( platform_dialog_yesno(loc(TXT_unsaved_operation), loc(TXT_dialog_save)) ) {
                 milton->flags &= ~MiltonStateFlags_AUTOSAVE_BLOCKED;
             }
         }
@@ -896,9 +911,11 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     || !(milton->flags & MiltonStateFlags_RUNNING) ) {
             // Explicit saves and exit must not depend on another frame tick.
             milton_save(milton);
+            if (paused_before_save && (milton->flags & MiltonStateFlags_LAST_SAVE_FAILED))
+                milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
             if ( (milton->flags & MiltonStateFlags_RUNNING)
                  && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED) ) {
-                platform_dialog("Could not replace the canvas file. Close any other program using it and retry, or use Save As.", "Save failed");
+                platform_dialog(loc(TXT_dialog_could_not_replace_the_canvas_file_close_any), loc(TXT_dialog_save_failed));
             }
         } else {
 #if MILTON_SAVE_ASYNC
@@ -922,9 +939,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                  && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED) ) {
                 char msg[1024];
                 WallTime lst = milton->persist->last_save_time;
-                snprintf(msg, 1024, "Milton failed to save this canvas. The last successful save was at %.2d:%.2d:%.2d. Try saving to another file?",
+                snprintf(msg, 1024, loc(TXT_save_last),
                          lst.hours, lst.minutes, lst.seconds);
-                b32 another = platform_dialog_yesno(msg, "Try another file?");
+                b32 another = platform_dialog_yesno(msg, loc(TXT_dialog_try_another_file));
                 if ( another ) {
                     // NOTE(possible refactor): There is similar code. Guipp.cpp save_milton_canvas
                     PATH_CHAR* name = platform_save_dialog(FileKind_MILTON_CANVAS);
@@ -933,14 +950,13 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                         milton_set_canvas_file(milton, name);
                         milton_save(milton);
                         if ( (milton->flags & MiltonStateFlags_LAST_SAVE_FAILED) ) {
-                            platform_dialog("Still can't save. Please contact us for help. miltonpaint.com", "Info");
+                            platform_dialog(loc(TXT_dialog_still_can_t_save_please_contact_us_for), loc(TXT_ui_info));
                         } else {
-                            platform_dialog("Success.", "Info");
+                            platform_dialog(loc(TXT_dialog_success), loc(TXT_ui_info));
                         }
                         b32 del = platform_delete_file_at_config(TO_PATH_STR("MiltonPersist.mlt"), DeleteErrorTolerance_OK_NOT_EXIST);
                         if ( del == false ) {
-                            platform_dialog("Could not delete default canvas."
-                                            " Contents will be still there when you create a new canvas.", "Info");
+                            platform_dialog(loc(TXT_could_not_delete_default_canvas), loc(TXT_ui_info));
                         }
                     }
                 }
@@ -989,8 +1005,24 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( transforming ) { render_flags |= RenderBackendFlags_CANVAS_TRANSFORMING; }
     bool selection_transforming = selection_is_dragging(milton);
     if ( selection_transforming ) { render_flags |= RenderBackendFlags_SELECTION_TRANSFORMING; }
+    if ( liquefy_edit && !transforming && !selection_transforming
+         && !(render_flags & RenderBackendFlags_HISTORY_CHANGED) ) {
+        render_flags |= RenderBackendFlags_LIQUEFY_EDIT | RenderBackendFlags_LOCAL_STROKE_HISTORY;
+        milton->render_settings.navigation_preview = false;
+    }
     if ( milton->settings->liquefy_fast_preview && liquefy_active(milton) ) {
-        render_flags |= RenderBackendFlags_LIQUEFY_DRAG;
+        const u64 refresh = liquefy_refresh_deadline(milton);
+        const u64 now = SDL_GetTicks();
+        if ( refresh && now >= refresh ) {
+            render_flags |= RenderBackendFlags_LIQUEFY_SETTLE | RenderBackendFlags_LOCAL_STROKE_HISTORY;
+        } else {
+            render_flags |= RenderBackendFlags_LIQUEFY_DRAG;
+            if ( refresh ) {
+                i32& wake = milton->platform->wake_after_ms;
+                const i32 wait = (i32)(refresh - now);
+                if ( wake <= 0 || wait < wake ) wake = wait;
+            }
+        }
     }
     const bool playback_preview_frame = milton->flight_path->render_during_playback
                                       && milton->flight_path->preview_frame_pending;
@@ -999,8 +1031,10 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     bool navigating = rendered_playback ? selection_transforming
                                         : transforming || selection_transforming;
     if ( render_flags & RenderBackendFlags_HISTORY_CHANGED ) {
-        if ( stroke_history_only && !navigating && !has_working_stroke
-             && gpu_can_update_history_tiles(milton->renderer, milton->canvas, *milton->view) ) {
+        // Geometry swaps invalidate the old and new stroke bounds. Keep the
+        // stationary view on screen while those changes are replayed.
+        if ( !navigating && !has_working_stroke && (geometry_history
+             || (stroke_history_only && gpu_can_update_history_tiles(milton->renderer, milton->canvas, *milton->view))) ) {
             render_flags |= RenderBackendFlags_LOCAL_STROKE_HISTORY;
             milton->render_settings.navigation_preview = false;
         } else {
@@ -1010,7 +1044,12 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     const bool needs_navigation_preview = update_navigation_preview(
         &milton->render_settings, *milton->view, render_scale,
         navigating, has_working_stroke, SDL_GetTicks());
-    if ( rendered_playback ) {
+    // A moving selection changes the foreground only. Let the renderer
+    // finish the stationary canvas even while the pointer keeps moving.
+    if (gpu_prepare_selection(milton,selection_transforming && !has_working_stroke)) {
+        milton->render_settings.navigation_preview = false;
+        render_flags |= RenderBackendFlags_LOCAL_STROKE_HISTORY;
+    } else if ( rendered_playback ) {
         milton->render_settings.navigation_preview = false;
         if ( playback_preview_frame ) { milton->render_settings.do_full_redraw = true; }
     } else if ( needs_navigation_preview ) {
@@ -1093,29 +1132,32 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         view_height = (i32)(dirty_bounds.bottom - dirty_bounds.top);
     }
 
-    PROFILE_GRAPH_BEGIN(clipping);
-
-    if ( milton->render_settings.navigation_preview ) {
-        clip_flags = (ClipFlags)(clip_flags | ClipFlags_NAVIGATION_PREVIEW);
-    }
-    clip_flags = (ClipFlags)(clip_flags | ClipFlags_TILE_SCENE);
+    if (milton->render_settings.navigation_preview) milton->platform->force_next_frame = true;
     gpu_reset_render_flags(milton->renderer, render_flags);
-    gpu_set_cook_budget(milton->renderer, 0.008f);
-
-    gpu_clip_strokes_and_update(&milton->root_arena, milton->renderer, milton->view, render_scale,
-                                milton->canvas->root_layer, &milton->working_stroke,
-                                view_x, view_y, view_width, view_height, clip_flags);
-    gpu_set_cook_budget(milton->renderer, 0);
-    PROFILE_GRAPH_END(clipping);
-
-    if ( milton->render_settings.navigation_preview ) {
-        milton->platform->force_next_frame = true;
-    }
     gpu_set_replay_options(milton->renderer, (u64)clamp(milton->settings->stroke_buffer_mb, 16, 512) * 1024 * 1024,
                            milton->settings->minimum_open_animation != 0);
     gpu_set_navigation_cache_budget(milton->renderer,
                                     (u64)clamp(milton->settings->navigation_cache_mb, 64, 2048) * 1024 * 1024);
-    gpu_render(milton->renderer, view_x, view_y, view_width, view_height);
+    if (vulkan_presenter.renderer) {
+        if ((milton->flags & MiltonStateFlags_RUNNING) && !render_portable_canvas(milton,render_scale))
+            milton_die_gracefully(loc(TXT_vulkan_failure));
+    } else {
+        PROFILE_GRAPH_BEGIN(clipping);
+
+        if ( milton->render_settings.navigation_preview ) {
+            clip_flags = (ClipFlags)(clip_flags | ClipFlags_NAVIGATION_PREVIEW);
+        }
+        clip_flags = (ClipFlags)(clip_flags | ClipFlags_TILE_SCENE);
+        gpu_set_cook_budget(milton->renderer, 0.008f);
+
+        gpu_clip_strokes_and_update(&milton->root_arena, milton->renderer, milton->view, render_scale,
+                                    milton->canvas->root_layer, &milton->working_stroke,
+                                    view_x, view_y, view_width, view_height, clip_flags);
+        gpu_set_cook_budget(milton->renderer, 0);
+        PROFILE_GRAPH_END(clipping);
+
+        gpu_render(milton->renderer, view_x, view_y, view_width, view_height);
+    }
 #if MILTON_SAVE_ASYNC
     // A save can precede the worker's first complete image of the new scene.
     // Refresh only that same view, never a subsequent pan or a paused edit.
@@ -1127,7 +1169,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         trigger_async_save(milton);
     }
     SDL_LockMutex(milton->save_mutex);
-    SDL_CondSignal(milton->save_cond);
+    SDL_SignalCondition(milton->save_cond);
     SDL_UnlockMutex(milton->save_mutex);
 #endif
     milton->flight_path->preview_frame_pending = false;
@@ -1139,7 +1181,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     ARENA_VALIDATE(&milton->root_arena);
 }
 
-static SDL_atomic_t g_stroke_mask_serial;
+static SDL_AtomicInt g_stroke_mask_serial;
 
 StrokeMask*
 stroke_mask_create(const v2l* points, i32 count)
@@ -1147,9 +1189,9 @@ stroke_mask_create(const v2l* points, i32 count)
     if ( !points || count < 3 ) { return NULL; }
     StrokeMask* mask = (StrokeMask*)calloc(1, sizeof(StrokeMask));
     v2l* copy = (v2l*)calloc((size_t)count, sizeof(v2l));
-    if ( !mask || !copy ) { milton_die_gracefully("Cannot allocate selection mask."); }
+    if ( !mask || !copy ) { milton_die_gracefully(loc(TXT_fatal_selection_mask)); }
     memcpy(copy, points, (size_t)count * sizeof(v2l));
-    mask->serial = (u64)SDL_AtomicAdd(&g_stroke_mask_serial, 1) + 1;
+    mask->serial = (u64)SDL_AddAtomicInt(&g_stroke_mask_serial, 1) + 1;
     mask->shape = mask->serial;
     mask->depth = 1;
     mask->count = count;

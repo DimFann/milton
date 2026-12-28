@@ -1,4 +1,6 @@
 // Unity fragment group; keep includes in this order.
+static bool gpu_prepare_selection(Milton*,bool);
+static bool render_portable_canvas(Milton*, i64);
 #include "milton_tools.cc"
 #include "milton_strokes.cc"
 #include "milton_view.cc"
@@ -7,3 +9,4 @@
 #include "milton_flight_path.cc"
 #include "milton_transforms.cc"
 #include "milton_input.cc"
+#include "canvas/editor_scene.cc"

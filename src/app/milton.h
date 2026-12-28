@@ -6,11 +6,13 @@
 
 #include "memory.h"
 #include "system_includes.h"
-#include "canvas.h"
+#include "canvas_state.h"
 #include "DArray.h"
 #include "profiler.h"
 
 #define STROKE_MAX_POINTS           2048
+// Resource guard for an individual decoded path, independent of draw batches.
+static constexpr i32 STROKE_EDIT_POINTS = 1 << 24;
 // Geometric middle of [MINIMUM_SCALE, VIEW_SCALE_LIMIT] = [4, 65536], so zoom in/out headroom is equal.
 // Legacy-resolution value; see milton_default_scale().
 #define MILTON_DEFAULT_SCALE        (1 << 9)
@@ -60,51 +62,6 @@ enum BrushEnum
     BrushEnum_BLUR,
 
     BrushEnum_COUNT,
-};
-
-enum HistoryElementType
-{
-    HistoryElement_STROKE_ADD,
-    HistoryElement_SELECTION_OP,  // layer_id is -1. Details live in the selection op stacks.
-    HistoryElement_BACKGROUND_COLOR,  // layer_id indexes background_changes.
-    HistoryElement_STROKE_ADD_JOINED,  // Stroke add undone and redone together with the entry before it.
-    //HistoryElement_LAYER_DELETE,
-};
-
-struct BackgroundColorChange
-{
-    v3f before;
-    v3f after;
-};
-static constexpr i32 MAX_BACKGROUND_HISTORY = 1000000;
-
-// A saved view. `center` is the canvas point at the middle of the screen, so a bookmark
-// restores the same framing regardless of the window size.
-#define VIEW_BOOKMARK_NAME_LEN 32
-static constexpr i32 MAX_VIEW_BOOKMARKS = 10000;
-#pragma pack(push, 1)
-struct ViewBookmark
-{
-    char name[VIEW_BOOKMARK_NAME_LEN];
-    v2l  center;
-    i64  scale;
-    f32  angle;
-    u8   flipped;
-    u8   reserved[3];
-};
-#pragma pack(pop)
-
-static constexpr i32 MAX_FLIGHT_PATH_KEYFRAMES = 4096;
-
-struct FlightPathKeyframe
-{
-    double time;
-    v2l center;
-    i64 scale;
-    f32 angle;
-    b32 flipped;
-    b32 flythrough;
-    b32 scene;
 };
 
 struct FlightPath
@@ -184,12 +141,6 @@ struct FlightVideoExport
     DArray<FlightVideoIndex> indices;
 };
 
-struct HistoryElement
-{
-    int type;
-    i32 layer_id;  // HistoryElement_STROKE_ADD
-};
-
 struct MiltonGui;
 struct RenderBackend;
 struct CanvasView;
@@ -197,73 +148,6 @@ struct Layer;
 struct MiltonPersist;
 struct MiltonBindings;
 struct Selection;
-
-enum PerspectiveMode
-{
-    PerspectiveMode_1_POINT,
-    PerspectiveMode_2_POINT,
-    PerspectiveMode_3_POINT,
-    PerspectiveMode_5_POINT,
-
-    PerspectiveMode_COUNT,
-};
-
-#pragma pack(push, 1)
-struct PerspectiveState
-{
-    b32 enabled;
-    b32 snap;
-    i32 mode;
-    b32 initialized;
-    v2l points[3];
-    i32 initialized_mode;
-    b32 axis_horizon_lock;
-    b32 snap_all_tools;
-    b32 snap_vertical;
-    float horizontal_scalar; // -1 = center, 0 = radius, 1 = one diameter beyond radius
-    float vertical_scalar;
-    v2l five_point_radius;
-};
-#pragma pack(pop)
-
-#define PERSPECTIVE_GUIDE_NAME_LEN 32
-static constexpr i32 MAX_PERSPECTIVE_GUIDES = 256;
-#pragma pack(push, 1)
-struct PerspectiveGuide
-{
-    char name[PERSPECTIVE_GUIDE_NAME_LEN];
-    PerspectiveState state;
-};
-#pragma pack(pop)
-
-// Stuff than can be reset when unloading a canvas
-struct CanvasState
-{
-    Arena  arena;
-
-    i32         layer_guid;  // to create unique ids;
-    Layer*      root_layer;
-    Layer*      working_layer;
-
-    DArray<HistoryElement> history;
-    DArray<HistoryElement> redo_stack;
-    DArray<BackgroundColorChange> background_changes;
-    bool background_color_set;  // A loaded or explicitly edited canvas keeps its own color.
-    DArray<ViewBookmark>   bookmarks;
-    DArray<FlightPathKeyframe> flight_path;
-    DArray<BitmapTip*>      bitmap_tips;
-    DArray<const SpeckleMap*> speckle_maps;
-    size_t                  bitmap_tip_bytes;
-    DArray<StrokeMask*>    masks;  // Owns every mask referenced by strokes, history or the selection.
-    //Layer**         layer_graveyard;
-    DArray<Stroke>         stroke_graveyard;
-
-    PerspectiveState       perspective;
-    PerspectiveState       perspective_mode_states[PerspectiveMode_COUNT];
-    DArray<PerspectiveGuide> perspective_guides;
-
-    i32         stroke_id_count;
-};
 
 enum PrimitiveFSM
 {
@@ -318,7 +202,7 @@ struct MiltonSettings
     float perspective_upward_bias; // Guide selection bias, 0 = down, 1 = up.
     i32   perspective_snap_sample_index;
     u8    high_precision_canvas;
-    u8    enable_bitmap_brushes;
+    u8    reserved_brush_byte;
     u8    liquefy_fast_preview;
     u8    show_tile_boundaries;
     char  rotate_alt_key;       // Alternate hold-to-rotate key. Lowercase ASCII.
@@ -379,6 +263,13 @@ struct RenderSettings
     bool have_previous_view;
     bool navigation_preview;
     u32 navigation_changed_at;
+    // Integer division and multiplication do not invert one another.
+    // Keep the actual wheel path so backtracking revisits exact scales.
+    struct WheelZoom {
+        i64 scales[128];
+        i64 last;
+        int count, direction;
+    } wheel;
     bool brush_resize_pending;
     u32 brush_resize_changed_at;
 };
@@ -391,6 +282,7 @@ struct MiltonDragBrush
     v2i outline_point;  // Where the outline is drawn; a pen scrub keeps it across re-touches.
     b32 by_distance;    // Size follows the distance dragged from outline_point instead of the x offset.
     b32 distance_engaged;
+    b32 pen;
 };
 
 struct MiltonDragZoom
@@ -398,6 +290,7 @@ struct MiltonDragZoom
     i64 start_size;
     v2i start_point;
     v2i new_zoom_center;
+    b32 pen, dragging;
 };
 
 enum class TransformModeFSM
@@ -432,9 +325,9 @@ struct Milton
     i32 max_height;
 
 #if MILTON_SAVE_ASYNC
-    SDL_mutex*  save_mutex;
+    SDL_Mutex*  save_mutex;
     i64         save_flag;   // See SaveEnum
-    SDL_cond*   save_cond;
+    SDL_Condition*   save_cond;
     SDL_Thread* save_thread;
 #endif
     PlatformState* platform;

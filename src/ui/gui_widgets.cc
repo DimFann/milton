@@ -8,7 +8,7 @@ static void update_button_bounds(ColorPicker* picker, f32 ui_scale);
 extern "C" {
 #include "stb_image.h"
 }
-#include "icons.gen.h"
+
 #if defined(_WIN32)
 #pragma warning(pop)
 #endif
@@ -37,6 +37,12 @@ gui_upload_icon(const unsigned char* png, int png_size)
     for ( int i = 0; i < w*h; ++i ) { px[i*4+0] = px[i*4+1] = px[i*4+2] = 255; }
 
     GLuint tex = 0;
+    if (vulkan_presenter.renderer) {
+        tex = vulkan_presenter.next_icon++;
+        vulkan_presenter.upload(tex,px,w,h);
+        stbi_image_free(px);
+        return tex;
+    }
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -109,8 +115,8 @@ gui_icon_image(GuiIcon icon, const char* fallback, f32 side)
         ImGui::Text("%s", fallback);
         return;
     }
-    ImGui::Image((ImTextureID)(intptr_t)tex, ImVec2(side, side), ImVec2(0, 0), ImVec2(1, 1),
-                 ImGui::GetStyle().Colors[ImGuiCol_Text]);
+    ImGui::ImageWithBg(gui_texture_id(tex), ImVec2(side, side), ImVec2(0, 0), ImVec2(1, 1),
+                 ImVec4(0, 0, 0, 0), ImGui::GetStyle().Colors[ImGuiCol_Text]);
 }
 
 // A button showing `icon` tinted with the text colour, or `fallback` text if the icon isn't loaded.
@@ -131,7 +137,7 @@ gui_icon_button(const char* id, GuiIcon icon, const char* fallback, ImVec2 size,
     const ImVec2 mx = ImGui::GetItemRectMax();
     const f32 side = min(icon_size, min(mx.x - mn.x, mx.y - mn.y));
     const ImVec2 c = ImVec2(floorf((mn.x + mx.x - side)*0.5f), floorf((mn.y + mx.y - side)*0.5f));
-    ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)tex, c, ImVec2(c.x + side, c.y + side),
+    ImGui::GetWindowDrawList()->AddImage(gui_texture_id(tex), c, ImVec2(c.x + side, c.y + side),
                                          ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(ImGuiCol_Text));
     return pressed;
 }
@@ -213,11 +219,11 @@ gui_background_picker_popup(Milton* milton)
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(s*6, s*3));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(s*4, s*2));
     if ( ImGui::BeginPopup("bg_picker", ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings) ) {
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvailWidth());
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
         gui_background_picker(milton, BackgroundPickerSource_SWATCH);
         ImGui::PopItemWidth();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvailWidth());
-        ImGui::TextDisabled("Preview is approximate until released.");
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x);
+        ImGui::TextDisabled("%s", loc(TXT_ui_preview_is_approximate_until_released));
         ImGui::PopTextWrapPos();
         ImGui::EndPopup();
     }
@@ -411,7 +417,8 @@ gui_draw_picker_contents(MiltonInput* input, Milton* milton)
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->PushClipRect(ImVec2((f32)pbounds.left, (f32)pbounds.top),
                        ImVec2((f32)pbounds.right, (f32)pbounds.bottom), false);
-    draw->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
+    if (vulkan_presenter.renderer) draw_sdl_picker(draw,*picker,false);
+    else draw->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
         gpu_draw_ui_picker((RenderBackend*)cmd->UserCallbackData, cmd->ClipRect.x, cmd->ClipRect.y,
                            cmd->ClipRect.z, cmd->ClipRect.w);
     }, milton->renderer);
@@ -466,7 +473,7 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
     DArray<ViewBookmark>* bookmarks = &milton->canvas->bookmarks;
     if ( renaming_idx >= bookmarks->count ) { renaming_idx = -1; }
 
-    if ( gui_begin_docked_panel("Bookmarks", pos, size, &milton->gui->bookmarks_collapsed,
+    if ( gui_begin_docked_panel(loc_window(TXT_ui_bookmarks), pos, size, &milton->gui->bookmarks_collapsed,
                                 false, milton->gui, GuiPane_BOOKMARKS, platform) ) {
         const ImGuiStyle& st = ImGui::GetStyle();
         const f32 ui_scale = milton->gui->scale;
@@ -504,7 +511,7 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
                     milton_bookmark_go(milton, i);
                 }
                 ImGui::PopStyleVar();
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Go to %s", bookmark->name); }
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip(loc(TXT_ui_go_to_s), bookmark->name); }
             }
             ImGui::SameLine();
             if ( gui_small_icon_button("rename", GuiIcon_RENAME, "r") ) {
@@ -513,15 +520,15 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
                 strncpy(rename_buffer, bookmark->name, VIEW_BOOKMARK_NAME_LEN - 1);
                 rename_buffer[VIEW_BOOKMARK_NAME_LEN - 1] = 0;
             }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Rename"); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_rename)); }
             ImGui::SameLine();
             if ( gui_small_icon_button("save", GuiIcon_SAVE, "s") ) {
                 if ( milton_bookmark_overwrite(milton, i) ) { input->flags |= (i32)MiltonInputFlags_BOOKMARKS_CHANGED; }
             }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Save the current view to this bookmark"); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_save_the_current_view_to_this_bookmark)); }
             ImGui::SameLine();
             if ( gui_small_icon_button("delete", GuiIcon_TRASH, "-") ) { delete_idx = i; }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Delete"); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_delete)); }
             ImGui::PopID();
         }
         ImGui::EndChild();
@@ -532,7 +539,7 @@ gui_bookmark_window(MiltonInput* input, Milton* milton, ImVec2 pos, ImVec2 size,
         if ( gui_icon_button("add_bookmark", GuiIcon_ADD, "+", ImVec2(bw, 0), floorf(ImGui::GetFrameHeight()*0.8f)) ) {
             if ( milton_bookmark_add(milton) ) { input->flags |= (i32)MiltonInputFlags_BOOKMARKS_CHANGED; }
         }
-        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Bookmark the current view"); }
+        if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_bookmark_the_current_view)); }
 
         if ( delete_idx >= 0 ) {
             milton_bookmark_delete(milton, delete_idx);

@@ -1,19 +1,19 @@
 static bool
 test_long_segment_tools()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if USE_GL_3_2
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int size = 128;
-    SDL_Window* window = SDL_CreateWindow("Long segment tools", 0, 0, size, size,
+    SDL_Window* window = SDL_CreateWindow("Long segment tools", size, size,
                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize long segment tools OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -29,7 +29,7 @@ test_long_segment_tools()
     if ( !passed ) {
         fprintf(stderr, "Cannot initialize long segment tools renderer\n");
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return false;
@@ -292,7 +292,7 @@ test_long_segment_tools()
     r->disable_display_transitions = true;
     bool worker_ok = gpu_start_canvas_worker(r, window);
     if ( worker_ok ) {
-        SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1);
+        SDL_SetAtomicInt(&r->canvas_worker->disable_peripheral, 1);
         for ( const ToolCase& tool : cases ) {
             saved->flags = tool.flags;
             saved->brush.alpha = tool.alpha;
@@ -312,12 +312,12 @@ test_long_segment_tools()
             gpu_render(r, 0, 0, size, size);
             int generation = r->canvas_worker->requested_generation;
             u32 started = SDL_GetTicks();
-            while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+            while ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation
                     && (u32)(SDL_GetTicks() - started) < 10000 ) {
                 SDL_PumpEvents();
                 SDL_Delay(1);
             }
-            if ( !tile_ok || SDL_AtomicGet(&r->canvas_worker->completed) != generation ) {
+            if ( !tile_ok || SDL_GetAtomicInt(&r->canvas_worker->completed) != generation ) {
                 fprintf(stderr, "Long segment %s worker did not finish\n", tool.name);
                 worker_ok = false;
                 break;
@@ -346,7 +346,7 @@ test_long_segment_tools()
         {"multi blur", StrokeFlag_BLUR | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.2f, 0.9f},
     };
     bool multi_worker_ok = gpu_start_canvas_worker(r, window);
-    if ( multi_worker_ok ) { SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1); }
+    if ( multi_worker_ok ) { SDL_SetAtomicInt(&r->canvas_worker->disable_peripheral, 1); }
     for ( const ToolCase& tool : multi_cases ) {
         saved->flags = tool.flags;
         saved->brush.alpha = tool.alpha;
@@ -387,12 +387,12 @@ test_long_segment_tools()
             gpu_render(r, 0, 0, size, size);
             int generation = r->canvas_worker->requested_generation;
             u32 started = SDL_GetTicks();
-            while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+            while ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation
                     && (u32)(SDL_GetTicks() - started) < 10000 ) {
                 SDL_PumpEvents();
                 SDL_Delay(1);
             }
-            if ( SDL_AtomicGet(&r->canvas_worker->completed) != generation ) {
+            if ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation ) {
                 multi_worker_ok = false;
             } else {
                 gpu_render(r, 0, 0, size, size);
@@ -508,7 +508,7 @@ test_long_segment_tools()
         {"soft blur", StrokeFlag_BLUR | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY, 0.8f, 0.2f, 0.9f},
     };
     bool rect_worker_ok = gpu_start_canvas_worker(r, window);
-    if ( rect_worker_ok ) { SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1); }
+    if ( rect_worker_ok ) { SDL_SetAtomicInt(&r->canvas_worker->disable_peripheral, 1); }
     for ( const ToolCase& tool : rect_cases ) {
         saved->flags = tool.flags;
         saved->brush.alpha = tool.alpha;
@@ -562,12 +562,12 @@ test_long_segment_tools()
                         gpu_render(r, 0, 0, size, size);
                         int generation = r->canvas_worker->requested_generation;
                         u32 started = SDL_GetTicks();
-                        while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+                        while ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation
                                 && (u32)(SDL_GetTicks() - started) < 10000 ) {
                             SDL_PumpEvents();
                             SDL_Delay(1);
                         }
-                        if ( SDL_AtomicGet(&r->canvas_worker->completed) != generation ) {
+                        if ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation ) {
                             rect_worker_ok = false;
                         } else {
                             gpu_render(r, 0, 0, size, size);
@@ -698,7 +698,7 @@ test_long_segment_tools()
         {-3000000000LL, 7000000000LL, 1.4f, -1.4f, 1.4f + (3.141592654f - 2.8f) / 4.0f},
     };
     bool tilt_worker_ok = gpu_start_canvas_worker(r, window);
-    if ( tilt_worker_ok ) { SDL_AtomicSet(&r->canvas_worker->disable_peripheral, 1); }
+    if ( tilt_worker_ok ) { SDL_SetAtomicInt(&r->canvas_worker->disable_peripheral, 1); }
     for ( const ToolCase& tool : rect_cases ) {
         saved->flags = tool.flags;
         saved->brush.alpha = tool.alpha;
@@ -752,12 +752,12 @@ test_long_segment_tools()
                     gpu_render(r, 0, 0, size, size);
                     int generation = r->canvas_worker->requested_generation;
                     u32 started = SDL_GetTicks();
-                    while ( SDL_AtomicGet(&r->canvas_worker->completed) != generation
+                    while ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation
                             && (u32)(SDL_GetTicks() - started) < 10000 ) {
                         SDL_PumpEvents();
                         SDL_Delay(1);
                     }
-                    if ( SDL_AtomicGet(&r->canvas_worker->completed) != generation ) {
+                    if ( SDL_GetAtomicInt(&r->canvas_worker->completed) != generation ) {
                         tilt_worker_ok = false;
                     } else {
                         gpu_render(r, 0, 0, size, size);
@@ -865,7 +865,7 @@ test_long_segment_tools()
     gpu_free_strokes(r, milton.canvas);
     gpu_release_data(r);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return passed;
@@ -874,19 +874,19 @@ test_long_segment_tools()
 static bool
 test_large_layer_blur()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if USE_GL_3_2
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int width = 48, height = 32;
-    SDL_Window* window = SDL_CreateWindow("Large layer blur test", 0, 0, width, height,
+    SDL_Window* window = SDL_CreateWindow("Large layer blur test", width, height,
                                            SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize large layer blur OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -900,7 +900,7 @@ test_large_layer_blur()
     if ( !passed ) {
         fprintf(stderr, "Cannot initialize large layer blur renderer\n");
         arena_free(&milton.root_arena);
-        SDL_GL_DeleteContext(context);
+        SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return false;
@@ -1038,7 +1038,7 @@ test_large_layer_blur()
     gpu_free_strokes(r, milton.canvas);
     gpu_release_data(r);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return passed;

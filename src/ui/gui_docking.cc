@@ -1,10 +1,8 @@
-// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
-// License: https://github.com/serge-rgb/milton#license
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 
 #include "gui.h"
 
-#define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui_internal.h"
 #include "localization.h"
 #include "color.h"
@@ -261,8 +259,8 @@ gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapse
             } else if ( target != GuiDock_FLOATING ) {
                 const f32 stroke = max(gui->scale*2, 1.0f);
                 const ImVec2 inset(stroke*0.5f, stroke*0.5f);
-                ImGui::GetOverlayDrawList()->AddRect(pos + inset, pos + ImGui::GetWindowSize() - inset,
-                                                     ImGui::GetColorU32(ImGuiCol_NavHighlight), 0.0f, 0, stroke);
+                ImGui::GetForegroundDrawList()->AddRect(pos + inset, pos + ImGui::GetWindowSize() - inset,
+                                                     ImGui::GetColorU32(ImGuiCol_NavHighlight), 0.0f, stroke);
             }
             if ( platform ) { platform->force_next_frame = true; }
         } else if ( clicked ) {

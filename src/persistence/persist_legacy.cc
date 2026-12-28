@@ -1,4 +1,4 @@
-// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// Portions from upstream src/persist.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
 #include "persist.h"
@@ -538,7 +538,7 @@ milton_unset_last_canvas_fname()
 {
     b32 del = platform_delete_file_at_config(TO_PATH_STR("saved_path"), DeleteErrorTolerance_OK_NOT_EXIST);
     if ( del == false ) {
-        platform_dialog("The default canvas could not be set to open the next time you run Milton. Please contact the developers.", "Important");
+        platform_dialog(loc(TXT_dialog_the_default_canvas_could_not_be_set_to), loc(TXT_dialog_important));
     }
 }
 
@@ -606,12 +606,40 @@ write_brushes(Brush* brushes, i32 count, FILE* fd, u32 version)
     return true;
 }
 
+// A postfix operation can consume only whole, adjacent previous results.
+// Use the same check before writing a replacement and while importing one.
 static bool
-read_layer_groups(Layer* layer, Arena* arena, FILE* fd)
+validate_merge_record(const LayerGroup& op, int index, std::vector<int>& starts)
+{
+    if (op.id != index+1 || op.span < 0 || op.span > index ||
+        !(op.alpha >= 0 && op.alpha <= 1)) return false;
+    int start = index-op.span;
+    while (!starts.empty() && starts.back()>start) starts.pop_back();
+    if (op.span) return !starts.empty() && starts.back()==start;
+    starts.push_back(start);
+    return true;
+}
+
+static bool
+read_layer_groups(Layer* layer, Arena* arena, FILE* fd, u32 version)
 {
     i32 count = 0;
     if ( !fread_checked(&count, sizeof(count), 1, fd)
-         || count < 0 || count > MAX_LAYER_GROUP_COUNT ) { return false; }
+         || count < 0 ) return false;
+    constexpr int MAX_LAYER_GROUP_DEPTH = 64;
+    constexpr int MAX_LAYER_GROUP_COUNT = 4096;
+    const bool flat = version >= MLT_VERSION_MERGE_PROGRAM;
+    if (!flat && count > MAX_LAYER_GROUP_COUNT) return false;
+    // Grow only after reading each record. A bogus count must never
+    // cause a speculative allocation proportional to the declared size.
+    struct LegacyOp {
+        LayerGroup* op;
+        int depth;
+        std::vector<int> children;
+    };
+    std::vector<LegacyOp> legacy(flat || !count ? 1 : MAX_LAYER_GROUP_COUNT+1);
+    std::vector<int> starts;
+    LayerGroup** tail = &layer->groups;
     for ( i32 i = 0; i < count; ++i ) {
         LayerGroup* group = arena_alloc_elem(arena, LayerGroup);
         *group = {};
@@ -621,19 +649,23 @@ read_layer_groups(Layer* layer, Arena* arena, FILE* fd)
              || !fread_checked(&parent_id, sizeof(parent_id), 1, fd)
              || !fread_checked(&group->alpha, sizeof(group->alpha), 1, fd)
              || !fread_checked(&effects, sizeof(effects), 1, fd)
-             || group->id <= 0 || group->id > MAX_LAYER_GROUP_COUNT
-             || layer::find_group(layer->groups, group->id)
              || !(group->alpha >= 0 && group->alpha <= 1)
-             || effects < 0 || effects > MAX_LAYER_GROUP_COUNT ) { return false; }
-        LayerGroup** tail = &layer->groups;
-        if ( parent_id ) {
-            LayerGroup* parent = layer::find_group(layer->groups, parent_id);
-            if ( !parent ) { return false; }
-            tail = &parent->children;
+             || effects < 0 || (!flat && effects > MAX_LAYER_GROUP_COUNT)) return false;
+        if (flat) {
+            group->span = parent_id;
+            if (!validate_merge_record(*group,i,starts)) return false;
+            *tail = group;
+            tail = &group->next;
+        } else {
+            if (group->id <= 0 || group->id > MAX_LAYER_GROUP_COUNT || legacy[group->id].op
+                || parent_id < 0 || parent_id > MAX_LAYER_GROUP_COUNT
+                || (parent_id && !legacy[parent_id].op)) return false;
+            auto& entry = legacy[group->id];
+            entry.depth = legacy[parent_id].depth+1;
+            if (entry.depth > MAX_LAYER_GROUP_DEPTH) return false;
+            entry.op = group;
+            legacy[parent_id].children.push_back(group->id);
         }
-        while ( *tail ) { tail = &(*tail)->next; }
-        *tail = group;
-        if ( layer::group_depth(layer->groups) > MAX_LAYER_GROUP_DEPTH ) { return false; }
         LayerEffect** effect_tail = &group->effects;
         for ( i64 j = 0; j < effects; ++j ) {
             LayerEffect* effect = arena_alloc_elem(arena, LayerEffect);
@@ -648,10 +680,32 @@ read_layer_groups(Layer* layer, Arena* arena, FILE* fd)
             effect_tail = &effect->next;
         }
     }
-    for ( i64 i = 0; i < layer->strokes.count; ++i ) {
-        Stroke* stroke = get(&layer->strokes, i);
-        if ( !fread_checked(&stroke->group_id, sizeof(stroke->group_id), 1, fd)
-             || (stroke->group_id && !layer::find_group(layer->groups, stroke->group_id)) ) { return false; }
+    if (!flat && count) {
+        std::vector<int> pending{0};
+        int emitted = 0;
+        while (!pending.empty()) {
+            int id = pending.back();
+            pending.pop_back();
+            if (id < 0) {
+                auto* g = legacy[-id].op;
+                g->span = emitted++ - g->span;
+                *tail = g;
+                tail = &g->next;
+            } else {
+                auto& entry = legacy[id];
+                if (id) {
+                    entry.op->span = emitted;
+                    pending.push_back(-id);
+                }
+                pending.insert(pending.end(),entry.children.rbegin(),entry.children.rend());
+            }
+        }
+    }
+    StrokeIterator it = {};
+    for (auto* s = stroke_iter_init(&layer->strokes,&it); s; s = stroke_iter_next(&it)) {
+        if (!fread_checked(&s->group_id,sizeof(s->group_id),1,fd) || s->group_id < 0) return false;
+        if (flat ? s->group_id > count :
+            (s->group_id && (size_t(s->group_id) >= legacy.size() || !legacy[s->group_id].op))) return false;
     }
     return true;
 }
@@ -687,13 +741,10 @@ rescale_legacy_effects(LayerEffect* effects, bool apply)
 }
 
 static LegacyResolutionResult
-rescale_legacy_groups(LayerGroup* groups, bool apply, int depth = 1)
+rescale_legacy_groups(LayerGroup* groups, bool apply)
 {
-    if ( groups && depth > MAX_LAYER_GROUP_DEPTH ) { return LegacyResolution_OUT_OF_RANGE; }
     for ( LayerGroup* group = groups; group; group = group->next ) {
         LegacyResolutionResult result = rescale_legacy_effects(group->effects, apply);
-        if ( result != LegacyResolution_OK ) { return result; }
-        result = rescale_legacy_groups(group->children, apply, depth + 1);
         if ( result != LegacyResolution_OK ) { return result; }
     }
     return LegacyResolution_OK;
@@ -751,8 +802,7 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
                 Stroke* stroke = &bucket->data[s];
                 if ( stroke->render_handle ) { return LegacyResolution_NOT_FRESHLY_LOADED; }
                 if ( stroke->num_points <= 0 || !stroke->points || stroke->brush.radius < 0
-                     || !legacy_resolution_fits(stroke->brush.radius)
-                     || stroke->brush.bitmap_draw_scale > INT32_MAX / LEGACY_RESOLUTION_FACTOR ) {
+                     || !legacy_resolution_fits(stroke->brush.radius) ) {
                     return LegacyResolution_OUT_OF_RANGE;
                 }
                 i64 radius = stroke->brush.radius * LEGACY_RESOLUTION_FACTOR;
@@ -818,7 +868,6 @@ rescale_loaded_legacy_canvas(CanvasState* canvas, CanvasView* view, Brush* brush
             for ( i64 i = 0; i < count; ++i ) {
                 Stroke* stroke = &bucket->data[i];
                 stroke->brush.radius *= LEGACY_RESOLUTION_FACTOR;
-                stroke->brush.bitmap_draw_scale *= LEGACY_RESOLUTION_FACTOR;
                 for ( i32 p = 0; p < stroke->num_points; ++p ) {
                     stroke->points[p].x *= LEGACY_RESOLUTION_FACTOR;
                     stroke->points[p].y *= LEGACY_RESOLUTION_FACTOR;
@@ -921,9 +970,8 @@ open_in_legacy_resolution(b32 interactive, char const* reason)
     if ( interactive ) {
         char msg[1024];
         snprintf(msg, sizeof(msg),
-                 "%s\n\nThe drawing will open in legacy zoom mode. It keeps its previous zoom limit "
-                 "and file format, and its artwork is unchanged.", reason);
-        platform_dialog(msg, "Legacy zoom");
+                 loc(TXT_legacy_reason), reason);
+        platform_dialog(msg, loc(TXT_dialog_legacy_zoom));
     }
 }
 
@@ -932,31 +980,27 @@ static void
 upgrade_loaded_legacy_resolution(Milton* milton, b32 interactive)
 {
     if ( interactive
-         && !platform_dialog_yesno("This drawing uses Milton's previous coordinate resolution.\n\n"
-                                   "Upgrade it to allow zooming 256x closer? A backup copy of the original "
-                                   "file is saved next to it first. Older versions of Milton won't be able "
-                                   "to open the upgraded drawing.\n\n"
-                                   "Choose No to keep it in legacy zoom mode.",
-                                   "Deep zoom upgrade") ) {
+         && !platform_dialog_yesno(loc(TXT_deep_upgrade),
+                                   loc(TXT_deep_title)) ) {
         milton_log("Deep zoom upgrade declined; using legacy zoom mode.\n");
         return;
     }
     LegacyResolutionResult check = rescale_loaded_legacy_canvas(milton->canvas, milton->view,
                                                                 milton->brushes, BrushEnum_COUNT, false);
     if ( check != LegacyResolution_OK ) {
-        open_in_legacy_resolution(interactive, "This drawing has coordinates or sizes too large to upgrade for deep zoom.");
+        open_in_legacy_resolution(interactive, loc(TXT_deep_large));
         return;
     }
     PATH_CHAR backup[MAX_PATH] = {};
     if ( !backup_legacy_resolution_file(milton->persist->mlt_file_path, backup) ) {
-        open_in_legacy_resolution(interactive, "A backup of the original drawing could not be saved, so it was not upgraded for deep zoom.");
+        open_in_legacy_resolution(interactive, loc(TXT_deep_backup));
         return;
     }
     LegacyResolutionResult result = rescale_loaded_legacy_canvas(milton->canvas, milton->view,
                                                                  milton->brushes, BrushEnum_COUNT);
     mlt_assert(result == LegacyResolution_OK);
     if ( result != LegacyResolution_OK ) {
-        open_in_legacy_resolution(interactive, "The drawing could not be upgraded for deep zoom.");
+        open_in_legacy_resolution(interactive, loc(TXT_deep_failed));
         return;
     }
     milton->persist->coordinate_resolution = MLT_RESOLUTION_DEEP;

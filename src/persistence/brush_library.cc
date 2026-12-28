@@ -1,12 +1,6 @@
 #include "brush_library.h"
-#include "stb_image.h"
-
-static u32 g_brush_pattern_serial;
-
 static constexpr u32 BRUSH_LIBRARY_MAGIC = 0x4c52424d; // MBRL
-static constexpr u32 BRUSH_LIBRARY_VERSION = 7;
-static constexpr size_t BRUSH_PATTERN_MAX_BYTES = 64 * 1024 * 1024;
-static constexpr size_t BRUSH_PATTERN_MAX_COUNT = 1024;
+static constexpr u32 BRUSH_LIBRARY_VERSION = 8;
 static_assert(sizeof(BrushPreset) == 84, "Legacy preset layout changed");
 
 static constexpr size_t MAX_USER_SPKLS = 4096;
@@ -67,52 +61,35 @@ brush_library_read_presets(FILE* file, std::vector<NamedBrushPreset>* presets)
 }
 
 static bool
-brush_library_read(FILE* file, BrushLibrary* library, u32* version = nullptr)
+brush_library_read(FILE* file, BrushLibrary* library)
 {
     u32 header[2] = {};
-    u32 count = 0;
     if ( fread(header, sizeof(u32), array_count(header), file) != array_count(header)
          || header[0] != BRUSH_LIBRARY_MAGIC || (header[1] < 1 || header[1] > BRUSH_LIBRARY_VERSION)
-         || !brush_library_read_presets(file, &library->presets)
-         || fread(&count, sizeof(count), 1, file) != 1 || count > BRUSH_PATTERN_MAX_COUNT ) {
+         || !brush_library_read_presets(file, &library->presets) ) {
         return false;
     }
 
-    size_t remaining = BRUSH_PATTERN_MAX_BYTES;
-    for (u32 i = 0; i < count; ++i) {
-        BrushPattern pattern = {};
-        u32 dimensions[2] = {};
-        if ( fread(pattern.name, sizeof(pattern.name), 1, file) != 1
-             || fread(dimensions, sizeof(u32), 2, file) != 2 ) { return false; }
-        pattern.name[sizeof(pattern.name) - 1] = 0;
-        pattern.width = dimensions[0];
-        pattern.height = dimensions[1];
-        const size_t size = bitmap_tip_size(pattern.width, pattern.height);
-        if ( !size || size > remaining ) { return false; }
-        remaining -= size;
-        pattern.coverage.resize(size);
-        if ( fread(pattern.coverage.data(), 1, size, file) != size ) { return false; }
-        pattern.serial = ++g_brush_pattern_serial;
-        library->patterns.push_back(std::move(pattern));
-    }
-    if ( header[1] >= 2 ) {
-        auto read_pattern_index = [&](i32& index) {
-            return fread(&index, sizeof(index), 1, file) == 1 && index >= -1 && index <= (i32)count;
-        };
-        for (NamedBrushPreset& preset : library->presets) {
-            if ( !read_pattern_index(preset.bitmap_pattern) ) { return false; }
+    // Versions 1-7 interleaved preset fields with PNG brush data.
+    // Read every parallel array before removing the retired presets.
+    std::vector<i32> retired(library->presets.size()+2);
+    if (header[1] < 8) {
+        u32 count;
+        if (fread(&count,sizeof(count),1,file)!=1 || count>1024) return false;
+        size_t remaining = 64*1024*1024;
+        for (u32 i=0; i<count; ++i) {
+            u32 dims[2];
+            if (fseek(file,128,SEEK_CUR) || fread(dims,sizeof(u32),2,file)!=2
+                || !dims[0] || !dims[1] || dims[0]>2048 || dims[1]>2048) return false;
+            size_t bytes = dims[0]*dims[1];
+            if (bytes>remaining || !skip_legacy_pixels(file,bytes)) return false;
+            remaining -= bytes;
         }
-        for (i32& index : library->bitmap_patterns) {
-            if ( !read_pattern_index(index) ) { return false; }
-        }
-    }
-    if ( header[1] >= 3 ) {
-        for (NamedBrushPreset& preset : library->presets) {
-            if ( fread(&preset.bitmap_spacing, sizeof(f32), 1, file) != 1
-                 || !bitmap_spacing_valid(preset.bitmap_spacing) ) { return false; }
-        }
-        for (f32& spacing : library->bitmap_spacing) {
-            if ( fread(&spacing, sizeof(spacing), 1, file) != 1 || !bitmap_spacing_valid(spacing) ) { return false; }
+        if (header[1]>=2) for (auto& index : retired)
+            if (fread(&index,sizeof(index),1,file)!=1 || index < -1 || index>i32(count)) return false;
+        if (header[1]>=3) for (size_t i=0; i<retired.size(); ++i) {
+            float spacing;
+            if (fread(&spacing,sizeof(spacing),1,file)!=1 || !(spacing>=1 && spacing<=200)) return false;
         }
     }
     if ( header[1] >= 4 ) {
@@ -124,7 +101,7 @@ brush_library_read(FILE* file, BrushLibrary* library, u32* version = nullptr)
             if ( !read_speckle_map(file, &library->bristles) ) { return false; }
             for ( NamedBrushPreset& preset : library->presets ) {
                 if ( preset.shape == BrushShape_BRISTLE
-                     && (preset.kind != BrushEnum_PEN || preset.bitmap_pattern
+                     && (preset.kind != BrushEnum_PEN
                          || !read_speckle_map(file, &preset.bristles)) ) { return false; }
             }
         } else {
@@ -170,47 +147,21 @@ brush_library_read(FILE* file, BrushLibrary* library, u32* version = nullptr)
         }
         recover(library->bristles, "Imported SPKL");
     }
-    if ( version ) { *version = header[1]; }
+    for (size_t i=library->presets.size(); i>0; --i)
+        if (retired[i-1]) library->presets.erase(library->presets.begin()+i-1);
     return fgetc(file) == EOF && !ferror(file);
 }
 
 static bool
 brush_library_write(FILE* file, const BrushLibrary& library)
 {
-    bool has_rounding = false;
-    for ( const NamedBrushPreset& preset : library.presets ) { has_rounding |= preset.corner_radius > 0; }
-    bool has_bristles = !speckle_map_equal(library.bristles, DEFAULT_BRISTLES);
-    for ( const NamedBrushPreset& preset : library.presets ) { has_bristles |= preset.shape == BrushShape_BRISTLE; }
-    bool has_overlap = library.bristle_overlap;
-    for ( const NamedBrushPreset& preset : library.presets ) { has_overlap |= preset.bristle_overlap; }
-    const u32 format = (has_overlap || has_bristles || !library.user_maps.empty())
-                         ? BRUSH_LIBRARY_VERSION : has_rounding ? 4u : 3u;
+    const u32 format = BRUSH_LIBRARY_VERSION;
     const u32 header[] = {BRUSH_LIBRARY_MAGIC, format, sizeof(BrushPreset),
                           (u32)library.presets.size()};
-    const u32 count = (u32)library.patterns.size();
     if ( fwrite(header, sizeof(u32), array_count(header), file) != array_count(header) ) { return false; }
     for (const BrushPreset& preset : library.presets) {
         if ( fwrite(&preset, sizeof(preset), 1, file) != 1 ) { return false; }
     }
-    if ( fwrite(&count, sizeof(count), 1, file) != 1 ) { return false; }
-    for (const BrushPattern& pattern : library.patterns) {
-        const u32 dimensions[] = {pattern.width, pattern.height};
-        if ( fwrite(pattern.name, sizeof(pattern.name), 1, file) != 1
-             || fwrite(dimensions, sizeof(u32), 2, file) != 2
-             || fwrite(pattern.coverage.data(), 1, pattern.coverage.size(), file) != pattern.coverage.size() ) {
-            return false;
-        }
-    }
-    for (const NamedBrushPreset& preset : library.presets) {
-        if ( fwrite(&preset.bitmap_pattern, sizeof(i32), 1, file) != 1 ) { return false; }
-    }
-    if ( fwrite(library.bitmap_patterns, sizeof(i32), array_count(library.bitmap_patterns), file)
-         != array_count(library.bitmap_patterns) ) { return false; }
-    for (const NamedBrushPreset& preset : library.presets) {
-        if ( fwrite(&preset.bitmap_spacing, sizeof(f32), 1, file) != 1 ) { return false; }
-    }
-    if ( fwrite(library.bitmap_spacing, sizeof(f32), array_count(library.bitmap_spacing), file)
-         != array_count(library.bitmap_spacing) ) { return false; }
     if ( format >= 4 ) {
         for ( const NamedBrushPreset& preset : library.presets ) {
             if ( fwrite(&preset.corner_radius, sizeof(f32), 1, file) != 1 ) { return false; }
@@ -267,83 +218,6 @@ brush_library_save(const BrushLibrary& library)
     return false;
 }
 
-static bool
-brush_pattern_decode_png(const u8* png, int size, BrushPattern* pattern)
-{
-    const u8 signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
-    if ( size < (int)sizeof(signature) || memcmp(png, signature, sizeof(signature)) != 0 ) { return false; }
-    int width = 0, height = 0, channels = 0;
-    if ( !stbi_info_from_memory(png, size, &width, &height, &channels)
-         || !bitmap_tip_size(width, height) ) { return false; }
-    // This stb_image version reports the decoded channel count, including PNG transparency.
-    u8* pixels = stbi_load_from_memory(png, size, &width, &height, &channels, 0);
-    if ( !pixels ) { return false; }
-    pattern->width = width;
-    pattern->height = height;
-    const size_t count = bitmap_tip_size(width, height);
-    pattern->coverage.resize(count);
-
-    // Some editors add a fully opaque alpha channel when saving grayscale artwork.
-    bool use_alpha = false;
-    if ( channels == 2 || channels == 4 ) {
-        for (size_t i = 0; i < count; ++i) {
-            if ( pixels[channels * i + channels - 1] != 255 ) {
-                use_alpha = true;
-                break;
-            }
-        }
-    }
-    for (size_t i = 0; i < count; ++i) {
-        const u8* pixel = pixels + channels * i;
-        if ( use_alpha ) {
-            pattern->coverage[i] = pixel[channels - 1];
-        } else if ( channels >= 3 ) {
-            pattern->coverage[i] = (77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2]) >> 8;
-        } else {
-            pattern->coverage[i] = pixel[0];
-        }
-    }
-    stbi_image_free(pixels);
-
-    return true;
-}
-
-static void
-brush_library_seed_patterns(BrushLibrary* library)
-{
-    const struct {
-        const char* name;
-        const u8* png;
-        int size;
-    } defaults[] = {
-        {"Block", g_pattern_block_png, sizeof(g_pattern_block_png)},
-        {"Bristle", g_pattern_bristle_png, sizeof(g_pattern_bristle_png)},
-        {"Soft", g_pattern_soft_png, sizeof(g_pattern_soft_png)},
-    };
-
-    for (const auto& entry : defaults) {
-        BrushPattern pattern = {};
-        if ( !brush_pattern_decode_png(entry.png, entry.size, &pattern) ) {
-            milton_log("Could not decode built-in brush pattern %s.\n", entry.name);
-            continue;
-        }
-        bool present = false;
-        for (const BrushPattern& existing : library->patterns) {
-            if ( existing.width == pattern.width && existing.height == pattern.height
-                 && existing.coverage == pattern.coverage ) {
-                present = true;
-                break;
-            }
-        }
-        if ( !present ) {
-            snprintf(pattern.name, sizeof(pattern.name), "%s", entry.name);
-            if ( !brush_library_add_pattern(library, std::move(pattern)) ) {
-                milton_log("Brush library is full. Could not add built-in pattern %s.\n", entry.name);
-            }
-        }
-    }
-}
-
 BrushLibrary
 brush_library_load()
 {
@@ -352,14 +226,9 @@ brush_library_load()
     platform_fname_at_config(filename, MAX_PATH);
 
     if ( FILE* file = platform_fopen(filename, TO_PATH_STR("rb")) ) {
-        u32 version = 0;
-        const bool ok = brush_library_read(file, &library, &version);
+        const bool ok = brush_library_read(file, &library);
         fclose(file);
         if ( ok ) {
-            if ( version == 1 ) {
-                brush_library_seed_patterns(&library);
-                if ( !brush_library_save(library) ) { milton_log("Could not upgrade the brush library.\n"); }
-            }
             return library;
         }
     } else if ( errno == ENOENT ) {
@@ -369,14 +238,12 @@ brush_library_load()
             const bool ok = brush_library_read_presets(file, &library.presets);
             fclose(file);
             if ( ok ) {
-                brush_library_seed_patterns(&library);
                 if ( !brush_library_save(library) ) {
                     milton_log("Could not migrate presets.bin to brush_library.bin.\n");
                 }
                 return library;
             }
         } else if ( errno == ENOENT ) {
-            brush_library_seed_patterns(&library);
             return library;
         }
     }
@@ -392,44 +259,6 @@ user_brush_library()
 {
     static BrushLibrary library = brush_library_load();
     return library;
-}
-
-bool
-brush_library_add_pattern(BrushLibrary* library, BrushPattern pattern)
-{
-    size_t total = pattern.coverage.size();
-    for (const BrushPattern& existing : library->patterns) { total += existing.coverage.size(); }
-    if ( library->patterns.size() >= BRUSH_PATTERN_MAX_COUNT || total > BRUSH_PATTERN_MAX_BYTES ) { return false; }
-    pattern.serial = ++g_brush_pattern_serial;
-    library->patterns.push_back(std::move(pattern));
-    return true;
-}
-
-bool
-brush_library_remove_pattern(BrushLibrary* library, i32 pattern)
-{
-    if ( pattern <= 0 || pattern > (i32)library->patterns.size() ) { return false; }
-    auto position = library->patterns.begin() + (pattern - 1);
-    BrushPattern removed = std::move(*position);
-    library->patterns.erase(position);
-
-    // Keep the remaining references pointing to the same patterns. A deleted pattern
-    // leaves its brush in Bitmap mode with no tip selected.
-    BrushLibrary previous;
-    previous.presets = library->presets;
-    memcpy(previous.bitmap_patterns, library->bitmap_patterns, sizeof(previous.bitmap_patterns));
-    auto remap = [pattern](i32& index) {
-        if ( index == pattern ) { index = -1; }
-        else if ( index > pattern ) { --index; }
-    };
-    for (NamedBrushPreset& preset : library->presets) { remap(preset.bitmap_pattern); }
-    for (i32& index : library->bitmap_patterns) { remap(index); }
-
-    if ( brush_library_save(*library) ) { return true; }
-    library->patterns.insert(library->patterns.begin() + pattern - 1, std::move(removed));
-    library->presets = std::move(previous.presets);
-    memcpy(library->bitmap_patterns, previous.bitmap_patterns, sizeof(library->bitmap_patterns));
-    return false;
 }
 
 static void
@@ -454,23 +283,5 @@ brush_library_import_map(const PATH_CHAR* path, NamedSpeckleMap* entry)
 {
     if ( !speckle_map_load(path, &entry->map) ) { return false; }
     brush_asset_name(path, entry->name);
-    return true;
-}
-
-bool
-brush_pattern_load_png(const PATH_CHAR* path, BrushPattern* pattern)
-{
-    FILE* file = platform_fopen(path, TO_PATH_STR("rb"));
-    if ( !file ) { return false; }
-    long length = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-    if ( length <= 0 || length > 32 * 1024 * 1024 || fseek(file, 0, SEEK_SET) != 0 ) {
-        fclose(file);
-        return false;
-    }
-    std::vector<u8> png(length);
-    const bool read = fread(png.data(), 1, png.size(), file) == png.size();
-    fclose(file);
-    if ( !read || !brush_pattern_decode_png(png.data(), (int)png.size(), pattern) ) { return false; }
-    brush_asset_name(path, pattern->name);
     return true;
 }

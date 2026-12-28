@@ -118,24 +118,6 @@ opt_footprint_bounds(Stroke* stroke, double scale)
 }
 
 static b32
-opt_group_contains(LayerGroup* groups, i32 id)
-{
-    for ( LayerGroup* g = groups; g; g = g->next ) {
-        if ( g->id == id || opt_group_contains(g->children, id) ) { return true; }
-    }
-    return false;
-}
-
-static b32
-opt_group_has_effects(LayerGroup* groups)
-{
-    for ( LayerGroup* g = groups; g; g = g->next ) {
-        if ( g->effects || opt_group_has_effects(g->children) ) { return true; }
-    }
-    return false;
-}
-
-static b32
 opt_paths_overlap(Stroke* a, Stroke* b, double scale, u32 start, b32* timed_out)
 {
     double ra = (double)a->brush.radius;
@@ -231,7 +213,7 @@ opt_eraser_lower(Stroke* candidate, Stroke* eraser, double scale)
 {
     if ( !(eraser->flags & StrokeFlag_ERASER) || eraser->mask
          || (eraser->flags & (StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
-         || eraser->brush.bitmap || eraser->brush.shape != BrushShape_ROUND || eraser->num_points <= 0 ) { return 0.0; }
+         || eraser->brush.shape != BrushShape_ROUND || eraser->num_points <= 0 ) { return 0.0; }
     if ( !sel_stroke_covered_by(candidate, eraser, 2.0 * scale) ) { return 0.0; }
     double alpha = clamp((double)eraser->brush.alpha, 0.0, 1.0);
     if ( alpha >= 0.999 ) { return 1.0; }
@@ -256,7 +238,7 @@ opt_discard_piece(Milton* milton, OptLayer* target, i64 index, Stroke* candidate
         if ( opt_eraser_lower(candidate, s, scale) == 1.0 ) { return true; }
         if ( !(s->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH
                            | StrokeFlag_PRESSURE_TO_OPACITY | StrokeFlag_DISTANCE_TO_OPACITY))
-             && !s->mask && !s->brush.bitmap && s->brush.shape == BrushShape_ROUND && s->brush.color.a >= 1.0f
+             && !s->mask && s->brush.shape == BrushShape_ROUND && s->brush.color.a >= 1.0f
              && sel_stroke_covered_by(candidate, s, 2.0 * scale) ) { return true; }
     }
 
@@ -333,7 +315,7 @@ opt_evaluate(Milton* milton, OptLayer* plan, i64 index)
 {
     OptState* o = &g_opt;
     Stroke* source = get(&plan->layer->strokes, index);
-    if ( source->num_points <= 0 || source->brush.bitmap || source->bristles
+    if ( source->num_points <= 0 || source->bristles
          || (source->flags & StrokeFlag_ERASER) ) { return; }
     u32 start = SDL_GetTicks();
     b32 timed_out = false;
@@ -400,7 +382,7 @@ opt_evaluate(Milton* milton, OptLayer* plan, i64 index)
         opt_store_piece(plan, (i32)index, source, &keep);
         b32 valid = true;
         for ( i64 i = first_piece; i < plan->pieces.count; ++i ) {
-            if ( plan->pieces[i].stroke.num_points > STROKE_MAX_POINTS ) { valid = false; }
+            if ( plan->pieces[i].stroke.num_points > STROKE_EDIT_POINTS ) { valid = false; }
         }
         if ( valid ) {
             plan->dead[index] = plan->pieces.count == first_piece ? 1 : 2;
@@ -425,13 +407,13 @@ opt_prune_complex_eraser(Milton* milton, OptLayer* plan, i64 index)
     if ( !(eraser->flags & StrokeFlag_ERASER) || eraser->num_points <= 0 ) { return; }
     if ( g_opt.scope == OptScope_VIEW
          && !opt_in_view(milton->view, opt_bounds(eraser, (double)milton->view->scale)) ) { return; }
-    LayerGroup* children = plan->layer->groups;
-    if ( eraser->group_id ) {
-        LayerGroup* group = layer::find_group(plan->layer->groups, eraser->group_id);
-        if ( !group ) { return; }
-        children = group->children;
-    }
-    if ( opt_group_has_effects(children) ) { return; }
+    // Only results consumed by this operation can be erased here.
+    auto* operations = plan->layer->groups;
+    auto* op = eraser->group_id ? layer::find_group(operations, eraser->group_id) : nullptr;
+    if (eraser->group_id && !op) return;
+    int first = op ? op->id - op->span : 1;
+    for (auto* g = operations; g != op; g = g->next)
+        if (g->id >= first && g->effects) return;
 
     double scale = opt_proof_scale(milton);
     OptBounds eb = plan->bounds[index];
@@ -441,7 +423,7 @@ opt_prune_complex_eraser(Milton* milton, OptLayer* plan, i64 index)
         Stroke* earlier = get(&plan->layer->strokes, i);
         if ( earlier->num_points <= 0 || (earlier->flags & StrokeFlag_ERASER) ) { continue; }
         b32 in_scope = earlier->group_id == eraser->group_id
-                       ? i < index : opt_group_contains(children, earlier->group_id);
+                       ? i < index : (earlier->group_id >= first && (!op || earlier->group_id < op->id));
         if ( !in_scope || !opt_intersects(eb, plan->bounds[i]) ) { continue; }
         b32 timed_out = false;
         if ( opt_paths_overlap(eraser, earlier, scale, start, &timed_out) ) {
@@ -583,6 +565,16 @@ opt_step(Milton* milton)
             i64 i = o->prepare_cursor++;
             Stroke* s = get(&l->strokes, i);
             double scale = opt_proof_scale(milton);
+            // Disjoint positive clips cannot paint at any zoom. Check the
+            // masks alone, independent of the current tip or screen bounds.
+            Rect clip=mask_unbounded_rect();
+            if (s->mask && !clip_mask_bounds(clip,s->mask)
+                && (o->scope!=OptScope_VIEW || opt_in_view(milton->view,opt_bounds(s,milton->view->scale)))) {
+                plan->dead[i]=1;
+                if (s->flags & StrokeFlag_ERASER) ++o->removed_erasers;
+                else ++o->removed_strokes;
+                continue;
+            }
             plan->bounds[i] = plan->complex ? opt_footprint_bounds(s, scale) : opt_bounds(s, scale);
             if ( !plan->complex && s->num_points > 0 ) { push(&o->strokes, OptNeighbor{l, s, i, plan->bounds[i]}); }
         }
@@ -594,6 +586,7 @@ opt_step(Milton* milton)
         while ( o->layer_index < o->layers.count && SDL_GetTicks() - start < 25 ) {
             OptLayer* p = &o->layers[o->layer_index];
             if ( o->cursor >= p->count ) { ++o->layer_index; o->cursor = 0; continue; }
+            if (p->dead[o->cursor]==1) { ++o->cursor; continue; }
             if ( o->stage == 1 ) {
                 if ( !p->complex ) { opt_evaluate(milton, p, o->cursor); }
             } else {
@@ -635,32 +628,32 @@ optimize_draw(Milton* milton)
     OptState* o = &g_opt;
     if ( !o->phase ) { return; }
     f32 ui = milton->gui->scale;
-    const char* title = "Optimize";
+    const char* title = loc_window(TXT_ui_optimize_label);
     if ( !ImGui::IsPopupOpen(title) ) { ImGui::OpenPopup(title); }
     ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if ( !ImGui::BeginPopupModal(title, NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove) ) { return; }
     if ( o->phase == 1 ) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ui * 420);
-        ImGui::Text("Selected layer: %s", o->layer_name);
+        ImGui::Text(loc(TXT_opt_layer), o->layer_name);
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.3f, 1.0f));
-        ImGui::TextWrapped("WARNING: THIS CANNOT BE UNDONE. All undo and redo history will be erased.");
-        ImGui::TextWrapped("Autosave will be paused until you save with Ctrl+S.");
+        ImGui::TextWrapped("%s", loc(TXT_opt_warn));
+        ImGui::TextWrapped("%s", loc(TXT_opt_save));
         ImGui::PopStyleColor();
-        ImGui::TextWrapped("Remove stroke portions proved to be erased, covered or below the minimum opacity. Uncertain content is retained; layers with blur, effects or merged groups are checked for unused erasers only.");
-        ImGui::TextWrapped("Layer scopes measure the selected layer; canvas scope measures combined painted opacity. The background is not counted.");
+        ImGui::TextWrapped("%s", loc(TXT_opt_help));
+        ImGui::TextWrapped("%s", loc(TXT_opt_scope));
         ImGui::PopTextWrapPos();
-        if ( ImGui::RadioButton("Current view of selected layer", o->scope == OptScope_VIEW) ) { o->scope = g_opt_scope = OptScope_VIEW; }
-        if ( ImGui::RadioButton("Entire selected layer", o->scope == OptScope_LAYER) ) { o->scope = g_opt_scope = OptScope_LAYER; }
-        if ( ImGui::RadioButton("Entire canvas", o->scope == OptScope_CANVAS) ) { o->scope = g_opt_scope = OptScope_CANVAS; }
+        if ( ImGui::RadioButton(loc(TXT_opt_view), o->scope == OptScope_VIEW) ) { o->scope = g_opt_scope = OptScope_VIEW; }
+        if ( ImGui::RadioButton(loc(TXT_opt_entire), o->scope == OptScope_LAYER) ) { o->scope = g_opt_scope = OptScope_LAYER; }
+        if ( ImGui::RadioButton(loc(TXT_opt_canvas), o->scope == OptScope_CANVAS) ) { o->scope = g_opt_scope = OptScope_CANVAS; }
         ImGui::PushItemWidth(ui * 200);
-        if ( ImGui::SliderFloat("Minimum opacity to keep", &o->min_pct, 0.0f, 50.0f, "%.0f%%") ) { g_opt_min_pct = o->min_pct; }
+        if ( ImGui::SliderFloat(loc(TXT_opt_opacity), &o->min_pct, 0.0f, 50.0f, "%.0f%%") ) { g_opt_min_pct = o->min_pct; }
         ImGui::PopItemWidth();
-        if ( ImGui::Button("Optimize and erase undo history", ImVec2(ui * 240, 0)) ) { o->phase = 2; o->stage = 0; }
+        if ( ImGui::Button(loc(TXT_opt_apply), ImVec2(ui * 240, 0)) ) { o->phase = 2; o->stage = 0; }
         ImGui::SameLine();
-        if ( ImGui::Button("Cancel", ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }
+        if ( ImGui::Button(loc(TXT_cancel), ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }
     } else if ( o->phase == 2 ) {
-        ImGui::Text("%s", o->stage == 0 ? "Preparing..." : o->stage == 1 ? "Checking strokes..." : o->stage == 2 ? "Checking erasers..." : "Applying...");
-        ImGui::Text("Layer %lld of %lld", (long long)min(o->layer_index + 1, o->layers.count), (long long)o->layers.count);
+        ImGui::Text("%s", o->stage == 0 ? loc(TXT_opt_prepare) : o->stage == 1 ? loc(TXT_opt_strokes) : o->stage == 2 ? loc(TXT_opt_erasers) : loc(TXT_opt_applying));
+        ImGui::Text(loc(TXT_opt_progress), (long long)min(o->layer_index + 1, o->layers.count), (long long)o->layers.count);
         f32 fraction = 0.0f;
         if ( o->layers.count > 0 && o->stage > 0 ) {
             double within = o->layer_index < o->layers.count && o->layers[o->layer_index].count
@@ -669,7 +662,7 @@ optimize_draw(Milton* milton)
             fraction = clamp(fraction, 0.0f, 1.0f);
         }
         ImGui::ProgressBar(fraction, ImVec2(ui * 360, ui * 22));
-        if ( ImGui::Button("Cancel", ImVec2(ui * 100, 0)) ) {
+        if ( ImGui::Button(loc(TXT_cancel), ImVec2(ui * 100, 0)) ) {
             ImGui::CloseCurrentPopup();
             opt_free(o);
             ImGui::EndPopup();
@@ -678,15 +671,15 @@ optimize_draw(Milton* milton)
         opt_step(milton);
         if ( milton->platform ) { milton->platform->force_next_frame = true; }
     } else if ( o->too_many_strokes ) {
-        ImGui::TextWrapped("Optimization was not applied: the result exceeds a stroke or identifier limit.");
-        if ( ImGui::Button("OK", ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }
+        ImGui::TextWrapped("%s", loc(TXT_opt_limit));
+        if ( ImGui::Button(loc(TXT_ok), ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }
     } else {
-        ImGui::Text("Removed %lld strokes and %lld erasers; trimmed %lld strokes.",
+        ImGui::Text(loc(TXT_opt_removed),
                     (long long)o->removed_strokes, (long long)o->removed_erasers, (long long)o->cut_strokes);
-        ImGui::Text("Retained paint on %lld hidden or complex layers.", (long long)o->skipped_layers);
-        if ( o->skipped_strokes ) { ImGui::Text("Retained %lld strokes that were too complex to safely process.", (long long)o->skipped_strokes); }
-        ImGui::Text("Undo history cleared; save with Ctrl+S.");
-        if ( ImGui::Button("OK", ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }
+        ImGui::Text(loc(TXT_opt_hidden), (long long)o->skipped_layers);
+        if ( o->skipped_strokes ) { ImGui::Text(loc(TXT_opt_complex), (long long)o->skipped_strokes); }
+        ImGui::Text("%s", loc(TXT_opt_done));
+        if ( ImGui::Button(loc(TXT_ok), ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }
     }
     ImGui::EndPopup();
 }

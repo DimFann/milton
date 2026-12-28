@@ -1,3 +1,6 @@
+// Portions from upstream src/gui.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, PlatformSettings* prefs, b32 reset_gui)
 {
     float ui_scale = milton->gui->scale;
@@ -229,7 +232,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 }
                 ImGui::SameLine();
                 ImGui::PushItemWidth(-ui_scale*34);
-                if ( ImGui::SliderInt("##level", &e->blur.kernel_size, 2, 100, "Blur %.0f") ) {
+                if ( ImGui::SliderInt("##level", &e->blur.kernel_size, 2, 100, loc(TXT_ui_blur_0f)) ) {
                     if ( e->blur.kernel_size % 2 == 0 ) {
                         --e->blur.kernel_size;
                     }
@@ -271,7 +274,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             ImGui::PushID(layer->id);
 
             const ImVec2 p = ImGui::GetCursorScreenPos();
-            const f32 row_w = ImGui::GetContentRegionAvailWidth();
+            const f32 row_w = ImGui::GetContentRegionAvail().x;
             const bool visible = (layer->flags & LayerFlags_VISIBLE) != 0;
 
             // The eye sits over the left of the row; submit its hit area first so it wins the hover.
@@ -283,7 +286,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 input->flags |= (i32)MiltonInputFlags_FULL_REFRESH;
             }
             const bool eye_hovered = ImGui::IsItemHovered();
-            if ( eye_hovered ) { ImGui::SetTooltip(visible ? "Hide layer" : "Show layer"); }
+            if ( eye_hovered ) { ImGui::SetTooltip("%s", visible ? loc(TXT_ui_hide_layer) : loc(TXT_ui_show_layer)); }
 
             const f32 name_x = eye_pos.x + eye + ui_scale*6;
             ImGui::SetCursorScreenPos(ImVec2(p.x, p.y));
@@ -338,7 +341,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                                                 : visible ? ImGuiCol_Text : ImGuiCol_TextDisabled);
                 const GLuint tex = g_icon_textures[visible ? GuiIcon_EYE_OPEN : GuiIcon_EYE_CLOSED];
                 if ( tex ) {
-                    ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)tex, eye_pos,
+                    ImGui::GetWindowDrawList()->AddImage(gui_texture_id(tex), eye_pos,
                                                          ImVec2(eye_pos.x + eye, eye_pos.y + eye),
                                                          ImVec2(0, 0), ImVec2(1, 1), tint);
                 }
@@ -352,6 +355,8 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             ImGui::PopID();
             layer = layer->prev;
         }
+        // Commit the final custom row extent to the child scrolling region.
+        ImGui::Dummy(ImVec2(0, 0));
         ImGui::EndChild();
 
         if ( drag_src && drag_dst && drag_src != drag_dst ) {
@@ -384,7 +389,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             if ( show_merge_down ) {
                 const bool can_merge = milton->canvas->working_layer->prev != NULL;
                 if ( !can_merge ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
-                if ( gui_icon_button("merge_down", GuiIcon_MERGE_DOWN, "Merge Down", ImVec2(bw, 0),
+                if ( gui_icon_button("merge_down", GuiIcon_MERGE_DOWN, loc(TXT_ui_merge_down), ImVec2(bw, 0),
                                      floorf(ImGui::GetFrameHeight()*0.8f)) && can_merge ) {
                     Layer* wl = milton->canvas->working_layer;
                     if ( !(wl->prev->flags & LayerFlags_VISIBLE) ) { merge_stage = 1; }
@@ -393,7 +398,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                     merge_open = true;
                 }
                 if ( !can_merge ) { ImGui::PopStyleVar(); }
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("Combine this layer's strokes into the layer below"); }
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_combine_this_layer_s_strokes_into_the)); }
                 ImGui::SameLine();
             }
             ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 2*bw - st.ItemSpacing.x - st.WindowPadding.x);
@@ -415,17 +420,17 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
         if ( merge_stage != 0 ) {
             Layer* wl = milton->canvas->working_layer;
             if ( !wl->prev ) { merge_stage = 0; }
-            const char* title = merge_stage == 1 ? "Cannot Merge" : (merge_stage == 2 ? "Layer Hidden" : "Merge Down");
+            const char* title = merge_stage == 1 ? loc(TXT_ui_cannot_merge) : (merge_stage == 2 ? loc(TXT_ui_layer_hidden) : loc(TXT_ui_merge_down));
             if ( merge_open ) { ImGui::OpenPopup(title); merge_open = false; }
             if ( merge_stage != 0 && ImGui::BeginPopupModal(title, NULL, ImGuiWindowFlags_AlwaysAutoResize) ) {
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ui_scale*360);
                 if ( merge_stage == 1 ) {
-                    ImGui::TextWrapped("Error: the layer below (\"%s\") is hidden. Show it before merging down.", wl->prev->name);
-                    if ( ImGui::Button("OK") ) { ImGui::CloseCurrentPopup(); merge_stage = 0; }
+                    ImGui::TextWrapped(loc(TXT_ui_error_the_layer_below_s_is_hidden), wl->prev->name);
+                    if ( ImGui::Button(loc(TXT_ok)) ) { ImGui::CloseCurrentPopup(); merge_stage = 0; }
                 }
                 else if ( merge_stage == 2 ) {
-                    ImGui::TextWrapped("The selected layer (\"%s\") is hidden. Unhide it and continue merging?", wl->name);
-                    if ( ImGui::Button("Yes") ) {
+                    ImGui::TextWrapped(loc(TXT_ui_the_selected_layer_s_is_hidden_unhide), wl->name);
+                    if ( ImGui::Button(loc(TXT_yes)) ) {
                         wl->flags |= LayerFlags_VISIBLE;
                         input->flags |= (i32)MiltonInputFlags_FULL_REFRESH;
                         ImGui::CloseCurrentPopup();
@@ -433,17 +438,17 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                         merge_open = true;
                     }
                     ImGui::SameLine();
-                    if ( ImGui::Button("No") ) { ImGui::CloseCurrentPopup(); merge_stage = 0; }
+                    if ( ImGui::Button(loc(TXT_no)) ) { ImGui::CloseCurrentPopup(); merge_stage = 0; }
                 }
                 else {
-                    ImGui::TextWrapped("Merge \"%s\" down into \"%s\"?", wl->name, wl->prev->name);
+                    ImGui::TextWrapped(loc(TXT_ui_merge_s_down_into_s), wl->name, wl->prev->name);
                     ImGui::Spacing();
                     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.3f, 1.0f));
-                    ImGui::TextWrapped("This CANNOT be undone, and all undo/redo history will be permanently erased. Autosave will also be PAUSED: nothing is written to disk until you save yourself (Ctrl+S), so closing without saving loses the merge but keeps the old file.");
+                    ImGui::TextWrapped("%s", loc(TXT_ui_this_cannot_be_undone_and_all_undo));
                     ImGui::PopStyleColor();
-                    ImGui::TextWrapped("The original strokes, eraser scope, opacity and effects are preserved in isolated vector groups. New strokes act on the combined layer. Saving requires this version of Milton or newer.");
+                    ImGui::TextWrapped("%s", loc(TXT_ui_the_original_strokes_eraser_scope_opacity_and));
                                             ImGui::Spacing();
-                                            if ( ImGui::Button("Merge") ) {
+                                            if ( ImGui::Button(loc(TXT_ui_merge)) ) {
                                                 if ( layer_merge_down(milton) ) {
                                                     input->flags |= (i32)MiltonInputFlags_FULL_REFRESH;
                                                 }
@@ -451,7 +456,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                                                 merge_stage = 0;
                                             }
                                             ImGui::SameLine();
-                                            if ( ImGui::Button("Cancel") ) { ImGui::CloseCurrentPopup(); merge_stage = 0; }
+                                            if ( ImGui::Button(loc(TXT_cancel)) ) { ImGui::CloseCurrentPopup(); merge_stage = 0; }
                                         }
                                         ImGui::PopTextWrapPos();
                                         ImGui::EndPopup();
@@ -488,7 +493,7 @@ hotkey_label(const Binding* b, char* out, size_t size)
 {
     out[0] = 0;
     if ( b->bound_key == Binding::UNBOUND ) {
-        snprintf(out, size, "Unb");
+        snprintf(out, size, "%s", loc(TXT_ui_unbound));
         return;
     }
     char key[8] = {};
@@ -499,7 +504,9 @@ hotkey_label(const Binding* b, char* out, size_t size)
         key[0] = (b->bound_key >= 'a' && b->bound_key <= 'z') ? (char)(b->bound_key - 'a' + 'A') : (char)b->bound_key;
     }
     else { snprintf(key, sizeof(key), "?"); }
-    snprintf(out, size, "%s%s%s%s",
+    snprintf(out, size, "%s%s%s%s%s%s",
+             (b->modifiers & Modifier_SPACE) ? loc(TXT_space_prefix) : "",
+             (b->modifiers & Modifier_WIN) ? "Win+" : "",
              (b->modifiers & Modifier_CTRL) ? "Ctrl+" : "",
              (b->modifiers & Modifier_ALT) ? "Alt+" : "",
              (b->modifiers & Modifier_SHIFT) ? "Shift+" : "",

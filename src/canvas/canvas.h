@@ -33,15 +33,14 @@ enum LayerFlags
     LayerFlags_VISIBLE = (1<<0),
 };
 
-static constexpr i32 MAX_LAYER_GROUP_DEPTH = 64;
-static constexpr i32 MAX_LAYER_GROUP_COUNT = 4096;
-
 struct LayerGroup
 {
     i32 id;
     float alpha;
     LayerEffect* effects;
-    LayerGroup* children;
+    // Postfix operation. Consume the preceding span records, then paint
+    // this id's strokes and apply effects and opacity once.
+    i32 span;
     LayerGroup* next;
 };
 
@@ -181,5 +180,4 @@ namespace layer {
     i64     count_clipped_strokes (Layer* root, i32 num_workers);
     LayerGroup* find_group (LayerGroup* groups, i32 id);
     i32     group_count (LayerGroup* groups);
-    i32     group_depth (LayerGroup* groups);
 }

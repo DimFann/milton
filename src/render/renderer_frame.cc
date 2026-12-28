@@ -1,3 +1,6 @@
+// Portions from upstream src/renderer.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// License: https://github.com/serge-rgb/milton#license
+
 static void
 gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                   i32 view_width, i32 view_height, float background_alpha=1.0f,
@@ -82,11 +85,13 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         if ( re->mask.enabled ) {
             if ( re->mask.hidden ) { return; }
             // Even-odd fill of each clip level into its own stencil bit, then draw only where all levels pass.
-            GLuint bits = (1u << re->mask.levels) - 1u;
+            const bool rolling = re->mask.levels>8;
+            GLuint bits = rolling ? 1u<<((re->mask.levels-1)&1) : (1u<<re->mask.levels)-1u;
             glEnable(GL_STENCIL_TEST);
             // Passes for a master share its scissor and leave stencil bits intact.
-            if ( !re->mask.vbo || stencil_source != re->mask.vbo ) {
-                stencil_source = re->mask.vbo;
+            GLuint first_page=re->mask.page_count ? re->mask.pages[0] : 0;
+            if ( !first_page || stencil_source != first_page ) {
+                stencil_source = first_page;
                 glStencilMask(0xFF);
                 glClearStencil(0);
                 glClear(GL_STENCIL_BUFFER_BIT);
@@ -102,22 +107,44 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     glUniform4fv(r->stroke_clear_locations.u_tip, 1, no_tip.d);
                     // Arrays left enabled by stroke programs are shorter than the fans; disable them all.
                     for ( GLuint loc = 0; loc < 8; ++loc ) { glDisableVertexAttribArray(loc); }
-                    if ( r->stroke_clear_locations.a_position >= 0 ) {
-                        GLuint attr = (GLuint)r->stroke_clear_locations.a_position;
-                        glBindBuffer(GL_ARRAY_BUFFER, re->mask.vbo);
+                    int bound=-1;
+                    auto bind_page=[&](int page) {
+                        if (page==bound || r->stroke_clear_locations.a_position<0) return;
+                        bound=page;
+                        GLuint attr=(GLuint)r->stroke_clear_locations.a_position;
+                        glBindBuffer(GL_ARRAY_BUFFER,re->mask.pages[page]);
                         glEnableVertexAttribArray(attr);
                         glVertexAttribPointer(attr, 3, GL_FLOAT, GL_FALSE, 0, 0);
-                    }
+                    };
                     for ( i32 k = 0; k < re->mask.levels; ++k ) {
-                        glStencilMask(1u << k);
-                        glDrawArrays(GL_TRIANGLE_FAN, re->mask.first[k], re->mask.count[k]);
+                        const auto& fan=re->mask.fans[k];
+                        if (rolling) {
+                            // Alternate two bits. Toggle parity only for pixels
+                            // passing every preceding mask, including holes.
+                            GLuint prior=1u<<((k+1)&1);
+                            glStencilMask(1u<<(k&1));
+                            glClear(GL_STENCIL_BUFFER_BIT);
+                            glStencilFunc(k ? GL_EQUAL : GL_ALWAYS,prior,prior);
+                            if (fan.inverted) {
+                                bind_page(re->mask.page_count-1);
+                                glDrawArrays(GL_TRIANGLE_FAN,re->mask.inverse_start,4);
+                            }
+                        } else glStencilMask(1u<<k);
+                        int page=fan.page,first=fan.first;
+                        for (int triangles=fan.count-2;triangles>0;) {
+                            int n=min(triangles,RenderMask::page_size-first-2);
+                            bind_page(page++);
+                            glDrawArrays(GL_TRIANGLE_FAN,first,n+2);
+                            triangles-=n;
+                            first=0;
+                        }
                     }
                     glStencilMask(0xFF);
                     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
                     if ( depth_test ) { glEnable(GL_DEPTH_TEST); }
                 }
             }
-            glStencilFunc(GL_EQUAL, re->mask.ref, bits);
+            glStencilFunc(GL_EQUAL, rolling ? bits : re->mask.ref, bits);
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         }
     };
@@ -129,18 +156,6 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         if ( re->tip.w ) { glUniform1f(loc->u_tip_padding, tip_padding); }
         if ( loc->u_brush_color >= 0 ) { glUniform4fv(loc->u_brush_color, 1, re->color.d); }
         if ( loc->u_radius >= 0 ) { glUniform1f(loc->u_radius, (f32)re->radius); }
-        if ( loc->u_use_bitmap >= 0 ) {
-            glUniform1i(loc->u_use_bitmap, re->bitmap != nullptr);
-            if ( re->bitmap ) {
-                glActiveTexture(GL_TEXTURE3);
-                const GLuint texture = gpu_bitmap_texture(r, re->bitmap);
-                glBindTexture(GL_TEXTURE_2D, texture);
-                glActiveTexture(GL_TEXTURE0);
-                glUniform1i(loc->u_bitmap_tip, 3);
-                glUniform1f(loc->u_bitmap_spacing, re->bitmap_spacing);
-                glUniform2f(loc->u_bitmap_tip_size, (f32)re->bitmap->width, (f32)re->bitmap->height);
-            }
-        }
         if ( loc->u_shape >= 0 ) { glUniform1i(loc->u_shape, re->shape); }
         if ( loc->u_bristle >= 0 ) { glUniform1i(loc->u_bristle, (re->flags & RenderElementFlags_BRISTLE) != 0); }
         if ( loc->u_dynamic_angle >= 0 ) { glUniform1i(loc->u_dynamic_angle, re->dynamic_angle); }
@@ -154,33 +169,27 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         DEBUG_gl_validate_buffer(re->vbo_pointa);
         DEBUG_gl_validate_buffer(re->vbo_pointb);
         DEBUG_gl_validate_buffer(re->indices);
-        if ( loc->a_pointa >= 0 ) {
-            GLuint attr = (GLuint)loc->a_pointa;
-            glBindBuffer(GL_ARRAY_BUFFER, re->vbo_pointa);
-            glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
-        }
-        if ( loc->a_pointb >= 0 ) {
-            GLuint attr = (GLuint)loc->a_pointb;
-            glBindBuffer(GL_ARRAY_BUFFER, re->vbo_pointb);
-            glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
-        }
-        if ( loc->a_position >= 0 ) {
-            GLuint attr = (GLuint)loc->a_position;
-            glBindBuffer(GL_ARRAY_BUFFER, re->vbo_stroke);
-            glEnableVertexAttribArray(attr);
-            glVertexAttribPointer(attr, 4, GL_FLOAT, GL_FALSE, 0, (void*)re->attribute_offset);
-        }
+        // Keep depth, stencil and blending intact across page boundaries.
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, re->indices);
-        if ( instances ) {
-            glDrawElementsInstanced(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0, instances);
-        } else {
-            glDrawElements(GL_TRIANGLES, re->count, GL_UNSIGNED_SHORT, 0);
+        constexpr int page_indices=6*stroke_page_segments;
+        for (i64 start=0;start<re->count;start+=page_indices) {
+            auto offset=re->attribute_offset+size_t(start/6)*4*sizeof(v4f);
+            auto attribute=[&](GLint location,GLuint buffer) {
+                if (location<0) return;
+                glBindBuffer(GL_ARRAY_BUFFER,buffer);
+                glEnableVertexAttribArray((GLuint)location);
+                glVertexAttribPointer((GLuint)location,4,GL_FLOAT,GL_FALSE,0,(void*)offset);
+            };
+            attribute(loc->a_pointa,re->vbo_pointa);
+            attribute(loc->a_pointb,re->vbo_pointb);
+            attribute(loc->a_position,re->vbo_stroke);
+            GLsizei count=(GLsizei)min((i64)page_indices,re->count-start);
+            if (instances) glDrawElementsInstanced(GL_TRIANGLES,count,GL_UNSIGNED_SHORT,0,instances);
+            else glDrawElements(GL_TRIANGLES,count,GL_UNSIGNED_SHORT,0);
         }
         // A deleted VBO leaves its offset looking like a client pointer in a
         // compatibility context. Do not leave those arrays enabled for later draws.
-        if ( re->attribute_offset ) {
+        if ( re->attribute_offset || re->count>page_indices ) {
             if ( loc->a_pointa >= 0 ) { glDisableVertexAttribArray(loc->a_pointa); }
             if ( loc->a_pointb >= 0 ) { glDisableVertexAttribArray(loc->a_pointb); }
             if ( loc->a_position >= 0 ) { glDisableVertexAttribArray(loc->a_position); }
@@ -411,8 +420,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             cache_end = i;
             break;
         }
-        cache_has_expensive_strokes |= (element.count > 0 && element.bitmap)
-                                    || (element.flags & (RenderElementFlags_BLUR
+        cache_has_expensive_strokes |= (element.flags & (RenderElementFlags_BLUR
                                                         | RenderElementFlags_BRISTLE
                                                         | RenderElementFlags_OPACITY_SMOOTH)) != 0;
     }
@@ -548,8 +556,18 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
             group.saved_canvas = r->canvas_texture;
             group.saved_eraser = r->eraser_texture;
             copy_texture(r->canvas_texture, group.canvas);
-            copy_texture(r->canvas_texture, group.eraser);
-            glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, group.paint, 0);
+            if (re->flags & RenderElementFlags_KEEP) {
+                copy_texture(layer_texture,group.paint);
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, group.canvas, 0);
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+                gpu_fill_with_texture(r);
+                copy_texture(group.canvas,group.eraser);
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, layer_texture, 0);
+            } else {
+                copy_texture(r->canvas_texture, group.eraser);
+                glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, group.paint, 0);
+            }
             glClearColor(0,0,0,0);
             glClear(GL_COLOR_BUFFER_BIT);
             r->canvas_texture = group.canvas;
@@ -625,7 +643,23 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                 glEnable(GL_DEPTH_TEST);
             }
 
-            if ( r->tile_paint_texture ) {
+            if (re->flags & RenderElementFlags_KEEP) {
+                if (re->layer_alpha != 1 || layer_post_effects != layer_texture) {
+                    if (layer_post_effects == layer_texture) {
+                        copy_texture(layer_texture,r->eraser_texture);
+                        layer_post_effects = r->eraser_texture;
+                    }
+                    glDisable(GL_DEPTH_TEST);
+                    glDisable(GL_BLEND);
+                    glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, layer_texture, 0);
+                    glBindTexture(texture_target,layer_post_effects);
+                    gpu_fill_with_texture(r,re->layer_alpha);
+                }
+                copy_texture(r->canvas_texture,r->eraser_texture);
+                resume_layer();
+                continue;
+            }
+            if ( r->tile_paint_texture && !group_depth ) {
                 glDisable(GL_DEPTH_TEST);
                 glDisable(GL_BLEND);
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->tile_paint_texture, 0);
@@ -641,7 +675,9 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                                               texture_target, r->group_textures[group_depth - 1].paint, 0);
                     glBindTexture(texture_target, layer_post_effects);
                     glDisable(GL_DEPTH_TEST);
+                    if (re->flags & RenderElementFlags_UNDER) glBlendFunc(GL_ONE_MINUS_DST_ALPHA,GL_ONE);
                     gpu_fill_with_texture(r, re->layer_alpha);
+                    glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
                 }
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                           texture_target, r->canvas_texture, 0);
@@ -649,7 +685,13 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 
                 glDisable(GL_DEPTH_TEST);
 
-                if ( re->flags & RenderElementFlags_GROUP_COMPOSITE ) {
+                if (re->flags & RenderElementFlags_UNDER) {
+                    auto& group = r->group_textures[group_depth-1];
+                    copy_texture(group.saved_canvas,group.canvas);
+                    glEnable(GL_BLEND);
+                    glBindTexture(texture_target,group.paint);
+                    gpu_fill_with_texture(r);
+                } else if ( re->flags & RenderElementFlags_GROUP_COMPOSITE ) {
                     // Preserve low-alpha texels exactly; regrouping their rounding can alter FXAA.
                     glDisable(GL_BLEND);
                     glBindTexture(texture_target, completed_group_canvas);
@@ -713,8 +755,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     continue;
                 }
                 if (re->flags & RenderElementFlags_ERASER) {
-                    if ( re->bitmap
-                         || (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY))
+                    if ( (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY))
                          || re->master_alpha < 0.999f ) {
                         glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                                   texture_target, r->stroke_info_texture, 0);
@@ -746,8 +787,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     }
                     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 }
-                else if ( re->bitmap
-                          || (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY)) ) {
+                else if ( (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY)) ) {
                     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                               texture_target, r->stroke_info_texture, 0);
 
@@ -783,8 +823,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                     stroke_pass(re, r->stroke_program, &r->stroke_locations);
                 }
             } else {
-                static SDL_atomic_t n = {};
-                milton_log("Warning: Render element with count 0 [%d times]\n", SDL_AtomicAdd(&n, 1) + 1);
+                static SDL_AtomicInt n = {};
+                milton_log("Warning: Render element with count 0 [%d times]\n", SDL_AddAtomicInt(&n, 1) + 1);
             }
         }
     }
@@ -822,10 +862,14 @@ gpu_read_sampling_pixels(RenderBackend* r, u8* pixels = NULL)
     return pixels;
 }
 
+static bool canvas_sample_restored(RenderBackend* r);
+
 bool
 gpu_get_last_rendered_canvas(RenderBackend* r, const u8** pixels, CanvasView* view)
 {
-    if ( !r->sampling_pixels ) { return false; }
+    if (r->moving || r->moving_visible) return false;
+    if (r->portable_canvas && !portable_sample(r)) return false;
+    if (!r->sampling_pixels && !canvas_sample_restored(r)) return false;
     *pixels = r->sampling_pixels;
     *view = r->sampling_view;
     return true;
@@ -844,6 +888,7 @@ gpu_queue_liquefy_preview(RenderBackend* r, v2f center, v2f delta, f32 radius)
 void
 gpu_clear_liquefy_preview(RenderBackend* r)
 {
+    if (r->portable_canvas) vulkan_presenter.show_warp = false;
     r->liquefy_preview_valid = false;
     reset(&r->liquefy_preview_dabs);
 }
@@ -853,7 +898,7 @@ gpu_update_liquefy_preview(RenderBackend* r)
 {
     if ( r->preview_background
          || (r->flags & (RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_HISTORY_CHANGED
-                         | RenderBackendFlags_SELECTION_TRANSFORMING))
+                         | RenderBackendFlags_SELECTION_TRANSFORMING | RenderBackendFlags_LIQUEFY_EDIT))
          || (r->liquefy_preview_valid
              && memcmp(&r->tile_view, &r->liquefy_preview_view, sizeof(CanvasView)) != 0) ) {
         gpu_clear_liquefy_preview(r);
@@ -924,18 +969,16 @@ gpu_can_update_history_tiles(RenderBackend* r, CanvasState* canvas, const Canvas
 {
     if ( !r->tiles || !r->tiles->display_valid || r->tiles->display_fading
          || r->tiles->display_paused || r->preview_background ) { return false; }
-    // The worker keeps the last published frame visible and already routes
-    // grouped layers through native replay. No navigation debounce is needed.
+    // The worker keeps the last published frame visible.
     if ( CanvasWorker* worker = r->canvas_worker ) {
         return worker->front && (r->tiles->display_ready || worker->requested_local_history)
                && memcmp(&view, &worker->front_view, sizeof(view)) == 0;
     }
-    for ( Layer* layer = canvas->root_layer; layer; layer = layer->next ) {
-        if ( (layer->flags & LayerFlags_VISIBLE) && layer->groups ) { return false; }
-    }
     return r->tiles->display_ready && !r->tiles->display_preview
            && memcmp(&view, &r->tiles->display_view, sizeof(view)) == 0;
 }
+
+#include "renderer_selection.cc"
 
 void
 gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_height)
@@ -957,7 +1000,9 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
                         && !(r->flags & (RenderBackendFlags_NAVIGATION_PREVIEW | RenderBackendFlags_HISTORY_CHANGED))
                         && gpu_hold_tile_display(r, SDL_GetTicks());
     if ( hold_display && r->canvas_worker ) { canvas_worker_cancel(r->canvas_worker); }
-    if ( !show_drag_preview && !hold_display && !r->preview_background ) {
+    if (r->moving) {
+        gpu_render_moving_selection(r);
+    } else if ( !show_drag_preview && !hold_display && !r->preview_background ) {
         bool tiled = r->canvas_worker ? canvas_worker_render(r)
                                      : gpu_render_tile_cache(r, view_x, view_y, view_width, view_height);
         if ( !tiled ) {
@@ -979,7 +1024,7 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
             glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
             glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
             u8* pixels = gpu_read_sampling_pixels(r);
-            if ( !pixels ) { platform_dialog("Cannot cache the completed canvas for color sampling; see the log.", "Rendering error"); }
+            if ( !pixels ) { platform_dialog(loc(TXT_cache_warning), loc(TXT_render_error)); }
             else {
                 free(r->sampling_pixels);
                 r->sampling_pixels = pixels;
@@ -991,16 +1036,26 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
     GLenum texture_target;
     texture_target = GL_TEXTURE_2D;
 
+    if (!r->moving && r->moving_texture && (!r->canvas_worker || !r->tiles
+        || (r->tiles->display_ready && r->canvas_worker->front_generation==r->canvas_worker->requested_generation)
+        || memcmp(&r->moving_view,&r->tile_view,sizeof(CanvasView)))) {
+        glDeleteTextures(1,&r->moving_texture);
+        r->moving_texture=0;
+        r->moving_visible=false;
+    }
+
     // Use helper_texture as a place to do AA.
 
     // Blit the canvas to helper_texture
 
     glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
 
     PUSH_GRAPHICS_GROUP("blit to helper texture");
     glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
                               r->helper_texture, 0);
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(texture_target, r->liquefy_preview_valid ? r->liquefy_preview_texture : r->canvas_texture);
 
     if ( r->preview_background ) {
@@ -1010,6 +1065,14 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
     }
     gpu_fill_with_texture(r);
     if ( r->preview_background ) { gl::set_uniform_i(r->texture_fill_program, "u_preview_background", 0); }
+    if (r->moving_visible) {
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+        glBindTexture(GL_TEXTURE_2D,r->moving_texture);
+        gpu_fill_with_texture(r);
+        glDisable(GL_BLEND);
+    }
 
     POP_GRAPHICS_GROUP();
 

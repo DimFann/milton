@@ -1,19 +1,19 @@
 static bool
 test_preset_preview()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if USE_GL_3_2
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int width = 230, height = 180;
-    SDL_Window* window = SDL_CreateWindow("Preset preview", 0, 0, width, height,
+    SDL_Window* window = SDL_CreateWindow("Preset preview", width, height,
                                           SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize preset preview OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -31,7 +31,6 @@ test_preset_preview()
     milton_init(&milton, width, height, 1, nullptr, MiltonInit_FOR_TEST);
     BrushLibrary library;
     milton.brush_library = &library;
-    milton.settings->enable_bitmap_brushes = 1;
     milton.current_mode = MiltonMode::PEN;
     NamedBrushPreset p = {};
     strcpy(p.name, "Ink");
@@ -93,8 +92,6 @@ test_preset_preview()
     io.MouseDown[0] = false;
     frame();
     check(milton.brush_sizes[BrushEnum_PEN] == 37, "clicking the stamp applies the preset");
-    library.presets[0].bitmap_pattern = -1;
-    check(frame() < bottom - 15, "bitmap row stays compact");
 
     milton.current_mode = MiltonMode::ERASER;
     frame();
@@ -160,7 +157,7 @@ test_preset_preview()
     arena_free(&milton.root_arena);
     ImGui_ImplOpenGL3_Shutdown();
     ImGui::DestroyContext();
-    SDL_GL_DeleteContext(context);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     printf("Brush and eraser preset previews: %s\n", ok ? "PASS" : "FAIL");

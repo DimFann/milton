@@ -6,4 +6,5 @@
 #include "persist_load.cc"
 #include "persist_save.cc"
 #include "persist_settings.cc"
+#include "startup_preferences.cc"
 #include "brush_library.cc"

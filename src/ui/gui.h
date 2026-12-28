@@ -5,6 +5,7 @@
 #pragma once
 
 #include "utils.h"
+#include "app/backend_settings.h"
 #include "vector.h"
 
 struct Arena;
@@ -144,6 +145,9 @@ struct MiltonGui
     b32 visible;
     b32 show_help_widget;
     b32 focus_tablet_settings;
+    BackendSettings backend;
+    bool prefer_legacy_tablet;
+    bool pending_legacy_tablet;
     b32 show_hotkeys;
     b32 show_flight_path;
     b32 show_perspective;

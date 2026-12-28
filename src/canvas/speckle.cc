@@ -1,15 +1,7 @@
 bool
 speckle_map_valid(const SpeckleMap& map)
 {
-    if ( map.count < 1 || map.count > MAX_BRISTLES ) { return false; }
-    for ( i32 i = 0; i < map.count; ++i ) {
-        const Speckle& s = map.tips[i];
-        if ( s.radius < 1 || s.radius > 1000 || s.x < -1000 || s.x > 1000 || s.y < -1000 || s.y > 1000
-             || s.minor < 0 || s.minor > s.radius || (s.minor && s.minor * 20 < s.radius)
-             || s.angle < -360 || s.angle > 360 || (!s.minor && s.angle)
-             || s.x*s.x + s.y*s.y > (1000 - s.radius)*(1000 - s.radius) ) { return false; }
-    }
-    return true;
+    return mlt::valid_speckles(map);
 }
 
 bool

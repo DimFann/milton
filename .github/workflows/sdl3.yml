@@ -1,0 +1,26 @@
+name: SDL3
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python tools/dependencies.py
+      - run: python tools/check_catalog.py
+      - run: .\build.bat test
+      - run: .\build\milton_tests.exe --framework
+      - run: .\build\milton_tests.exe --shortcuts
+      - run: .\build.bat
+      - run: cmake --build build/msvc-x64 --config Release --target minimal_canvas tablet_inspector
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libgtk2.0-dev libxi-dev libgl1-mesa-dev libxcursor-dev libxrandr-dev libxtst-dev libxfixes-dev libxext-dev libwayland-dev libxkbcommon-dev
+      - run: python tools/check_catalog.py
+      - run: bash build-lin.sh
+      - run: cmake --build build --target milton_tests minimal_canvas tablet_inspector
+      - run: build/milton_tests --framework
+      - run: build/milton_tests --shortcuts

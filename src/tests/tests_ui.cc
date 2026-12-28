@@ -20,7 +20,7 @@ test_panel_docking()
                            : ImVec2(gui_dock_pane_x(&gui, pane.side, io.DisplaySize.x, 240), 0);
         gui_begin_docked_panel("Color", pos, ImVec2(240, 240), &collapsed, false, &gui);
         ImGui::End();
-        const bool highlighted = ImGui::GetOverlayDrawList()->VtxBuffer.Size > 0;
+        const bool highlighted = ImGui::GetForegroundDrawList()->VtxBuffer.Size > 0;
         ImGui::Render();
         return highlighted;
     };
@@ -248,7 +248,10 @@ test_background_picker_deferred()
         flags = frame(ImVec2(0, 0), false);
         check(!(flags & MiltonInputFlags_FULL_REFRESH), "idle frames must not request another refresh");
         original = milton.view->background_color;
+        // A second independent drag must start outside ImGui's double-click interval.
+        io.DeltaTime = io.MouseDoubleClickTime + 0.01f;
         frame(start, true);
+        io.DeltaTime = 1.0f / 60.0f;
         frame(ImVec2(start.x + 20, start.y + 10), true);
         pending = milton.gui->pending_background_color;
         frame(ImVec2(start.x + 20, start.y + 10), true, false);
@@ -291,7 +294,7 @@ test_background_picker_deferred()
                   "picker must be no wider than Tool Options");
             check(popup->Pos.y >= 0 && popup->Pos.x + popup->Size.x <= io.DisplaySize.x,
                   "picker must fit entirely inside the canvas viewport");
-            check(popup->SizeContents.x <= popup->Size.x + 1.0f,
+            check(popup->ContentSize.x <= popup->Size.x + 1.0f,
                   "picker controls and hint must not overflow at small scales");
         }
     }
@@ -389,7 +392,6 @@ test_picker_slider_input()
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = NULL;
     io.DisplaySize = ImVec2(320, 160);
-    io.KeyMap[ImGuiKey_Enter] = 13;
     io.Fonts->AddFontDefault();
     io.Fonts->Build();
     v3f hsv = {240.0f, 0.0f, 1.0f};
@@ -397,7 +399,7 @@ test_picker_slider_input()
     auto frame = [&](ImVec2 mouse, bool down, bool enter = false) {
         io.MousePos = mouse;
         io.MouseDown[0] = down;
-        io.KeysDown[13] = enter;
+        io.AddKeyEvent(ImGuiKey_Enter, enter);
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(5, 5));
         ImGui::SetNextWindowSize(ImVec2(300, 140));
@@ -467,11 +469,11 @@ test_hud_picker()
 static bool
 test_eyedropper_preview()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) {
         fprintf(stderr, "Cannot initialize eyedropper cursor test: %s\n", SDL_GetError());
         return false;
     }
-    SDL_Window* window = SDL_CreateWindow("Eyedropper cursor test", 0, 0, 64, 64, SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Eyedropper cursor test", 64, 64, SDL_WINDOW_HIDDEN);
     if ( !window ) {
         fprintf(stderr, "Cannot create eyedropper test window: %s\n", SDL_GetError());
         SDL_Quit();
@@ -517,12 +519,12 @@ test_eyedropper_preview()
                 auto pixel = [&](int x, int y) {
                     return ((u32*)((u8*)surface->pixels + y * unit * surface->pitch))[x * unit];
                 };
-                check(pixel(35, 35) == SDL_MapRGBA(surface->format, (u8)color.r, (u8)color.g, (u8)color.b, 255)
-                      && pixel(33, 33) == SDL_MapRGBA(surface->format, 0, 0, 0, 255)
-                      && pixel(34, 34) == SDL_MapRGBA(surface->format, 255, 255, 255, 255),
+                check(pixel(35, 35) == SDL_MapSurfaceRGBA(surface, (u8)color.r, (u8)color.g, (u8)color.b, 255)
+                      && pixel(33, 33) == SDL_MapSurfaceRGBA(surface, 0, 0, 0, 255)
+                      && pixel(34, 34) == SDL_MapSurfaceRGBA(surface, 255, 255, 255, 255),
                       "native swatch must preserve the sampled color and contrasting borders");
                 check(pixel(15, 15) == 0, "native swatch must not cover the sampling hotspot");
-                SDL_FreeSurface(surface);
+                SDL_DestroySurface(surface);
             }
             pixels[0] = color_v4f_to_u32(v4f{0, 1, 0, 1});
             eyedropper_input(&eyedropper, &gui, 2, 2, v2i{0, 0});
@@ -553,8 +555,8 @@ test_eyedropper_preview()
     SDL_SetCursor(SDL_GetDefaultCursor());
     platform_update_eyedropper_cursor(&platform, v3f{0, 1, 0}, 1);
     check(SDL_GetCursor() == SDL_GetDefaultCursor(), "color updates must not replace the normal UI cursor");
-    if ( platform.cursor_eyedropper ) { SDL_FreeCursor(platform.cursor_eyedropper); }
-    SDL_FreeCursor(platform.cursor_pick);
+    if ( platform.cursor_eyedropper ) { SDL_DestroyCursor(platform.cursor_eyedropper); }
+    SDL_DestroyCursor(platform.cursor_pick);
     SDL_DestroyWindow(window);
     SDL_Quit();
     fprintf(passed ? stdout : stderr, "Native eyedropper color, DPI and pointer-independent caching: %s\n",
@@ -589,12 +591,12 @@ test_blur_tool_ui()
     };
     frame(ImVec2(900, 700), false);
     frame(ImVec2(900, 700), false);
-    ImGuiWindow* tools = ImGui::FindWindowByName("Tools");
+    ImGuiWindow* tools = ImGui::FindWindowByName(loc_window(TXT_tools));
     ImGuiWindow* options = ImGui::FindWindowByName("Tool Options (Blur)###brush_options");
     bool passed = tools && options;
     if ( passed ) {
         ImVec2 strength(options->Pos.x + 6 + 55,
-                        options->Pos.y + options->TitleBarHeight() + 4 + ImGui::GetFrameHeight() * 0.5f);
+                        options->Pos.y + options->TitleBarHeight + 4 + ImGui::GetFrameHeight() * 0.5f);
         frame(strength, true);
         frame(strength, false);
         passed = milton.brushes[BrushEnum_BLUR].alpha > 0.4f
@@ -611,7 +613,7 @@ test_blur_tool_ui()
         frame(blur_button, false);
         passed = passed && input.mode_to_set == MiltonMode::BLUR;
 
-        const ImVec2 title = options->Pos + ImVec2(30, options->TitleBarHeight()*0.5f);
+        const ImVec2 title = options->Pos + ImVec2(30, options->TitleBarHeight*0.5f);
         const ImVec2 floating(500, 120);
         frame(title, false);
         frame(title, true);
@@ -637,8 +639,8 @@ test_blur_tool_ui()
             ImGui::Render();
         };
         perspective_frame(ImVec2(500, 120), false);
-        ImGuiWindow* perspective = ImGui::FindWindowByName("Perspective");
-        const ImVec2 perspective_title = perspective->Pos + ImVec2(30, perspective->TitleBarHeight()*0.5f);
+        ImGuiWindow* perspective = ImGui::FindWindowByName(loc_window(TXT_ui_perspective));
+        const ImVec2 perspective_title = perspective->Pos + ImVec2(30, perspective->TitleBarHeight*0.5f);
         perspective_frame(perspective_title, false);
         perspective_frame(perspective_title, true);
         perspective_frame(floating, true);
@@ -722,41 +724,176 @@ test_navigation_preview()
     return passed;
 }
 
+// Exercise the event stream without moving the system mouse. Pen down and
+// motion can be coalesced into one editor frame, followed by unrelated axes.
+static bool
+test_pen_shortcuts()
+{
+    Milton m{};
+    MiltonSettings settings{};
+    PlatformState p{};
+    MiltonGui gui{};
+    CanvasView view{};
+    MiltonDragZoom zoom{};
+    MiltonDragBrush brush{};
+    auto renderer = std::make_unique<RenderBackend>();
+    renderer->portable_canvas = true;
+    m.renderer = renderer.get();
+    m.gui = &gui;
+    m.view = &view;
+    m.settings = &settings;
+    m.platform = &p;
+    m.drag_zoom = &zoom;
+    m.drag_brush = &brush;
+    m.current_mode = MiltonMode::PEN;
+    m.brush_sizes[BrushEnum_PEN] = 9;
+    settings.brush_scrub_trigger = 1;
+    settings.zoom_drag_speed = 0.01f;
+    settings.brush_scrub_speed = 1;
+    view.scale = 1024;
+    view.screen_size = {800,600};
+    auto pen = [](SDL_EventType type,int x,int y) {
+        SDL_Event e{};
+        e.type = type;
+        e.pmotion.which = 1;
+        e.pmotion.pen_state = type==SDL_EVENT_PEN_UP ? 0 : SDL_PEN_INPUT_DOWN;
+        e.pmotion.x = float(x);
+        e.pmotion.y = float(y);
+        if (type==SDL_EVENT_PEN_DOWN) e.ptouch.down = true;
+        if (type==SDL_EVENT_PEN_AXIS) {
+            e.paxis.axis = SDL_PEN_AXIS_XTILT;
+            e.paxis.value = 35;
+        }
+        return SDL_PushEvent(&e);
+    };
+    SDL_SetModState(SDL_KMOD_LCTRL);
+    set_default_bindings(&settings.bindings);
+    SDL_Event space{};
+    space.type = SDL_EVENT_KEY_DOWN;
+    space.key.key = SDLK_SPACE;
+    space.key.scancode = SDL_SCANCODE_SPACE;
+    space.key.mod = SDL_KMOD_LCTRL;
+    SDL_Event hover{};
+    hover.type = SDL_EVENT_PEN_MOTION;
+    hover.pmotion.which = 1;
+    hover.pmotion.x = 10;
+    hover.pmotion.y = 20;
+    if (!SDL_PushEvent(&hover) || !SDL_PushEvent(&space)
+        || !pen(SDL_EVENT_PEN_DOWN,100,120) || !pen(SDL_EVENT_PEN_MOTION,150,120)) return false;
+    auto input = sdl_event_loop(&m,&p);
+    if (!p.pen_zoom_hold || p.num_point_results || m.current_mode!=MiltonMode::DRAG_ZOOM) return false;
+    p.pointer = {0,0};
+    drag_zoom_tick(&m,&input);
+    if (view.scale>=1024 || view.zoom_center!=v2i{100,120} || view.pan_center!=v2l{102400,122880}) return false;
+    if (!pen(SDL_EVENT_PEN_MOTION,75,120)) return false;
+    input = sdl_event_loop(&m,&p);
+    drag_zoom_tick(&m,&input);
+    if (view.scale<=1024 || view.pan_center!=v2l{102400,122880}) return false;
+    space.type = SDL_EVENT_KEY_UP;
+    if (!SDL_PushEvent(&space)) return false;
+    SDL_SetModState(SDL_KMOD_NONE);
+    if (!pen(SDL_EVENT_PEN_MOTION,80,120)) return false;
+    sdl_event_loop(&m,&p);
+    if (m.current_mode!=MiltonMode::PEN || p.num_point_results || !pen(SDL_EVENT_PEN_UP,80,120)) return false;
+    sdl_event_loop(&m,&p);
+
+    SDL_SetModState(SDL_Keymod(SDL_KMOD_LCTRL | SDL_KMOD_LALT));
+    if (!pen(SDL_EVENT_PEN_DOWN,200,300) || !pen(SDL_EVENT_PEN_MOTION,260,380)
+        || !pen(SDL_EVENT_PEN_AXIS,260,380)) return false;
+    input = sdl_event_loop(&m,&p);
+    if (!p.pen_scrub_hold || p.num_point_results || !p.tablet.has_tilt) return false;
+    p.pointer = {0,0};
+    drag_brush_size_start(&m,p.pointer);
+    brush.by_distance = true;
+    drag_brush_size_tick(&m,&input);
+    if (brush.outline_point!=v2i{200,300} || drag_brush_position(&m)!=v2i{260,380}
+        || milton_get_brush_radius(&m)!=50) return false;
+    brush.by_distance = false;
+    drag_brush_size_tick(&m,&input);
+    if (milton_get_brush_radius(&m)!=69 || !pen(SDL_EVENT_PEN_UP,260,380)) return false;
+    sdl_event_loop(&m,&p);
+    drag_brush_size_stop(&m);
+    SDL_SetModState(SDL_KMOD_NONE);
+    if (m.current_mode!=MiltonMode::PEN || p.pen_scrub_hold || p.pen_zoom_hold) return false;
+
+    // The OS mouse may be parked near the screen center while the pen is
+    // elsewhere. Replay both tagged and untagged motion across a tip lift.
+    SDL_Event mouse{};
+    mouse.type = SDL_EVENT_MOUSE_MOTION;
+    mouse.motion.x = 390;
+    mouse.motion.y = 290;
+    if (!pen(SDL_EVENT_PEN_DOWN,80,90) || !pen(SDL_EVENT_PEN_MOTION,120,130)
+        || !SDL_PushEvent(&mouse) || !pen(SDL_EVENT_PEN_UP,120,130)) return false;
+    input = sdl_event_loop(&m,&p);
+    if (!(input.flags & MiltonInputFlags_END_STROKE) || p.pointer!=v2i{120,130}) return false;
+    if (!SDL_PushEvent(&mouse)) return false;
+    mouse.motion.which = SDL_PEN_MOUSEID;
+    SDL_Event reset{};
+    reset.type = SDL_EVENT_PEN_AXIS;
+    reset.paxis.which = 1;
+    reset.paxis.axis = SDL_PEN_AXIS_PRESSURE;
+    reset.paxis.x = 390;
+    reset.paxis.y = 290;
+    if (!SDL_PushEvent(&mouse) || !SDL_PushEvent(&reset)) return false;
+    sdl_event_loop(&m,&p);
+    if (p.pointer!=v2i{120,130} || p.num_point_results) return false;
+    hover.pmotion.x = 125;
+    hover.pmotion.y = 135;
+    if (!SDL_PushEvent(&hover)) return false;
+    sdl_event_loop(&m,&p);
+    if (p.pointer!=v2i{125,135} || p.num_point_results) return false;
+    hover.type = SDL_EVENT_PEN_PROXIMITY_OUT;
+    mouse.motion.which = 0;
+    if (!SDL_PushEvent(&hover) || !SDL_PushEvent(&mouse)) return false;
+    sdl_event_loop(&m,&p);
+    return !p.tablet.proximity && p.pointer==v2i{390,290};
+}
+
 static bool
 test_input_priority()
 {
-    if ( SDL_Init(SDL_INIT_EVENTS) != 0 ) {
+    if ( !SDL_Init(SDL_INIT_EVENTS) ) {
         fprintf(stderr, "Input priority: cannot initialize SDL events: %s\n", SDL_GetError());
         return false;
     }
     ImGui::CreateContext();
-    SDL_SetModState(KMOD_NONE);
+    SDL_SetModState(SDL_KMOD_NONE);
+    if (!test_pen_shortcuts()) {
+        fprintf(stderr,"Pen zoom or brush resize failed\n");
+        return false;
+    }
     SDL_Event key = {};
-    key.type = SDL_KEYDOWN;
-    key.key.keysym.sym = SDLK_z;
-    key.key.keysym.scancode = SDL_SCANCODE_Z;
-    key.key.keysym.mod = KMOD_LCTRL;
+    key.type = SDL_EVENT_KEY_DOWN;
+    key.key.key = SDLK_Z;
+    key.key.scancode = SDL_SCANCODE_Z;
+    key.key.mod = SDL_KMOD_LCTRL;
     bool passed = SDL_PushEvent(&key) == 1;
     CanvasTileCache cache = {};
     cache.can_build = true;
     cache.deadline = ~0ULL;
+    // Queue input after a reconstruction has started. Cancellation
+    // must latch across cook/draw calls without draining the key.
+    cache.worker.poll_cache=&cache;
+    passed = passed && gpu_render_cancelled(&cache.worker) && !cache.can_build;
+    cache.can_build=true;
+    passed = passed && gpu_render_cancelled(&cache.worker);
     passed = passed && !tile_time_available(&cache) && !cache.can_build;
     cache.can_build = true;
     cache.jobs = 1;
     passed = passed && !tile_time_available(&cache) && !cache.can_build;
     SDL_Event queued = {};
-    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_KEYDOWN, SDL_KEYDOWN) == 1
-             && queued.key.keysym.sym == SDLK_z && queued.key.keysym.mod == KMOD_LCTRL;
+    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN) == 1
+             && queued.key.key == SDLK_Z && queued.key.mod == SDL_KMOD_LCTRL;
     cache.can_build = true;
     passed = passed && tile_time_available(&cache);
     SDL_Event mouse = {};
-    mouse.type = SDL_MOUSEMOTION;
+    mouse.type = SDL_EVENT_MOUSE_MOTION;
     passed = passed && SDL_PushEvent(&mouse) == 1 && tile_time_available(&cache);
-    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) == 1;
-    mouse.type = SDL_MOUSEWHEEL;
+    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_EVENT_MOUSE_MOTION, SDL_EVENT_MOUSE_MOTION) == 1;
+    mouse.type = SDL_EVENT_MOUSE_WHEEL;
     passed = passed && SDL_PushEvent(&mouse) == 1
              && !tile_time_available(&cache) && !cache.can_build;
-    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_MOUSEWHEEL, SDL_MOUSEWHEEL) == 1;
+    passed = passed && SDL_PeepEvents(&queued, 1, SDL_GETEVENT, SDL_EVENT_MOUSE_WHEEL, SDL_EVENT_MOUSE_WHEEL) == 1;
 
     Milton milton = {};
     MiltonSettings settings = {};
@@ -766,54 +903,49 @@ test_input_priority()
     set_default_bindings(&settings.bindings);
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && (input.flags & MiltonInputFlags_UNDO);
-    SDL_SetModState(KMOD_LCTRL);
-    key.key.keysym.mod = KMOD_NONE;
+    SDL_SetModState(SDL_KMOD_LCTRL);
+    key.key.mod = SDL_KMOD_NONE;
     input.flags = 0;
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && !(input.flags & MiltonInputFlags_UNDO);
 
-    SDL_SetModState(KMOD_NONE);
+    SDL_SetModState(SDL_KMOD_NONE);
     binding(&settings.bindings, Modifier_SPACE, 'z', Action_UNDO);
     platform.is_space_down = true;
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && (input.flags & MiltonInputFlags_UNDO);
     ImGui::GetIO().WantCaptureKeyboard = true;
-    key.key.keysym.mod = KMOD_LALT;
-    shortcut_handle_key(&milton, &platform, &key, &input, false);
-    passed = passed && ImGui::GetIO().KeyAlt && !ImGui::GetIO().KeyCtrl;
+    key.key.mod = SDL_KMOD_LALT;
+    passed = passed && !shortcut_handle_key(&milton, &platform, &key, &input, false);
 
     ImGuiIO& io = ImGui::GetIO();
     io.WantCaptureKeyboard = false;
     platform.is_space_down = false;
     milton_set_gui_visibility(&milton, true);
-    key.key.keysym.sym = SDLK_TAB;
-    key.key.keysym.scancode = SDL_SCANCODE_TAB;
-    key.key.keysym.mod = KMOD_NONE;
+    key.key.key = SDLK_TAB;
+    key.key.scancode = SDL_SCANCODE_TAB;
+    key.key.mod = SDL_KMOD_NONE;
     const size_t visibility = get_gui_visibility_index(&milton);
     for ( int i = 0; i < 6; ++i ) {
-        ImGui_ImplSDL2_ProcessEvent(&key);
-        shortcut_handle_key(&milton, &platform, &key, &input, false);
+        passed = passed && shortcut_handle_key(&milton, &platform, &key, &input, false);
         const bool expected_visible = (i % 2) != 0;
-        passed = passed && !io.KeysDown[SDL_SCANCODE_TAB]
+        passed = passed && !ImGui::IsKeyDown(ImGuiKey_Tab)
                  && milton.mode_gui_visibility[visibility] == expected_visible;
 
         key.key.repeat = 1;
-        ImGui_ImplSDL2_ProcessEvent(&key);
-        shortcut_handle_key(&milton, &platform, &key, &input, false);
-        passed = passed && !io.KeysDown[SDL_SCANCODE_TAB]
+        passed = passed && shortcut_handle_key(&milton, &platform, &key, &input, false);
+        passed = passed && !ImGui::IsKeyDown(ImGuiKey_Tab)
                  && milton.mode_gui_visibility[visibility] == expected_visible;
         key.key.repeat = 0;
     }
     io.WantCaptureKeyboard = true;
-    ImGui_ImplSDL2_ProcessEvent(&key);
-    shortcut_handle_key(&milton, &platform, &key, &input, false);
-    passed = passed && io.KeysDown[SDL_SCANCODE_TAB] && milton.mode_gui_visibility[visibility];
+    passed = passed && !shortcut_handle_key(&milton, &platform, &key, &input, false) && milton.mode_gui_visibility[visibility];
     MiltonGui gui = {};
     gui.menu_visible = true;
     milton.gui = &gui;
     io.WantCaptureKeyboard = false;
-    key.key.keysym.sym = SDLK_m;
-    key.key.keysym.scancode = SDL_SCANCODE_M;
+    key.key.key = SDLK_M;
+    key.key.scancode = SDL_SCANCODE_M;
     input.mode_to_set = MiltonMode::MODE_COUNT;
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && input.mode_to_set == MiltonMode::MEMBRANE && gui.menu_visible;
@@ -888,8 +1020,63 @@ test_brush_resize_priority()
 
 
 static bool
+test_image_writer()
+{
+    PATH_CHAR dir[MAX_PATH]{},path[MAX_PATH]{};
+    if (!platform_create_temp_directory(TO_PATH_STR("export"),dir,MAX_PATH)) return false;
+    int length=PATH_SNPRINTF(path,MAX_PATH,TO_PATH_STR("%s/output.png"),dir);
+    bool ok=length>0 && length<MAX_PATH;
+    for (int w:{4095,4096,4097}) {
+        ImageWriter writer;
+        ok=ok && writer.open(path,{w,4096})==TXT_Count && writer.stream==(w>4096);
+    }
+    PATH_CHAR jpg[MAX_PATH]{};
+    int n=PATH_SNPRINTF(jpg,MAX_PATH,TO_PATH_STR("%s/output.jpg"),dir);
+    ok=ok && n>0 && n<MAX_PATH;
+    for (int w:{16383,16384,16385}) {
+        ImageWriter writer;
+        ok=ok && writer.open(jpg,{w,8192})==(w>16384 ? TXT_export_large_jpeg : TXT_Count);
+    }
+    // A scanline spanning several deflate blocks, followed by another band.
+    v2i size{17000,3};
+    std::vector<u8> pixels(size.w*size.h*4);
+    for (size_t i=0;i<pixels.size();++i) pixels[i]=u8(i*31);
+    for (bool stream:{false,true}) {
+        ImageWriter writer;
+        ok=ok && writer.open(path,size)==TXT_Count;
+        if (!ok) break;
+        if (stream) {
+            writer.stream=true;
+            ok=writer.header() && writer.rows(pixels.data(),1)
+                && writer.rows(pixels.data()+size.w*4,2);
+        } else ok=writer.rows(pixels.data(),size.h);
+        ok=ok && writer.finish();
+        if (!ok) break;
+        // A failed replacement must leave the previous complete file intact.
+        {
+            ImageWriter interrupted;
+            ok=interrupted.open(path,size)==TXT_Count && !interrupted.finish();
+        }
+        FILE* file=platform_fopen(path,TO_PATH_STR("rb"));
+        if (!file) { ok=false; break; }
+        std::vector<u8> encoded(pixels.size()+4096);
+        int bytes=(int)fread(encoded.data(),1,encoded.size(),file);
+        fclose(file);
+        int w=0,h=0,c=0;
+        auto* decoded=stbi_load_from_memory(encoded.data(),bytes,&w,&h,&c,4);
+        ok=ok && decoded && w==size.w && h==size.h && !memcmp(decoded,pixels.data(),pixels.size());
+        stbi_image_free(decoded);
+    }
+    if (length>0 && length<MAX_PATH) persist_remove_file(path);
+    platform_remove_temp_directory(dir);
+    return ok;
+}
+
+static bool
 test_export_resolution()
 {
+    if (!test_export_progress()) { fprintf(stderr,"Export progress failed\n"); return false; }
+    if (!test_image_writer()) { fprintf(stderr,"Image writer failed\n"); return false; }
     v2l landscape = {3, 2};
     v2i limits = {4096, 4096};
     auto matches = [](v2i size, i32 width, i32 height) {
@@ -912,7 +1099,6 @@ test_export_resolution()
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = NULL;
     io.DisplaySize = ImVec2(600, 400);
-    io.KeyMap[ImGuiKey_Enter] = SDL_SCANCODE_RETURN;
     io.Fonts->AddFontDefault();
     io.Fonts->Build();
 
@@ -921,7 +1107,7 @@ test_export_resolution()
     auto frame = [&](ImVec2 mouse, bool down = false, const char* text = NULL, bool enter = false) {
         io.MousePos = mouse;
         io.MouseDown[0] = down;
-        io.KeysDown[SDL_SCANCODE_RETURN] = enter;
+        io.AddKeyEvent(ImGuiKey_Enter, enter);
         if ( text ) { io.AddInputCharactersUTF8(text); }
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(20, 20));

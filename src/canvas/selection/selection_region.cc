@@ -67,7 +67,7 @@ sel_bool_try(const SelEdgeKey* ea, i64 na, const SelEdgeKey* eb, i64 nb, v2l o, 
     SelBoolSeg* sa = (SelBoolSeg*)malloc(sizeof(SelBoolSeg) * (size_t)max(na, (i64)1));
     SelBoolSeg* sb = (SelBoolSeg*)malloc(sizeof(SelBoolSeg) * (size_t)max(nb, (i64)1));
     v2l* ends = (v2l*)malloc(sizeof(v2l) * (size_t)(2 * max(na, nb) + 1));
-    if ( !sa || !sb || !ends ) { milton_die_gracefully("Cannot allocate selection area."); }
+    if ( !sa || !sb || !ends ) { milton_die_gracefully(loc(TXT_fatal_selection_area)); }
     auto add_vertices = [&](const SelEdgeKey* e, i64 n, double px, double py, SelBoolSeg* segs) {
         for ( i64 i = 0; i < n; ++i ) { ends[2 * i] = e[i].p; ends[2 * i + 1] = e[i].q; }
         qsort(ends, (size_t)(2 * n), sizeof(v2l), sel_compare_v2l_qsort);
@@ -119,7 +119,7 @@ sel_bool_try(const SelEdgeKey* ea, i64 na, const SelEdgeKey* eb, i64 nb, v2l o, 
 
     // Whether each original vertex lies inside the other outline.
     u8* in_other = (u8*)calloc((size_t)max(nv, (i64)1), 1);
-    if ( !in_other ) { milton_die_gracefully("Cannot allocate selection area."); }
+    if ( !in_other ) { milton_die_gracefully(loc(TXT_fatal_selection_area)); }
     double box[2][4] = { { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX }, { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX } };
     for ( i64 v = 0; v < nv; ++v ) {
         double* b = box[v < nva ? 0 : 1];
@@ -169,7 +169,7 @@ sel_bool_try(const SelEdgeKey* ea, i64 na, const SelEdgeKey* eb, i64 nb, v2l o, 
     i32* offsets = (i32*)calloc((size_t)(nvt + 1), sizeof(i32));
     i32* adjacency = (i32*)malloc(sizeof(i32) * (size_t)max(2 * nk, (i64)1));
     u8* used = (u8*)calloc((size_t)max(nk, (i64)1), 1);
-    if ( !offsets || !adjacency || !used ) { milton_die_gracefully("Cannot allocate selection area."); }
+    if ( !offsets || !adjacency || !used ) { milton_die_gracefully(loc(TXT_fatal_selection_area)); }
     if ( result > 0 ) {
         for ( i64 e = 0; e < nk; ++e ) { ++offsets[kept.data[e].v0 + 1]; ++offsets[kept.data[e].v1 + 1]; }
         for ( i64 v = 0; v < nvt && result > 0; ++v ) {
@@ -181,7 +181,7 @@ sel_bool_try(const SelEdgeKey* ea, i64 na, const SelEdgeKey* eb, i64 nb, v2l o, 
     DArray<i64> starts = {};
     if ( result > 0 ) {
         i32* fill = (i32*)malloc(sizeof(i32) * (size_t)nvt);
-        if ( !fill ) { milton_die_gracefully("Cannot allocate selection area."); }
+        if ( !fill ) { milton_die_gracefully(loc(TXT_fatal_selection_area)); }
         memcpy(fill, offsets, sizeof(i32) * (size_t)nvt);
         for ( i64 e = 0; e < nk; ++e ) {
             adjacency[fill[kept.data[e].v0]++] = (i32)e;

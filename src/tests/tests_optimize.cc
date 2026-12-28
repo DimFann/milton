@@ -1,18 +1,18 @@
 static bool
 test_optimize()
 {
-    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) { return false; }
+    if ( !SDL_Init(SDL_INIT_VIDEO) ) { return false; }
 #if USE_GL_3_2
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     const int size = 320;
-    SDL_Window* window = SDL_CreateWindow("Optimize test", 0, 0, size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Optimize test", size, size, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = window ? SDL_GL_CreateContext(window) : NULL;
     if ( !context || !gl::load() ) {
         fprintf(stderr, "Cannot initialize optimize test OpenGL: %s\n", SDL_GetError());
-        if ( context ) { SDL_GL_DeleteContext(context); }
+        if ( context ) { SDL_GL_DestroyContext(context); }
         if ( window ) { SDL_DestroyWindow(window); }
         SDL_Quit();
         return false;
@@ -94,6 +94,26 @@ test_optimize()
         check(g_opt.phase == 3, "optimization completes");
     };
 
+    {
+        auto* target=milton.canvas->working_layer;
+        add(target,0,{1,0,0},1,15,{30,30},{90,30});
+        add(target,0,{1,0,0},1,15,{30,30},{90,30});
+        v2l a[]={{0,0},{500000,0},{500000,600000},{0,600000}};
+        v2l b[]={{600000,0},{900000,0},{900000,600000},{600000,600000}};
+        auto* left=stroke_mask_create(a,4);
+        auto* right=stroke_mask_create(b,4);
+        auto* empty=stroke_mask_chain(right,false,left);
+        for(auto* mask:{left,right,empty}) push(&milton.canvas->masks,mask);
+        get(&target->strokes,0)->mask=left;
+        get(&target->strokes,1)->mask=empty;
+        begin(OptScope_LAYER);
+        finish();
+        check(target->strokes.count==1 && get(&target->strokes,0)->mask==left,
+              "optimize removes only the copy with mutually disjoint masks");
+        opt_free(&g_opt);
+        reset_canvas();
+    }
+
     // Export through the normal compositor with a nonrectangular selection over three layers.
     view->scale = 256;
     add(milton.canvas->working_layer, 0, {1, 0, 0}, 1, 6, {40, 50}, {90, 50});
@@ -125,6 +145,7 @@ test_optimize()
           "canvas background fills blank pixels inside the selection");
     check(export_pixel(36, 36)[0] > 240 && export_pixel(36, 36)[3] == 255,
           "canvas background preserves selected paint");
+    check(test_export_tiles(&milton),"OpenGL tiled lasso export");
     const int custom_size = 93;
     u8 custom[custom_size * custom_size * 4] = {};
     check(gpu_render_image_to_buffer(&milton, custom, export_bounds, {custom_size, custom_size}, 1.0f, export_mask),
@@ -193,6 +214,20 @@ test_optimize()
         push(&milton.canvas->masks, chains[c]);
         Stroke* line = get(&milton.canvas->working_layer->strokes, 0);
         line->mask = chains[c];
+        if (c==2) for (int k=0;k<10;++k) {
+            line->mask=stroke_mask_chain(clip,false,line->mask);
+            push(&milton.canvas->masks,line->mask);
+        }
+        if (c==2) {
+            // Put a real diagonal of the fan across the GPU page break.
+            std::vector<v2l> large(RenderMask::page_size-1,clip->points[0]);
+            large.insert(large.end(),clip->points+1,clip->points+clip->count);
+            auto* head=stroke_mask_create(large.data(),(i32)large.size());
+            head->parent=line->mask;
+            head->depth=head->parent->depth+1;
+            push(&milton.canvas->masks,head);
+            line->mask=head;
+        }
         gpu_free_strokes(line, 1, renderer);
         render();
         for ( int p = 0; p < 3; ++p ) {
@@ -661,21 +696,21 @@ test_optimize()
     reset_canvas();
     layer = milton.canvas->working_layer;
     LayerGroup sibling = {}, parent = {}, child = {};
-    sibling.id = 1; sibling.alpha = 1; sibling.next = &parent;
-    parent.id = 2; parent.alpha = 1; parent.children = &child;
-    child.id = 3; child.alpha = 1;
+    sibling.id = 1; sibling.alpha = 1; sibling.next = &child;
+    parent.id = 3; parent.alpha = 1; parent.span = 1; child.next = &parent;
+    child.id = 2; child.alpha = 1;
     layer->groups = &sibling;
     auto add_group = [&](int group, u32 flags, int y) {
         add(layer, flags, {1, 0, 0}, 1, 4, {40, y}, {280, y});
         get(&layer->strokes, layer->strokes.count - 1)->group_id = group;
     };
     add_group(1, StrokeFlag_DISTANCE_TO_OPACITY, 80);
-    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 80);
-    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 160);
-    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
-    add_group(2, StrokeFlag_BLUR | StrokeFlag_DISTANCE_TO_OPACITY, 240);
-    add_group(2, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
-    add_group(3, StrokeFlag_DISTANCE_TO_OPACITY, 160);
+    add_group(3, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 80);
+    add_group(3, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 160);
+    add_group(3, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
+    add_group(3, StrokeFlag_BLUR | StrokeFlag_DISTANCE_TO_OPACITY, 240);
+    add_group(3, StrokeFlag_ERASER | StrokeFlag_DISTANCE_TO_OPACITY, 240);
+    add_group(2, StrokeFlag_DISTANCE_TO_OPACITY, 160);
     u8* group_before = (u8*)mlt_calloc(image_bytes * 3, 1, "Optimize group reference");
     u8* group_after = (u8*)mlt_calloc(image_bytes, 1, "Optimize group result");
     for ( int z = 0; z < 3; ++z ) {
@@ -727,11 +762,11 @@ test_optimize()
     layer = milton.canvas->working_layer;
     LayerGroup effect_parent = {}, effect_child = {};
     LayerEffect effect = {};
-    effect_parent.id = 1; effect_parent.alpha = 1; effect_parent.children = &effect_child;
-    effect_child.id = 2; effect_child.alpha = 1; effect_child.effects = &effect;
-    layer->groups = &effect_parent;
-    add_group(2, 0, 80);
-    add_group(1, StrokeFlag_ERASER, 240);
+    effect_parent.id = 2; effect_parent.alpha = 1; effect_parent.span = 1; effect_child.next = &effect_parent;
+    effect_child.id = 1; effect_child.alpha = 1; effect_child.effects = &effect;
+    layer->groups = &effect_child;
+    add_group(1, 0, 80);
+    add_group(2, StrokeFlag_ERASER, 240);
     begin(OptScope_LAYER);
     finish();
     check(g_opt.removed_erasers == 0 && layer->strokes.count == 2,
@@ -743,7 +778,8 @@ test_optimize()
     gpu_free_strokes(renderer, milton.canvas);
     gpu_release_data(renderer);
     arena_free(&milton.root_arena);
-    SDL_GL_DeleteContext(context);
+    passed=passed && test_mask_fill(window);
+    SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return passed;
@@ -752,6 +788,22 @@ test_optimize()
 extern "C" int
 main(int argc, char** argv)
 {
+    if (argc==2 && !strcmp(argv[1],"--generate-extended-benchmarks")) return generate_benchmark_canvases(true) ? 0 : 1;
+    if (argc==2 && !strcmp(argv[1],"--generate-benchmarks")) return generate_benchmark_canvases() ? 0 : 1;
+    if (argc == 2 && strcmp(argv[1],"--vulkan-only") == 0) {
+        return test_vulkan_presenter(false) ? 0 : 1;
+    }
+    if (argc == 2 && strcmp(argv[1],"--vulkan") == 0) {
+        return test_vulkan_presenter() ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--framework") == 0 ) {
+        bool ok = test_framework();
+        printf("Framework, MLTA, pen and localization %s\n", ok ? "passed" : "FAILED");
+        return ok ? 0 : 1;
+    }
+    if ( argc == 2 && strcmp(argv[1], "--shortcuts") == 0 ) {
+        return test_input_priority() ? 0 : 1;
+    }
     if ( argc == 2 && strcmp(argv[1], "--bristle") == 0 ) {
         return test_bristle() ? 0 : 1;
     }
@@ -791,6 +843,7 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--optimize") == 0 ) {
         return test_optimize() ? 0 : 1;
     }
+    if (argc==2 && !strcmp(argv[1],"--backend-switch")) return test_backend_switch() ? 0 : 1;
     if ( argc == 2 && strcmp(argv[1], "--flight-path") == 0 ) {
         return test_flight_path() ? 0 : 1;
     }
@@ -818,6 +871,16 @@ main(int argc, char** argv)
     if ( argc == 4 && strcmp(argv[1], "--profile-open-preview") == 0 ) {
         return test_profile_canvas(argv[2], false, false, false, false, nullptr, 0, false, argv[3]) ? 0 : 1;
     }
+    if (argc==4 && (!strcmp(argv[1],"--profile-live-left") || !strcmp(argv[1],"--profile-live-right")
+                    || !strcmp(argv[1],"--profile-fast-drag") || !strcmp(argv[1],"--profile-force-refresh")
+                    || !strcmp(argv[1],"--profile-edits") || !strcmp(argv[1],"--profile-geometry")))
+        return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[1]) ? 0 : 1;
+    if (argc==6 && !strcmp(argv[1],"--capture-parity"))
+        return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[4],argv[5]) ? 0 : 1;
+    if (argc==4 && !strcmp(argv[1],"--profile-navigation"))
+        return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],true) ? 0 : 1;
+    if (argc==4 && !strcmp(argv[1],"--profile-blur-zoom"))
+        return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2]) ? 0 : 1;
     if ( argc == 3 && strcmp(argv[1], "--profile-canvas") == 0 ) {
         return test_profile_canvas(argv[2]) ? 0 : 1;
     }
@@ -858,7 +921,7 @@ main(int argc, char** argv)
     }
 #if defined(_WIN32)
     if ( argc == 2 && strcmp(argv[1], "--tablet-focus") == 0 ) {
-        return test_windows_ink() ? 0 : 1;
+        return test_windows_ink() && test_native_pen_history() ? 0 : 1;
     }
     if ( argc == 2 && strcmp(argv[1], "--vram-stats") == 0 ) {
         return test_vram_stats() ? 0 : 1;
@@ -904,7 +967,7 @@ main(int argc, char** argv)
         return compatibility && persistence ? 0 : 1;
     }
 #if defined(_WIN32)
-    if ( !test_windows_ink() ) { return 1; }
+    if ( !test_windows_ink() || !test_native_pen_history() ) { return 1; }
 #endif
     if ( !test_picker_slider_input() ) { return 1; }
     if ( !test_hud_picker() ) { return 1; }

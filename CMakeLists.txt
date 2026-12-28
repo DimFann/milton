@@ -1,158 +1,73 @@
-cmake_minimum_required(VERSION 3.1)
-project(Milton)
-
+cmake_minimum_required(VERSION 3.20)
+project(Milton LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(verify_deps "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/dependencies.py")
+execute_process(COMMAND ${verify_deps} COMMAND_ERROR_IS_FATAL ANY)
+add_custom_target(verify_vendor COMMAND ${verify_deps} VERBATIM)
+set(vendor "${PROJECT_SOURCE_DIR}/build/vendor")
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_X11_XSCRNSAVER OFF CACHE BOOL "")
+set(SDL_X11_XTEST OFF CACHE BOOL "")
+file(READ "${PROJECT_SOURCE_DIR}/dependencies.lock.json" pins)
+foreach(dep SDL3 imgui)
+  string(JSON hash GET "${pins}" ${dep} sha256)
+  string(SUBSTRING "${hash}" 0 12 prefix)
+  set(${dep}_source "${vendor}/${dep}-${prefix}")
+endforeach()
+add_subdirectory("${SDL3_source}" sdl EXCLUDE_FROM_ALL)
+add_dependencies(SDL3-static verify_vendor)
+add_subdirectory(src/framework)
+add_executable(minimal_canvas EXCLUDE_FROM_ALL examples/minimal_canvas.cc)
+target_link_libraries(minimal_canvas PRIVATE mlt::sdl3)
+add_executable(tablet_inspector EXCLUDE_FROM_ALL examples/tablet_inspector.cc)
+target_link_libraries(tablet_inspector PRIVATE mlt::sdl3)
+set(ui "${imgui_source}")
+add_library(milton_imgui STATIC
+  ${ui}/imgui.cpp ${ui}/imgui_draw.cpp ${ui}/imgui_tables.cpp ${ui}/imgui_widgets.cpp
+  ${ui}/backends/imgui_impl_sdl3.cpp ${ui}/backends/imgui_impl_sdlrenderer3.cpp ${ui}/backends/imgui_impl_opengl3.cpp)
+target_include_directories(milton_imgui PUBLIC ${ui} ${ui}/backends)
+target_link_libraries(milton_imgui PUBLIC SDL3::SDL3-static)
+add_dependencies(milton_imgui verify_vendor)
+add_executable(shadergen src/shadergen.cc)
+file(GLOB_RECURSE shaders CONFIGURE_DEPENDS src/shaders/*.glsl src/shaders/compute/*.spv third_party/*.glsl icons/*.png patterns/*.spkl resources/milton_icon_stroke.png)
+add_custom_command(OUTPUT ${PROJECT_SOURCE_DIR}/src/shaders.gen.h ${PROJECT_SOURCE_DIR}/src/icons.gen.h
+  COMMAND shadergen WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} DEPENDS shadergen ${shaders})
+add_custom_target(assets DEPENDS ${PROJECT_SOURCE_DIR}/src/shaders.gen.h ${PROJECT_SOURCE_DIR}/src/icons.gen.h)
+add_executable(Milton WIN32 src/unity.cc)
+add_executable(milton_tests EXCLUDE_FROM_ALL src/unity_tests.cc)
 if(WIN32)
-  set(DIRECTX 0)
-endif()
-
-
-add_executable(shadergen
-  src/shadergen.cc
-)
-
-set(SDL2DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL2-2.0.8)
-
-FILE (GLOB_RECURSE ShaderSources src/shaders/*.glsl third_party/*.glsl icons/*.png patterns/*.png patterns/*.spkl resources/milton_icon_stroke.png)
-
-add_executable(Milton WIN32 MACOSX_BUNDLE
-  src/unity.cc
-  src/shaders.gen.h
-  src/icons.gen.h
-)
-
-target_include_directories(Milton PRIVATE
-  src
-  src/app
-  src/canvas
-  src/persistence
-  src/platform
-  src/render
-  src/support
-  src/ui
-  third_party
-  third_party/imgui
-)
-
-# Handle various switches, build types etc.
-
-## Default build type to Release
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE "Release")
-endif()
-
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-  add_definitions(-DMILTON_DEBUG=1)
-elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
-  add_definitions(-DMILTON_DEBUG=0)
+  target_sources(Milton PRIVATE Milton.rc)
 else()
-  message(FATAL_ERROR "Unknown build type: ${CMAKE_BUILD_TYPE}. Supported build types: Release, Debug.")
-endif()
-
-set(CMAKE_CXX_FLAGS_DEBUG "-g")
-set(CMAKE_CXX_FLAGS_RELEASE "-O3")
-
-message(STATUS "Building ${CMAKE_BUILD_TYPE}")
-
-if(UNIX)
-  set(UnixCFlags
-    -std=c++14
-    -Wno-missing-braces
-    -Wno-unused-function
-    -Wno-unused-variable
-    -Wno-unused-result
-    -Wno-write-strings
-    -Wno-c++11-compat-deprecated-writable-strings
-    -Wno-null-dereference
-    -Wno-format
-    -fno-strict-aliasing
-    -fno-omit-frame-pointer
-    -Wno-extern-c-compat
-    #-Werror
-    )
-  if (APPLE)
-      set(UnixCFlags "${UnixCFlags}" -ObjC++)
-  endif()
-
-  target_compile_options(shadergen PRIVATE
-    ${UnixCFlags})
-  target_compile_options(Milton PRIVATE
-    ${UnixCFlags})
-endif()
-
-if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
-
-  find_package(OpenGL REQUIRED)
-  find_package(GTK2 2.6 REQUIRED gtk)
+  find_package(GTK2 REQUIRED gtk)
   find_package(X11 REQUIRED)
-  find_library(XINPUT_LIBRARY libXi.so)
-  find_package(Threads REQUIRED)
-
-  if(XINPUT_LIBRARY STREQUAL "XINPUT_LIBRARY-NOTFOUND")
-      message(FATAL_ERROR "Could not find libXi.so")
-  endif()
-
-  if(NOT OPENGL_FOUND)
-      message(FATAL_ERROR "Could not find OpenGl libraries")
-  endif()
-
-  if(NOT GTK2_FOUND)
-    message(FATAL_ERROR "Could not find GTK2.8 libraries")
-  endif()
-
-  if(NOT X11_FOUND)
-    message(FATAL_ERROR "Could not find X11 libraries")
-  endif()
-
-  target_include_directories(Milton PRIVATE
-    ${GTK2_INCLUDE_DIRS}
-    ${X11_INCLUDE_DIR}
-    ${SDL2DIR}/build/linux64/include/SDL2
-    ${OPENGL_INCLUDE_DIR}
-  )
-
-  target_link_libraries(Milton
-    ${GTK2_LIBRARIES}
-    ${X11_LIBRARIES}
-    ${OPENGL_LIBRARIES}
-    ${XINPUT_LIBRARY}
-    ${SDL2DIR}/build/linux64/lib/libSDL2maind.a
-    ${SDL2DIR}/build/linux64/lib/libSDL2d.a
-    ${CMAKE_THREAD_LIBS_INIT}
-    ${CMAKE_DL_LIBS}
-    )
-
-else()
-  add_subdirectory(${SDL2DIR})
-  target_link_libraries(Milton SDL2-static)
 endif()
-
-if(APPLE)
-  target_link_libraries(Milton
-    "-framework OpenGL"
-  )
-endif()
-
-
-if(WIN32 OR APPLE)
-  target_include_directories(Milton PRIVATE
-    ${SDL2DIR}/include
-  )
-endif()
-
-add_custom_command(TARGET Milton POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy
-    ${CMAKE_CURRENT_LIST_DIR}/resources/milton_icon.ico
-    ${CMAKE_CURRENT_LIST_DIR}/resources/Carlito.ttf
-    ${CMAKE_CURRENT_LIST_DIR}/resources/Carlito.LICENSE
-    $<TARGET_FILE_DIR:Milton>
-)
-
-add_dependencies(Milton shadergen)
-
-
-add_custom_command(
-  COMMAND $<TARGET_FILE:shadergen>
-  WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
-  DEPENDS ${ShaderSources}
-  OUTPUT src/shaders.gen.h src/icons.gen.h
-)
+# Refresh release documents even when the executable does not need relinking.
+foreach(document LICENSE.txt THIRD_PARTY_NOTICES.txt CREDITS.md)
+  configure_file("${PROJECT_SOURCE_DIR}/${document}" "${PROJECT_SOURCE_DIR}/build/${document}" COPYONLY)
+endforeach()
+foreach(app Milton milton_tests)
+  add_dependencies(${app} assets)
+  target_include_directories(${app} PRIVATE src src/app src/canvas src/persistence src/platform src/render src/support src/ui third_party)
+  target_link_libraries(${app} PRIVATE milton_imgui mlt::sdl3)
+  target_compile_definitions(${app} PRIVATE MILTON_DEBUG=$<CONFIG:Debug>)
+  if(WIN32)
+    set_target_properties(${app} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/build/$<0:unused>")
+    target_link_libraries(${app} PRIVATE oleaut32 dxgi pdh psapi)
+    target_compile_options(${app} PRIVATE /Zi /utf-8)
+    target_link_options(${app} PRIVATE /DEBUG)
+  else()
+    target_include_directories(${app} PRIVATE ${GTK2_INCLUDE_DIRS} ${X11_INCLUDE_DIR})
+    target_link_libraries(${app} PRIVATE ${GTK2_LIBRARIES} X11::X11 X11::Xi)
+    target_compile_options(${app} PRIVATE -Wno-write-strings -fno-strict-aliasing)
+  endif()
+  add_custom_command(TARGET ${app} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy
+    ${PROJECT_SOURCE_DIR}/resources/milton_icon.ico ${PROJECT_SOURCE_DIR}/resources/Carlito.ttf
+    ${PROJECT_SOURCE_DIR}/resources/Carlito.LICENSE $<TARGET_FILE_DIR:${app}>)
+endforeach()

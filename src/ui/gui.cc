@@ -1,5 +1,7 @@
 // Unity fragment group; keep includes in this order.
 #include "gui_docking.cc"
+#include "render/vulkan_present.cc"
+#include "gui_sdl_picker.cc"
 #include "gui_widgets.cc"
 #include "gui_perspective.cc"
 #include "gui_brush_previews.cc"
@@ -8,6 +10,7 @@
 #include "gui_layers_bindings.cc"
 #include "gui_tools.cc"
 #include "gui_menu.cc"
+#include "persistence/startup_preferences.h"
 #include "gui_settings.cc"
 #include "gui_export.cc"
 #include "gui_main.cc"
