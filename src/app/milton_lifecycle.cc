@@ -108,8 +108,9 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
     init_view(milton->view, milton_default_background_color(milton->settings), width, height, milton_initial_scale(milton));
     gui_anchor_picker_top_right(milton->gui, width);
     if ( init_graphics ) {
-        gpu_init(milton->renderer, milton->view, &milton->gui->picker,
-                 milton->settings->high_precision_canvas != 0);
+        if (!gpu_init(milton->renderer, milton->view, &milton->gui->picker,
+                      milton->settings->high_precision_canvas != 0))
+            milton_die_gracefully(loc(TXT_fatal_shader));
     }
 
     if (init_graphics) { gpu_update_background(milton->renderer, milton->view->background_color); }

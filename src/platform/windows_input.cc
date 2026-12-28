@@ -46,26 +46,24 @@ GET_DPI_FOR_MONITOR_PROC( GetDpiForMonitorStub )
 void
 platform_init(PlatformState* platform, SDL_Window* window)
 {
-    platform->specific = (PlatformSpecific*)platform_allocate(sizeof(PlatformSpecific));
-    platform->specific->win_dpi_api = (WinDpiApi*)mlt_calloc(1, sizeof(WinDpiApi), "Setup");
-    win_load_dpi_api(platform->specific->win_dpi_api);
-
-    platform->specific->win_dpi_api->SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
-
+    bool startup = !platform->specific;
+    if (startup) {
+        platform->specific = (PlatformSpecific*)platform_allocate(sizeof(PlatformSpecific));
+        platform->specific->win_dpi_api = (WinDpiApi*)mlt_calloc(1, sizeof(WinDpiApi), "Setup");
+        win_load_dpi_api(platform->specific->win_dpi_api);
+        platform->specific->win_dpi_api->SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+    }
 
     // Handle the case where the window was too big for the screen.
     HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
     g_win32_window = hwnd;
-    // TODO: Fullscreen
-    // if (!is_fullscreen) {
-    {
+    platform->specific->hwnd = hwnd;
+    if (startup) {
         RECT res_rect;
         RECT win_rect;
         HWND dhwnd = GetDesktopWindow();
         GetWindowRect(dhwnd, &res_rect);
         GetClientRect(hwnd, &win_rect);
-
-        platform->specific->hwnd = hwnd;
 
         i32 snap_threshold = 300;
         if (win_rect.right != platform->width
@@ -105,6 +103,8 @@ void
 platform_deinit(PlatformState* platform)
 {
     ink_deinit();
+    wintab_active = false;
+    if (platform->legacy_tablet) SDL_FlushEvent(platform->legacy_event);
     pen_history_deinit(platform);
     EasyTab_Unload();
     g_win32_window = NULL;

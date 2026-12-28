@@ -149,44 +149,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
         SDL_SetWindowPosition(window, min(max(0, x), platform.width - pixel_padding), min(max(pixel_padding, y), platform.height  - pixel_padding));
     }
 
-    // ImGui setup
-    {
-        milton_log("ImGUI setup\n");
-        ImGuiIO& io = ImGui::GetIO();
-        io.IniFilename = NULL;  // Don't save any imgui.ini file
-        gui_load_icons();
-        PATH_CHAR fname[MAX_PATH] = TO_PATH_STR("Carlito.ttf");
-        platform_fname_at_exe(fname, MAX_PATH);
-        FILE* fd = platform_fopen(fname, TO_PATH_STR("rb"));
-
-        if ( fd ) {
-            size_t  ttf_sz = 0;
-            void*   ttf_data = NULL;
-            //ImFont* im_font =  io.Fonts->ImFontAtlas::AddFontFromFileTTF("carlito.ttf", 14);
-            // Load file to memory
-            if ( fseek(fd, 0, SEEK_END) == 0 ) {
-                long ttf_sz_long = ftell(fd);
-                if ( ttf_sz_long != -1 ) {
-                    ttf_sz = (size_t)ttf_sz_long;
-                    if ( fseek(fd, 0, SEEK_SET) == 0 ) {
-                        ttf_data = ImGui::MemAlloc(ttf_sz);
-                        if ( ttf_data ) {
-                            if ( fread(ttf_data, 1, ttf_sz, fd) == ttf_sz ) {
-                                ImFont* im_font = io.Fonts->ImFontAtlas::AddFontFromMemoryTTF(ttf_data, (int)ttf_sz, int(14*platform.ui_scale));
-                            }
-                            else {
-                                milton_log("WARNING: Error reading TTF file\n");
-                            }
-                        }
-                        else {
-                            milton_log("WARNING: could not allocate data for font!\n");
-                        }
-                    }
-                }
-            }
-            fclose(fd);
-        }
-    }
+    setup_editor_ui(platform);
     // Initialize system cursors
     {
         platform.cursor_default   = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
@@ -726,6 +689,17 @@ milton_main(bool is_fullscreen, char* file_to_open)
             pending_image={};
             platform.force_next_frame=true;
             milton->render_settings.do_full_redraw=true;
+        }
+
+        auto& graphics=milton->gui->backend;
+        if (graphics.switch_queued && !platform.should_quit && !milton->flight_video->active
+            && !milton->working_stroke.num_points && !liquefy_active(milton)
+            && platform.width>0 && platform.height>0) {
+            graphics.switch_queued=false;
+            auto error=switch_editor_backend(milton,presentation,platform,save_backend_preference);
+            window=platform.window;
+            if (error!=TXT_Count) platform_dialog(loc(error),loc(TXT_settings));
+            platform.force_next_frame=true;
         }
 
         platform_event_tick();

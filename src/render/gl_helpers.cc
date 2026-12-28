@@ -170,10 +170,6 @@ compile_shader (const char* in_src, GLuint type, char* config, char* variation_c
         gl::log("Shader compilation info. \n    ---- Info log:\n");
         gl::log(log);
 
-        if ( !res ) {
-            milton_die_gracefully(loc(TXT_fatal_shader));
-        }
-
         mlt_free(log, "Strings");
     }
     return obj;
@@ -192,12 +188,12 @@ compile_shader (const char* in_src, GLuint type, char* config, char* variation_c
 #define glUseProgramObjectARB glUseProgram
 #endif
 
-void
+bool
 link_program (GLuint obj, GLuint shaders[], int64_t num_shaders)
 {
-    mlt_assert(glIsProgram (obj));
+    if (!glIsProgram(obj)) return false;
     for ( int i = 0; i < num_shaders; ++i ) {
-        mlt_assert(glIsShader(shaders[i]));
+        if (!glIsShader(shaders[i])) return false;
 
         glAttachShader(obj, shaders[i]);
     }
@@ -210,15 +206,17 @@ link_program (GLuint obj, GLuint shaders[], int64_t num_shaders)
         gl::log("ERROR: program did not link.\n");
         GLint len;
         glGetProgramiv(obj, GL_INFO_LOG_LENGTH, &len);
+        if (len<=0) return false;
         GLsizei written_len;
         char* log = (char*)mlt_calloc(1, (size_t)len, "Strings");
         glGetProgramInfoLog(obj, (GLsizei)len, &written_len, (GLchar*)log);
         //glGetInfoLog(obj, (GLsizei)len, &written_len, log);
         gl::log(log);
         mlt_free(log, "Strings");
-        mlt_assert(!"program linking error");
+        return false;
     }
     glValidateProgram(obj);
+    return true;
 }
 #if defined(__MACH__)
 #undef glGetObjectParameterivARB

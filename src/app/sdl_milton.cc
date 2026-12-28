@@ -2,4 +2,5 @@
 #include "input/legacy_tablet.h"
 #include "sdl_events.cc"
 #include "image_export.cc"
+#include "backend_switch.cc"
 #include "sdl_lifecycle.cc"

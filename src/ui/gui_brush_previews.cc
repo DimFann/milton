@@ -61,19 +61,20 @@ gui_stamp_coverage(const NamedBrushPreset& p, f32 x, f32 y)
     return (expf(-4.0f*t*t) - cutoff) / (1.0f - cutoff);
 }
 
+struct GuiStamp {
+    GLuint texture;
+    i32 shape;
+    f32 aspect, corner, hardness;
+    SpeckleMap bristles;
+};
+static GuiStamp gui_stamps[MAX_BRUSH_PRESETS] = {};
+
 static GLuint
 gui_stamp_texture(int index, const NamedBrushPreset& p)
 {
     // Reuse each library slot even after a preset is overwritten or removed.
     // Angle and opacity are applied at draw time.
-    struct Stamp {
-        GLuint texture;
-        i32 shape;
-        f32 aspect, corner, hardness;
-        SpeckleMap bristles;
-    };
-    static Stamp stamps[MAX_BRUSH_PRESETS] = {};
-    Stamp& stamp = stamps[index];
+    GuiStamp& stamp = gui_stamps[index];
     if ( stamp.texture && stamp.shape == p.shape && stamp.aspect == p.shape_aspect
          && stamp.corner == p.corner_radius && stamp.hardness == p.hardness
          && (p.shape != BrushShape_BRISTLE || speckle_map_equal(stamp.bristles, p.bristles)) ) {

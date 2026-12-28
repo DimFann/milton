@@ -21,10 +21,10 @@ gpu_supports_high_precision_canvas()
     return true;
 }
 
-b32
-gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_precision_canvas)
+static b32
+gpu_init_device(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_precision_canvas, bool vulkan)
 {
-    if (vulkan_presenter.renderer) {
+    if (vulkan) {
         r->portable_canvas = true;
         auto* device = vulkan_presenter.device();
         r->portable_precision = high_precision_canvas && device && SDL_GPUTextureSupportsFormat(device,
@@ -68,7 +68,6 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
     }
     // Normalized 16-bit storage keeps the existing clamping and premultiplied blend behavior.
     r->color_format = high_precision_canvas ? GL_RGBA16 : GL_RGBA8;
-    bool result = true;
 
     // Create a single VAO and bind it.
     #if USE_GL_3_2
@@ -133,7 +132,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         objs[0] = gl::compile_shader(g_quad_v, GL_VERTEX_SHADER);
         objs[1] = gl::compile_shader(g_quad_f, GL_FRAGMENT_SHADER);
         r->quad_program = glCreateProgram();
-        gl::link_program(r->quad_program, objs, array_count(objs));
+        if (!gl::link_program(r->quad_program, objs, array_count(objs))) return false;
     }
 
     GLuint stroke_vs = gl::compile_shader(g_stroke_raster_v, GL_VERTEX_SHADER);
@@ -164,7 +163,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
 
         r->stroke_program = glCreateProgram();
 
-        gl::link_program(r->stroke_program, objs, array_count(objs));
+        if (!gl::link_program(r->stroke_program, objs, array_count(objs))) return false;
     }
     // Stroke eraser
     {
@@ -173,7 +172,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         objs[1] = gl::compile_shader(g_stroke_eraser_f, GL_FRAGMENT_SHADER);
 
         r->stroke_eraser_program = glCreateProgram();
-        gl::link_program(r->stroke_eraser_program, objs, array_count(objs));
+        if (!gl::link_program(r->stroke_eraser_program, objs, array_count(objs))) return false;
 
         gl::set_uniform_i(r->stroke_eraser_program, "u_info", 1);
     }
@@ -198,7 +197,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
     {
         GLuint objs[] = {stroke_vs, gl::compile_shader(g_stroke_info_f, GL_FRAGMENT_SHADER, info_config)};
         r->stroke_info_program = glCreateProgram();
-        gl::link_program(r->stroke_info_program, objs, array_count(objs));
+        if (!gl::link_program(r->stroke_info_program, objs, array_count(objs))) return false;
     }
     if ( instancing ) {
         snprintf(batch_config, sizeof(batch_config), "#define TIP_BATCH %d\n", r->batch_capacity);
@@ -207,7 +206,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
             gl::compile_shader(g_stroke_info_f, GL_FRAGMENT_SHADER, info_config, batch_config)
         };
         r->batch_program = glCreateProgram();
-        gl::link_program(r->batch_program, shaders, array_count(shaders));
+        if (!gl::link_program(r->batch_program, shaders, array_count(shaders))) return false;
         cache_stroke_shader_locations(r->batch_program, &r->batch_locations);
         r->batch_tips = glGetUniformLocation(r->batch_program, "u_tips");
         r->batch_shapes = glGetUniformLocation(r->batch_program, "u_shapes");
@@ -223,13 +222,13 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         r->stroke_fill_program_pressure_distance = glCreateProgram();
 
         objs[1] = gl::compile_shader(g_stroke_fill_f, GL_FRAGMENT_SHADER);
-        gl::link_program(r->stroke_fill_program_pressure, objs, array_count(objs));
+        if (!gl::link_program(r->stroke_fill_program_pressure, objs, array_count(objs))) return false;
 
         objs[1] = gl::compile_shader(g_stroke_fill_f, GL_FRAGMENT_SHADER, "", "#define DISTANCE_TO_OPACITY 1\n#define PRESSURE_TO_OPACITY 0\n");
-        gl::link_program(r->stroke_fill_program_distance, objs, array_count(objs));
+        if (!gl::link_program(r->stroke_fill_program_distance, objs, array_count(objs))) return false;
 
         objs[1] = gl::compile_shader(g_stroke_fill_f, GL_FRAGMENT_SHADER, "", "#define DISTANCE_TO_OPACITY 1\n");
-        gl::link_program(r->stroke_fill_program_pressure_distance, objs, array_count(objs));
+        if (!gl::link_program(r->stroke_fill_program_pressure_distance, objs, array_count(objs))) return false;
 
         GLuint ps[] = {
             r->stroke_fill_program_pressure,
@@ -247,7 +246,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         objs[1] = gl::compile_shader(g_stroke_clear_f, GL_FRAGMENT_SHADER);
 
         r->stroke_clear_program = glCreateProgram();
-        gl::link_program(r->stroke_clear_program, objs, array_count(objs));
+        if (!gl::link_program(r->stroke_clear_program, objs, array_count(objs))) return false;
     }
     {  // Color picker program
         r->picker_program = glCreateProgram();
@@ -256,7 +255,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         // g_picker_* generated by shadergen.cc
         objs[0] = gl::compile_shader(g_picker_v, GL_VERTEX_SHADER);
         objs[1] = gl::compile_shader(g_picker_f, GL_FRAGMENT_SHADER);
-        gl::link_program(r->picker_program, objs, array_count(objs));
+        if (!gl::link_program(r->picker_program, objs, array_count(objs))) return false;
         gl::set_uniform_i(r->picker_program, "u_canvas", 0);
 
         // The HUD gets its own shader objects because release deletes each program's attached shaders.
@@ -264,7 +263,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         GLuint hud_objs[2] = {};
         hud_objs[0] = gl::compile_shader(g_picker_v, GL_VERTEX_SHADER);
         hud_objs[1] = gl::compile_shader(g_picker_f, GL_FRAGMENT_SHADER);
-        gl::link_program(r->hud_picker_program, hud_objs, array_count(hud_objs));
+        if (!gl::link_program(r->hud_picker_program, hud_objs, array_count(hud_objs))) return false;
     }
     {  // Layer blend program
         r->layer_blend_program = glCreateProgram();
@@ -272,7 +271,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
 
         objs[0] = gl::compile_shader(g_layer_blend_v, GL_VERTEX_SHADER);
         objs[1] = gl::compile_shader(g_layer_blend_f, GL_FRAGMENT_SHADER);
-        gl::link_program(r->layer_blend_program, objs, array_count(objs));
+        if (!gl::link_program(r->layer_blend_program, objs, array_count(objs))) return false;
         gl::set_uniform_i(r->layer_blend_program, "u_canvas", 0);
     }
     {  // Brush outline program
@@ -281,7 +280,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         objs[0] = gl::compile_shader(g_outline_v, GL_VERTEX_SHADER);
         objs[1] = gl::compile_shader(g_outline_f, GL_FRAGMENT_SHADER);
 
-        gl::link_program(r->outline_program, objs, array_count(objs));
+        if (!gl::link_program(r->outline_program, objs, array_count(objs))) return false;
     }
     {  // Exporter program
         r->exporter_program = glCreateProgram();
@@ -290,7 +289,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         objs[0] = gl::compile_shader(g_simple_v, GL_VERTEX_SHADER);
         objs[1] = gl::compile_shader(g_exporter_rect_f, GL_FRAGMENT_SHADER);
 
-        gl::link_program(r->exporter_program, objs, array_count(objs));
+        if (!gl::link_program(r->exporter_program, objs, array_count(objs))) return false;
         gl::set_uniform_i(r->exporter_program, "u_canvas", 0);
     }
     {
@@ -299,7 +298,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         objs[0] = gl::compile_shader(g_simple_v, GL_VERTEX_SHADER);
         objs[1] = gl::compile_shader(g_texture_fill_f, GL_FRAGMENT_SHADER);
 
-        gl::link_program(r->texture_fill_program, objs, array_count(objs));
+        if (!gl::link_program(r->texture_fill_program, objs, array_count(objs))) return false;
         gl::set_uniform_i(r->texture_fill_program, "u_canvas", 0);
     }
     {
@@ -308,7 +307,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         objs[0] = gl::compile_shader(g_simple_v, GL_VERTEX_SHADER);
         objs[1] = gl::compile_shader(g_postproc_f, GL_FRAGMENT_SHADER);
 
-        gl::link_program(r->postproc_program, objs, array_count(objs));
+        if (!gl::link_program(r->postproc_program, objs, array_count(objs))) return false;
         gl::set_uniform_i(r->postproc_program, "u_canvas", 0);
         gl::set_uniform_i(r->postproc_program, "u_dither_output", high_precision_canvas);
     }
@@ -317,7 +316,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         GLuint objs[2] = {};
         objs[0] = gl::compile_shader(g_simple_v, GL_VERTEX_SHADER);
         objs[1] = gl::compile_shader(g_blur_f, GL_FRAGMENT_SHADER);
-        gl::link_program(r->blur_program, objs, array_count(objs));
+        if (!gl::link_program(r->blur_program, objs, array_count(objs))) return false;
         gl::set_uniform_i(r->blur_program, "u_canvas", 0);
     }
     {
@@ -326,7 +325,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         if ( instancing ) { composite_config = batch_config; }
         GLuint objs[] = { gl::compile_shader(g_simple_v, GL_VERTEX_SHADER),
                           gl::compile_shader(g_blur_brush_f, GL_FRAGMENT_SHADER, composite_config) };
-        gl::link_program(r->blur_brush_program, objs, array_count(objs));
+        if (!gl::link_program(r->blur_brush_program, objs, array_count(objs))) return false;
         gl::set_uniform_i(r->blur_brush_program, "u_canvas", 0);
         gl::set_uniform_i(r->blur_brush_program, "u_blurred", 1);
         gl::set_uniform_i(r->blur_brush_program, "u_mask", 2);
@@ -340,7 +339,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         GLuint program = r->spectral_blur_program = glCreateProgram();
         GLuint objs[] = { gl::compile_shader(g_simple_v, GL_VERTEX_SHADER),
                           gl::compile_shader(g_spectral_blur_f, GL_FRAGMENT_SHADER) };
-        gl::link_program(program, objs, array_count(objs));
+        if (!gl::link_program(program, objs, array_count(objs))) return false;
         gl::set_uniform_i(program, "u_canvas", 0);
         gl::set_uniform_i(program, "u_absorption0", 1);
         gl::set_uniform_i(program, "u_mask", 2);
@@ -355,7 +354,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
         objs[0] = gl::compile_shader(g_simple_v, GL_VERTEX_SHADER);
         objs[1] = gl::compile_shader(g_simple_f, GL_FRAGMENT_SHADER);
 
-        gl::link_program(r->simple_program, objs, array_count(objs));
+        if (!gl::link_program(r->simple_program, objs, array_count(objs))) return false;
     }
 #endif
 
@@ -397,7 +396,13 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_prec
     if ( picker ) { gpu_update_picker(r, picker); }
     r->width = r->allocated_width = view->screen_size.w;
     r->height = r->allocated_height = view->screen_size.h;
-    return result;
+    return true;
+}
+
+b32
+gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker, bool high_precision_canvas)
+{
+    return gpu_init_device(r,view,picker,high_precision_canvas,vulkan_presenter.renderer!=nullptr);
 }
 
 void

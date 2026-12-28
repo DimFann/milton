@@ -32,9 +32,9 @@ and Milton support OpenGL and Vulkan.
 ## Choosing a graphics backend
 
 In **Settings → Rendering → Graphics backend**, choose OpenGL (the default)
-or Vulkan, click **OK** and restart Milton. Settings shows the active
-backend. If Vulkan initialization fails, Milton uses OpenGL for the session
-and keeps your preference. Set `MILTON_RENDERER=opengl` or
+or Vulkan and click **OK**. Milton briefly replaces the window and keeps
+your open canvas, unsaved edits and undo history. If the switch fails,
+the previous backend stays active. Set `MILTON_RENDERER=opengl` or
 `MILTON_RENDERER=vulkan` to override the saved choice at launch.
 
 Both backends open and save MLT files. Vulkan runs without OpenGL and

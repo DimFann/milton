@@ -3,11 +3,12 @@
 #include "integration/sdl3/backend.h"
 #include <initializer_list>
 
-// A running session never changes its graphics device when preferences change.
+// Switch only after Settings is confirmed and its last frame has been presented.
 struct BackendSettings {
     using Backend = mlt::GraphicsBackend;
     Backend saved, pending, requested, active;
     bool overridden;
+    bool switch_queued = false;
 
     static BackendSettings startup(Backend preference, const char* override_name)
     {
@@ -23,7 +24,7 @@ struct BackendSettings {
     }
 
     bool fallback() const { return active != requested; }
-    bool needs_restart() const { return !overridden && pending != active && pending != requested; }
+    bool needs_switch() const { return !overridden && pending != active && pending != requested; }
     void cancel() { pending = saved; }
 
     template<class Save> bool apply(Save save)

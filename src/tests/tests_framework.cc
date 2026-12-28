@@ -66,23 +66,23 @@ static bool test_backend_settings()
     if (!ok) return false;
 
     auto state = BackendSettings::startup(Backend::OpenGL,nullptr);
-    if (state.fallback() || state.needs_restart() || state.overridden) return false;
+    if (state.fallback() || state.needs_switch() || state.overridden) return false;
     state.pending = Backend::Vulkan;
-    if (!state.needs_restart() || state.apply([](Backend){ return false; })
+    if (!state.needs_switch() || state.apply([](Backend){ return false; })
         || state.saved != Backend::OpenGL || state.active != Backend::OpenGL) return false;
     state.cancel();
-    if (state.needs_restart() || state.pending != Backend::OpenGL) return false;
+    if (state.needs_switch() || state.pending != Backend::OpenGL) return false;
     state.pending = Backend::Vulkan;
     Backend disk = Backend::OpenGL;
     if (!state.apply([&](Backend b){ disk = b; return true; })
-        || !state.needs_restart() || state.active != Backend::OpenGL) return false;
+        || !state.needs_switch() || state.active != Backend::OpenGL) return false;
     auto next = BackendSettings::startup(disk,"unknown");
-    if (next.active != Backend::Vulkan || next.needs_restart() || next.overridden) return false;
+    if (next.active != Backend::Vulkan || next.needs_switch() || next.overridden) return false;
     next.active = Backend::OpenGL;
-    if (!next.fallback() || next.saved != Backend::Vulkan || next.needs_restart()) return false;
+    if (!next.fallback() || next.saved != Backend::Vulkan || next.needs_switch()) return false;
     auto forced = BackendSettings::startup(disk,"OpenGL");
     return forced.overridden && forced.active == Backend::OpenGL && forced.saved == Backend::Vulkan
-        && !forced.fallback() && !forced.needs_restart();
+        && !forced.fallback() && !forced.needs_switch();
 }
 
 static bool test_framework()

@@ -131,8 +131,13 @@ gpu_begin_open_preview(RenderBackend* r, const CanvasView& view, v2i saved_size,
         GLuint shaders[] = {gl::compile_shader(g_simple_v, GL_VERTEX_SHADER),
                             gl::compile_shader(g_open_preview_f, GL_FRAGMENT_SHADER)};
         p.program = glCreateProgram();
-        gl::link_program(p.program, shaders, array_count(shaders));
+        bool linked=gl::link_program(p.program, shaders, array_count(shaders));
         for ( GLuint shader : shaders ) { glDeleteShader(shader); }
+        if (!linked) {
+            glDeleteProgram(p.program);
+            p.program=0;
+            return;
+        }
         gl::set_uniform_i(p.program, "u_preview", 0);
         gl::set_uniform_i(p.program, "u_icon", 1);
         p.icon = open_preview_icon();

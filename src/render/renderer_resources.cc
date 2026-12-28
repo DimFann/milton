@@ -492,13 +492,19 @@ get_render_element(RenderHandle handle)
     return e;
 }
 
+static void
+gpu_default_budgets(RenderBackend* p)
+{
+    p->stroke_budget = 128ULL * 1024 * 1024;
+    p->minimum_open_animation = true;
+    p->navigation_cache_budget = 512ULL * 1024 * 1024;
+}
+
 RenderBackend*
 gpu_allocate_render_backend(Arena* arena)
 {
     RenderBackend* p = arena_alloc_elem(arena, RenderBackend);
-    p->stroke_budget = 128ULL * 1024 * 1024;
-    p->minimum_open_animation = true;
-    p->navigation_cache_budget = 512ULL * 1024 * 1024;
+    gpu_default_budgets(p);
     return p;
 }
 

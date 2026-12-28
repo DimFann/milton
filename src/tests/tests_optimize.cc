@@ -843,6 +843,7 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--optimize") == 0 ) {
         return test_optimize() ? 0 : 1;
     }
+    if (argc==2 && !strcmp(argv[1],"--backend-switch")) return test_backend_switch() ? 0 : 1;
     if ( argc == 2 && strcmp(argv[1], "--flight-path") == 0 ) {
         return test_flight_path() ? 0 : 1;
     }

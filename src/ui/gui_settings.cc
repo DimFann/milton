@@ -17,7 +17,7 @@ static void gui_backend_settings(BackendSettings& backend)
     if (backend.overridden)
         ImGui::TextWrapped(loc(TXT_backend_override),mlt::backend_name(backend.requested));
     if (backend.fallback()) ImGui::TextWrapped("%s",loc(TXT_backend_fallback));
-    if (backend.needs_restart()) ImGui::TextWrapped("%s",loc(TXT_backend_restart));
+    if (backend.needs_switch()) ImGui::TextWrapped("%s",loc(TXT_backend_switch));
     if (backend.pending == Backend::Vulkan) ImGui::TextWrapped("%s",loc(TXT_vulkan_info));
     ImGui::Spacing();
 }
@@ -76,11 +76,14 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
     ImGui::SetNextWindowSize(ImVec2(ui_scale*480, ui_scale*540), ImGuiCond_FirstUseEver);
     if ( ImGui::Begin(loc_window(TXT_settings)) ) {
         if ( ImGui::Button(loc(TXT_ok)) ) {
-            if (!gui->backend.apply(save_backend_preference)) {
+            auto& backend=gui->backend;
+            backend.switch_queued=backend.needs_switch();
+            if (!backend.switch_queued && !backend.apply(save_backend_preference)) {
                 platform_dialog(loc(TXT_backend_save_error),loc(TXT_settings));
                 ImGui::End();
                 return;
             }
+            if (!backend.overridden && backend.pending==backend.active) backend.requested=backend.active;
             if ( settings->light_theme != gui->original_settings->light_theme
                  && !settings->custom_background_color && !milton->canvas->background_color_set ) {
                 milton_set_background_color(milton, milton_default_background_color(settings));
