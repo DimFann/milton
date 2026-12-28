@@ -12,6 +12,18 @@ static bool test_vulkan_tiles()
     scene->layers.front().extra_blurs.push_back(3);
     PortableCanvas offscreen;
     if (!offscreen.init_compute(false)) return false;
+    {
+        InfiniteDabFixture fixture;
+        auto disk = std::make_shared<mlt::Stroke>();
+        if (!framework_stroke(*disk,fixture.stroke)) return false;
+        auto source = std::make_shared<mlt::Scene>();
+        source->strokes.push_back(disk);
+        mlt::Viewport camera{};
+        camera.anchor = {64,64};
+        std::vector<u8> pixels(128*128*4);
+        if (!offscreen.compute.export_pixels(pixels.data(),{source,0,source},camera,0x000000ff,128,128)
+            || !InfiniteDabFixture::valid(pixels.data(),false)) return false;
+    }
     std::vector<u8> actual(w*h*4), expected(actual.size());
     for (int x : {1008,2060}) {
         scene = std::make_shared<mlt::Scene>(*scene);

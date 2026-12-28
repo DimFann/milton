@@ -131,6 +131,14 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     ImGui::TextDisabled("%s", loc(TXT_ui_preview_is_approximate_until_released));
                     ImGui::EndMenu();
                 }
+                if (milton_coordinate_resolution(milton)==MLT_RESOLUTION_DEEP) {
+                    auto* c = milton->canvas;
+                    bool enabled = c->infinite || c->infinite_requested;
+                    if (ImGui::MenuItem("Infinite zoom (experimental)",nullptr,enabled,!c->infinite))
+                        c->infinite_requested = !enabled;
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("Crossing a scale boundary upgrades this drawing to MLT 21. Use a copy.");
+                }
                 if ( ImGui::MenuItem(loc(TXT_zoom_in)) ) {
                     if ( milton_set_zoom_at_screen_center(milton) ) { input->scale++; }
                 }
@@ -283,6 +291,10 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                      milton_zoom_level(milton, milton->view->scale),
                      milton_coordinate_resolution(milton) == MLT_RESOLUTION_DEEP ? "" : loc(TXT_ui_legacy_zoom));
 
+            if (milton->canvas->infinite) {
+                size_t used = strlen(msg);
+                snprintf(msg+used,1024-used,"  [4096^%lld]",-(long long)milton_frame_level(milton->canvas));
+            }
             if ( ImGui::BeginMenu(msg, /*bool enabled = */false) ) {
                 ImGui::EndMenu();
             }

@@ -17,7 +17,7 @@ struct OptLayer
     i64 count;
     u8* dead;
     OptBounds* bounds;
-    b32 complex;
+    b32 complex, projected;
     DArray<OptPiece> pieces;
 };
 
@@ -545,8 +545,9 @@ opt_step(Milton* milton)
                 p.layer = l;
                 p.count = l->strokes.count;
                 p.complex = layer_has_replay_dependencies(l) || l->effects != NULL;
-                if ( p.complex ) {
-                    ++o->skipped_layers;
+                p.projected = milton->canvas->infinite && milton->canvas->infinite->projected(l);
+                if ( p.complex || p.projected ) {
+                    if (p.complex) ++o->skipped_layers;
                     double a = clamp((double)l->alpha, 0.0, 1.0);
                     o->complex_alpha += (1.0 - o->complex_alpha) * a;
                     if ( a > 0.0 ) { o->complex_alpha = min(1.0, o->complex_alpha + 1.0 / 255.0); }
@@ -565,6 +566,23 @@ opt_step(Milton* milton)
             i64 i = o->prepare_cursor++;
             Stroke* s = get(&l->strokes, i);
             double scale = opt_proof_scale(milton);
+            if (plan->projected) {
+                // Keep projected layers out of the screen-space overlap and
+                // cutting passes. Only remove paint with an exact proof.
+                if (!plan->complex && sel_eraser_is_opaque(s)) {
+                    for (i64 j=0; j<i; ++j) {
+                        if (plan->dead[j]) continue;
+                        Stroke* earlier = get(&l->strokes,j);
+                        if (o->scope==OptScope_VIEW &&
+                            !opt_in_view(milton->view,opt_bounds(earlier,milton->view->scale))) continue;
+                        if (sel_frame_covered(*milton->canvas->infinite,earlier,s,i64(ceil(2*scale)))) {
+                            plan->dead[j]=1;
+                            ++o->removed_strokes;
+                        }
+                    }
+                }
+                continue;
+            }
             // Disjoint positive clips cannot paint at any zoom. Check the
             // masks alone, independent of the current tip or screen bounds.
             Rect clip=mask_unbounded_rect();
@@ -586,7 +604,7 @@ opt_step(Milton* milton)
         while ( o->layer_index < o->layers.count && SDL_GetTicks() - start < 25 ) {
             OptLayer* p = &o->layers[o->layer_index];
             if ( o->cursor >= p->count ) { ++o->layer_index; o->cursor = 0; continue; }
-            if (p->dead[o->cursor]==1) { ++o->cursor; continue; }
+            if (p->projected || p->dead[o->cursor]==1) { ++o->cursor; continue; }
             if ( o->stage == 1 ) {
                 if ( !p->complex ) { opt_evaluate(milton, p, o->cursor); }
             } else {

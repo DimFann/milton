@@ -131,7 +131,7 @@ milton_update_brushes(Milton* milton)
                 milton->brush_ref_radius[i] = (double)milton->brush_sizes[i] * (double)milton->view->scale;
             }
             else {
-                i32 px = (i32)(milton->brush_ref_radius[i] / (double)milton->view->scale + 0.5);
+                i32 px = (i32)min(double(MILTON_MAX_BRUSH_SIZE),milton->brush_ref_radius[i] / (double)milton->view->scale + 0.5);
                 milton->brush_sizes[i] = clamp(px, 1, MILTON_MAX_BRUSH_SIZE);
             }
             milton->brush_ref_size[i] = milton->brush_sizes[i];

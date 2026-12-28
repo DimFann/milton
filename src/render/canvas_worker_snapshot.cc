@@ -396,12 +396,16 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
         SDL_AtomicIncRef(&previous->refs);
         return previous;
     }
+    Stroke local{};
+    Stroke* master = stroke;
+    if (stroke->large_dab && &local_dab_geometry(*stroke,local)==&local) stroke=&local;
     const size_t extra = stroke->bristles ? sizeof(SpeckleMap) : 0;
     CanvasSnapshotStroke* copy = (CanvasSnapshotStroke*)calloc(1, sizeof(*copy) + extra);
     if ( !copy ) { milton_die_gracefully(loc(TXT_fatal_stroke_snapshot)); }
     SDL_SetAtomicInt(&copy->refs, 1);
-    copy->key = tile_stroke_key(stroke, position);
+    copy->key = tile_stroke_key(master, position);
     copy->data = *stroke;
+    copy->data.large_dab = nullptr; // Derived geometry belongs to the editor thread.
     if ( stroke->bristles ) {
         SpeckleMap* map = reinterpret_cast<SpeckleMap*>(copy + 1);
         *map = *stroke->bristles;

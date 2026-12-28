@@ -49,6 +49,11 @@ struct FlightPathKeyframe
     b32 flipped;
     b32 flythrough;
     b32 scene;
+    u32 frame_id;
+    // Interpolated samples can use a finer origin without allocating a frame.
+    bool transient;
+    i32 sampled_level;
+    v2l sampled_origin;
 };
 
 struct HistoryElement
@@ -99,6 +104,9 @@ struct PerspectiveGuide
 struct CanvasState
 {
     Arena  arena;
+    struct InfiniteCanvas* infinite;
+    bool infinite_requested;
+    double continuous_units;
 
     i32         layer_guid;  // to create unique ids;
     Layer*      root_layer;

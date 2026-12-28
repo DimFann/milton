@@ -30,6 +30,17 @@ class Axis {
 
 public:
     void add(std::int32_t level, std::int64_t units) { accumulate(level, units); }
+    const auto& components() const { return digits; }
+    double relative(std::int64_t level) const
+    {
+        double result = 0;
+        for (auto [power, digit] : digits) {
+            Power gap = power - level;
+            if (gap > 84) return sign() * HUGE_VAL;
+            if (gap >= -90) result += std::ldexp(double(digit), int(12*gap));
+        }
+        return result;
+    }
     std::size_t occupied() const { return digits.size(); }
     bool operator==(const Axis& other) const { return digits == other.digits; }
 
@@ -37,6 +48,34 @@ public:
     {
         Axis result = *this;
         for (auto [power, digit] : other.digits) result.accumulate(power, -digit);
+        return result;
+    }
+
+    // Binary coefficients from the transform handles are exact dyadic
+    // rationals. Split the significand into radix digits before multiplying.
+    Axis scaled(double coefficient) const
+    {
+        Axis result;
+        if (!coefficient || !std::isfinite(coefficient)) return result;
+        int exponent;
+        double fraction = std::frexp(coefficient,&exponent);
+        int shift = (exponent-53)%12;
+        if (shift<0) shift += 12;
+        Power power = (exponent-53-shift)/12;
+        auto bits = std::int64_t(std::ldexp(fraction,53));
+        while (bits) {
+            auto chunk = (bits%radix)*(1<<shift);
+            if (chunk) for (auto [i,d] : digits) result.accumulate(i+power,d*chunk);
+            bits /= radix;
+            ++power;
+        }
+        return result;
+    }
+
+    Axis operator+(const Axis& other) const
+    {
+        Axis result = *this;
+        for (auto [power, digit] : other.digits) result.accumulate(power,digit);
         return result;
     }
 
@@ -57,13 +96,15 @@ public:
     }
 
     // Exact reference operations for checking curved edges at extreme zoom.
-    Axis squared() const
+    Axis operator*(const Axis& other) const
     {
         Axis result;
         for (auto [i, a] : digits)
-            for (auto [j, b] : digits) result.accumulate(i+j, a*b);
+            for (auto [j, b] : other.digits) result.accumulate(i+j, a*b);
         return result;
     }
+
+    Axis squared() const { return (*this)*(*this); }
 
     int sign() const
     {

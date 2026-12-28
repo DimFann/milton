@@ -834,6 +834,7 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--legacy-resolution-migration") == 0 ) {
         return test_legacy_resolution_migration() && test_deep_zoom_documents() ? 0 : 1;
     }
+    if (argc==2 && !strcmp(argv[1],"--infinite-canvas")) return test_infinite_document() ? 0 : 1;
     if ( argc == 2 && strcmp(argv[1], "--deep-zoom-documents") == 0 ) {
         return test_deep_zoom_documents() ? 0 : 1;
     }

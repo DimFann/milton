@@ -162,6 +162,43 @@ milton_flight_path_sample(Milton const* milton, double time, FlightPathKeyframe*
     const FlightPathKeyframe& b = keyframes.data[right];
     const double interval = b.time - a.time;
     const double t = interval > 0.0 ? clamp((time - a.time) / interval, 0.0, 1.0) : 0.0;
+    *result = a;
+    if (t>=1) { *result=b; return true; }
+    if (t<=0) return true;
+    if (a.frame_id != b.frame_id && !b.scene) {
+        auto* world = milton->canvas->infinite;
+        if (!world || a.frame_id>=world->frames.size() || b.frame_id>=world->frames.size()) return false;
+        auto logarithm = [&](const FlightPathKeyframe& k) {
+            return 12.0*world->frames[k.frame_id].level + log2(double(k.scale));
+        };
+        double la=logarithm(a), lb=logarithm(b);
+        const auto& fine = la<lb ? a : b;
+        const auto& coarse = la<lb ? b : a;
+        double u = t*t*(3-2*t);
+        double log_size = la + (lb-la)*u;
+        double level = floor((log_size-10)/12);
+        if (level<INT32_MIN || level>INT32_MAX) return false;
+        result->transient = true;
+        result->sampled_origin = fine.center;
+        result->sampled_level = i32(level);
+        result->frame_id = fine.frame_id;
+        result->scale = i64(llround(exp2(log_size-level*12)));
+        // Interpolate around the fine endpoint in screen pixels. This keeps
+        // the zoom pivot fixed even for spans beyond double's exponent range.
+        const auto& coarse_frame = world->frames[coarse.frame_id];
+        auto p = coarse_frame.at({coarse.center.x,coarse.center.y});
+        auto q = flight_sample_frame(*world,*result).origin;
+        double gap = fabs(lb-la);
+        double weight = gap<1e-8 ? (la<lb ? u : 1-u)
+            : (1-exp2(min(la,lb)-log_size))/(1-exp2(-gap));
+        double ratio = weight*result->scale/coarse.scale;
+        result->center = {InfiniteCanvas::bounded((p.x-q.x).relative(coarse_frame.level)*ratio),
+                          InfiniteCanvas::bounded((p.y-q.y).relative(coarse_frame.level)*ratio)};
+        result->time = time;
+        result->angle = f32(a.angle+flight_path_angle_delta(a.angle,b.angle)*u);
+        result->flipped = t<0.5 ? a.flipped : b.flipped;
+        return true;
+    }
     if ( b.scene && t < 1.0 ) {
         *result = a;
         result->time = time;
@@ -217,6 +254,13 @@ static void
 milton_flight_path_apply(Milton* milton, const FlightPathKeyframe& keyframe)
 {
     CanvasView* view = milton->view;
+    u32 target = keyframe.frame_id;
+    if (keyframe.transient) {
+        milton_flush_save(milton);
+        auto& world = *milton->canvas->infinite;
+        target = world.intern(flight_sample_frame(world,keyframe));
+    }
+    if (!canvas_enter_frame(milton,target)) return;
     view->pan_center = keyframe.center;
     view->zoom_center = view->screen_size / 2;
     view->scale = clamp(keyframe.scale, milton_min_scale(milton), milton_max_scale(milton));
@@ -333,7 +377,7 @@ milton_flight_path_add_keyframe(Milton* milton)
                     : (*keyframes)[selected].time + 1.0;
     }
     FlightPathKeyframe keyframe = {insert_time, center, view->scale, view->angle,
-                                   view->flipped != 0, false, false};
+                                   view->flipped != 0, false, false, canvas_frame(milton->canvas)};
     i64 insert = 0;
     while ( insert < keyframes->count && (*keyframes)[insert].time < keyframe.time - 0.001 ) { ++insert; }
     if ( insert < keyframes->count && fabs((*keyframes)[insert].time - keyframe.time) <= 0.001 ) {
@@ -368,6 +412,7 @@ milton_flight_path_update_keyframe(Milton* milton, i64 index)
     }
 
     FlightPathKeyframe& keyframe = (*keyframes)[index];
+    keyframe.frame_id = canvas_frame(milton->canvas);
     keyframe.center = center;
     keyframe.scale = view->scale;
     keyframe.angle = view->angle;

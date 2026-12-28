@@ -16,6 +16,8 @@ sel_op_apply_transform(Milton* milton, SelOp* op, b32 use_new)
             memcpy(st->angles, angles, sizeof(f32) * (size_t)oi->num_points);
         }
         st->brush.radius = use_new ? oi->new_radius : oi->old_radius;
+        if (auto* world=milton->canvas->infinite)
+            world->restore_transform(st->points,pts,oi->num_points,st->brush.radius);
         st->brush.shape_axis_x = use_new ? oi->new_ax : oi->old_ax;
         st->brush.shape_axis_y = use_new ? oi->new_ay : oi->old_ay;
         st->mask = use_new ? oi->new_mask : oi->old_mask;

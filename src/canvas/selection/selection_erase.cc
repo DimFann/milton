@@ -80,6 +80,57 @@ sel_stroke_covered_by(Stroke* s, Stroke* e, double margin)
     return true;
 }
 
+// A single eraser disk is convex. If it contains every full-radius
+// sample disk, it contains their connecting segments too. Test in
+// document coordinates so a rounded projection can never prove coverage.
+static bool
+sel_frame_covered(const InfiniteCanvas& world, Stroke* s, Stroke* e, i64 margin)
+{
+    if (!sel_eraser_is_opaque(e) || !(e->brush.alpha == 1) || e->bristles ||
+        (e->flags & (StrokeFlag_OPACITY_SMOOTH | StrokeFlag_BLUR)) ||
+        s->num_points <= 0 || s->brush.shape != BrushShape_ROUND || s->bristles ||
+        (s->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_FILL))) return false;
+
+    auto* a = world.lookup(s->points,s->num_points,s->brush.radius);
+    auto* b = world.lookup(e->points,e->num_points,e->brush.radius);
+    const auto& paint = world.frames[a ? a->frame : world.current];
+    const auto& erase = world.frames[b ? b->frame : world.current];
+    const auto* points = a ? a->original.data() : s->points;
+    const auto* centers = b ? b->original.data() : e->points;
+    i64 r = a ? a->radius : s->brush.radius;
+    i64 R = b ? b->radius : e->brush.radius;
+    if (r <= 0 || R <= 0) return false;
+    InfiniteCanvas::Axis radius, padding;
+    radius.add(erase.level,R);
+    padding.add(paint.level,r);
+    padding.add(world.frames[world.current].level,margin);
+    for (i32 k=0; k<e->num_points; ++k) {
+        double pressure = mlt::pressure_factor(e->pressures[k],e->brush.pressure_size_min,e->brush.pressure_size);
+        if (!(pressure > 0 && pressure <= 1)) continue;
+        auto available = radius.scaled(pressure) - padding;
+        if (available.sign() <= 0) continue;
+        auto square = available.squared();
+        auto center = erase.at({centers[k].x,centers[k].y});
+        bool inside = true;
+        for (i32 i=0; i<s->num_points; ++i) {
+            auto point = paint.at({points[i].x,points[i].y});
+            if (((point.x-center.x).squared() + (point.y-center.y).squared() - square).sign() >= 0) {
+                inside = false;
+                break;
+            }
+        }
+        if (inside) return true;
+    }
+    return false;
+}
+
+static bool
+sel_cleanup_covered(Milton* milton, Stroke* s, Stroke* e, double margin)
+{
+    auto* world = milton->canvas->infinite;
+    return world ? sel_frame_covered(*world,s,e,i64(ceil(margin))) : sel_stroke_covered_by(s,e,margin);
+}
+
 static void
 sel_toast(Milton* milton, i32 n)
 {
@@ -116,7 +167,7 @@ sel_cleanup_layer(Milton* milton, Layer* l)
         if ( !sel_eraser_is_opaque(e) ) { continue; }
         for ( i64 i = 0; i < j; ++i ) {
             if ( covered[i] ) { continue; }
-            if ( sel_stroke_covered_by(get(&l->strokes, i), e, margin) ) {
+            if ( sel_cleanup_covered(milton, get(&l->strokes, i), e, margin) ) {
                 covered[i] = 1;
                 ++n;
             }
@@ -157,7 +208,7 @@ selection_auto_cleanup(Milton* milton, Layer* l)
     i32 n = 0, cap = 0;
     SelOpItem* items = NULL;
     for ( i64 i = 0; i < ei; ++i ) {
-        if ( !sel_stroke_covered_by(get(&l->strokes, i), e, margin) ) { continue; }
+        if ( !sel_cleanup_covered(milton, get(&l->strokes, i), e, margin) ) { continue; }
         if ( n == cap ) {
             cap = cap ? cap * 2 : 32;
             items = (SelOpItem*)realloc(items, sizeof(SelOpItem) * (size_t)cap);

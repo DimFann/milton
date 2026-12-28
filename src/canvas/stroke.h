@@ -104,6 +104,7 @@ struct Stroke
     i32             layer_id;
     i32             group_id;  // Zero: new strokes acting on the complete layer.
     Rect            bounding_rect;
+    struct LargeDab* large_dab; // Transient coverage for oversized projected tips.
     u64             render_handle;  // Opaque runtime cache key.
     u64             content_revision;  // Runtime only; independent of GPU geometry eviction.
     StrokeMask*     mask;  // Optional clip region, owned by CanvasState::masks.

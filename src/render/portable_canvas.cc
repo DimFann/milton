@@ -187,7 +187,9 @@ struct PortableCanvas {
         incomplete = false;
         size_t index = 0;
         bool has_working = false;
-        auto append = [&](const Stroke& stroke, unsigned layer, bool live) {
+        auto append = [&](const Stroke& master, unsigned layer, bool live) {
+            Stroke local{};
+            const Stroke& stroke = local_dab_geometry(master,local);
             if (!stroke.num_points || (stroke.flags & StrokeFlag_CUT)) return;
             Rect mask_bounds=mask_unbounded_rect();
             if (stroke.mask && !clip_mask_bounds(mask_bounds,stroke.mask)) return;

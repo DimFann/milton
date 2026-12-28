@@ -6,6 +6,11 @@ Keep one continuous drawing. A 4096-pixel view shrinks to one pixel one
 level out. Frames describe coordinate precision only. They must never clip
 a stroke, reorder paint or create isolated layers.
 
+The original five phases map to this checklist as follows. Coordinates
+and stroke storage use items 1, 3 and 4. Rendering uses items 2 and 5.
+Spatial indexing and overview caching span items 5 and 6. Full editor
+integration is item 7 and depends on those earlier steps.
+
 1. [x] **Coordinate experiment.** Represent each origin as sparse signed
    base-4096 digits. Keep samples local to a shared frame. Subtract origins
    exactly before projecting to pixels. Test changing pivots, negative
@@ -14,30 +19,62 @@ a stroke, reorder paint or create isolated layers.
 2. [x] **Round tip reference.** Use exact squared distances to check a
    hard dab at extreme magnification, including points on the tangent.
    Keep this slow reference in tests for checking future GPU output.
-3. [ ] **Interactive camera.** Add an opt-in camera adapter, normalize
-   wheel and pinch scales across levels, and support rotation, mirroring,
-   bookmarks and flight paths. Compare against existing viewport results
-   in their shared range. Measure drift, memory and time on long pans.
-4. [ ] **Document and file format.** Intern shared origins and store a
-   frame ID per stroke or mask. Reuse local point, pressure and tilt arrays.
-   Keep legacy files in one frame until needed. Version the extension,
-   validate references and resource limits, and test save/load and undo.
-   Measure bytes per stroke on dense and widely separated drawings.
-   Zooming alone must never duplicate geometry or persist preview tiles.
-5. [ ] **Visible geometry.** Index bounds sparsely, retaining large
-   strokes once. Query intersecting ancestors and descendants in document
-   order. Classify tiles as outside, covered or crossing an edge. Clip or
-   subdivide only visible boundaries with a target error below 1/256 px.
-   Check pressure, caps, soft tips, rotated rectangles and bristles.
-6. [ ] **Overview and erasing.** Cache filtered GPU tiles under a memory
-   budget. Invalidate ancestors and filter margins after edits. Skip earlier
-   paint only for proven full clears within the same compositing scope.
-   Test partial erasure, masks, opacity, blur, merges and undo across levels.
-7. [ ] **Editor integration.** Exercise selection, transforms, hit testing,
-   export and optimization across frame boundaries. Compare OpenGL and
-   Vulkan on identical camera paths, including Vulkan with OpenGL disabled.
-   Check settled pixels, seams and exports against references, and measure
-   preview latency separately before enabling the new camera by default.
+3. [x] **Interactive camera.** Enable **Canvas → Infinite zoom (experimental)**
+   on a deep-resolution drawing. Check wheel, pinch, drag, long pans,
+   rotation, mirror, Home, bookmarks and flight paths. Run
+   `milton_tests --infinite-canvas` for frame changes and drift checks.
+4. [x] **Document and file format.** [MLT 21](milton_file_format.md#experimental-coordinate-frames-mlt-version-21)
+   retains original samples and shared frame IDs for strokes, masks and
+   cameras. Verify backups, invalid digits and save size after 128 visits.
+5. [ ] **Visible geometry.** Sample ranges now collapse using their bounds.
+   Oversized hard tips use local masks. Check a circular edge at level
+   -1000 in `--long-segment-tools` and `--vulkan-only`. Finish the additional
+   brush cases and world index below.
+6. [ ] **Overview and erasing.** Existing GPU caches work within a frame.
+   Frame changes clear stale projections. Coarse erasers replay in drawing
+   order over fine paint. Retain filtered tiles across frame changes and
+   check mixed-scale blur and merged layers. Both graphics backends
+   pass masked half-opacity erasure and undo at a finer scale.
+7. [ ] **Editor integration.** Selection history and transforms now rebase.
+   Compare fine exports before paint removal and after undo on both
+   backends with `--optimize` and `--vulkan-only`. Finish cross-frame
+   trimming and the remaining precision and performance checks below.
+
+### Before enabling infinite zoom by default
+
+- [ ] Replace the full layer walk on a frame change with a sparse world
+  index. Keep filtered GPU overview tiles across frames under a memory
+  budget. Invalidate affected ancestors and filter margins after edits.
+- [ ] Extend extreme-scale boundary evaluation to soft tips, bristles,
+  rounded rectangles and distant mask edges. Hard tips now intersect
+  their transient outline with the original mask chain. Measure error against the
+  1/256 px target across pressure ramps, cap transitions and tile seams.
+- [x] Test coverage using exact source coordinates for cleanup and
+  optimization. A single fully opaque eraser disk must contain every
+  sample disk of the round stroke, including a safety margin.
+- [ ] Extend coverage proofs to multiple eraser segments and partial cuts.
+  Projected layers skip approximate overlap and cutting passes.
+- [ ] Profile dense and widely separated drawings. Record memory per
+  frame and stroke, navigation latency and settled redraw time. Check
+  tablet gestures, liquefy, perspective guides and long video exports.
+
+### How to check the experimental editor
+
+1. Open a copy of a deep-resolution drawing and enable infinite zoom.
+   Bookmark the initial view, draw a mark and zoom through a change of
+   the power of 4096 in the menu. Bookmark the detail view.
+2. Draw fine strokes. Return to the first bookmark and erase part of
+   the mark. At the detail bookmark, check the erased edge, undo and
+   redo. Save, reopen and compare both bookmark views. Home should
+   return to the base frame.
+3. Run `milton_tests --infinite-canvas` for storage, navigation, transform
+   history and optimizer checks. The two-stroke fixture with masks,
+   bookmarks and a flight path stayed at 2,090 bytes after 128 extra
+   level visits. The 1,024-pan check returned exactly to its origin.
+   These small cases do not measure interactive speed on large drawings.
+4. Run `milton_tests --optimize` and `milton_tests --vulkan-only` for
+   the two GPU export and undo checks. Compare antialiased edges and
+   tile seams separately from the interior opacity checks.
 
 ## Release notices
 

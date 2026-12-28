@@ -56,12 +56,14 @@ gui_flight_path_frame(Milton* milton, const FlightPathKeyframe& keyframe,
 {
     CanvasView* view = milton->view;
     v2l center;
-    if ( view->screen_size.h <= 0
-         || !try_canvas_to_raster_with_scale(view, keyframe.center, view->scale, &center) ) {
+    v2l local;
+    double scale;
+    if ( view->screen_size.h <= 0 || !flight_local_view(milton->canvas,keyframe,&local,&scale)
+         || !try_canvas_to_raster_with_scale(view, local, view->scale, &center) ) {
         return false;
     }
     frame->center = ImVec2((f32)center.x, (f32)center.y);
-    const double half_h = (double)view->screen_size.h * 0.5 * keyframe.scale / view->scale;
+    const double half_h = (double)view->screen_size.h * 0.5 * scale / view->scale;
     const double half_w = half_h * 16.0 / 9.0;
     const double angle = (double)keyframe.angle - view->angle;
     const double c = cos(angle);
@@ -93,14 +95,18 @@ gui_flight_path_edit(Milton* milton, const FlightPathKeyframe& original,
     CanvasView* view = milton->view;
     FlightPathKeyframe edited = original;
     if ( handle == FlightPathOverlayHandle_MOVE ) {
+        v2l ignored;
+        double local_scale;
+        if (!flight_local_view(milton->canvas,original,&ignored,&local_scale) || local_scale<=0) return false;
+        double units = view->scale * double(original.scale) / local_scale;
         double x = (double)pointer.x - start.x;
         const double y = (double)pointer.y - start.y;
         if ( view->flipped ) { x = -x; }
         const double c = cos((double)view->angle);
         const double s = sin((double)view->angle);
-        if ( !canvas_add_integral_offset(original.center.x, round((x*c - y*s) * view->scale),
+        if ( !canvas_add_integral_offset(original.center.x, round((x*c - y*s) * units),
                                          &edited.center.x)
-             || !canvas_add_integral_offset(original.center.y, round((y*c + x*s) * view->scale),
+             || !canvas_add_integral_offset(original.center.y, round((y*c + x*s) * units),
                                              &edited.center.y) ) {
             return false;
         }
@@ -297,9 +303,11 @@ gui_flight_path_overlay(Milton* milton, PlatformState* platform, MiltonInput* in
             const double time = keyframes[i - 1].time
                               + (keyframes[i].time - keyframes[i - 1].time) * step / 32.0;
             FlightPathKeyframe sample;
-            v2l raster;
+            v2l raster, local;
+            double scale;
             if ( milton_flight_path_sample(milton, time, &sample)
-                 && try_canvas_to_raster_with_scale(milton->view, sample.center,
+                 && flight_local_view(milton->canvas,sample,&local,&scale)
+                 && try_canvas_to_raster_with_scale(milton->view, local,
                                                      milton->view->scale, &raster) ) {
                 const ImVec2 center((f32)raster.x, (f32)raster.y);
                 if ( have_previous ) { draw->AddLine(previous, center, red, ui * 2); }

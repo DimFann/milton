@@ -506,6 +506,16 @@ sel_commit_xform(Milton* milton)
 
     SelOp op = {};
     op.kind = SelOp_TRANSFORM;
+    auto* world = milton->canvas->infinite;
+    if (world) milton_flush_save(milton);
+    double ax=1,ay=0,bx=0,by=1;
+    sel_scale_vector(s,ax,ay);
+    sel_scale_vector(s,bx,by);
+    double cs=cos(s->theta),sn=sin(s->theta);
+    auto transform = [&](v2l* live,v2l* before,v2l* after,int n,i64 r0,i64 r1) {
+        world->commit_transform(live,before,after,n,r0,r1,
+            ax*cs-ay*sn,bx*cs-by*sn,ax*sn+ay*cs,bx*sn+by*cs,sqrt(fabs(s->sx*s->sy)));
+    };
     op.layer_id = s->layer_id;
     op.n = s->n;
     op.items = (SelOpItem*)calloc((size_t)s->n, sizeof(SelOpItem));
@@ -528,6 +538,18 @@ sel_commit_xform(Milton* milton)
         memcpy(oi->new_pts, st->points, sizeof(v2l) * (size_t)it->num_points);
         oi->old_radius = it->orig_radius;
         oi->new_radius = st->brush.radius;
+        if (world) {
+            world->sources.erase(oi->old_pts);
+            world->sources.erase(oi->new_pts);
+            transform(st->points,oi->old_pts,oi->new_pts,oi->num_points,oi->old_radius,oi->new_radius);
+            auto* before = it->orig_mask;
+            auto* after = st->mask;
+            while (before && after && before!=after && before->count==after->count) {
+                transform(before->points,before->points,after->points,before->count,0,0);
+                before = before->parent;
+                after = after->parent;
+            }
+        }
         oi->old_ax = it->orig_ax; oi->old_ay = it->orig_ay;
         oi->new_ax = st->brush.shape_axis_x; oi->new_ay = st->brush.shape_axis_y;
         oi->old_mask = it->orig_mask;

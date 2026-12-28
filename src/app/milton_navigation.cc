@@ -358,6 +358,14 @@ drag_zoom_tick(Milton* milton, MiltonInput const* input)
                    : scaled >= (f32)max_scale ? max_scale : (i64)scaled;
 
     i64 previous_scale = milton->view->scale;
+    if (canvas_infinite_enabled(milton) && scaled>0 && std::isfinite(scaled)) {
+        if (!milton_set_zoom_at_point_with_scale(milton,drag->new_zoom_center,previous_scale)) return;
+        if (canvas_normalize_zoom(milton,scaled)) {
+            drag->start_point = cursor;
+            drag->start_size = milton->view->scale;
+            return;
+        }
+    }
     milton->view->scale = new_size;
     if ( !milton_set_zoom_at_point_with_scale(milton, drag->new_zoom_center, previous_scale) ) {
         milton->view->scale = previous_scale;
@@ -400,7 +408,9 @@ milton_reset_zoom(Milton* milton)
 void
 milton_go_home(Milton* milton)
 {
+    if (!canvas_enter_frame(milton,0)) return;
     CanvasView* view = milton->view;
+    milton->canvas->continuous_units = 0;
     view->pan_center = {};
     view->zoom_center = view->screen_size / 2;
     view->scale = milton_initial_scale(milton);
@@ -493,6 +503,8 @@ milton_bookmark_capture(Milton* milton, ViewBookmark* bookmark)
         milton_warn_navigation_limit(milton);
         return false;
     }
+    u32 frame = canvas_frame(milton->canvas);
+    for (int i=0; i<3; ++i) bookmark->reserved[i] = u8(frame>>(8*i));
     bookmark->center = centre;
     bookmark->scale = view->scale;
     bookmark->angle = view->angle;
@@ -549,6 +561,8 @@ milton_bookmark_go(Milton* milton, i64 index)
     if ( index < 0 || index >= bookmarks->count ) { return false; }
     const ViewBookmark& bookmark = (*bookmarks)[index];
     CanvasView* view = milton->view;
+    if (!canvas_enter_frame(milton,bookmark_frame(bookmark))) return false;
+    milton->canvas->continuous_units = 0;
     view->pan_center = bookmark.center;
     view->zoom_center = view->screen_size / 2;
     view->scale = clamp(bookmark.scale, milton_min_scale(milton), milton_max_scale(milton));

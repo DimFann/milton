@@ -234,5 +234,3 @@ pressure_curve_eval(const MiltonSettings* s, float x)
 }
 
 int milton_save_thread(void* state_);  // forward
-
-void

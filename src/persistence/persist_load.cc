@@ -29,6 +29,8 @@ read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
     i64 first = canvas->masks.count;
     for ( i32 m = 0; m < mask_count; ++m ) {
         i32 count = 0;
+        u32 frame_id = 0;
+        if (!read_frame_id(fd,canvas,frame_id)) return false;
         i32 parent = -1;
         u32 flags = 0;
         if ( !fread_checked(&count, sizeof(count), 1, fd) || count < 3 || count > MAX_STROKE_MASK_POINTS ) {
@@ -47,6 +49,8 @@ read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
         StrokeMask* mask = read ? stroke_mask_create(points, count) : NULL;
         mlt_free(points, "Persist");
         if ( !mask ) { return false; }
+        if (canvas->infinite && frame_id!=canvas_frame(canvas))
+            canvas->infinite->mask(*mask,frame_id,canvas_frame(canvas));
         mask->inverted = (flags & 1u) != 0;
         mask->parent = parent_mask;
         mask->depth = parent_mask ? parent_mask->depth + 1 : 1;
@@ -69,7 +73,12 @@ read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
             for ( layer = canvas->root_layer; layer && layer->id != layer_id; layer = layer->next ) {}
         }
         if ( !layer || stroke_index < 0 || stroke_index >= layer->strokes.count ) { return false; }
-        get(&layer->strokes, stroke_index)->mask = canvas->masks[first + mask_index];
+        auto* stroke = get(&layer->strokes,stroke_index);
+        stroke->mask = canvas->masks[first+mask_index];
+        if (stroke->large_dab) {
+            stroke->large_dab = nullptr;
+            stroke->bounding_rect = bounding_box_for_stroke(stroke);
+        }
     }
     return true;
 }
@@ -221,7 +230,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
         }
 
-        if ( milton_binary_version > MLT_VERSION_MERGE_PROGRAM ) {
+        if ( milton_binary_version > MLT_VERSION_FRAMES ) {
             platform_dialog(loc(TXT_dialog_this_file_was_created_with_a_newer_version), loc(TXT_dialog_could_not_open));
 
             // Stop loading, but exit without prompting.
@@ -307,6 +316,11 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         num_layers = 0;
         READ(&num_layers, sizeof(i32), 1, fd);
         READ(&layer_guid, sizeof(i32), 1, fd);
+        if (milton_binary_version>=MLT_VERSION_FRAMES &&
+            (milton->persist->coordinate_resolution!=MLT_RESOLUTION_DEEP || !read_frames(fd,canvas))) {
+            ok = false;
+            goto END;
+        }
 
         for ( int layer_i = 0; ok && layer_i < num_layers; ++layer_i ) {
             i32 len = 0;
@@ -336,6 +350,8 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 
                     stroke.id = milton->canvas->stroke_id_count++;
 
+                    u32 frame_id = 0;
+                    if (!read_frame_id(fd,canvas,frame_id)) { ok = false; goto END; }
                     if ( milton_binary_version < 7 ) {
                         BrushPreV7 saved = {};
                         READ(&saved, sizeof(saved), 1, fd);
@@ -412,7 +428,9 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                                 }
                             }
                         }
-                        stroke.bounding_rect = bounding_box_for_stroke(&stroke);
+                        if (canvas->infinite && frame_id!=canvas_frame(canvas))
+                            canvas->infinite->stroke(stroke,frame_id,canvas_frame(canvas));
+                        if (!stroke.large_dab) stroke.bounding_rect = bounding_box_for_stroke(&stroke);
                         layer::layer_push_stroke(layer, stroke);
                     }
                 }
@@ -442,6 +460,11 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                             case LayerEffectType_BLUR: {
                                 READ(&(*e)->blur.original_scale, sizeof((*e)->blur.original_scale), 1, fd);
                                 READ(&(*e)->blur.kernel_size, sizeof((*e)->blur.kernel_size), 1, fd);
+                                if (milton_binary_version>=MLT_VERSION_FRAMES) {
+                                    READ(&(*e)->source_level,4,1,fd);
+                                    READ(&(*e)->source_scale,4,1,fd);
+                                    if ((*e)->source_scale<0) { ok=false; goto END; }
+                                }
                             } break;
                         }
                         e = &(*e)->next;
@@ -627,6 +650,9 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 READ(canvas->bookmarks.data, sizeof(ViewBookmark), (size_t)bookmark_count, fd);
                 canvas->bookmarks.count = bookmark_count;
                 for ( i32 i = 0; i < bookmark_count; ++i ) {
+                    auto& b = canvas->bookmarks[i];
+                    if (!canvas->infinite) memset(b.reserved,0,sizeof(b.reserved));
+                    else if (bookmark_frame(b)>=canvas->infinite->frames.size()) { ok=false; goto END; }
                     canvas->bookmarks[i].name[VIEW_BOOKMARK_NAME_LEN - 1] = 0;
                 }
               } else if ( footer_magic == STROKE_MASKS_FOOTER_MAGIC || footer_magic == STROKE_MASK_CHAINS_FOOTER_MAGIC ) {
@@ -671,6 +697,8 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 double previous_time = -1.0;
                 for ( i32 i = 0; ok && i < keyframe_count; ++i ) {
                     FlightPathKeyframe keyframe = {};
+                    u32 frame_id = 0;
+                    if (!read_frame_id(fd,canvas,frame_id)) { ok=false; goto END; }
                     if ( footer_magic == FLIGHT_PATH_V3_FOOTER_MAGIC ) {
                         PersistFlightPathKeyframeV3 saved = {};
                         READ(&saved, sizeof(saved), 1, fd);
@@ -684,6 +712,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                         READ(&saved, sizeof(saved), 1, fd);
                         keyframe = restore_flight_path_keyframe(saved);
                     }
+                    keyframe.frame_id = frame_id;
                     if ( !isfinite(keyframe.time) || keyframe.time < 0.0 || keyframe.time > 3600.0
                          || keyframe.time < previous_time || keyframe.scale <= 0
                          || !isfinite(keyframe.angle) || (keyframe.flipped != 0 && keyframe.flipped != 1)
@@ -1147,6 +1176,8 @@ END:
                     layer = layer->next;
                 }
             }
+            if (canvas->infinite)
+                for (auto* l=canvas->root_layer; l; l=l->next) list_refresh_bounds(l);
             milton->canvas->layer_guid = layer_guid;
             // Replaying a legacy file must not silently replace it with
             // a program that the originating build cannot read.

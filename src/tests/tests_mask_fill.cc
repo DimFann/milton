@@ -100,6 +100,69 @@ static bool test_mask_fill(SDL_Window* window)
               capture(whole) && pixels==reference,"reopen");
         persist_remove_file(path);
     }
+    // Both backends must replay a coarse eraser after paint authored
+    // in a much finer frame. Undo in the fine frame and redo in the coarse one.
+    milton_reset_canvas_and_set_default(m);
+    m->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
+    m->canvas->infinite_requested = true;
+    auto& view=*m->view;
+    view.scale=1024;
+    view.zoom_center={64,64};
+    view.pan_center={};
+    auto mark=[&](bool erase) {
+        Stroke s{};
+        s.num_points=1;
+        s.id=m->canvas->stroke_id_count++;
+        s.layer_id=m->canvas->working_layer->id;
+        s.points=arena_alloc_array(&m->canvas->arena,1,v2l);
+        s.points[0]={};
+        s.pressures=arena_alloc_array(&m->canvas->arena,1,f32);
+        s.pressures[0]=1;
+        s.brush=default_brush();
+        s.brush.color={1,0,0,1};
+        s.brush.radius=16*view.scale;
+        s.flags=erase ? StrokeFlag_ERASER : 0;
+        s.bounding_rect=bounding_box_for_stroke(&s);
+        layer::layer_push_stroke(m->canvas->working_layer,s);
+        push(&m->canvas->history,HistoryElement{HistoryElement_STROKE_ADD,s.layer_id});
+    };
+    auto history=[&](int flag) {
+        MiltonInput input{};
+        input.mode_to_set=MiltonMode::MODE_COUNT;
+        input.flags=flag|MiltonInputFlags_IMGUI_GRABBED_INPUT;
+        milton_update_and_render(m,&input);
+    };
+    auto snapshot=[&]() {
+        return gpu_read_export_view(m,pixels.data(),view,0);
+    };
+    auto opacity=[&]() { return pixels[4*(64*128+64)+3]; };
+    check(milton_bookmark_add(m) && canvas_normalize_zoom(m,0.25)
+        && milton_bookmark_add(m),"cross-frame bookmarks");
+    mark(false);
+    check(snapshot() && opacity()>250,"fine painted export");
+    reference=pixels;
+    check(milton_bookmark_go(m,0),"overview");
+    mark(true);
+    check(milton_bookmark_go(m,1) && snapshot() && opacity()==0,"coarse erase over fine paint");
+    history(MiltonInputFlags_UNDO);
+    check(snapshot() && pixels==reference,"undo restores identical fine export");
+    check(milton_bookmark_go(m,0),"return to coarse frame");
+    history(MiltonInputFlags_REDO);
+    check(milton_bookmark_go(m,1) && snapshot() && !opacity(),"redo across frame change");
+    history(MiltonInputFlags_UNDO);
+    check(milton_bookmark_go(m,0),"overview for partial eraser");
+    mark(true);
+    auto* partial = get(&m->canvas->working_layer->strokes,1);
+    partial->brush.alpha=0.5f;
+    v2l right[]={{0,-8192},{8192,-8192},{8192,8192},{0,8192}};
+    partial->mask=stroke_mask_create(right,4);
+    push(&m->canvas->masks,partial->mask);
+    auto alpha_at=[&](int x) { return int(pixels[4*(64*128+x)+3]); };
+    check(milton_bookmark_go(m,1) && snapshot() && alpha_at(56)>250 && abs(alpha_at(72)-128)<=1,
+          "coarse translucent eraser clipped to right half");
+    history(MiltonInputFlags_UNDO);
+    check(snapshot() && pixels==reference,"undo partial erase restores both halves");
+    milton_reset_canvas(m);
     gpu_free_strokes(m->renderer,m->canvas);
     gpu_release_data(m->renderer);
     arena_free(&m->root_arena);

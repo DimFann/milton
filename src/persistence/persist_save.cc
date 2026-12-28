@@ -14,8 +14,15 @@ write_data(const void* address, size_t size, size_t count, FILE* fd)
     return ok;
 }
 
+static bool write_effect_origin(FILE* fd,LayerEffect* e,bool framed)
+{
+    if (!framed) return true;
+    const i32 source[] = {e->source_level,e->source_scale};
+    return write_data(source,sizeof(i32),2,fd);
+}
+
 static bool
-write_layer_groups(LayerGroup* groups, FILE* fd)
+write_layer_groups(LayerGroup* groups, FILE* fd,bool framed = false)
 {
     std::vector<int> starts;
     int index = 0;
@@ -33,7 +40,8 @@ write_layer_groups(LayerGroup* groups, FILE* fd)
                  || effect->type != LayerEffectType_BLUR
                  || effect->blur.original_scale <= 0 || effect->blur.kernel_size < 0
                  || !write_data(&effect->blur.original_scale, sizeof(i32), 1, fd)
-                 || !write_data(&effect->blur.kernel_size, sizeof(i32), 1, fd) ) { return false; }
+                 || !write_data(&effect->blur.kernel_size, sizeof(i32), 1, fd)
+                 || !write_effect_origin(fd,effect,framed) ) { return false; }
         }
     }
     return true;
@@ -72,7 +80,7 @@ stroke_masks_index(DArray<StrokeMask*>* unique, StrokeMask* mask)
 // MSK2: unique masks (point count, parent index or -1, flags (1 = inverted), points),
 // then (layer id, stroke index, mask index) per masked stroke.
 static bool
-write_stroke_masks_footer(CanvasState* canvas, FILE* fd)
+write_stroke_masks_footer(CanvasState* canvas, FILE* fd, const SavedFrames& frames = {})
 {
     DArray<StrokeMask*> unique = {};
     i64 entry_count = 0;
@@ -99,10 +107,12 @@ write_stroke_masks_footer(CanvasState* canvas, FILE* fd)
             StrokeMask* mask = unique[u];
             i32 parent = mask->parent ? stroke_masks_index(&unique, mask->parent) : -1;
             u32 flags = mask->inverted ? 1u : 0u;
-            ok = write_data(&mask->count, sizeof(i32), 1, fd)
+            auto* source = canvas->infinite ? canvas->infinite->lookup(mask->points,mask->count,0) : nullptr;
+            ok = frames.write_id(fd,source ? source->frame : canvas_frame(canvas))
+                && write_data(&mask->count, sizeof(i32), 1, fd)
                 && write_data(&parent, sizeof(parent), 1, fd)
                 && write_data(&flags, sizeof(flags), 1, fd)
-                && write_data(mask->points, sizeof(v2l), (size_t)mask->count, fd);
+                && write_data(source ? source->original.data() : mask->points, sizeof(v2l), (size_t)mask->count, fd);
         }
         ok = ok && write_data(&entry_count, sizeof(entry_count), 1, fd);
         for ( Layer* layer = canvas->root_layer; ok && layer; layer = layer->next ) {
@@ -170,10 +180,11 @@ milton_write_canvas(Milton* milton)
     // Declaring variables here to silence compiler warnings about GOTO jumping declarations.
     i32 history_count = 0;
     u32 milton_binary_version = 0;
+    SavedFrames frames;
     milton->flags &= ~MiltonStateFlags_MOVE_FILE_FAILED;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
 
-    if ( milton->persist->mlt_binary_version > MLT_VERSION_MERGE_PROGRAM
+    if ( milton->persist->mlt_binary_version > MLT_VERSION_FRAMES
          || (milton->persist->coordinate_resolution != MLT_RESOLUTION_LEGACY
              && !(milton->persist->coordinate_resolution == MLT_RESOLUTION_DEEP
                   && milton->persist->mlt_binary_version >= MLT_VERSION_WIDE_BRUSH)) ) {
@@ -182,6 +193,21 @@ milton_write_canvas(Milton* milton)
         return end_data_tracking();
     }
 
+    if (milton->canvas->infinite) {
+        auto* path = milton->persist->mlt_file_path;
+        if (auto* original = platform_fopen(path,TO_PATH_STR("rb"))) {
+            u32 header[2]{};
+            bool upgrade = fread(header,sizeof(u32),2,original)==2 &&
+                header[0]==MILTON_MAGIC_NUMBER && header[1]<MLT_VERSION_FRAMES;
+            fclose(original);
+            PATH_CHAR backup[MAX_PATH]{};
+            if (upgrade && !backup_legacy_resolution_file(path,backup,true)) {
+                milton_log("Could not preserve the original drawing before converting to MLT 21.\n");
+                milton->flags |= MiltonStateFlags_MOVE_FILE_FAILED;
+                return end_data_tracking();
+            }
+        }
+    }
     int pid = (int)getpid();
     PATH_CHAR tmp_fname[MAX_PATH] = {};
     PATH_SNPRINTF(tmp_fname, MAX_PATH, TO_PATH_STR("%s.mlt_tmp_%d"), milton->persist->mlt_file_path, pid);
@@ -215,6 +241,7 @@ milton_write_canvas(Milton* milton)
             }
             for (Layer* layer = milton->canvas->root_layer; layer; layer = layer->next)
                 if (layer->groups) milton_binary_version = MLT_VERSION_MERGE_PROGRAM;
+            if (milton->canvas->infinite) milton_binary_version = MLT_VERSION_FRAMES;
             i32 num_layers = layer::number_of_layers(milton->canvas->root_layer);
 
             mlt_assert(sizeof(CanvasView) == milton->save_frame.view.size);
@@ -224,7 +251,8 @@ milton_write_canvas(Milton* milton)
                   || write_data(&milton->persist->coordinate_resolution, sizeof(u32), 1, fd)) &&
                  write_data(&milton->save_frame.view, sizeof(CanvasView), 1, fd) &&
                  write_data(&num_layers, sizeof(i32), 1, fd) &&
-                 write_data(&milton->canvas->layer_guid, sizeof(i32), 1, fd) ) {
+                 write_data(&milton->canvas->layer_guid, sizeof(i32), 1, fd) &&
+                 write_frames(fd,milton->canvas,frames) ) {
 
                 //
                 // Layer contents
@@ -256,10 +284,15 @@ milton_write_canvas(Milton* milton)
                             Stroke* stroke = get(&layer->strokes, stroke_i);
                             mlt_assert(stroke->num_points > 0);
                             if ( stroke->num_points > 0 && stroke->num_points <= STROKE_EDIT_POINTS ) {
-                                if ( !write_brushes(&stroke->brush, 1, fd, milton_binary_version) ||
+                                auto* world = milton->canvas->infinite;
+                                auto* source = world ? world->lookup(stroke->points,stroke->num_points,stroke->brush.radius) : nullptr;
+                                Brush saved_brush = stroke->brush;
+                                if (source) saved_brush.radius = source->radius;
+                                if ( !frames.write_id(fd,source ? source->frame : canvas_frame(milton->canvas)) ||
+                                     !write_brushes(&saved_brush, 1, fd, milton_binary_version) ||
                                      !write_data(&stroke->flags, sizeof(stroke->flags), 1, fd) ||
                                      !write_data(&stroke->num_points, sizeof(i32), 1, fd) ||
-                                     !write_data(stroke->points, sizeof(v2l), (size_t)stroke->num_points, fd) ||
+                                     !write_data(source ? source->original.data() : stroke->points, sizeof(v2l), (size_t)stroke->num_points, fd) ||
                                      !write_data(stroke->pressures, sizeof(f32), (size_t)stroke->num_points, fd) ||
                                      !write_data(&stroke->layer_id, sizeof(i32), 1, fd) ) {
                                     could_write_strokes = false;
@@ -297,7 +330,8 @@ milton_write_canvas(Milton* milton)
                                     switch (e->type) {
                                         case LayerEffectType_BLUR: {
                                             if ( !write_data(&e->blur.original_scale, sizeof(e->blur.original_scale), 1, fd) ||
-                                                 !write_data(&e->blur.kernel_size, sizeof(e->blur.kernel_size), 1, fd) ) {
+                                                 !write_data(&e->blur.kernel_size, sizeof(e->blur.kernel_size), 1, fd) ||
+                                                 !write_effect_origin(fd,e,milton_binary_version>=MLT_VERSION_FRAMES) ) {
                                                 could_write_effects = false;
                                             }
                                         } break;
@@ -312,7 +346,7 @@ milton_write_canvas(Milton* milton)
                     if ( could_write_strokes && could_write_effects && milton_binary_version >= 11 ) {
                         i32 count = layer::group_count(layer->groups);
                         could_write_effects = write_data(&count, sizeof(count), 1, fd)
-                                              && write_layer_groups(layer->groups, fd);
+                                              && write_layer_groups(layer->groups, fd,milton_binary_version>=MLT_VERSION_FRAMES);
                         for ( i64 i = 0; could_write_effects && i < layer->strokes.count; ++i ) {
                             Stroke* stroke = get(&layer->strokes, i);
                             could_write_effects = stroke->group_id >= 0 && stroke->group_id <= count
@@ -444,11 +478,10 @@ milton_write_canvas(Milton* milton)
                                             i32 n = (i32)min(bookmark_count, (i64)MAX_VIEW_BOOKMARKS);
                                             wrote_history = write_data(&bookmark_magic, sizeof(bookmark_magic), 1, fd)
                                                 && write_data(&n, sizeof(n), 1, fd)
-                                                && write_data(milton->canvas->bookmarks.data,
-                                                              sizeof(ViewBookmark), (size_t)n, fd);
+                                                && frames.bookmarks(fd,milton->canvas->bookmarks.data,n);
                                         }
                                         if ( wrote_history ) {
-                                            wrote_history = write_stroke_masks_footer(milton->canvas, fd);
+                                            wrote_history = write_stroke_masks_footer(milton->canvas, fd, frames);
                                         }
                                         if ( wrote_history && milton_binary_version >= MLT_VERSION_BITMAP_TIPS ) {
                                             wrote_history = write_empty_tip_footer(fd);
@@ -476,7 +509,8 @@ milton_write_canvas(Milton* milton)
                                                     PersistFlightPathKeyframeV3 saved =
                                                         persist_flight_path_keyframe(
                                                             milton->canvas->flight_path[i]);
-                                                    wrote_history = write_data(&saved, sizeof(saved), 1, fd);
+                                                    wrote_history = frames.write_id(fd,milton->canvas->flight_path[i].frame_id)
+                                                                 && write_data(&saved, sizeof(saved), 1, fd);
                                                 }
                                             }
                                         }

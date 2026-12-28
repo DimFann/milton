@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "canvas/viewport/scale_frame.h"
+#include "canvas/viewport/large_dab.cc"
+
+// The editor and GPU both work on an integer window into the document.
+// A point buffer identifies geometry across layer moves, cut and undo.
+// Keep its unrounded coordinates until an edit changes the window copy.
+struct InfiniteCanvas {
+    using Frame = mlt::experimental::ScaleFrame;
+    using Axis = mlt::experimental::Axis;
+    // Long paths carry a sparse hierarchy over contiguous sample ranges.
+    // Equal projected endpoints of a range's bounding box prove that every
+    // sample in the range rounds to the same location. This also handles
+    // geometry entirely beyond one corner of the local coordinate window.
+    struct Range {
+        Rect bounds;
+        i32 left = -1, right = -1;
+    };
+    struct Source {
+        u32 frame = 0;
+        u64 pass = 0;
+        i64 radius = 0, displayed_radius = 0;
+        std::vector<v2l> original, displayed;
+        std::vector<Range> ranges;
+
+        i32 index(i32 start, i32 count) {
+            i32 node = (i32)ranges.size();
+            ranges.emplace_back();
+            if (count<=64) ranges[node].bounds=bounding_rect_for_points(original.data()+start,count);
+            else {
+                i32 left=index(start,count/2), right=index(start+count/2,count-count/2);
+                ranges[node]={rect_union(ranges[left].bounds,ranges[right].bounds),left,right};
+            }
+            return node;
+        }
+
+        void project_range(v2l* p,i32 start,i32 n,i32 node,const Frame& a,const Frame& b) const {
+            if (node>=0) {
+                const auto& entry=ranges[node];
+                Rect box=entry.bounds;
+                v2l lo=convert({box.left,box.top},a,b), hi=convert({box.right,box.bottom},a,b);
+                if (lo==hi) {
+                    std::fill_n(p+start,n,lo);
+                    return;
+                }
+                if (entry.left>=0) {
+                    project_range(p,start,n/2,entry.left,a,b);
+                    project_range(p,start+n/2,n-n/2,entry.right,a,b);
+                    return;
+                }
+            }
+            for (int i=start; i<start+n; ++i) p[i]=convert(original[i],a,b);
+        }
+
+        bool matches(v2l* points, i32 n, i64 r) const {
+            return displayed_radius == r && displayed.size() == size_t(n)
+                && !memcmp(displayed.data(),points,sizeof(v2l)*n);
+        }
+    };
+    std::map<v2l*, Source> sources;
+    std::map<v2l*, LargeDab> dabs;
+    std::vector<Frame> frames{Frame{}};
+    u32 current = 0;
+    u64 pass = 0;
+    static constexpr i64 limit = i64(1)<<52;
+
+    static i64 bounded(double n) {
+        if (std::isnan(n)) return 0;
+        return n >= limit ? limit : n <= -limit ? -limit : (i64)llround(n);
+    }
+
+    static double factor(i32 from, i32 to) {
+        i64 gap = i64(from)-to;
+        return std::ldexp(1.0, int(clamp(gap, i64(-84), i64(84))*12));
+    }
+
+    static v2l convert(v2l p, const Frame& from, const Frame& to) {
+        auto pos = from.at({p.x,p.y});
+        return {bounded((pos.x-to.origin.x).relative(to.level)),
+                bounded((pos.y-to.origin.y).relative(to.level))};
+    }
+
+    const Source* lookup(v2l* p, i32 n, i64 radius) const {
+        auto it = sources.find(p);
+        return it != sources.end() && it->second.matches(p,n,radius) ? &it->second : nullptr;
+    }
+
+    // Apply the transform to the original samples in their own grid.
+    // Include the sub-grid displacement missing from the handle preview.
+    void commit_transform(v2l* live, v2l* before, v2l* after, int n, i64 r0, i64 r1,
+                          double xx,double xy,double yx,double yy,double radial) {
+        auto it = sources.find(live);
+        if (it==sources.end() || !it->second.matches(before,n,r0)) return;
+        Source s = it->second;
+        if (before!=live) sources[before] = s;
+        auto a = frames[s.frame];
+        auto& b = frames[current];
+        if (a.level>b.level && !(xx==1 && yy==1 && !xy && !yx)) return;
+        auto start = s.original[0];
+        auto exact = a.at({start.x,start.y});
+        auto coarse = b.at({before[0].x,before[0].y});
+        auto dx = exact.x-coarse.x, dy = exact.y-coarse.y;
+        auto origin = b.at({after[0].x,after[0].y});
+        origin.x = origin.x + dx.scaled(xx) + dy.scaled(xy);
+        origin.y = origin.y + dx.scaled(yx) + dy.scaled(yy);
+        if (xx==1 && yy==1 && !xy && !yx) {
+            origin.x = origin.x - (exact.x-a.origin.x);
+            origin.y = origin.y - (exact.y-a.origin.y);
+        } else {
+            for (auto& point : s.original) {
+                double x = canvas_coordinate_difference(point.x,start.x);
+                double y = canvas_coordinate_difference(point.y,start.y);
+                double u = x*xx+y*xy, v = x*yx+y*yy;
+                if (!(fabs(u)<0x1p63 && fabs(v)<0x1p63)) return;
+                point = {i64(llround(u)),i64(llround(v))};
+            }
+            if (s.radius) {
+                if (!(s.radius*radial<0x1p63)) return;
+                s.radius = max(i64(1),i64(llround(s.radius*radial)));
+            }
+        }
+        s.ranges.clear();
+        s.frame = intern({origin,a.level});
+        s.displayed.assign(after,after+n);
+        s.displayed_radius = r1;
+        sources[after] = s;
+        if (before!=live) sources[live] = std::move(s);
+    }
+
+    void restore_transform(v2l* live, v2l* saved, int n, i64 r) {
+        if (auto* s=lookup(saved,n,r)) sources[live] = *s;
+        else sources.erase(live);
+    }
+
+    static void effects(LayerEffect* e,i32 from,i32 to) {
+        for (; e; e=e->next) {
+            if (e->type!=LayerEffectType_BLUR) continue;
+            if (!e->source_scale) {
+                e->source_scale = e->blur.original_scale;
+                e->source_level = from;
+            }
+            double size = e->source_scale*factor(e->source_level,to);
+            e->blur.original_scale = i32(llround(clamp(size,1.0,double(INT32_MAX))));
+        }
+    }
+
+    bool projected(Layer* l) const {
+        StrokeIterator it{};
+        for (auto* st=stroke_iter_init(&l->strokes,&it); st; st=stroke_iter_next(&it)) {
+            auto* s = lookup(st->points,st->num_points,st->brush.radius);
+            if (s && s->frame!=current) return true;
+            for (auto* mask=st->mask; mask; mask=mask->parent) {
+                auto* shape = lookup(mask->points,mask->count,0);
+                if (shape && shape->frame!=current) return true;
+            }
+        }
+        return false;
+    }
+
+    void project(v2l* p, i32 n, i64& r, u32 from, u32 to) {
+        if (!p || n<=0) return;
+        Source& s = sources[p];
+        // A cut can leave both a live stroke and a history item referencing
+        // the same sample array. Rebase that array exactly once per traversal.
+        if (pass && s.pass==pass) {
+            r = s.displayed_radius;
+            return;
+        }
+        s.pass = pass;
+        if (!s.matches(p,n,r)) {
+            s.frame = from;
+            s.original.assign(p,p+n);
+            s.ranges.clear();
+            s.radius = r;
+        }
+        auto& a = frames[s.frame];
+        auto& b = frames[to];
+        if (s.frame == to) {
+            memcpy(p,s.original.data(),sizeof(v2l)*n);
+            r = s.radius;
+        } else {
+            if (n>=128 && s.ranges.empty()) s.index(0,n);
+            s.project_range(p,0,n,s.ranges.empty() ? -1 : 0,a,b);
+            r = s.radius ? max(i64(1),bounded(s.radius*factor(a.level,b.level))) : 0;
+        }
+        s.displayed.assign(p,p+n);
+        s.displayed_radius = r;
+    }
+
+    void stroke(Stroke& st, u32 from, u32 to) {
+        if (!st.num_points) return;
+        project(st.points,st.num_points,st.brush.radius,from,to);
+        st.bounding_rect = bounding_box_for_stroke(&st);
+        st.large_dab = nullptr;
+        if ((!st.mask || st.mask->depth < STROKE_MASK_MAX_DEPTH) && !st.bristles &&
+            !(st.flags & StrokeFlag_FILL) &&
+            (st.brush.shape==BrushShape_ROUND ||
+             (st.num_points==1 && st.brush.shape==BrushShape_RECTANGLE && !st.brush.corner_radius)) &&
+            !(st.flags & (StrokeFlag_DISTANCE_TO_OPACITY|StrokeFlag_BLUR|StrokeFlag_OPACITY_SMOOTH)) &&
+            st.brush.radius >= (i64(1)<<49)) {
+            double pressure = mlt::pressure_factor(st.pressures[0],st.brush.pressure_size_min,st.brush.pressure_size);
+            if (pressure*st.brush.radius < (i64(1)<<49)) return;
+            auto& s = sources[st.points];
+            auto& dab = dabs[st.points];
+            dab.expected.assign(st.points,st.points+st.num_points);
+            dab.radius = st.brush.radius;
+            if (st.num_points==1) dab.prepare(s.original[0],s.radius,pressure,st,frames[s.frame],frames[to]);
+            else if (!dab.path(s.original,s.radius,st,frames[s.frame],frames[to])) return;
+            // The derived tip intersects the document mask. The temporary
+            // chain borrows its parent and is never serialized.
+            if (dab.crossing && st.mask) {
+                dab.boundary.parent = st.mask;
+                dab.boundary.depth = 1 + st.mask->depth;
+            }
+            st.large_dab = &dab;
+            Stroke local{};
+            st.bounding_rect = local_dab_geometry(st,local).bounding_rect;
+        }
+    }
+
+    void mask(StrokeMask& m, u32 from, u32 to) {
+        i64 zero = 0;
+        project(m.points,m.count,zero,from,to);
+        m.bounds = bounding_rect_for_points(m.points,m.count);
+    }
+
+    u32 intern(const Frame& target) {
+        for (size_t i=0; i<frames.size(); ++i)
+            if (frames[i].level==target.level && frames[i].origin==target.origin) return u32(i);
+        frames.push_back(target);
+        return u32(frames.size()-1);
+    }
+};
+
+i32 milton_frame_level(const CanvasState* c)
+{
+    return c->infinite ? c->infinite->frames[c->infinite->current].level : 0;
+}
+
+static u32 canvas_frame(CanvasState* c) { return c->infinite ? c->infinite->current : 0; }
+static u32 bookmark_frame(const ViewBookmark& b) {
+    return b.reserved[0] | (u32(b.reserved[1])<<8) | (u32(b.reserved[2])<<16);
+}
+static InfiniteCanvas::Frame flight_sample_frame(const InfiniteCanvas& world,const FlightPathKeyframe& sample)
+{
+    auto frame = world.frames[sample.frame_id];
+    if (sample.transient) {
+        frame.origin = frame.at({sample.sampled_origin.x,sample.sampled_origin.y});
+        frame.level = sample.sampled_level;
+    }
+    return frame;
+}
+
+bool flight_local_view(const CanvasState* canvas,const FlightPathKeyframe& sample,v2l* center,double* scale)
+{
+    *center = sample.center;
+    *scale = double(sample.scale);
+    if (auto* world = canvas->infinite) {
+        if (sample.frame_id>=world->frames.size()) return false;
+        auto from = flight_sample_frame(*world,sample);
+        auto& to = world->frames[world->current];
+        *center = InfiniteCanvas::convert(sample.center,from,to);
+        *scale *= InfiniteCanvas::factor(from.level,to.level);
+        if (!std::isfinite(*scale) || *scale>0x1p52) return false;
+    }
+    return true;
+}
+
+static bool selection_frame_ready(Milton*);
+static void selection_change_frame(Milton*,u32,u32);
+static void list_refresh_bounds(Layer*);
+
+static bool canvas_enter_frame(Milton* m, u32 target)
+{
+    auto* c = m->canvas;
+    auto* world = c->infinite;
+    if (!world) return target==0;
+    u32 old = world->current;
+    if (old==target) return true;
+    if (target>=world->frames.size() || m->working_stroke.num_points || !selection_frame_ready(m)) return false;
+    milton_flush_save(m);
+    if (m->selection) selection_prepare_history(m);
+    m->save_frame.pending = false;
+    gpu_free_strokes(m->renderer,c);
+    ++world->pass;
+    for (auto* mask : c->masks) world->mask(*mask,old,target);
+    for (Layer* l=c->root_layer; l; l=l->next) {
+        auto update = [&](LayerEffect* e) {
+            world->effects(e,world->frames[old].level,world->frames[target].level);
+        };
+        update(l->effects);
+        for (auto* g=l->groups; g; g=g->next) update(g->effects);
+        StrokeIterator it{};
+        for (auto* st=stroke_iter_init(&l->strokes,&it); st; st=stroke_iter_next(&it))
+            world->stroke(*st,old,target);
+        list_refresh_bounds(l);
+    }
+    for (auto& st : c->stroke_graveyard) {
+        gpu_free_strokes(&st,1,m->renderer);
+        world->stroke(st,old,target);
+    }
+    selection_change_frame(m,old,target);
+    for (auto it=world->sources.begin(); it!=world->sources.end();) {
+        if (it->second.pass!=world->pass) {
+            world->dabs.erase(it->first);
+            it=world->sources.erase(it);
+        } else ++it;
+    }
+    double ratio = InfiniteCanvas::factor(world->frames[old].level,world->frames[target].level);
+    for (int i=0; i<BrushEnum_COUNT; ++i) {
+        if (m->brush_ref_size[i]) m->brush_ref_radius[i] = clamp(m->brush_ref_radius[i]*ratio,1e-80,1e80);
+    }
+    world->current = target;
+    c->continuous_units = 0;
+    m->render_settings.wheel = {};
+    m->render_settings.have_previous_view = false;
+    m->render_settings.navigation_preview = false;
+    m->render_settings.do_full_redraw = true;
+    return true;
+}
+
+static bool canvas_infinite_enabled(Milton* m)
+{
+    return m->canvas->infinite || (milton_coordinate_resolution(m)==MLT_RESOLUTION_DEEP
+        && (m->canvas->infinite_requested || SDL_GetHintBoolean("MILTON_INFINITE_CANVAS",false)));
+}
+
+// The pan center is the cursor anchor, including for rotated/mirrored views.
+static bool canvas_normalize_zoom(Milton* m, double requested)
+{
+    if (!canvas_infinite_enabled(m) || !std::isfinite(requested) || requested<=0) return false;
+    CanvasView& v = *m->view;
+    if (requested>=1024 && requested<4194304) {
+        m->canvas->continuous_units = requested;
+        v.scale = (i64)llround(requested);
+        return true;
+    }
+    if (m->working_stroke.num_points || !selection_frame_ready(m)) return false;
+    milton_flush_save(m);
+    if (!m->canvas->infinite) m->canvas->infinite = new InfiniteCanvas;
+    auto& world = *m->canvas->infinite;
+    auto base = world.frames[world.current];
+    i64 level = base.level;
+    while (requested<1024) { requested *= 4096; --level; }
+    while (requested>=4194304) { requested /= 4096; ++level; }
+    if (level<INT32_MIN || level>INT32_MAX || world.frames.size()>=0xffffff) return false;
+    auto center = base.at({v.pan_center.x,v.pan_center.y});
+    u32 target = world.intern({center,i32(level)});
+    if (!canvas_enter_frame(m,target)) return false;
+    m->canvas->continuous_units = requested;
+    v.pan_center = {};
+    v.scale = (i64)llround(requested);
+    gpu_update_canvas(m->renderer,m->canvas,&v);
+    return true;
+}

@@ -130,6 +130,45 @@ the combined paint. Merge Down still clears undo and pauses autosave.
 Brush records and footers follow version 19. With no embedded bristles,
 the required SPK1 footer has zero maps and zero references.
 
+### Experimental coordinate frames (MLT version 21)
+
+In a deep-resolution drawing choose **Canvas → Infinite zoom (experimental)**.
+Wheel, pinch and drag zoom share the cursor anchor. Home returns to the
+original frame. A bookmark captures both the local view and the frame.
+Crossing a level or rebasing a long pan activates version 21 on save.
+Before replacing an older MLT, Milton keeps a byte-identical
+`<name>.pre-frames.mlt` beside it, numbering conflicting backups.
+Older builds reject version 21. The setting starts off for new drawings.
+
+Use a copy for experiments. Moving the camera preserves the original
+samples. Editing a projected stroke can replace samples with coordinates
+rounded to the current frame. Return to the drawing's original scale
+before reshaping details, especially with Liquefy. At extreme zoom,
+soft and bristle tips, rounded corners and distant mask edges can render
+incorrectly. Crossing a frame boundary currently reprojects every layer
+and invalidates the GPU tile cache.
+
+The layout extends version 20 with the following fields. Coordinates in a
+frame represent `origin + local * 4096^level` on each axis. Radii use the
+same scale without the origin. Painting order and layer membership are
+independent of frame membership.
+
+* Immediately after the layer count and layer GUID, two uint32 values give
+  the frame count and current frame index. Frame zero has origin (0,0)
+  and level zero. Each frame begins with an int32 level, followed by X and
+  Y. Each axis is a uint32 count followed by strictly ascending pairs of
+  int32 power and nonzero int32 digit in [-2048,2047]. Sum
+  `digit * 4096^power` to recover the coordinate. Limits are 1,048,576
+  frames and 4,194,304 digit pairs across the table.
+* A uint32 frame index precedes each stroke brush, each unique MSK2 mask
+  record and each flight-path keyframe. The three reserved bytes of each
+  bookmark contain the little-endian frame index. All indices are zero based.
+* Each layer or group blur appends int32 source level and int32 source
+  scale after the kernel size. Zero source scale uses the current frame.
+* Samples, pressure, tilt and mask vertices keep their existing layouts.
+  Saving uses the original local samples and discards unreferenced frames.
+  GPU masks generated to show large brush edges are transient.
+
 ### Retired bitmap tips (MLT versions 15–19)
 
 The reader validates the legacy `BTP1` footer and skips its coverage bytes.
