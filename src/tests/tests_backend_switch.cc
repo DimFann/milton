@@ -79,10 +79,24 @@ static bool test_backend_switch()
         graphics.pending=display.vulkan ? Backend::OpenGL : Backend::Vulkan;
         auto previous=platform.window_id;
         if (switch_editor_backend(&m,display,platform,[](Backend){return false;})!=TXT_backend_save_error ||
-            platform.window_id!=previous || !verify()) return false;
+            platform.window_id!=previous || gpu_open_preview_active(r) || !verify()) return false;
         graphics.pending=display.vulkan ? Backend::OpenGL : Backend::Vulkan;
         if (switch_editor_backend(&m,display,platform,[](Backend){return true;})!=TXT_Count ||
-            platform.window_id==previous || !verify()) return false;
+            platform.window_id==previous || !gpu_open_preview_active(r) || !r->opening.presented) return false;
+        auto deadline=SDL_GetTicks()+10000;
+        do {
+            MiltonInput input{};
+            input.mode_to_set=MiltonMode::MODE_COUNT;
+            input.flags=MiltonInputFlags_IMGUI_GRABBED_INPUT;
+            m.flags|=MiltonStateFlags_RUNNING|MiltonStateFlags_AUTOSAVE_BLOCKED;
+            milton_update_and_render(&m,&input);
+            if (display.vulkan && !vulkan_presenter.draw_canvas()) return false;
+            display.present(0);
+            gpu_open_preview_presented(r);
+            if (SDL_GetTicks()>deadline) return false;
+            SDL_Delay(3);
+        } while (gpu_open_preview_active(r));
+        if (!r->opening.started_fade || !verify()) return false;
         if (!selection_undo_op(&m) || get(&layer->strokes,0)->points!=dot.points ||
             !selection_redo_op(&m) || get(&layer->strokes,0)->points!=edited) return false;
         printf("Switched to %s with unsaved stroke and history intact\n",mlt::backend_name(graphics.active));

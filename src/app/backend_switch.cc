@@ -21,6 +21,46 @@ static void setup_editor_ui(PlatformState& platform)
     fclose(fd);
 }
 
+// Carry only a small canvas image across device teardown. Use a neutral
+// background if a stroke replay has not yet produced a matching camera.
+struct SwitchPreview {
+    SaveFrame image{};
+    u8 background[4]{};
+
+    explicit SwitchPreview(Milton* m) {
+        image.view=*m->view;
+        const u8* pixels=nullptr;
+        if (gpu_preview_source(m,&pixels)) preview_downsample(image,pixels);
+        if (!image.pixels) {
+            image.size={1,1};
+            for (int i=0;i<3;++i) background[i]=u8(255*mlt::unit(image.view.background_color.d[i]));
+            background[3]=255;
+        }
+    }
+    ~SwitchPreview() { free(image.pixels); }
+
+    void show(EditorPresentation& display,RenderBackend* r) {
+        gpu_begin_open_preview(r,image.view,image.view.screen_size,image.size,
+                               image.pixels ? image.pixels : background);
+        if (!gpu_open_preview_active(r)) return;
+        if (display.vulkan) {
+            auto& v=vulkan_presenter;
+            auto bg=image.view.background_color;
+            v.background={bg.r,bg.g,bg.b,1};
+            gpu_draw_open_preview(r,SDL_GetTicks(),true);
+            v.overlay_opening();
+        } else {
+            glBindFramebufferEXT(GL_FRAMEBUFFER,0);
+            glViewport(0,0,r->width,r->height);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_DEPTH_TEST);
+            gpu_draw_open_preview(r,SDL_GetTicks(),true);
+        }
+        display.present(0);
+        gpu_open_preview_presented(r);
+    }
+};
+
 // Create a hidden replacement first. The current window, ImGui context
 // and document remain usable if device creation or preference saving fails.
 static Texts
@@ -37,6 +77,8 @@ switch_editor_backend(Milton* m, EditorPresentation& display, PlatformState& pla
     auto* previous_ui=ImGui::GetCurrentContext();
     auto style=ImGui::GetStyle();
     std::string layout=ImGui::SaveIniSettingsToMemory();
+    SwitchPreview preview(m);
+    preview.show(display,renderer);
     bool worker=renderer->canvas_worker!=nullptr;
     if (worker) gpu_stop_canvas_worker(renderer);
 
@@ -62,6 +104,7 @@ switch_editor_backend(Milton* m, EditorPresentation& display, PlatformState& pla
         next.close();
         ImGui::SetCurrentContext(previous_ui);
         if (display.context) SDL_GL_MakeCurrent(display.window,display.context);
+        gpu_cancel_open_preview(renderer);
         if (worker) gpu_start_canvas_worker(renderer,display.drawable);
         choice.cancel();
         m->render_settings.do_full_redraw=true;
@@ -110,6 +153,9 @@ switch_editor_backend(Milton* m, EditorPresentation& display, PlatformState& pla
         SDL_ShowWindow(display.window);
         SDL_RaiseWindow(display.window);
     }
+    display.resize(platform);
+    renderer->minimum_open_animation=m->settings->minimum_open_animation!=0;
+    preview.show(display,renderer);
     m->render_settings.do_full_redraw=true;
     platform.force_next_frame=true;
     return TXT_Count;

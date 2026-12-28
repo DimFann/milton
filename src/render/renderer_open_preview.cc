@@ -163,18 +163,18 @@ gpu_open_preview_presented(RenderBackend* r)
 // Overlay only the presentation framebuffer. The live canvas, sampling,
 // export and navigation caches remain independent of the saved raster.
 static void
-gpu_draw_open_preview(RenderBackend* r, u32 now)
+gpu_draw_open_preview(RenderBackend* r, u32 now, bool switching=false)
 {
     auto& p = r->opening;
     if ( !gpu_open_preview_active(r) ) { return; }
     // The window manager can clamp a restored window before the first
     // presentation. Accept that size without cancelling asynchronous replay.
     // Camera movement, edits and later resizes still invalidate the preview.
-    if (!p.visible && !p.presented) p.view.screen_size=r->tile_view.screen_size;
-    if ( (r->tile_working && r->tile_working->num_points) || r->preview_background
+    if (!switching && !p.visible && !p.presented) p.view.screen_size=r->tile_view.screen_size;
+    if (!switching && ( (r->tile_working && r->tile_working->num_points) || r->preview_background
          || r->liquefy_preview_valid || memcmp(&p.view, &r->tile_view, sizeof(CanvasView))
          || (r->flags & (RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_SELECTION_TRANSFORMING
-                         | RenderBackendFlags_CANVAS_TRANSFORMING)) ) {
+                         | RenderBackendFlags_CANVAS_TRANSFORMING)) )) {
         gpu_cancel_open_preview(r);
         return;
     }
@@ -184,7 +184,7 @@ gpu_draw_open_preview(RenderBackend* r, u32 now)
     if (r->portable_canvas) ready = !p.replay_pending;
     const u32 elapsed = now - p.started;
     const u32 minimum = r->minimum_open_animation ? 600 : 0;
-    if ( ready && elapsed >= minimum && !p.started_fade ) { p.completed = now; p.started_fade = true; }
+    if ( !switching && ready && elapsed >= minimum && !p.started_fade ) { p.completed = now; p.started_fade = true; }
     f32 fade = p.started_fade ? (now - p.completed) / 200.0f : 0;
     if ( fade >= 1 ) { gpu_cancel_open_preview(r); return; }
     // Pace the fill across the minimum duration. Reserve the final stretch
