@@ -51,6 +51,12 @@ liquefy_active(const Milton* milton)
     return milton->selection->liquefy_dragging;
 }
 
+u64
+liquefy_refresh_deadline(const Milton* milton)
+{
+    return liquefy_active(milton) ? milton->selection->liquefy_refresh_at : 0;
+}
+
 bool
 liquefy_target_valid(const Milton* milton)
 {
@@ -75,6 +81,8 @@ liquefy_finish(Milton* milton)
 {
     Selection* state = milton->selection;
     state->liquefy_dragging = false;
+    state->liquefy_refresh_at = 0;
+    state->liquefy_defer_refresh = false;
     liquefy_adopt_masks(milton);
     if ( state->liquefy_edits.count == 0 ) { return false; }
 
@@ -220,9 +228,12 @@ struct LiquefySweep {
         }
         box=rect_enlarge(box,i64(ceil(radius)));
     }
+    bool overlaps(Rect bounds) const {
+        return bounds.right>=box.left && bounds.bottom>=box.top &&
+               bounds.left<=box.right && bounds.top<=box.bottom;
+    }
     bool touches(Rect bounds,const v2l* points,i32 count,bool closed) const {
-        if (bounds.right<box.left || bounds.bottom<box.top ||
-            bounds.left>box.right || bounds.top>box.bottom || !count) return false;
+        if (!count || !overlaps(bounds)) return false;
         auto outside=[&](v2l p) {
             return (p.x<box.left) | ((p.x>box.right)<<1) |
                    ((p.y<box.top)<<2) | ((p.y>box.bottom)<<3);
@@ -233,6 +244,32 @@ struct LiquefySweep {
             if (!(prior & next)) return true;
             prior=next;
         }
+        return false;
+    }
+};
+
+// Estimate the cost of refreshing a paused warp in the existing stroke pass.
+// A filter can cover the edit even if its own centerline never moves.
+struct LiquefyPreviewCost {
+    int filters=0, strokes=0;
+
+    bool dense() const { return filters>=4 || strokes>=128; }
+
+    void include(const Stroke& stroke) {
+        ++strokes;
+        if (stroke.flags & StrokeFlag_SPECTRAL_BLUR) filters+=4;
+        else if (stroke.flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH)) ++filters;
+    }
+
+    static bool blurred(const Layer* layer) {
+        auto enabled=[](const LayerEffect* effects) {
+            for (auto* fx=effects;fx;fx=fx->next)
+                if (fx->enabled && fx->type==LayerEffectType_BLUR) return true;
+            return false;
+        };
+        if (enabled(layer->effects)) return true;
+        for (auto* group=layer->groups;group;group=group->next)
+            if (enabled(group->effects)) return true;
         return false;
     }
 };
@@ -256,13 +293,20 @@ liquefy_record_edit(Milton* milton, Layer* layer, i64 index, const Stroke& strok
 
 static bool
 liquefy_batch(Milton* milton, Layer* layer, const std::vector<LiquefyDab>& dabs, double radius, LiquefyIndex& lookup,
-            std::vector<LiquefySample>& samples)
+              std::vector<LiquefySample>& samples, LiquefyPreviewCost* cost=nullptr,
+              std::vector<i64>* masks=nullptr)
 {
     bool changed = false;
     LiquefySweep sweep(dabs,radius);
     Arena* arena = &milton->canvas->arena;
     for ( i64 i = 0; i < layer->strokes.count; ++i ) {
         Stroke* stroke = get(&layer->strokes, i);
+        if (stroke->mask) {
+            Rect contact=sweep.box;
+            if (!sel_clip_area(contact,stroke->mask)) continue;
+            if (masks) masks->push_back(i);
+        }
+        if (cost && !cost->dense() && sweep.overlaps(stroke->bounding_rect)) cost->include(*stroke);
         // Fill geometry is regenerated from the deformed mask.
         if ((stroke->flags & StrokeFlag_FILL) || stroke->num_points<=0 ||
             !sweep.touches(stroke->bounding_rect,stroke->points,stroke->num_points,false)) continue;
@@ -365,12 +409,12 @@ liquefy_fill_mask(const StrokeMask* mask)
 
 static bool
 liquefy_update_layer_masks(Milton* milton, Layer* layer, double radius,LiquefyIndex& lookup,
-                           const std::vector<LiquefyDab>& dabs, LiquefyMaskFrame& frame)
+                           const std::vector<LiquefyDab>& dabs, LiquefyMaskFrame& frame,
+                           const std::vector<i64>& masks)
 {
     bool changed = false;
-    for ( i64 i = 0; i < layer->strokes.count; ++i ) {
+    for (i64 i : masks) {
         Stroke* stroke = get(&layer->strokes, i);
-        if ( !stroke->mask ) { continue; }
         StrokeMask* mask = liquefy_deform_mask(milton, stroke->mask, radius, dabs, frame);
         if ( mask == stroke->mask ) { continue; }
 
@@ -436,12 +480,17 @@ liquefy_input(Milton* milton, const MiltonInput* input)
     std::vector<LiquefyDab> dabs;
     std::vector<LiquefyPreviewDab> preview_dabs;
     LiquefyIndex lookup;
-    for (i64 j=0;j<state->liquefy_edits.count;++j) {
-        auto& item=state->liquefy_edits.data[j].item;
-        lookup.emplace(liquefy_key(item.stroke.layer_id,item.index),j);
-    }
     auto flush=[&]() {
         if ( dabs.empty() ) { return; }
+        if (lookup.empty() && state->liquefy_edits.count) {
+            lookup.reserve(state->liquefy_edits.count);
+            for (i64 j=0;j<state->liquefy_edits.count;++j) {
+                auto& item=state->liquefy_edits.data[j].item;
+                lookup.emplace(liquefy_key(item.stroke.layer_id,item.index),j);
+            }
+        }
+        LiquefyPreviewCost cost;
+        bool estimate=!state->liquefy_defer_refresh && !preview_dabs.empty();
 
         const bool all_layers = state->liquefy_layer_id == -1;
         std::vector<LiquefySample> samples;
@@ -454,10 +503,11 @@ liquefy_input(Milton* milton, const MiltonInput* input)
         for ( Layer* layer = all_layers ? milton->canvas->root_layer : milton->canvas->working_layer;
               layer; layer = all_layers ? layer->next : nullptr ) {
             if ( !(layer->flags & LayerFlags_VISIBLE) ) { continue; }
-            bool changed = false;
-            changed |= liquefy_batch(milton,layer,dabs,radius,lookup,samples);
-            changed |= liquefy_update_layer_masks(milton, layer, radius, lookup,dabs, mask_frame);
+            std::vector<i64> masks;
+            bool changed=liquefy_batch(milton,layer,dabs,radius,lookup,samples,estimate ? &cost : nullptr,&masks);
+            changed |= liquefy_update_layer_masks(milton,layer,radius,lookup,dabs,mask_frame,masks);
             if ( changed ) {
+                if (estimate && LiquefyPreviewCost::blurred(layer)) cost.filters+=4;
                 list_refresh_bounds(layer);
                 milton->render_settings.do_full_redraw = true;
                 canvas_changed = true;
@@ -468,6 +518,12 @@ liquefy_input(Milton* milton, const MiltonInput* input)
         if ( milton->save_mutex ) { SDL_UnlockMutex(milton->save_mutex); }
 #endif
         if ( canvas_changed ) {
+            // Stationary pen packets must not postpone the exact frame.
+            // Once expensive, stay on the cached composite until release.
+            // Leaving the dense area cannot make earlier edits cheap to replay.
+            state->liquefy_defer_refresh |= cost.dense();
+            if (state->liquefy_defer_refresh) state->liquefy_refresh_at = 0;
+            else if (!preview_dabs.empty()) state->liquefy_refresh_at = SDL_GetTicks() + 150;
             for ( const LiquefyPreviewDab& dab : preview_dabs ) {
                 gpu_queue_liquefy_preview(milton->renderer, dab.center, dab.delta, dab.radius);
             }
@@ -480,6 +536,8 @@ liquefy_input(Milton* milton, const MiltonInput* input)
         if ( !try_raster_to_canvas_with_scale(milton->view, input->points[i], scale, &point) ) { continue; }
         if ( !state->liquefy_dragging ) {
             state->liquefy_dragging = true;
+            state->liquefy_defer_refresh = false;
+            state->liquefy_refresh_at = 0;
             state->liquefy_layer_id = milton->liquefy_all_layers ? -1 : milton->canvas->working_layer->id;
             state->liquefy_previous = point;
             continue;

@@ -94,6 +94,26 @@ test_optimize()
         check(g_opt.phase == 3, "optimization completes");
     };
 
+    {
+        auto* target=milton.canvas->working_layer;
+        add(target,0,{1,0,0},1,15,{30,30},{90,30});
+        add(target,0,{1,0,0},1,15,{30,30},{90,30});
+        v2l a[]={{0,0},{500000,0},{500000,600000},{0,600000}};
+        v2l b[]={{600000,0},{900000,0},{900000,600000},{600000,600000}};
+        auto* left=stroke_mask_create(a,4);
+        auto* right=stroke_mask_create(b,4);
+        auto* empty=stroke_mask_chain(right,false,left);
+        for(auto* mask:{left,right,empty}) push(&milton.canvas->masks,mask);
+        get(&target->strokes,0)->mask=left;
+        get(&target->strokes,1)->mask=empty;
+        begin(OptScope_LAYER);
+        finish();
+        check(target->strokes.count==1 && get(&target->strokes,0)->mask==left,
+              "optimize removes only the copy with mutually disjoint masks");
+        opt_free(&g_opt);
+        reset_canvas();
+    }
+
     // Export through the normal compositor with a nonrectangular selection over three layers.
     view->scale = 256;
     add(milton.canvas->working_layer, 0, {1, 0, 0}, 1, 6, {40, 50}, {90, 50});
@@ -850,7 +870,9 @@ main(int argc, char** argv)
     if ( argc == 4 && strcmp(argv[1], "--profile-open-preview") == 0 ) {
         return test_profile_canvas(argv[2], false, false, false, false, nullptr, 0, false, argv[3]) ? 0 : 1;
     }
-    if (argc==4 && (!strcmp(argv[1],"--profile-edits") || !strcmp(argv[1],"--profile-geometry")))
+    if (argc==4 && (!strcmp(argv[1],"--profile-live-left") || !strcmp(argv[1],"--profile-live-right")
+                    || !strcmp(argv[1],"--profile-fast-drag") || !strcmp(argv[1],"--profile-force-refresh")
+                    || !strcmp(argv[1],"--profile-edits") || !strcmp(argv[1],"--profile-geometry")))
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[1]) ? 0 : 1;
     if (argc==6 && !strcmp(argv[1],"--capture-parity"))
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[4],argv[5]) ? 0 : 1;

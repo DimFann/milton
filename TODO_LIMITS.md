@@ -454,7 +454,23 @@ fractional drags. It uses the published center while cancelling idle edge
 work. Tests check overlapping runs of 31, 32, 33 and 65 dabs, unaffected
 pixels, release and undo. The final image uses committed geometry.
 
-## P7 completed ? Extreme strokes and liquefy
+Fast Preview warps the last composite, including its existing blur. After
+150 ms without motion it requests an exact image for light edits. A batch
+overlapping 128 stroke bounds, four blur or opacity-smoothing bounds, or
+a spectral blur defers this correction until release. An enabled layer or
+merged-group blur on an edited layer does the same. These are conservative
+cost estimates. Once triggered, deferral lasts for the rest of the gesture.
+The geometry, masks and undo path are identical in both modes. A flattened
+preview can temporarily distort untouched layers. Disable Fast Preview for
+continuous stroke rendering.
+
+At the saved 2560 by 1369 view of the private dense scene, a 70 px drag
+edited 139 strokes. A forced pause correction took 698 ms on Vulkan and
+554 ms on OpenGL in a single run. Adaptive preview skipped that pass on both
+backends. Exact rendering still takes time on release. The benefit comes
+from avoiding repeated corrections when the same drag continues.
+
+## P7 completed - Extreme strokes and liquefy
 
 [Stroke sampling](src/brushes/sampler.h) uses globally aligned blocks with
 local pressure and spacing. A 300,001-stamp test covers the old 262,144

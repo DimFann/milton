@@ -178,6 +178,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                         if ( s != NULL ) {
                             Rect bounds = s->bounding_rect;
 
+                            if (s->mask && !masked_render_bounds(s,bounds)) continue;
                             b32 stroke_outside =   screen_bounds.left   > bounds.right
                                                 || screen_bounds.top    > bounds.bottom
                                                 || screen_bounds.right  < bounds.left

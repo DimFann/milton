@@ -77,7 +77,7 @@ struct PortableCanvas {
         PortableCanvas* owner = nullptr;
         SDL_GPUDevice* device = nullptr;
         mlt::Frame request, frame;
-        bool opening = false, liquefy = false;
+        bool opening = false, liquefy = false, settling = false;
         Entry working;
         v3f bg{};
         bool precision = false, gpu = false, success = false;
@@ -122,6 +122,7 @@ struct PortableCanvas {
         job->precision = r->portable_precision;
         job->opening = opening;
         job->liquefy = (r->flags & RenderBackendFlags_LIQUEFY_EDIT)!=0;
+        job->settling = (r->flags & RenderBackendFlags_LIQUEFY_SETTLE)!=0;
         job->working = working;
         job->owner = this;
         job->device = vulkan_presenter.device();
@@ -188,6 +189,8 @@ struct PortableCanvas {
         bool has_working = false;
         auto append = [&](const Stroke& stroke, unsigned layer, bool live) {
             if (!stroke.num_points || (stroke.flags & StrokeFlag_CUT)) return;
+            Rect mask_bounds=mask_unbounded_rect();
+            if (stroke.mask && !clip_mask_bounds(mask_bounds,stroke.mask)) return;
             if (live) has_working = true;
             else if (index == entries.size()) entries.emplace_back();
             auto& e = live ? working : entries[index++];
@@ -198,6 +201,15 @@ struct PortableCanvas {
                     incomplete = true;
                     e = {};
                     return;
+                }
+                if (stroke.mask) {
+                    auto box=value->bounds;
+                    box.low.x=max(box.low.x,mask_bounds.left);
+                    box.low.y=max(box.low.y,mask_bounds.top);
+                    box.high.x=min(box.high.x,mask_bounds.right);
+                    box.high.y=min(box.high.y,mask_bounds.bottom);
+                    // Leave room for raster AA if only the fringe reaches the mask.
+                    if (box.low.x<box.high.x && box.low.y<box.high.y) value->bounds=box;
                 }
                 if (live) {
                     // The worker request keeps only the scalar comparison
@@ -431,14 +443,30 @@ static bool render_portable_canvas(Milton* m, i64 scale)
     state.history.trim(r->stroke_budget);
     // Edge jobs use separate surfaces. A drag can sample the published
     // center immediately while cancellation drains in the background.
-    if (!state.replay && (r->flags & RenderBackendFlags_LIQUEFY_DRAG) && !r->preview_background
-        && !(r->flags & (RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_SELECTION_TRANSFORMING))
-        && frame.same_view(view,w,h) && state.background==bg && state.warp(r)) {
+    const bool same_surface = !r->preview_background && !presenter.opening
+        && !(r->flags & (RenderBackendFlags_HISTORY_CHANGED | RenderBackendFlags_SELECTION_TRANSFORMING
+                         | RenderBackendFlags_NAVIGATION_PREVIEW))
+        && frame.same_view(view,w,h) && state.background==bg;
+    const bool dragging = same_surface && (r->flags & RenderBackendFlags_LIQUEFY_DRAG);
+    // Motion resumed before the correction arrived. Keep the displayed warp
+    // and queue its new dabs until the worker releases the compute resources.
+    if (dragging && presenter.show_warp && state.replay && state.replay->settling) {
+        state.replay->stop.store(true);
+        if (!state.replay->done.load()) return true;
+        state.replay.reset();
+        r->portable_pending=false;
+    }
+    if (!state.replay && dragging && state.warp(r)) {
         if (margin.job) margin.poll(true);
         r->tile_root = nullptr;
         return true;
     }
-    gpu_clear_liquefy_preview(r);
+    // Keep the last warp on screen through a pause or pen-up. Publishing
+    // the old, unwarped camera here would snap back during long blur jobs.
+    const bool hold_warp = same_surface && presenter.show_warp && !dragging && !liquefy
+        && !r->moving && !m->working_stroke.num_points
+        && ((r->flags & RenderBackendFlags_LIQUEFY_SETTLE) || m->current_mode==MiltonMode::LIQUEFY);
+    if (!hold_warp) gpu_clear_liquefy_preview(r);
     // The in-flight edit owns an immutable snapshot. Coalesce newer dabs
     // until it completes instead of repeatedly copying dense mask chains.
     if (liquefy && !r->moving && state.replay && state.replay->liquefy &&
@@ -653,6 +681,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
             }
         }
     }
+    if (hold_warp) gpu_clear_liquefy_preview(r);
     if (r->moving) {
         if (!portable_draw_selection(m,view)) return false;
         r->moving_visible=true;

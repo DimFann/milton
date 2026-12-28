@@ -903,6 +903,74 @@ test_selection_mask_region()
           && contains(600, 0) && !contains(600, 1000) && !contains(-1100, 0),
           "curved outlines combine through repeated adds and removals");
 
+    // A large, previously clipped eraser must not enlarge a new transform.
+    reset(&layer->strokes);
+    lasso_rect(100,100,120,120,SelLasso_REPLACE);
+    stroke.mask=selection.region;
+    stroke.flags=StrokeFlag_ERASER;
+    stroke.points=crossing_pts;
+    stroke.brush.radius=200;
+    stroke.bounding_rect=bounding_box_for_stroke(&stroke);
+    push(&layer->strokes,stroke);
+    stroke.mask=nullptr;
+    stroke.flags=StrokeFlag_BLUR;
+    stroke.brush.radius=2;
+    stroke.bounding_rect=bounding_box_for_stroke(&stroke);
+    push(&layer->strokes,stroke);
+    lasso_rect(-10,-10,10,10,SelLasso_REPLACE);
+    sel_enter_transform(&milton);
+    check(selection.n==1 && layer->strokes.count==3 && selection.h0x<=10 && selection.h0y<=10
+          && (stroke_at(selection.items[0].index)->flags & StrokeFlag_BLUR),
+          "only the visible blur intersects the lasso");
+    sel_do_delete(&milton);
+    check(layer->strokes.count==2 && selection_undo_op(&milton) && layer->strokes.count==3
+          && selection_redo_op(&milton) && layer->strokes.count==2,"undo and redo clipped deletion");
+    for (int whole : {0,1}) {
+        settings.lasso_whole=whole;
+        for (int extent : {10,8}) {
+            lasso_rect(extent,extent,-extent,-extent,SelLasso_REPLACE);
+            auto before=canvas.masks.count;
+            sel_pick_from_region(&milton);
+            check(!selection.active && layer->strokes.count==2 && canvas.masks.count==before,
+                  "redrawing a deleted region in either mode creates no new pieces");
+        }
+    }
+    stroke.flags=0;
+    settings.lasso_whole=false;
+    // In a rotated view an axis-aligned canvas box would protrude past
+    // the lasso. Its scale handles must still act along the displayed axes.
+    {
+        reset(&layer->strokes);
+        CanvasView rotated{};
+        rotated.angle=0.785398163f;
+        rotated.scale=1;
+        milton.view=&rotated;
+        v2l diamond[]={{0,-10},{10,0},{0,10},{-10,0}};
+        reset(&selection.lasso);
+        for (auto p:diamond) push(&selection.lasso,p);
+        sel_set_region_from_lasso(&milton);
+        stroke.mask=selection.region;
+        stroke.flags=StrokeFlag_ERASER;
+        stroke.brush.radius=100;
+        stroke.bounding_rect=bounding_box_for_stroke(&stroke);
+        push(&layer->strokes,stroke);
+        sel_enter_transform(&milton);
+        double x=0,y=0;
+        box_to_canvas(&selection,1,-1,&x,&y);
+        check(selection.active && fabs(selection.h0x-sqrt(50.))<.001
+              && fabs(x+selection.origin.x-10)<.001 && fabs(y+selection.origin.y)<.001,
+              "handles follow the clipped polygon in a rotated view");
+        selection.sx=2;
+        v2l p{};
+        check(sel_transformed_point(&selection,{5,5},1,0,&p) && p==v2l{10,10}
+              && sel_transformed_point(&selection,{-5,5},1,0,&p) && p==v2l{-5,5},
+              "nonuniform scaling follows the handle axes");
+        selection.sx=1;
+        sel_deselect(&milton);
+        milton.view=nullptr;
+        stroke.mask=nullptr;
+        stroke.flags=0;
+    }
     // Strokes near the bridge between separate outlines are neither picked nor sliced.
     lasso_rect(-10, -10, 10, 10, SelLasso_REPLACE);
     lasso_rect(40, 40, 50, 50, SelLasso_ADD);

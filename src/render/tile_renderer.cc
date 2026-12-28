@@ -121,6 +121,7 @@ tile_stroke_key(Stroke* stroke, i64 position)
     key.id = stroke->id;
     key.brush = stroke->brush;
     key.bounds = stroke->bounding_rect;
+    if (stroke->mask && !masked_render_bounds(stroke,key.bounds)) key.bounds={};
     key.points = stroke->num_points;
     key.flags = stroke->flags;
     key.group_id = stroke->group_id;

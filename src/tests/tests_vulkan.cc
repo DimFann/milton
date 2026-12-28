@@ -776,6 +776,25 @@ static bool test_vulkan_blur_scale()
     };
     if (!draw(chain,base)) return false;
     auto value=[&](auto& a,int x) { return int(a[4*(16*width+x)]); };
+    // The mask ends between field rows. The last native row inside
+    // must get the full blur, even though the next field tap is outside.
+    {
+        auto clipped=std::make_shared<mlt::Stroke>(*blur);
+        clipped->centered_mask=true;
+        clipped->masks.push_back({{{-4096,-4096},{4096,-4096},{4096,2},{-4096,2}}});
+        if (!clipped->prepare()) return false;
+        auto masked=std::make_shared<mlt::Scene>();
+        masked->strokes={fill,clipped,clipped,clipped,clipped};
+        if (!draw(masked,shifted)) return false;
+        for (int x=640;x<665;++x) {
+            int inner=value(shifted,x);
+            int edge=value(shifted,x+width);
+            if (inner<30 || abs(inner-edge)>2 || value(shifted,x+2*width)!=0) {
+                fprintf(stderr,"Masked blur seam at %d: %d vs %d\n",x,inner,edge);
+                return false;
+            }
+        }
+    }
     if (abs(value(base,640)-128)>6 || value(base,490)<=value(base,790)) return false;
     for (int x=360;x<920;++x)
         if (abs(value(base,x)-value(base,x+1))>2) return false;
@@ -1362,9 +1381,49 @@ static bool test_portable_effects(Milton* m,int size)
         printf("Vulkan drag preview extends to %d, target 108\n",last_green);
         VK_CHECK(last_green>=104 && last_green<=110);
         VK_CHECK(!memcmp(original.data(),warped.data(),size_t(y-12)*size*4));
-        VK_CHECK(liquefy_finish(m));
+        auto refresh=liquefy_refresh_deadline(m);
+        input.input_count=1;
+        input.points[0]={108,y};
+        liquefy_input(m,&input);
+        VK_CHECK(refresh && selection.liquefy_refresh_at==refresh);
+        gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_SETTLE | RenderBackendFlags_LOCAL_STROKE_HISTORY);
+        VK_CHECK(render() && v.show_warp && r->portable_pending);
+        VK_CHECK(settle(1) && !v.show_warp && pixel(108,y,1) && pixel(40,y,0));
+        VK_CHECK(liquefy_active(m) && !selection.undo.count);
+        // Resume from the corrected frame and interrupt a second correction.
+        gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_DRAG);
+        input.points[0]={100,y};
+        liquefy_input(m,&input);
+        VK_CHECK(render() && v.show_warp);
+        gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_SETTLE);
+        VK_CHECK(render() && r->portable_pending && v.show_warp);
+        gpu_reset_render_flags(r,RenderBackendFlags_LIQUEFY_DRAG);
+        input.points[0]={96,y};
+        LayerEffect effect{};
+        effect.type=LayerEffectType_BLUR;
+        effect.enabled=true;
+        effect.blur.original_scale=1;
+        effect.blur.kernel_size=3;
+        auto* layer=m->canvas->working_layer;
+        auto* previous_effects=layer->effects;
+        layer->effects=&effect;
+        liquefy_input(m,&input);
+        VK_CHECK(selection.liquefy_defer_refresh && !liquefy_refresh_deadline(m));
+        layer->effects=previous_effects;
+        // Leaving expensive content cannot make the pending replay cheaper.
+        input.points[0]={94,y};
+        liquefy_input(m,&input);
+        VK_CHECK(!liquefy_refresh_deadline(m));
+        deadline=SDL_GetTicks()+10000;
+        do {
+            VK_CHECK(render() && v.show_warp);
+            SDL_Delay(1);
+        } while (r->portable_pending && SDL_GetTicks()<deadline);
+        VK_CHECK(!r->portable_pending && !r->liquefy_preview_dabs.count);
+        VK_CHECK(liquefy_finish(m) && !selection.liquefy_refresh_at);
         gpu_reset_render_flags(r,0);
-        VK_CHECK(settle(1) && pixel(108,y,1));
+        VK_CHECK(render() && r->portable_pending && v.show_warp);
+        VK_CHECK(settle(1) && !v.show_warp && pixel(94,y,1));
         VK_CHECK(selection_undo_op(m));
         gpu_reset_render_flags(r,RenderBackendFlags_LOCAL_STROKE_HISTORY);
         VK_CHECK(settle(1) && state.compute.read(warped.data(),v.current()) && warped==original);

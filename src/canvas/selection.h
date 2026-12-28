@@ -10,6 +10,7 @@ struct StrokeMask;
 
 bool liquefy_active(const Milton* milton);
 bool liquefy_target_valid(const Milton* milton);
+u64 liquefy_refresh_deadline(const Milton* milton);
 bool liquefy_finish(Milton* milton);
 void liquefy_input(Milton* milton, const MiltonInput* input);
 

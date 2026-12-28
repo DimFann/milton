@@ -58,6 +58,31 @@ test_liquefy()
               && refined.size()>saturated.size() && refined.size()<=STROKE_EDIT_POINTS,
               "a saturated input stroke still bends between its last two samples");
     }
+    {
+        LiquefyPreviewCost cost;
+        Stroke filter{};
+        filter.flags=StrokeFlag_BLUR;
+        for (int i=0;i<3;++i) cost.include(filter);
+        check(!cost.dense(),"light blur still refreshes during a pause");
+        cost.include(filter);
+        check(cost.dense(),"stacked blur waits for release");
+        cost={};
+        filter.flags|=StrokeFlag_SPECTRAL_BLUR;
+        cost.include(filter);
+        check(cost.dense(),"spectral blur waits for release");
+        cost={};
+        for (int i=0;i<128;++i) cost.include(line);
+        check(cost.dense(),"dense strokes wait for release");
+        LayerGroup group{};
+        LayerEffect fx{};
+        fx.type=LayerEffectType_BLUR;
+        group.effects=&fx;
+        active->groups=&group;
+        check(!LiquefyPreviewCost::blurred(active),"ignore disabled blur");
+        fx.enabled=true;
+        check(LiquefyPreviewCost::blurred(active),"detect merged layer blur");
+        active->groups=nullptr;
+    }
     // A sparse 50k pixel jump used to hit the 16384-step guard.
     // Compare the same line delivered as 200 pen packets.
     auto drag=[&](int packets) {
@@ -137,6 +162,19 @@ test_liquefy()
           && edited->pressures == pressure && edited->angles == angles, "undo restores the original geometry");
     check(selection_redo_op(&milton) && edited->points == pushed && edited->num_points == pushed_count,
           "redo restores the bent geometry");
+
+    {
+        v2l square[]={{origin-300,origin-300},{origin+300,origin-300},
+                      {origin+300,origin+300},{origin-300,origin+300}};
+        auto* hole=stroke_mask_create(square,4);
+        hole->inverted=true;
+        edited->mask=hole;
+        liquefy_input(&milton,&input);
+        check(!liquefy_finish(&milton) && edited->points==pushed && edited->mask==hole
+              && canvas.history.count==1,"motion inside a mask hole leaves hidden strokes and history unchanged");
+        edited->mask=nullptr;
+        stroke_mask_free(hole);
+    }
 
     milton.liquefy_strength = 0;
     liquefy_input(&milton, &input);
@@ -375,7 +413,7 @@ test_liquefy_preview()
             gpu_render(r, 0, 0, size, size);
             passed = passed && r->liquefy_preview_valid && worker->requested_generation == before_drag;
 
-            gpu_reset_render_flags(r, RenderBackendFlags_NONE);
+            gpu_reset_render_flags(r, RenderBackendFlags_LIQUEFY_SETTLE | RenderBackendFlags_LOCAL_STROKE_HISTORY);
             gpu_render(r, 0, 0, size, size);
             passed = passed && r->liquefy_preview_valid && worker->requested_generation > before_drag
                      && !r->tiles->display_ready;

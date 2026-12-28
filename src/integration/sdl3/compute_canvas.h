@@ -279,6 +279,7 @@ public:
     Word command_words=16*1024*1024;
 #endif
 #if defined(TESTING)
+    double update_fraction=0;
     unsigned field_page_limit=0;
     std::atomic_bool* cancel_signal=nullptr;
     bool force_first_recovery=false,force_expanded=false,force_overview=false;
@@ -534,6 +535,9 @@ private:
             }
         }
         blur_runs=unsigned(runs.size());
+#if defined(TESTING)
+        update_fraction=update.empty()?0.:double(update.r-update.l)*(update.b-update.t)/(double(w)*h);
+#endif
         if (!fields && !reserve([&]{ return reserve_fields(16); })) return false;
         // Use larger tiles when the actual stack and filter planes fit.
         // This avoids replaying the same wide blur margins many times.

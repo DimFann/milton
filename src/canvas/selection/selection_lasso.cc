@@ -181,7 +181,7 @@ sel_mask_side(StrokeMask* mask, StrokeMask* region)
 {
     if ( !region ) { return 0; }
     for ( ; mask; mask = mask->parent ) {
-        if ( mask->shape == region->shape ) { return mask->inverted ? -1 : 1; }
+        if ( sel_same_outline(mask,region) ) { return mask->inverted ? -1 : 1; }
     }
     return 0;
 }
@@ -289,6 +289,16 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
         if ( !in_bounds ) { ++new_index; continue; }
         i32 side = sel_mask_side(st->mask, s->region);
         if ( side == 0 ) { side = sel_lasso_footprint_side(st, poly, g, margin); }
+        if (side>=0 && s->region && (st->mask || side==0)) {
+            Rect inside=sel_paint_box(st);
+            if (!sel_clip_area(inside,st->mask,s->region)) side=-1;
+            else if (!side && st->mask) {
+                // Only skip a cut if the existing masks alone guarantee
+                // containment, including antialiasing at other zooms.
+                Rect outside=mask_unbounded_rect();
+                if (!sel_clip_area(outside,st->mask,s->region,true)) side=1;
+            }
+        }
         if ( side != 0 ) {
             if ( side > 0 ) {
                 if ( npicked == cap_picked ) { cap_picked *= 2; picked = (i32*)realloc(picked, sizeof(i32) * (size_t)cap_picked); }
@@ -609,6 +619,10 @@ sel_pick_from_lasso(Milton* milton)
             for ( i64 e = 0; e < s->lasso.count && !hit; ++e ) {
                 hit = sel_mask_contains(st->mask, s->lasso.data[e]);
             }
+        }
+        if (hit && st->mask && s->region) {
+            Rect visible=sel_paint_box(st);
+            hit=sel_clip_area(visible,st->mask,s->region);
         }
         if ( hit ) { picked[npicked++] = (i32)si; }
     }

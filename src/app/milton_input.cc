@@ -1011,7 +1011,18 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         milton->render_settings.navigation_preview = false;
     }
     if ( milton->settings->liquefy_fast_preview && liquefy_active(milton) ) {
-        render_flags |= RenderBackendFlags_LIQUEFY_DRAG;
+        const u64 refresh = liquefy_refresh_deadline(milton);
+        const u64 now = SDL_GetTicks();
+        if ( refresh && now >= refresh ) {
+            render_flags |= RenderBackendFlags_LIQUEFY_SETTLE | RenderBackendFlags_LOCAL_STROKE_HISTORY;
+        } else {
+            render_flags |= RenderBackendFlags_LIQUEFY_DRAG;
+            if ( refresh ) {
+                i32& wake = milton->platform->wake_after_ms;
+                const i32 wait = (i32)(refresh - now);
+                if ( wake <= 0 || wait < wake ) wake = wait;
+            }
+        }
     }
     const bool playback_preview_frame = milton->flight_path->render_during_playback
                                       && milton->flight_path->preview_frame_pending;

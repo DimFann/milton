@@ -57,6 +57,35 @@ synchronous full-frame render and readback per batch, then 16 translated
 flight frames without encoding. Byte counts exclude the warm-up. This is a
 stress test and does not measure interactive preview latency.
 
+For an interactive drag at the saved camera, compare the adaptive policy
+with a forced full-quality correction. Repeat on OpenGL with the same file.
+
+```powershell
+./build/milton_tests.exe --profile-fast-drag vulkan tests/benchmark/TEST_nightmare.mlt
+./build/milton_tests.exe --profile-force-refresh vulkan tests/benchmark/TEST_nightmare.mlt
+```
+
+Phases 0 through 3 measure warm-up, eight input points, pause correction
+and release. A skipped phase 2 means the cached warp remains visible until
+release. Times exclude the 150 ms pause timer and include GPU completion
+in the last column. The document is left unsaved.
+
+For live liquefy with Fast Preview disabled, use `--profile-live-left` or
+`--profile-live-right` followed by the backend and MLT path. These start
+at 34.3%, 53% or 63.3%, 65% of the saved view. Both push right in four
+12 px steps, waiting for each render, then send 60 samples along a sine
+curve at a target of 60 Hz. The radius is 120 px at 70% strength on all
+visible layers. Published frames count new canvas revisions during motion,
+excluding the final release. A busy renderer can stretch the input period.
+Vulkan also reports the fraction of the viewport scheduled for update,
+blur runs and reuse. Set `MILTON_PROFILE_OMIT_BLUR=1` only for a Vulkan
+diagnostic that hides blur and opacity smoothing strokes from the renderer
+while still deforming their geometry. This changes the picture and provides
+a cost comparison only. Set `MILTON_PROFILE_DIVISOR` to 2 or 4 to test
+a reduced render target while retaining the full input camera. This also
+reduces the release frame for measurement and excludes upscaling. Leave
+both variables unset for normal measurements.
+
 ## Regeneration
 
 Use `--generate-extended-benchmarks` to replace only the rectangle and two

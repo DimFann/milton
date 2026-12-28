@@ -167,23 +167,6 @@ sel_mask_contains(StrokeMask* mask, v2l p)
     return true;
 }
 
-// The part of a stroke's bounds its clip chain can show.
-static Rect
-sel_masked_bounds(Stroke* st)
-{
-    Rect r = st->bounding_rect;
-    for ( StrokeMask* level = st->mask; level; level = level->parent ) {
-        if ( level->inverted ) { continue; }
-        // Paint is clipped exactly at the polygon.
-        r.left = max(r.left, level->bounds.left);
-        r.right = min(r.right, level->bounds.right);
-        r.top = max(r.top, level->bounds.top);
-        r.bottom = min(r.bottom, level->bounds.bottom);
-    }
-    if ( r.left > r.right || r.top > r.bottom ) { return st->bounding_rect; }
-    return r;
-}
-
 // Take the current strokes as the new original and reset the box around them.
 static void
 sel_snapshot(Milton* milton)
@@ -197,7 +180,9 @@ sel_snapshot(Milton* milton)
         Stroke* st = get(&l->strokes, s->items[i].index);
         if ( st->num_points > 0 ) { s->origin = st->points[0]; break; }
     }
-    double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+    s->box_angle = s->region && milton->view && milton->settings && !milton->settings->lasso_whole
+                 ? milton->view->angle : 0;
+    SelExtent box{s->origin,cos(s->box_angle),sin(s->box_angle)};
     for ( i32 i = 0; i < s->n; ++i ) {
         SelItem* it = &s->items[i];
         Stroke* st = get(&l->strokes, it->index);
@@ -217,16 +202,27 @@ sel_snapshot(Milton* milton)
         it->orig_ay = st->brush.shape_axis_y;
         it->orig_mask = st->mask;
 
-        Rect visible = sel_masked_bounds(st);
-        minx = min(minx, canvas_coordinate_difference(visible.left, s->origin.x));
-        miny = min(miny, canvas_coordinate_difference(visible.top, s->origin.y));
-        maxx = max(maxx, canvas_coordinate_difference(visible.right, s->origin.x));
-        maxy = max(maxy, canvas_coordinate_difference(visible.bottom, s->origin.y));
+        Rect visible=sel_paint_box(st);
+        SelExtent part{box.origin,box.cs,box.sn};
+        if (st->mask && !sel_clip_area(visible,st->mask,nullptr,false,&part)) continue;
+        if (part.left>part.right) {
+            for (i64 x:{visible.left,visible.right})
+                for (i64 y:{visible.top,visible.bottom}) part.include({x,y});
+        }
+        box.left=min(box.left,part.left);
+        box.right=max(box.right,part.right);
+        box.top=min(box.top,part.top);
+        box.bottom=max(box.bottom,part.bottom);
     }
-    s->c0x = (minx + maxx) * 0.5;
-    s->c0y = (miny + maxy) * 0.5;
-    s->h0x = max((maxx - minx) * 0.5, 1.0);
-    s->h0y = max((maxy - miny) * 0.5, 1.0);
+    if (box.left>box.right || box.top>box.bottom) {
+        sel_free_items(milton);
+        return;
+    }
+    double u=(box.left+box.right)*.5,v=(box.top+box.bottom)*.5;
+    s->c0x=u*box.cs-v*box.sn;
+    s->c0y=u*box.sn+v*box.cs;
+    s->h0x=max((box.right-box.left)*.5,1.);
+    s->h0y=max((box.bottom-box.top)*.5,1.);
     s->cx = s->c0x; s->cy = s->c0y;
     s->theta = 0; s->sx = 1; s->sy = 1;
     s->region_orig = s->region;
@@ -255,11 +251,27 @@ sel_add_local_coordinate(i64 origin, double value, i64* result)
     return canvas_add_integral_offset(origin, floor(value + 0.5), result);
 }
 
+// Scale along the two handle axes, then apply the user's rotation.
+static void
+sel_scale_vector(Selection* s,double& x,double& y)
+{
+    if (s->box_angle==0 || s->sx==s->sy) {
+        x*=s->sx;
+        y*=s->sy;
+        return;
+    }
+    double cs=cos(s->box_angle),sn=sin(s->box_angle);
+    double u=(x*cs+y*sn)*s->sx,v=(y*cs-x*sn)*s->sy;
+    x=u*cs-v*sn;
+    y=u*sn+v*cs;
+}
+
 static b32
 sel_transformed_point(Selection* s, v2l original, double cs, double sn, v2l* point)
 {
-    double dx = (canvas_coordinate_difference(original.x, s->origin.x) - s->c0x) * s->sx;
-    double dy = (canvas_coordinate_difference(original.y, s->origin.y) - s->c0y) * s->sy;
+    double dx = (canvas_coordinate_difference(original.x, s->origin.x) - s->c0x);
+    double dy = (canvas_coordinate_difference(original.y, s->origin.y) - s->c0y);
+    sel_scale_vector(s,dx,dy);
     double px = s->cx + dx * cs - dy * sn;
     double py = s->cy + dx * sn + dy * cs;
     return sel_add_local_coordinate(s->origin.x, px, &point->x)
@@ -444,8 +456,9 @@ sel_apply(Milton* milton)
                 if ( identity ) {
                     st->angles[p] = it->orig_angles[p];
                 } else {
-                    double ax = cos(it->orig_angles[p]) * s->sx;
-                    double ay = sin(it->orig_angles[p]) * s->sy;
+                    double ax = cos(it->orig_angles[p]);
+                    double ay = sin(it->orig_angles[p]);
+                    sel_scale_vector(s,ax,ay);
                     st->angles[p] = (f32)atan2(ax * sn + ay * cs, ax * cs - ay * sn);
                 }
             }
@@ -459,8 +472,9 @@ sel_apply(Milton* milton)
             st->brush.shape_axis_x = it->orig_ax;
             st->brush.shape_axis_y = it->orig_ay;
         } else {
-            double ax = it->orig_ax * s->sx;
-            double ay = it->orig_ay * s->sy;
+            double ax = it->orig_ax;
+            double ay = it->orig_ay;
+            sel_scale_vector(s,ax,ay);
             double rx = ax * cs - ay * sn;
             double ry = ax * sn + ay * cs;
             double len = sqrt(rx*rx + ry*ry);

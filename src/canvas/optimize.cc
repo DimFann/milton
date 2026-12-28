@@ -565,6 +565,16 @@ opt_step(Milton* milton)
             i64 i = o->prepare_cursor++;
             Stroke* s = get(&l->strokes, i);
             double scale = opt_proof_scale(milton);
+            // Disjoint positive clips cannot paint at any zoom. Check the
+            // masks alone, independent of the current tip or screen bounds.
+            Rect clip=mask_unbounded_rect();
+            if (s->mask && !clip_mask_bounds(clip,s->mask)
+                && (o->scope!=OptScope_VIEW || opt_in_view(milton->view,opt_bounds(s,milton->view->scale)))) {
+                plan->dead[i]=1;
+                if (s->flags & StrokeFlag_ERASER) ++o->removed_erasers;
+                else ++o->removed_strokes;
+                continue;
+            }
             plan->bounds[i] = plan->complex ? opt_footprint_bounds(s, scale) : opt_bounds(s, scale);
             if ( !plan->complex && s->num_points > 0 ) { push(&o->strokes, OptNeighbor{l, s, i, plan->bounds[i]}); }
         }
@@ -576,6 +586,7 @@ opt_step(Milton* milton)
         while ( o->layer_index < o->layers.count && SDL_GetTicks() - start < 25 ) {
             OptLayer* p = &o->layers[o->layer_index];
             if ( o->cursor >= p->count ) { ++o->layer_index; o->cursor = 0; continue; }
+            if (p->dead[o->cursor]==1) { ++o->cursor; continue; }
             if ( o->stage == 1 ) {
                 if ( !p->complex ) { opt_evaluate(milton, p, o->cursor); }
             } else {
