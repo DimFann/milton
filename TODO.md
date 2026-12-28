@@ -1,5 +1,44 @@
 # Milton roadmap
 
+## Infinite canvas prototype
+
+Keep one continuous drawing. A 4096-pixel view shrinks to one pixel one
+level out. Frames describe coordinate precision only. They must never clip
+a stroke, reorder paint or create isolated layers.
+
+1. [x] **Coordinate experiment.** Represent each origin as sparse signed
+   base-4096 digits. Keep samples local to a shared frame. Subtract origins
+   exactly before projecting to pixels. Test changing pivots, negative
+   coordinates, carries, zoom in both directions and exact return after
+   thousands of steps. Exercise the prototype with `milton_tests --framework`.
+2. [x] **Round tip reference.** Use exact squared distances to check a
+   hard dab at extreme magnification, including points on the tangent.
+   Keep this slow reference in tests for checking future GPU output.
+3. [ ] **Interactive camera.** Add an opt-in camera adapter, normalize
+   wheel and pinch scales across levels, and support rotation, mirroring,
+   bookmarks and flight paths. Compare against existing viewport results
+   in their shared range. Measure drift, memory and time on long pans.
+4. [ ] **Document and file format.** Intern shared origins and store a
+   frame ID per stroke or mask. Reuse local point, pressure and tilt arrays.
+   Keep legacy files in one frame until needed. Version the extension,
+   validate references and resource limits, and test save/load and undo.
+   Measure bytes per stroke on dense and widely separated drawings.
+   Zooming alone must never duplicate geometry or persist preview tiles.
+5. [ ] **Visible geometry.** Index bounds sparsely, retaining large
+   strokes once. Query intersecting ancestors and descendants in document
+   order. Classify tiles as outside, covered or crossing an edge. Clip or
+   subdivide only visible boundaries with a target error below 1/256 px.
+   Check pressure, caps, soft tips, rotated rectangles and bristles.
+6. [ ] **Overview and erasing.** Cache filtered GPU tiles under a memory
+   budget. Invalidate ancestors and filter margins after edits. Skip earlier
+   paint only for proven full clears within the same compositing scope.
+   Test partial erasure, masks, opacity, blur, merges and undo across levels.
+7. [ ] **Editor integration.** Exercise selection, transforms, hit testing,
+   export and optimization across frame boundaries. Compare OpenGL and
+   Vulkan on identical camera paths, including Vulkan with OpenGL disabled.
+   Check settled pixels, seams and exports against references, and measure
+   preview latency separately before enabling the new camera by default.
+
 ## Release notices
 
 - [ ] Verify that the installed licenses and credits match the release

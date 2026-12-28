@@ -87,6 +87,10 @@ static bool test_backend_settings()
 
 static bool test_framework()
 {
+    if (!mlt::experimental::test_scale_frame()) {
+        fprintf(stderr, "Infinite canvas coordinate or round tip test failed\n");
+        return false;
+    }
     if (!test_backend_settings()) return false;
     // A projected half-pixel stroke must not thin its dabs at 262144.
     mlt::Stroke path{};
