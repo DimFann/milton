@@ -151,6 +151,24 @@ static bool test_infinite_document()
         fprintf(stdout,"32768 collapsed samples, direct %.2f ms, indexed round trip %.2f ms\n",
                 (SDL_GetTicksNS()-start)*1e-6,indexed);
     }
+    // A fractional origin remains after reversing a wheel step around a
+    // different cursor position. Compare the fast projection with sparse
+    // subtraction, including small differences beyond double precision.
+    for (int gap : {-4,-3,-2,-1,0,1,2,3,4,5,6,1000}) {
+        InfiniteCanvas::Frame a{}, b{};
+        a.level=gap;
+        i64 center=(i64(1)<<57)+37;
+        b.origin=a.at({center,-center});
+        b.origin.x.add(-1,127);
+        b.origin.y.add(-1,-2048);
+        InfiniteCanvas::Projection projection(a,b);
+        check(projection.ready,"adjacent grid projection available");
+        for (i64 d : {i64(-12345),i64(-1),i64(0),i64(1),i64(2903),INT64_MAX/2}) {
+            v2l point{center+d,-center-d};
+            check(projection.apply(point)==InfiniteCanvas::convert(point,a,b),
+                  "fast projection matches exact origin subtraction");
+        }
+    }
     m.view->angle = 0.73f;
     m.view->flipped = true;
     m.view->pan_center = {55,-67};

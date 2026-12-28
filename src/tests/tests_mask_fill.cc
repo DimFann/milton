@@ -162,6 +162,52 @@ static bool test_mask_fill(SDL_Window* window)
           "coarse translucent eraser clipped to right half");
     history(MiltonInputFlags_UNDO);
     check(snapshot() && pixels==reference,"undo partial erase restores both halves");
+    // A wheel step crosses the precision boundary. The first presentation
+    // should reuse the previous GPU image, then settle on new scene geometry.
+    milton_reset_canvas_and_set_default(m);
+    m->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED | MiltonStateFlags_RUNNING;
+    m->canvas->infinite_requested=true;
+    view.scale=1111;
+    view.pan_center={};
+    view.zoom_center={64,64};
+    mark(false);
+    check(snapshot(),"pre-boundary export");
+    reference=pixels;
+    auto* renderer=m->renderer;
+    bool worker=!renderer->portable_canvas && gpu_start_canvas_worker(renderer,window);
+    auto tick=[&](int wheel) {
+        MiltonInput in{};
+        in.mode_to_set=MiltonMode::MODE_COUNT;
+        in.flags=MiltonInputFlags_IMGUI_GRABBED_INPUT;
+        in.scale=wheel;
+        milton_update_and_render(m,&in);
+    };
+    auto settle=[&]() {
+        auto start=SDL_GetTicks();
+        do {
+            SDL_Delay(2);
+            tick(0);
+            if (SDL_GetTicks()-start>5000) return false;
+        } while (gpu_canvas_rendering(renderer) || m->render_settings.navigation_preview);
+        return true;
+    };
+    tick(0);
+    check(settle(),"warm camera");
+    tick(1);
+    check(milton_frame_level(m->canvas)==-1,"wheel enters finer grid");
+    if (worker) {
+        check(renderer->tiles && renderer->tiles->navigation_valid &&
+              renderer->tiles->navigation_view.scale==1111*4096 &&
+              !renderer->canvas_worker->requested,"reuse GL camera without preview job");
+    } else if (renderer->portable_canvas) {
+        check(!vulkan_presenter.projections.empty() && vulkan_presenter.projections.back().covers_screen &&
+              !renderer->portable->replay,"reuse Vulkan camera without preview job");
+    }
+    check(settle() && snapshot() && opacity()>250 && alpha_at(82)>250,"settled magnified ink");
+    tick(-1);
+    check(settle() && milton_frame_level(m->canvas)==0 && snapshot() && pixels==reference,
+          "reverse wheel restores original export");
+    if (worker) gpu_stop_canvas_worker(renderer);
     milton_reset_canvas(m);
     gpu_free_strokes(m->renderer,m->canvas);
     gpu_release_data(m->renderer);

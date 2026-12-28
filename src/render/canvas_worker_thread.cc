@@ -707,6 +707,18 @@ canvas_worker_render(RenderBackend* r)
     bool camera_preview = navigating && !scene_control
                           && ((r->flags & RenderBackendFlags_CANVAS_TRANSFORMING)
                               || cache->navigation_valid || (worker->requested && worker->requested_preview));
+    // During the wheel burst the old GPU image can cover the entire
+    // zoomed-in view. Skip the half-resolution replay in that case. A
+    // pan, a larger zoom or pen input must still request fresh geometry.
+    if (camera_preview && cache->rebased_preview && cache->navigation_valid &&
+        cache->navigation_view.scale <= 2*r->tile_view.scale &&
+        !(r->tile_working && r->tile_working->num_points)) {
+        int columns=(r->width+31)/32, remaining=columns*((r->height+31)/32);
+        reset(&worker->coverage);
+        for (int i=0;i<remaining;++i) push(&worker->coverage,(u8)0);
+        canvas_raster_cover(r,cache->navigation_view,columns,&remaining);
+        if (!remaining) camera_preview=false;
+    }
     bool changed = false;
     if ( navigating && !camera_preview ) {
         canvas_worker_cancel(worker);
@@ -722,9 +734,10 @@ canvas_worker_render(RenderBackend* r)
             worker->scene = scene;
         }
         if ( changed && !continuing ) {
-            cache->navigation_valid = false;
+            if (!cache->rebased_preview) cache->navigation_valid = false;
             if ( worker->preview ) { glDeleteTextures(1, &worker->preview); worker->preview = 0; }
         }
+        cache->rebased_preview = false;
         if ( camera_preview && (!changed || continuing) ) { gpu_capture_navigation(r); }
         bool view_changed = memcmp(&worker->requested_view, &r->tile_view, sizeof(CanvasView)) != 0;
         bool mode_changed = worker->requested_preview != camera_preview;

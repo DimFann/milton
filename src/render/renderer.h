@@ -105,6 +105,7 @@ void gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* renderer, bool 
 bool gpu_tile_cache_pending(RenderBackend* renderer);
 bool gpu_canvas_rendering(RenderBackend* renderer);
 void gpu_clear_tile_cache(RenderBackend* renderer);
+void gpu_rebase_zoom(RenderBackend* renderer, CanvasState* canvas, v2l pivot, double ratio);
 
 
 // Creates OpenGL objects for strokes that are in view but are not loaded on the GPU. Deletes

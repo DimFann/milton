@@ -78,7 +78,7 @@ struct CanvasTileCache
     u32 display_paused_at;
     CanvasView display_view, navigation_view;
     GLuint navigation_texture;
-    bool navigation_valid, capture_ready;
+    bool navigation_valid, capture_ready, rebased_preview;
     bool background_context;
     SDL_AtomicInt* cancel_generation;
     int request_generation;

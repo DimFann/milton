@@ -174,7 +174,7 @@ struct PortableCanvas {
         return v.show_warp;
     }
 
-    bool gpu = false, sample_pending = false;
+    bool gpu = false, sample_pending = false, rebased_preview = false;
     v3f background{};
     bool incomplete = false;
 
@@ -303,6 +303,54 @@ static void portable_invalidate(RenderBackend* r)
     r->portable_pending = false;
     delete r->portable;
     r->portable = nullptr;
+}
+
+// A scale boundary changes the geometry grid, but the published pixels
+// still describe the same drawing. Reproject only the presentation camera.
+// Worker snapshots, exact tile keys and exports keep their own coordinates.
+void gpu_rebase_zoom(RenderBackend* r, CanvasState* canvas, v2l pivot, double ratio)
+{
+    auto remap = [&](auto& x,auto& y,auto& scale) {
+        double dx = mlt::distance_axis(x,pivot.x)*ratio;
+        double dy = mlt::distance_axis(y,pivot.y)*ratio;
+        double units = scale*ratio;
+        if (!(fabs(dx)<0x1p52 && fabs(dy)<0x1p52 && units>=1 && units<=INT32_MAX)) return false;
+        x=llround(dx);
+        y=llround(dy);
+        scale=llround(units);
+        return true;
+    };
+    if (r->portable_canvas && r->portable && !vulkan_presenter.opening && !r->moving) {
+        auto& state=*r->portable;
+        auto& view=state.frame.view;
+        if (state.frame.source.scene && remap(view.center.x,view.center.y,view.units_per_pixel)) {
+            // Immutable snapshots and revision checks reject old jobs.
+            // Keep the compute pipelines and current presentation texture.
+            state.stable=false;
+            state.rebased_preview=true;
+            state.overview.clear();
+            state.margin.image.reset();
+            if (state.replay) state.replay->stop.store(true);
+            vulkan_presenter.projections.clear();
+            gpu_release_geometry(r,canvas,true);
+            return;
+        }
+    } else if (r->canvas_worker && r->tiles && !r->moving) {
+        auto* cache=r->tiles;
+        gpu_capture_navigation(r);
+        auto& view=cache->navigation_view;
+        if (cache->navigation_valid && remap(view.pan_center.x,view.pan_center.y,view.scale)) {
+            canvas_worker_invalidate(r);
+            cache->rebased_preview=true;
+            cache->capture_ready=false;
+            cache->display_valid=false;
+            free(r->sampling_pixels);
+            r->sampling_pixels=nullptr;
+            gpu_release_geometry(r,canvas,true);
+            return;
+        }
+    }
+    gpu_free_strokes(r,canvas);
 }
 
 static bool portable_sample(RenderBackend* r)
@@ -476,6 +524,23 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         && frame.same_view(view,w,h) && state.replay->bg==bg && !presenter.opening) {
         r->tile_root=nullptr;
         return true;
+    }
+    // Coalesce wheel events before rebuilding the immutable stroke list.
+    // Only reuse a full-screen projection during active camera motion.
+    if (state.rebased_preview) {
+        if ((r->flags & RenderBackendFlags_CANVAS_TRANSFORMING) &&
+            (r->flags & RenderBackendFlags_NAVIGATION_PREVIEW) &&
+            !(r->flags & RenderBackendFlags_HISTORY_CHANGED) &&
+            !r->moving && !m->working_stroke.num_points && !liquefy &&
+            frame.width==w && frame.height==h && state.background==bg &&
+            frame.view.units_per_pixel<=2*view.units_per_pixel &&
+            PortableHistory::project(frame,presenter.current(),view) &&
+            presenter.projections.back().covers_screen) {
+            r->tile_root=nullptr;
+            return true;
+        }
+        presenter.projections.clear();
+        state.rebased_preview=false;
     }
     auto scene = state.snapshot(m,r->moving);
     if (allow_overview) overview.poll(scene,view,w,h,bg);

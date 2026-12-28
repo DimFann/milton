@@ -16,6 +16,49 @@ struct InfiniteCanvas {
         Rect bounds;
         i32 left = -1, right = -1;
     };
+    // A camera step usually maps the entire source grid to integer target
+    // coordinates. Split the origin once per grid, keeping the pivot in
+    // source units so a far-away center cancels before multiplication.
+    struct Projection {
+        v2l pivot{};
+        double scale = 1, offset_x = 0, offset_y = 0;
+        bool ready = false, integral = false;
+        u32 source = 0, target = 0;
+
+        Projection() = default;
+        Projection(const Frame& a,const Frame& b) {
+            i64 gap = i64(a.level)-b.level;
+            if (gap < -4) return; // Use range collapse for distant overviews.
+            // At five or more levels of magnification, one source unit
+            // already exceeds the entire local window. Only the sample at
+            // the pivot can be in range, so saturate scale and offset.
+            scale = gap>=5 ? 0x1p60 : factor(a.level,b.level);
+            auto split = [&](Axis delta,i64& center,double& offset) {
+                for (auto [power,digit] : delta.components()) {
+                    i64 shift = power-a.level;
+                    if (shift < 0) continue;
+                    if (shift > 4) return false;
+                    center += i64(digit)*(i64(1)<<(12*shift));
+                }
+                delta.add(a.level,-center);
+                offset = clamp(delta.relative(b.level),-double(limit),double(limit));
+                return true;
+            };
+            ready = split(b.origin.x-a.origin.x,pivot.x,offset_x)
+                 && split(b.origin.y-a.origin.y,pivot.y,offset_y);
+            integral = gap>=0 && trunc(offset_x)==offset_x && trunc(offset_y)==offset_y;
+        }
+
+        v2l apply(v2l point) const {
+            auto axis = [&](i64 p,i64 center,double offset) {
+                double value = mlt::distance_axis(p,center)*scale-offset;
+                return integral ? i64(clamp(value,-double(limit),double(limit))) : bounded(value);
+            };
+            return {axis(point.x,pivot.x,offset_x),axis(point.y,pivot.y,offset_y)};
+        }
+    };
+    Projection projection;
+
     struct Source {
         u32 frame = 0;
         u64 pass = 0;
@@ -34,7 +77,7 @@ struct InfiniteCanvas {
             return node;
         }
 
-        void project_range(v2l* p,i32 start,i32 n,i32 node,const Frame& a,const Frame& b) const {
+        void project_range(v2l* p,i32 start,i32 n,i32 node,const Frame& a,const Frame& b,const Projection& map) const {
             if (node>=0) {
                 const auto& entry=ranges[node];
                 Rect box=entry.bounds;
@@ -44,12 +87,12 @@ struct InfiniteCanvas {
                     return;
                 }
                 if (entry.left>=0) {
-                    project_range(p,start,n/2,entry.left,a,b);
-                    project_range(p,start+n/2,n-n/2,entry.right,a,b);
+                    project_range(p,start,n/2,entry.left,a,b,map);
+                    project_range(p,start+n/2,n-n/2,entry.right,a,b,map);
                     return;
                 }
             }
-            for (int i=start; i<start+n; ++i) p[i]=convert(original[i],a,b);
+            for (int i=start; i<start+n; ++i) p[i]=map.ready ? map.apply(original[i]) : convert(original[i],a,b);
         }
 
         bool matches(v2l* points, i32 n, i64 r) const {
@@ -179,8 +222,17 @@ struct InfiniteCanvas {
             memcpy(p,s.original.data(),sizeof(v2l)*n);
             r = s.radius;
         } else {
-            if (n>=128 && s.ranges.empty()) s.index(0,n);
-            s.project_range(p,0,n,s.ranges.empty() ? -1 : 0,a,b);
+            if (projection.source!=s.frame || projection.target!=to) {
+                projection = Projection(a,b);
+                projection.source = s.frame;
+                projection.target = to;
+            }
+            if (projection.ready && (projection.scale>=1 || n<128)) {
+                for (i32 i=0;i<n;++i) p[i]=projection.apply(s.original[i]);
+            } else {
+                if (n>=128 && s.ranges.empty()) s.index(0,n);
+                s.project_range(p,0,n,s.ranges.empty() ? -1 : 0,a,b,projection);
+            }
             r = s.radius ? max(i64(1),bounded(s.radius*factor(a.level,b.level))) : 0;
         }
         s.displayed.assign(p,p+n);
@@ -270,7 +322,7 @@ static bool selection_frame_ready(Milton*);
 static void selection_change_frame(Milton*,u32,u32);
 static void list_refresh_bounds(Layer*);
 
-static bool canvas_enter_frame(Milton* m, u32 target)
+static bool canvas_enter_frame(Milton* m, u32 target, bool zoom=false)
 {
     auto* c = m->canvas;
     auto* world = c->infinite;
@@ -281,7 +333,9 @@ static bool canvas_enter_frame(Milton* m, u32 target)
     milton_flush_save(m);
     if (m->selection) selection_prepare_history(m);
     m->save_frame.pending = false;
-    gpu_free_strokes(m->renderer,c);
+    double ratio = InfiniteCanvas::factor(world->frames[old].level,world->frames[target].level);
+    if (zoom) gpu_rebase_zoom(m->renderer,c,m->view->pan_center,ratio);
+    else gpu_free_strokes(m->renderer,c);
     ++world->pass;
     for (auto* mask : c->masks) world->mask(*mask,old,target);
     for (Layer* l=c->root_layer; l; l=l->next) {
@@ -306,7 +360,6 @@ static bool canvas_enter_frame(Milton* m, u32 target)
             it=world->sources.erase(it);
         } else ++it;
     }
-    double ratio = InfiniteCanvas::factor(world->frames[old].level,world->frames[target].level);
     for (int i=0; i<BrushEnum_COUNT; ++i) {
         if (m->brush_ref_size[i]) m->brush_ref_radius[i] = clamp(m->brush_ref_radius[i]*ratio,1e-80,1e80);
     }
@@ -346,7 +399,7 @@ static bool canvas_normalize_zoom(Milton* m, double requested)
     if (level<INT32_MIN || level>INT32_MAX || world.frames.size()>=0xffffff) return false;
     auto center = base.at({v.pan_center.x,v.pan_center.y});
     u32 target = world.intern({center,i32(level)});
-    if (!canvas_enter_frame(m,target)) return false;
+    if (!canvas_enter_frame(m,target,true)) return false;
     m->canvas->continuous_units = requested;
     v.pan_center = {};
     v.scale = (i64)llround(requested);

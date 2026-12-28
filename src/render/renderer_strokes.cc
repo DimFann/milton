@@ -705,14 +705,9 @@ gpu_free_strokes(Stroke* strokes, i64 count, RenderBackend* r, bool content_chan
     }
 }
 
-void
-gpu_free_strokes(RenderBackend* r, CanvasState* canvas, bool content_changed)
+static void
+gpu_release_geometry(RenderBackend* r, CanvasState* canvas, bool content_changed)
 {
-    if ( content_changed ) {
-        free(r->sampling_pixels);
-        r->sampling_pixels = NULL;
-        gpu_clear_tile_cache(r);
-    }
     if ( canvas->root_layer != NULL ) {
         for ( Layer* l = canvas->root_layer;
               l != NULL;
@@ -731,6 +726,17 @@ gpu_free_strokes(RenderBackend* r, CanvasState* canvas, bool content_changed)
             }
         }
     }
+}
+
+void
+gpu_free_strokes(RenderBackend* r, CanvasState* canvas, bool content_changed)
+{
+    if ( content_changed ) {
+        free(r->sampling_pixels);
+        r->sampling_pixels = NULL;
+        gpu_clear_tile_cache(r);
+    }
+    gpu_release_geometry(r,canvas,content_changed);
 }
 
 void

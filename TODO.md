@@ -30,8 +30,8 @@ integration is item 7 and depends on those earlier steps.
    Oversized hard tips use local masks. Check a circular edge at level
    -1000 in `--long-segment-tools` and `--vulkan-only`. Finish the additional
    brush cases and world index below.
-6. [ ] **Overview and erasing.** Existing GPU caches work within a frame.
-   Frame changes clear stale projections. Coarse erasers replay in drawing
+6. [ ] **Overview and erasing.** Zoom transitions reuse the last GPU
+   image while the new view renders. Coarse erasers replay in drawing
    order over fine paint. Retain filtered tiles across frame changes and
    check mixed-scale blur and merged layers. Both graphics backends
    pass masked half-opacity erasure and undo at a finer scale.
@@ -73,8 +73,10 @@ integration is item 7 and depends on those earlier steps.
    level visits. The 1,024-pan check returned exactly to its origin.
    These small cases do not measure interactive speed on large drawings.
 4. Run `milton_tests --optimize` and `milton_tests --vulkan-only` for
-   the two GPU export and undo checks. Compare antialiased edges and
-   tile seams separately from the interior opacity checks.
+   the GPU export and undo checks. At 1,111 local units per pixel,
+   one inward wheel step should display the cached camera immediately.
+   Verify the settled image and reverse the step to compare exports.
+   Check antialiased edges and tile seams separately from interior opacity.
 
 ## Release notices
 
