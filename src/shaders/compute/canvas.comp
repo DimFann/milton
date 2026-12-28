@@ -19,6 +19,8 @@ layout(set=1,binding=3,std430) buffer Pigments { vec4 pigment[]; };
 // Saved straight-alpha paint before layer opacity and background.
 layout(set=1,binding=4,std430) buffer Paint { vec4 paint[]; };
 layout(set=1,binding=5,std430) buffer Coverage { uint maskBits[]; };
+// Expanded tiles spill nested layers independently of retained paint.
+layout(set=1,binding=6,std430) buffer Spill { vec4 spill[]; };
 layout(set=2,binding=0,std140) uniform Tile {
     ivec4 area; // padded width, height, output origin x,y
     int pad, levels, phase, cellSize;
@@ -318,17 +320,26 @@ vec4 decode(Spectrum s,bool spectral) {
 vec4 stack[9];
 // Borrow pigment storage first so root layers can still read shared fields. Keep the
 // horizontal pass and continuation in the ordinary scratch binding.
+// Modes 1/2 read/write paint. Modes 3/4 also retain the backdrop.
+void restorePaint(ivec2 q) {
+    if ((checkpoint==1 || checkpoint==3) && all(greaterThanEqual(q,ivec2(0))) &&
+        all(lessThan(q,imageSize(canvas)))) {
+        int index=q.y*pitch+q.x;
+        stack[1]=paint[index];
+        if (checkpoint==3) stack[0]=paint[index+pitch*imageSize(canvas).y];
+    }
+}
 vec4 suspended(int d,int n,int pos) {
     if (expanded==0) return work[d*n+pos];
     if (d<2) return pigment[d*n+pos];
-    if (d<4) return paint[(d-2)*n+pos];
+    if (d<4) return spill[(d-2)*n+pos];
     return field[(d-4)*n+pos];
 }
 void suspendLayers(int n,int pos) {
     for (int i=0;i<min(9,levels);i++) {
         if (expanded==0) work[i*n+pos]=stack[i];
         else if (i<2) pigment[i*n+pos]=stack[i];
-        else if (i<4) paint[(i-2)*n+pos]=stack[i];
+        else if (i<4) spill[(i-2)*n+pos]=stack[i];
         else field[(i-4)*n+pos]=stack[i];
     }
 }
@@ -365,8 +376,7 @@ void main() {
     if (phase==0) {
         for (int i=0;i<levels;i++) storeLayer(i,n,pos,vec4(0));
         ivec2 q=p+area.zw-pad;
-        if (checkpoint==1 && all(greaterThanEqual(q,ivec2(0))) && all(lessThan(q,imageSize(canvas))))
-            stack[1]=paint[q.y*pitch+q.x];
+        restorePaint(q);
     } else {
         for (int i=0;i<min(9,levels);i++) stack[i]=suspended(i,n,pos);
     }
@@ -480,9 +490,7 @@ void main() {
     ivec2 outPixel=p+area.zw-pad;
     bool core=all(greaterThanEqual(p,ivec2(pad))) && all(lessThan(p,area.xy-pad));
     // A filter can read across tile boundaries. Only writes are core-only.
-    if (phase==0 && checkpoint==1 && all(greaterThanEqual(outPixel,ivec2(0)))
-        && all(lessThan(outPixel,imageSize(canvas))))
-        stack[1]=paint[outPixel.y*pitch+outPixel.x];
+    if (phase==0) restorePaint(outPixel);
     uint consumed=0;
     float coverage=0;
     if (phase==4) {
@@ -605,7 +613,11 @@ void main() {
             }
         } else if (depth<=128) {
             vec4 layer=loadLayer(depth,n,pos);
-            if (checkpoint==2 && depth==1 && core) paint[outPixel.y*pitch+outPixel.x]=layer;
+            if ((checkpoint==2 || checkpoint==4) && depth==1 && core && data[index+2]==3u) {
+                int at=outPixel.y*pitch+outPixel.x;
+                paint[at]=layer;
+                if (checkpoint==4) paint[at+pitch*imageSize(canvas).y]=stack[0];
+            }
             layer.a*=number(index+1);
             uint action=data[index+2];
             if (action==1u) {

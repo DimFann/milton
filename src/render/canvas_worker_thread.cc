@@ -364,6 +364,10 @@ canvas_worker_thread(void* data)
         CanvasState canvas = {};
         canvas.root_layer = canvas_worker_install(r, &arena, &layers, scene, &working,
                                                    active ? active->working : NULL, &revision);
+        // A failed tile pass can consume a full frame before falling back
+        // to replay. Keep using the valid replay prefix through pen-up.
+        bool continue_replay = r->tiles && r->tiles->failed && r->replay_valid
+                               && canvas_snapshot_continues_drawing(active, scene);
         canvas_snapshot_release(active);
         active = scene;
         if ( r->width != view.screen_size.w || r->height != view.screen_size.h ) { gpu_resize(r, &view); }
@@ -401,7 +405,8 @@ canvas_worker_thread(void* data)
 #if defined(TESTING)
             use_tiles = use_tiles && SDL_GetAtomicInt(&worker->reference_only) == 0;
 #endif
-            bool tiled = !preview && use_tiles && gpu_render_tile_cache(r, 0, 0, r->width, r->height);
+            bool tiled = !preview && use_tiles && !(continue_replay && !new_view)
+                         && gpu_render_tile_cache(r, 0, 0, r->width, r->height);
             if ( !tiled ) {
                 if ( !preview && !use_tiles && !finish_geometry ) {
                     // Keep the first progressive bristle preview. For filtered
@@ -453,7 +458,10 @@ canvas_worker_thread(void* data)
             tile_copy_display_texture(texture, r->width, r->height);
             u8* pixels = NULL;
             size_t retired_bytes = (size_t)canvas_raster_bytes(view);
-            if ( complete && !preview ) {
+            // During a stroke, sample the published texture on demand via
+            // canvas_sample_restored instead of reading back every packet.
+            bool sample = complete && !preview && !scene->working;
+            if ( sample ) {
                 SDL_LockMutex(worker->mutex);
                 if ( worker->spare_bytes == retired_bytes ) {
                     pixels = worker->spare_pixels;
@@ -462,7 +470,7 @@ canvas_worker_thread(void* data)
                 SDL_UnlockMutex(worker->mutex);
                 pixels = gpu_read_sampling_pixels(r, pixels);
             }
-            if ( complete && !preview && !pixels ) {
+            if ( sample && !pixels ) {
                 glDeleteTextures(1, &texture);
                 failed = true; break;
             }

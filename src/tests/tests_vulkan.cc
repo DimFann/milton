@@ -887,6 +887,44 @@ static bool test_vulkan_blur_scale()
     edited->strokes[0]=dark;
     if (!draw(edited,shifted) || offscreen.compute.reused_blur || value(shifted,603)!=0) return false;
 
+    // Packed editor snapshots append live ink after a merged child.
+    // The field survives pen movement but must track changes to the child.
+    {
+        auto packed=std::make_shared<mlt::Scene>(*chain);
+        packed->layers[0].depth=1;
+        packed->layers[0].limit=packed->strokes.size();
+        packed->layers.push_back({1});
+        auto& root=packed->layers.back();
+        root.first=root.limit=packed->strokes.size();
+        if (!draw(packed,base)) return false;
+        auto ink=std::make_shared<mlt::Stroke>(*dark);
+        ink->layer=1;
+        auto live=std::make_shared<mlt::Scene>(*packed);
+        live->strokes.push_back(ink);
+        ++live->layers.back().limit;
+        if (!draw(live,shifted) || !merged_gpu.reused_blur || shifted==base) return false;
+        auto changed=std::make_shared<mlt::Scene>(*live);
+        changed->strokes[0]=dark;
+        if (!draw(changed,base) || merged_gpu.reused_blur || shifted==base) return false;
+        if (!draw(live,base) || merged_gpu.reused_blur || shifted!=base) return false;
+
+        // Add a separate, translucent top layer. Compare a live stroke
+        // restored from both planes with an independent full replay.
+        auto backdrop=std::make_shared<mlt::Scene>(*packed);
+        backdrop->layers.push_back({2,{},.65f});
+        backdrop->layers.back().first=backdrop->layers.back().limit=backdrop->strokes.size();
+        auto pen=std::make_shared<mlt::Stroke>(*ink);
+        pen->layer=2;
+        auto painted=std::make_shared<mlt::Scene>(*backdrop);
+        painted->strokes.push_back(pen);
+        ++painted->layers.back().limit;
+        if (!draw(painted,base) || !draw(chain,shifted)) return false;
+        if (!merged_gpu.prepare({backdrop,0,backdrop},view,255,width,height,nullptr)
+            || !merged_gpu.prepare({painted,0,painted},view,255,width,height,nullptr,true)
+            || !merged_gpu.reused_paint() || merged_gpu.recovered_tiles
+            || !merged_gpu.read(shifted.data()) || shifted!=base) return false;
+    }
+
     // Interleaved ink breaks up shared runs. Replaying six separate
     // 128px kernels must not multiply the halo cost on every native tile.
     auto local=std::make_shared<mlt::Scene>();

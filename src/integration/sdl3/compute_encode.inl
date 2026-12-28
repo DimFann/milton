@@ -60,6 +60,7 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
         && snapshot.scene->layers.size()>1;
     const auto& layers=snapshot.scene->layers;
     for (size_t k=building ? field_start : 0;k<layers.size();++k) {
+        if (skip_strokes && k+1<layers.size()) continue;
         const auto& layer=layers[k];
         if (layer.depth>64) return false;
         // Field construction keeps delta and replacement weight in
@@ -359,9 +360,12 @@ bool encode(const Snapshot& snapshot, const Viewport& view, int w, int h,
             for (auto radius : layer.extra_blurs) blur(radius);
         }
         const Word finish = Word(data.size());
-        data.insert(data.end(),{1+depth,bits(layer.visible ? layer.opacity : 0.f),layer.keep ? 1u : layer.under ? 2u : 0u});
+        // The last root must run even in empty bins to capture transparent
+        // paint or composite a previously captured backdrop.
+        bool final_root=!building && k+1==layers.size() && (save_paint || skip_strokes);
+        data.insert(data.end(),{1+depth,bits(layer.visible ? layer.opacity : 0.f),final_root ? 3u : layer.keep ? 1u : layer.under ? 2u : 0u});
         for (auto& bin : bins) {
-            if (sparse && slot && !(bin.occupied & slot)) continue;
+            if (!final_root && sparse && slot && !(bin.occupied & slot)) continue;
             bin.words.push_back(finish);
             ++commands;
             if (!layer.keep) {

@@ -11,26 +11,46 @@ struct FieldCache {
     int spacing=1;
 } cached;
 
-// The input graph is immutable. Edits following the last captured blur
-// cannot change its field. Retain the same grid for adjacent pan strips.
-bool reuse_blur(const Scene& scene,const Viewport& view,int w,int h) {
-    if (!cached.scene || cached.scene->layers.size()!=scene.layers.size()) return false;
+// Only a contiguous final root can accept new strokes without changing
+// the input of a merged child. Framework scenes may interleave layers.
+static bool packed_root(const Scene& scene) {
+    size_t next=0;
+    for (auto& layer:scene.layers) {
+        if (layer.first!=next || layer.limit<next) return false;
+        next=layer.limit;
+    }
+    return next==scene.strokes.size() && !scene.layers.empty() &&
+           !scene.layers.back().depth && !scene.layers.back().keep;
+}
+
+static bool same_layers(const Scene& saved,const Scene& scene) {
+    if (saved.layers.size()!=scene.layers.size()) return false;
     for (size_t i=0;i<scene.layers.size();++i) {
-        auto& a=cached.scene->layers[i];
+        auto& a=saved.layers[i];
         auto& b=scene.layers[i];
-        if (a.id!=b.id || a.first!=b.first || a.limit!=b.limit ||
+        bool tail=i+1==scene.layers.size() && !b.depth && !b.keep &&
+                  a.limit==saved.strokes.size() && b.limit==scene.strokes.size();
+        if (a.id!=b.id || a.first!=b.first || (!tail && a.limit!=b.limit) ||
             a.visible!=b.visible || a.opacity!=b.opacity || a.blur!=b.blur ||
             a.extra_blurs!=b.extra_blurs || a.depth!=b.depth || a.keep!=b.keep || a.under!=b.under) return false;
     }
-    // A merged child can feed a later parent even when its stroke
-    // indices follow the parent's. Check the entire nested input graph.
-    if (&scene!=cached.scene.get()) for (auto& layer:scene.layers)
-        if (layer.depth || layer.keep) return false;
+    return true;
+}
+
+// Edits following the last captured blur cannot change its field.
+bool reuse_blur(const Scene& scene,const Viewport& view,int w,int h) {
+    if (!cached.scene || !same_layers(*cached.scene,scene)) return false;
+    auto end=cached.runs.back().end;
+    if (&scene!=cached.scene.get()) for (auto& layer:scene.layers) {
+        if (!layer.depth && !layer.keep) continue;
+        if (!packed_root(scene) || !packed_root(*cached.scene)) return false;
+        if (end<scene.layers.back().first) end=scene.layers.back().first;
+        break;
+    }
     int x,y;
     if (!offset(cached.view,view,x,y) || x < -256 || y < -256 ||
         x+w>cached.w+256 || y+h>cached.h+256) return false;
-    auto end=cached.runs.back().end;
-    if (scene.strokes.size()<end) return false;
+    if (scene.strokes.size()<end || cached.scene->strokes.size()<end) return false;
     for (size_t i=0;i<end;++i)
         if (scene.strokes[i].get()!=cached.scene->strokes[i].get()) return false;
     // A following stroke may extend a run, so rebuild on changes to the
@@ -38,7 +58,8 @@ bool reuse_blur(const Scene& scene,const Viewport& view,int w,int h) {
     for (auto* source:{cached.scene.get(),&scene})
         for (size_t i=end;i<source->strokes.size();++i)
             if ((source->strokes[i]->brush.mode==PaintMode::blur ||
-                 source->strokes[i]->brush.mode==PaintMode::spectral_blur) &&
+                 source->strokes[i]->brush.mode==PaintMode::spectral_blur ||
+                 source->strokes[i]->brush.mode==PaintMode::smooth_opacity) &&
                 (i>=scene.strokes.size() || i>=cached.scene->strokes.size() ||
                  scene.strokes[i].get()!=cached.scene->strokes[i].get())) return false;
     runs=cached.runs;

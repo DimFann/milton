@@ -140,15 +140,14 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         if (pair>121*1024*1024) { stats.reason=TileFailure::workspace; return false; }
         if (tile.levels>4 && !reserve_fields(pair)) return false;
     }
-    // Nested scenes cannot capture or restore root paint. Reuse that
-    // binding for levels 2 and 3 instead of shrinking the output core.
-    if (tile.expanded && tile.levels>2 && paint_bytes<pair) {
+    // Keep the captured backdrop intact while expanded tiles spill.
+    if (tile.expanded && tile.levels>2 && spill_bytes<pair) {
         SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,pair};
         auto* next=SDL_CreateGPUBuffer(device,&info);
         if (!next) return false;
-        SDL_ReleaseGPUBuffer(device,paint);
-        paint=next;
-        paint_bytes=pair;
+        SDL_ReleaseGPUBuffer(device,spill);
+        spill=next;
+        spill_bytes=pair;
     }
     Word required = (building || resume || tile.partial || !filters.empty() || tile.levels>9)
         ? (tile.expanded ? pair : Word(tile.w*tile.h*(tile.levels+2)*16)) : 16;
@@ -202,8 +201,9 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
     if (!cmd) return false;
     SDL_GPUStorageTextureReadWriteBinding binding{resolve ? precise : output,0,0,false};
     auto* field_buffer=bank ? extra_fields[bank-1].buffer : fields;
-    SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{field_buffer,false},{pigments,false},{paint,false},{coverage,false}};
+    SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{field_buffer,false},{pigments,false},{paint,false},{coverage,false},{spill,false}};
     tile.checkpoint=building ? 0 : save_paint ? 2 : skip_strokes ? 1 : 0;
+    if (tile.checkpoint && layered_paint) tile.checkpoint+=2;
     tile.pitch=int(width);
     tile.building=building;
     tile.grid=field_grid;
@@ -219,7 +219,7 @@ bool upload(Tile tile,const std::vector<Word>& data,const std::vector<Filter>& f
         // The normal precision-specific pipeline still handles filters.
         bool accumulate=stroke && (phase==0 || phase==4);
         SDL_GPUStorageTextureReadWriteBinding size_binding{output,0,0,false};
-        auto* compute=SDL_BeginGPUComputePass(cmd,accumulate ? &size_binding : &binding,1,work,5);
+        auto* compute=SDL_BeginGPUComputePass(cmd,accumulate ? &size_binding : &binding,1,work,6);
         SDL_BindGPUComputePipeline(compute,accumulate ? stroke_pipeline : pipeline);
         SDL_BindGPUComputeStorageBuffers(compute,0,&storage,1);
         int w=tile.range.w,h=tile.range.h;

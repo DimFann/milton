@@ -1,3 +1,103 @@
+// Draw the same screen-space path around the saved focus. Measure
+// completed updates individually so queueing cannot hide pen latency.
+static bool profile_pen(Milton* m,EditorPresentation& display,VulkanPresenter& presenter,bool vk)
+{
+    m->flags|=MiltonStateFlags_RUNNING|MiltonStateFlags_AUTOSAVE_BLOCKED;
+    m->canvas->infinite_requested=true;
+    m->current_mode=MiltonMode::PEN;
+    m->mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING]=false;
+    auto* r=m->renderer;
+    auto& v=*m->view;
+    auto* layer=m->canvas->working_layer;
+    if (!milton_set_zoom_at_screen_center(m)) return false;
+    printf("saved %.2f level %d scale %lld active %d groups %d top %d strokes %lld\n",
+           milton_zoom_level(m,v.scale),milton_frame_level(m->canvas),(long long)v.scale,
+           layer->id,int(layer->groups!=nullptr),int(!layer->next),(long long)layer->strokes.count);
+    auto step=[&](int packet,int flags=0) {
+        auto start=SDL_GetTicksNS();
+        int ticks=0;
+        do {
+            SDL_PumpEvents();
+            MiltonInput input{};
+            input.mode_to_set=MiltonMode::MODE_COUNT;
+            if (!ticks) {
+                input.flags=flags;
+                if (packet>=0) {
+                    input.input_count=2;
+                    for (int j=0;j<2;++j) {
+                        input.points[j]={v.screen_size.w/2-80+packet*24+j*12,v.screen_size.h/2+packet*5};
+                        input.pressures[j]=.8f;
+                    }
+                }
+            }
+            milton_update_and_render(m,&input);
+            if (vk) {
+                if (!presenter.draw_canvas() || !SDL_FlushRenderer(presenter.renderer)) return -1.;
+            } else SDL_GL_SwapWindow(display.window);
+            ++ticks;
+            if (SDL_GetTicksNS()-start>60000000000ull) return -1.;
+            if (!gpu_canvas_rendering(r) && !gpu_tile_cache_pending(r) &&
+                (vk || r->canvas_worker->requested_generation==r->canvas_worker->front_generation)) break;
+            SDL_Delay(1);
+        } while (true);
+        if (vk) {
+            if (!SDL_WaitForGPUIdle(presenter.device()) || !r->portable->gpu || r->portable->compute.recovered_tiles) return -1.;
+        } else glFinish();
+        return (SDL_GetTicksNS()-start)*1e-6;
+    };
+    if (!vk) SDL_GL_SetSwapInterval(0);
+    int level=SDL_getenv("MILTON_PEN_LEVEL") ? atoi(SDL_getenv("MILTON_PEN_LEVEL")) : 0;
+    if (!canvas_normalize_zoom(m,milton_default_scale(m)*(pow(double(SCALE_FACTOR),10.)-1)*
+                               InfiniteCanvas::factor(level,milton_frame_level(m->canvas)))) return false;
+    milton_update_brushes(m);
+    gpu_update_canvas(r,m->canvas,&v);
+    printf("zoom,level,scale,warm_ms,down_ms,move_avg_ms,move_max_ms,release_ms,area,fields,reuse,paint,gl_tiles,gl_replays,warm_tiles,down_hits\n");
+    for (int i=0;i<9;++i) {
+        if (i) {
+            double scale=i==1 ? milton_default_scale(m)*(pow(double(SCALE_FACTOR),8.7)-1)
+                              : v.scale/(i<4 ? 1.3 : 4.);
+            if (!canvas_normalize_zoom(m,scale)) return false;
+            milton_update_brushes(m);
+            gpu_update_canvas(r,m->canvas,&v);
+            m->render_settings.do_full_redraw=true;
+        }
+        auto count=layer->strokes.count;
+        auto warm=step(-1);
+        int warm_tiles=vk ? 0 : r->canvas_worker->profile.builds;
+        auto down=step(0);
+        int down_hits=vk ? 0 : r->canvas_worker->profile.replay_hits;
+        if (warm<0 || down<0 || !m->working_stroke.num_points) return false;
+        double sum=0,worst=0;
+        for (int j=1;j<=5;++j) {
+            auto ms=step(j);
+            if (ms<0) return false;
+            sum+=ms;
+            worst=max(worst,ms);
+        }
+        double area=0;
+        int fields=0,reused=0,paint=0,tiles=0,hits=0;
+        if (vk) {
+            auto& c=r->portable->compute;
+            area=c.update_fraction;
+            fields=c.blur_runs;
+            reused=c.reused_blur;
+            paint=c.reused_paint();
+        } else {
+            auto& profile=r->canvas_worker->profile;
+            tiles=profile.builds;
+            hits=profile.replay_hits;
+        }
+        auto up=step(-1,MiltonInputFlags_END_STROKE);
+        if (up<0 || layer->strokes.count!=count+1) return false;
+        printf("%.3f,%d,%lld,%.2f,%.2f,%.2f,%.2f,%.2f,%.5f,%d,%d,%d,%d,%d,%d,%d\n",milton_zoom_level(m,v.scale),
+               milton_frame_level(m->canvas),(long long)v.scale,warm,down,sum/5,worst,up,area,fields,reused,paint,
+               tiles,hits,warm_tiles,down_hits);
+        fflush(stdout);
+        if (step(-1,MiltonInputFlags_UNDO)<0 || layer->strokes.count!=count) return false;
+    }
+    return true;
+}
+
 // Exercise wheel input with the document's own camera and real workers.
 static bool profile_infinite(Milton* m,EditorPresentation& display,VulkanPresenter& presenter,bool vk,bool bookmarks)
 {

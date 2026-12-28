@@ -70,7 +70,8 @@ static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char
             platform.width=w;
             platform.height=h;
             m.platform=&platform;
-            bool ok=mode ? profile_infinite(&m,display,presenter,vk,!strcmp(mode,"--profile-bookmarks"))
+            bool ok=mode && !strcmp(mode,"--profile-pen") ? profile_pen(&m,display,presenter,vk)
+                         : mode ? profile_infinite(&m,display,presenter,vk,!strcmp(mode,"--profile-bookmarks"))
                          : profile_navigation(&m,display,presenter,vk,clip);
             m.platform=nullptr;
             return ok;

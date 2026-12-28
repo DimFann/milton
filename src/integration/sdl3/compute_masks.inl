@@ -95,9 +95,9 @@ bool raster_masks(Tile tile,const Viewport& view,const std::vector<Word>& comman
             if (!cmd) return false;
             SDL_GPUStorageTextureReadWriteBinding target{resolve ? precise : output,0,0,false};
             SDL_GPUStorageBufferReadWriteBinding work[]={{scratch,false},{fields,false},
-                {pigments,false},{paint,false},{coverage,false}};
+                {pigments,false},{paint,false},{coverage,false},{spill,false}};
             SDL_PushGPUComputeUniformData(cmd,0,&tile,sizeof(tile));
-            auto* pass=SDL_BeginGPUComputePass(cmd,&target,1,work,5);
+            auto* pass=SDL_BeginGPUComputePass(cmd,&target,1,work,6);
             SDL_BindGPUComputePipeline(pass,pipeline);
             SDL_BindGPUComputeStorageBuffers(pass,0,&storage,1);
             SDL_DispatchGPUCompute(pass,(tile.w+7)/8,(tile.h+7)/8,1);
