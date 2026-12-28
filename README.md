@@ -151,6 +151,9 @@ Please follow & support Sergio where possible.
 [serge-rgb/milton - README.md](https://github.com/serge-rgb/milton/blob/master/README.md).
 
 #### License
+
+See [credits](CREDITS.md) and [third-party notices](THIRD_PARTY_NOTICES.txt) for the original Milton work and bundled components.
+
 ```
 Milton
 

@@ -45,8 +45,8 @@ static bool test_export_progress()
     plan.edge=2;
     plan.resolution={3,3};
     u8 data[36]{};
-    enum Outcome { Success, RenderError, WriteError, FinishError, Cancel };
-    for (auto result:{Success,RenderError,WriteError,FinishError,Cancel}) {
+    enum Outcome { ExportSucceeded, RenderError, WriteError, FinishError, Cancel };
+    for (auto result:{ExportSucceeded,RenderError,WriteError,FinishError,Cancel}) {
         int last=0,started=0,writes=0,attempts=0;
         bool completed=false,finalized=false,valid=true;
         auto show=[&](Texts stage,int index,int done) {
@@ -78,7 +78,7 @@ static bool test_export_progress()
             return result!=FinishError;
         };
         bool ok=export_image_bands(plan,true,data,render,write,finish,show);
-        if (!valid || ok!=(result==Success) || completed!=ok ||
+        if (!valid || ok!=(result==ExportSucceeded) || completed!=ok ||
             finalized!=(ok || result==FinishError)) return false;
     }
     return true;

@@ -1,4 +1,4 @@
-// License: https://github.com/serge-rgb/milton#license
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <stb_image_write.h>
 #include "tiny_jpeg.h"

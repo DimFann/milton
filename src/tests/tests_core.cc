@@ -1,3 +1,5 @@
+// Original test helpers and persistence checks from upstream src/tests.cc by Sergio Gonzalez.
+// SPDX-License-Identifier: GPL-3.0-or-later
 #undef main // SDL does things we don't want
 #include "imgui_internal.h"
 

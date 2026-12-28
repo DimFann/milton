@@ -25,15 +25,6 @@ Keep MLT as the editor format. The frozen MLTA draft is only for existing exampl
   and refreshed hints. Distinguish application text from system-owned
   file chooser controls.
 
-## Final attribution review
-
-- [ ] At the final migration commit, repeat the [source audit](SOURCE_AUDIT.md)
-  against [original Milton master](https://github.com/serge-rgb/milton/tree/master)
-  and record the resolved commit. Follow renames, split functions and shaders
-  through history. Keep notices on reused work and third-party dependencies.
-  Record evidence for corrections, flag uncertain cases and avoid assigning
-  personal authorship to generated code. Verify the final diff and rerun checks.
-
 ## Deferred work
 
 ### Hardware-dependent validation

@@ -39,6 +39,26 @@
   unity order. Do not mix a refactor with behavior changes unless the behavior
   change is covered by focused tests.
 
+# Attribution and licenses
+
+- Honor Sergio Gonzalez and the original Milton contributors by keeping the
+  existing copyright and GPL notices on upstream files, including files that
+  have been renamed, moved or edited here. The project uses GPL-3.0-or-later.
+- When splitting a file or adapting a function, shader or asset, carry the
+  relevant notice with the reused material. Name its original path and scope
+  the credit to those portions. See [the source review](../SOURCE_AUDIT.md).
+- Start new work with a fresh file header. A personal copyright line belongs
+  only where the history supports it. Please avoid copying a neighboring
+  file's attribution or assigning personal authorship to generated content.
+  A project license identifier alone is sufficient for new project code.
+- If the origin is unclear, preserve existing notices and record the question
+  for review. Check upstream history before changing a credit.
+- When adding or updating dependencies, fonts, artwork or shader code, verify
+  their licenses, including embedded components. Update the
+  [distribution notices](../THIRD_PARTY_NOTICES.txt) and check that the
+  application build, standalone folder, release ZIP and installer include
+  the applicable licenses and credits.
+
 # GPU-first rendering and OpenGL/Vulkan parity
 
 - Assume a working GPU. Keep painting, masks, filters, compositing, previews

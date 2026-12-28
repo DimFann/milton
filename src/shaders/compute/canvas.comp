@@ -273,6 +273,7 @@ bool selected(uint mask,ivec2 pixel) {
 }
 
 // Seven pigment bands, luminance weight, RGB correction and alpha.
+// Spectral.js portions Copyright (c) 2025 Ronald van Wijnen (MIT, see THIRD_PARTY_NOTICES.txt).
 // Coefficients and the spectral model are shared with brushes/pigment.h.
 struct Spectrum { vec4 lo, hi, color; };
 vec3 matching(uint i) { return vec3(number(56+i),number(63+i),number(70+i)); }

@@ -1,4 +1,4 @@
-// Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
+// Portions from upstream src/sdl_milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
 #define IMGUI_IMPL_OPENGL_LOADER_CUSTOM "gl.h"
