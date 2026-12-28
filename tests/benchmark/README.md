@@ -86,6 +86,43 @@ a reduced render target while retaining the full input camera. This also
 reduces the release frame for measurement and excludes upscaling. Leave
 both variables unset for normal measurements.
 
+## Renderer checks
+
+Use the same device, precision, drawing and camera path. Measure first preview,
+first complete GPU frame, settled zoom, input latency and export completion
+separately. Time readback where required and exclude animation delays from GPU
+timings. Require zero CPU raster retries for supported scenes. Exercise
+Vulkan with OpenGL disabled and distinguish deliberately forced recovery.
+
+For rendering changes, run the relevant suites on `milton_tests`.
+
+| Suite | Coverage |
+| --- | --- |
+| `--tile-cache` | OpenGL tile boundaries against full replay, dirty regions, effects, cache eviction, export and worker publication |
+| `--profile-navigation <opengl or vulkan> <path>` | Camera jumps, pan and rotation, cache budgets, event and rendering times |
+| `--liquefy` | Geometry, scissored preview, worker handoff and undo |
+| `--navigation-drawing` | Drawing during navigation, preview transitions and wheel scale reversal |
+| `--vulkan`, `--vulkan-only` | Compute coverage, GPU recovery, isolated layers, pan margins and presentation |
+| `--merge-down`, `--merge-down-v14` | Plain compaction, isolated operations and file compatibility |
+| `--export-resolution` | Resolution and encoder limits, streaming, progress, retries and failed finalization |
+
+Use `--profile-canvas <path>` on a current MLT file for the OpenGL
+reference. The hidden window ignores user settings and leaves the source
+file untouched. Compare GPU-complete cold replay with warm updates to a
+growing stroke. Each tool gets two warmups and six measured updates.
+Worker publication can include waiting for earlier GPU submissions.
+These timings exclude display refresh and presentation.
+
+For the dense blur regression, run `milton_tests --profile-blur-zoom vulkan <path>`
+and repeat with `opengl`. Use a local copy of `20261205_221204.mlt` saved
+at scale 4,449 or 14,915 with a 2560 by 1369 viewport. The read-only benchmark uses
+the saved camera, high precision and a 2 GiB navigation budget. It times
+each zoom after the previous redraw settles. The final return to the
+saved view measures cache reuse separately. These timings exclude the
+opening animation. Compare medians across three runs. The synthetic
+interleaved-filter test in `--vulkan-only` also checks padded pixel work
+independently of hardware speed.
+
 ## Regeneration
 
 Use `--generate-extended-benchmarks` to replace only the rectangle and two

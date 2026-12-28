@@ -78,11 +78,11 @@ components when the [pins](dependencies.lock.json) change.
   notices include the Proggy fonts, HIDAPI, YUV conversion, X11 helpers
   and Vulkan headers. Platform-specific entries may exceed the components
   linked into a particular executable.
-- The original logo XCF matches upstream blob `3978063`. Perla Fierro's
-  credit remains in `CREDITS.md`. The icon changed locally in `ca48649`
-  and `f4bef68`. Toolbar assets and brush patterns also have local history.
-  No separate license or authorship information was found for those local
-  assets. Their commit history alone does not establish who created them.
+- The original logo XCF matches upstream blob `3978063`. Perla Fierro
+  designed that logo. DimFann confirmed authorship of the replacement
+  application icon and logo (see `ca48649` and `f4bef68`) and the other
+  icons added in this fork. The brush patterns use DimFann's original
+  stamp as their starting point. See `CREDITS.md` and `THIRD_PARTY_NOTICES.txt`.
 
 ## Maintaining the review
 

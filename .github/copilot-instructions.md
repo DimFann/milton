@@ -86,7 +86,21 @@
   path and precision. Check settled pixels, tile seams and exports. Measure
   preview responsiveness separately from completed redraws. Verify supported
   workloads stay on the GPU and exercise Vulkan with OpenGL disabled.
-  See [rendering priorities](../TODO_LIMITS.md) for specific scenarios.
+  See [rendering priorities](../TODO.md#rendering-priorities) for specific scenarios.
+
+## Rebuilding Vulkan shaders
+
+The normal build embeds the checked-in shaders through shadergen.
+Changes to edge.glsl require rebuilding both finish.spv and present.spv.
+Regenerate them from the repository root with these commands.
+
+```sh
+glslangValidator -V -Os src/shaders/compute/canvas.comp -o src/shaders/compute/canvas.spv
+glslangValidator -V -Os -DHIGH_PRECISION src/shaders/compute/canvas.comp -o src/shaders/compute/canvas16.spv
+glslangValidator -V -Os -DSTROKE_PAGE src/shaders/compute/canvas.comp -o src/shaders/compute/stroke_page.spv
+glslangValidator -V -Os src/shaders/compute/finish.comp -o src/shaders/compute/finish.spv
+glslangValidator -V -Os src/shaders/compute/present.frag -o src/shaders/compute/present.spv
+```
 
 # Cross-platform build verification
 
@@ -102,14 +116,14 @@
 
 # Documentation
 
-- Keep the main `README.md` concise and focused on an overview, getting started,
-  and essential user-facing instructions.
-- Do not append routine implementation details, debugging history, benchmark
-  results, test inventories, or per-task change summaries to the README.
-- Update existing README text when behavior changes; do not keep expanding it
-  with a new section or bullet for every change.
+- Edit the repository's root `README.md` only when the user explicitly asks
+  for a change to that file. This applies even when behavior, installation
+  steps or build instructions change.
+- When requested, limit README edits to the requested scope. Preserve the
+  fork's purpose, drawing examples, artwork, original Milton credits and
+  the maintainer's own words in "Notes from DimFann" unless asked to change them.
+- Keep the README focused on the overview, getting started and essential
+  user-facing instructions.
 - Put necessary technical detail in the most relevant existing documentation
   instead. Do not create documentation files merely to record completed work.
-- Add substantial README content only when explicitly requested or essential
-  for users to install, run, or use the application.
 - You may always terminate the running milton.exe to build a new executable.

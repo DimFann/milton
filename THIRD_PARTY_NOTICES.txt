@@ -10,9 +10,10 @@ the fork. See CREDITS.md for contributors and LICENSE.txt for the GNU GPL,
 version 3 or later. Source and build instructions for this fork are at
 https://github.com/DimFann/milton. Use the revision matching the release.
 
-Perla Fierro designed the original Milton logo. The original XCF is in
-resources/milton_icon.xcf. This fork also includes updated artwork, toolbar
-icons and brush patterns.
+Perla Fierro designed the original Milton logo (resources/milton_icon.xcf).
+DimFann created this fork's application icon and logo, toolbar icons and
+other locally added icons. The brush patterns are based on an original
+stamp by DimFann.
 
 The following files accompany the executable:
   SDL3.LICENSE     Simple DirectMedia Layer (zlib)
