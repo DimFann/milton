@@ -67,6 +67,64 @@ static bool test_infinite_document()
         center.x = 0;
         eraser.brush.alpha = 0.9999f;
         check(!sel_frame_covered(world,&paint,&eraser,2),"translucent eraser keeps source");
+        v2l route[]={{-100,0},{0,0},{0,100}}, ink[]={{-80,1},{1,1},{1,80},{1,150}};
+        f32 levels[]={1,1,1,1};
+        eraser.brush.alpha=1;
+        eraser.points=route;
+        eraser.pressures=levels;
+        eraser.num_points=3;
+        paint.points=ink;
+        paint.pressures=levels;
+        paint.num_points=3;
+        check(sel_frame_covered(world,&paint,&eraser,2),"two eraser capsules cover bend");
+        paint.num_points=4;
+        std::vector<u8> covered;
+        check(!sel_frame_covered(world,&paint,&eraser,2,&covered) &&
+              covered.size()==3 && covered[0] && covered[1] && !covered[2],"keep exposed end");
+    }
+    {
+        // Evaluate every chord midpoint against the circle equation
+        // with the large constant term cancelled at the 3-4-5 tangent.
+        double worst=0;
+        for (int level : {-4,-5,-7,-1000}) {
+            InfiniteCanvas world;
+            v2l center{-3,-4};
+            f32 pressure=0.5f;
+            Stroke st{};
+            st.brush=default_brush();
+            st.brush.radius=10;
+            st.points=&center;
+            st.pressures=&pressure;
+            st.num_points=1;
+            world.stroke(st,0,world.intern({{},level}));
+            if (!st.large_dab) { check(false,"prepared circular boundary"); continue; }
+            auto& edge=st.large_dab->polygon;
+            double inv=std::ldexp(0.2,12*level);
+            check(edge.size()>=4,"circle boundary chords");
+            for (size_t i=1;i+2<edge.size();++i) {
+                double x=(edge[i-1].x+edge[i].x)*0.5,y=(edge[i-1].y+edge[i].y)*0.5;
+                double distance=(x*x+y*y)*inv+1.2*x+1.6*y;
+                worst=max(worst,fabs(distance)/(sqrt(1+distance*inv)+1)/1024);
+            }
+        }
+        check(worst<1./256,"circle chord error under 1/256 pixel");
+        fprintf(stdout,"Maximum circle midpoint error %.7f px at 1024 units/px\n",worst);
+        for (int start : {-30,0}) {
+            InfiniteCanvas world;
+            v2l path[]={{start,5},{start+60,10}};
+            f32 pressure[]={0.5f,1};
+            Stroke st{};
+            st.brush=default_brush();
+            st.brush.radius=10;
+            st.points=path;
+            st.pressures=pressure;
+            st.num_points=2;
+            world.stroke(st,0,world.intern({{},-7}));
+            mlt::Stroke shape;
+            check(framework_stroke(shape,st) && !shape.masks.empty() &&
+                  !shape.masks.front().contains({0,-1}) &&
+                  shape.masks.front().contains({0,1})==(start<=0),"tapered cap transition");
+        }
     }
     auto add = [&](i64 offset) {
         Stroke st{};
@@ -128,6 +186,37 @@ static bool test_infinite_document()
               clipped.masks[1].contains({100,-100}) && !clipped.masks[1].contains({-100,-100}) &&
               !stroke.mask->parent,"local tip intersects original mask");
         stroke_mask_free(stroke.mask);
+        stroke.mask=nullptr;
+        world.stroke(stroke,target,0);
+        stroke.brush.shape_axis_x=1;
+        stroke.brush.shape_axis_y=0;
+        stroke.brush.shape_aspect=1;
+        stroke.brush.radius=10;
+        stroke.brush.corner_radius=0.5f;
+        line[0]={-8,-9};
+        world.stroke(stroke,0,target);
+        mlt::Stroke rounded;
+        check(framework_stroke(rounded,stroke) && !rounded.masks.empty() &&
+              rounded.masks.front().contains({-30,-40}) && !rounded.masks.front().contains({30,40}),
+              "rounded corner at 3-4-5 tangent");
+        world.stroke(stroke,target,0);
+        stroke.brush.shape=BrushShape_ROUND;
+        stroke.brush.color={1,0,0,1};
+        stroke.brush.hardness=1;
+        stroke.flags=StrokeFlag_DISTANCE_TO_OPACITY;
+        line[0]={5,0};
+        world.stroke(stroke,0,target);
+        auto& feather=local_dab_geometry(stroke,local);
+        check(fabs(feather.brush.color.a-0.35608574)<0.00001 &&
+              feather.brush.color.r==feather.brush.color.a,"soft midpoint retains opacity");
+        world.stroke(stroke,target,0);
+        mlt::SpeckleMap tips{2,{{0,0,500,250,0},{400,0,100}}};
+        stroke.bristles=&tips;
+        stroke.flags=StrokeFlag_BRISTLE_ISOLATED;
+        world.stroke(stroke,0,target);
+        auto& strand=local_dab_geometry(stroke,local);
+        check(!strand.bristles && strand.mask && strand.mask->inverted,
+              "elliptical isolated bristle tangent");
     }
     {
         InfiniteCanvas world;
@@ -151,6 +240,22 @@ static bool test_infinite_document()
         fprintf(stdout,"32768 collapsed samples, direct %.2f ms, indexed round trip %.2f ms\n",
                 (SDL_GetTicksNS()-start)*1e-6,indexed);
     }
+    {
+        InfiniteCanvas world;
+        u32 target=world.intern({{},-1000});
+        v2l vertices[]={{-10,-20},{10,20},{-10,20}};
+        auto* mask=stroke_mask_create(vertices,3);
+        world.mask(*mask,0,target);
+        mlt::Mask projected;
+        if (auto* clip=mask->render_clip)
+            for (int i=0;i<clip->count;++i) projected.points.push_back({clip->points[i].x,clip->points[i].y});
+        check(mask->render_clip && projected.contains({100,250}) && !projected.contains({100,150}),
+              "distant diagonal retains its slope");
+        world.mask(*mask,target,0);
+        check(!mask->render_clip && !memcmp(mask->points,vertices,sizeof(vertices)),
+              "mask source vertices survive clipping");
+        stroke_mask_free(mask);
+    }
     // A fractional origin remains after reversing a wheel step around a
     // different cursor position. Compare the fast projection with sparse
     // subtraction, including small differences beyond double precision.
@@ -169,6 +274,67 @@ static bool test_infinite_document()
                   "fast projection matches exact origin subtraction");
         }
     }
+    {
+        InfiniteCanvas world;
+        FrameIndex index;
+        auto list=std::make_unique<StrokeList>();
+        list->arena=&m.canvas->arena;
+        const int count=4096,samples=128;
+        std::vector<v2l> dense(count*samples);
+        std::vector<f32> pressures(samples,1);
+        for (int i=0;i<count;++i) {
+            Stroke st{};
+            st.brush=default_brush();
+            st.num_points=samples;
+            st.pressures=pressures.data();
+            st.points=dense.data()+i*samples;
+            for (int j=0;j<samples;++j) st.points[j]={i64(i)*123+j,-i64(i)*457+j};
+            push(list.get(),st);
+        }
+        auto a=world.intern({{},6}), b=world.intern({{},7});
+        auto project=[&](u32 from,u32 to) {
+            ++world.pass;
+            auto start=SDL_GetTicksNS();
+            index.project(world,*list,from,to);
+            return (SDL_GetTicksNS()-start)*1e-6;
+        };
+        double cold=project(0,a),warm=project(a,b);
+        check(index.skipped==count,"collapsed blocks skip projection");
+        auto bytes=index.blocks.capacity()*sizeof(FrameIndex::Block)+index.buffers.capacity()*sizeof(void*);
+        fprintf(stdout,"Dense %d strokes x %d samples cold %.2f ms warm %.2f ms, index %zu bytes, frame %zu bytes, source %zu bytes plus samples and ranges\n",
+                count,samples,cold,warm,bytes,sizeof(InfiniteCanvas::Frame),sizeof(InfiniteCanvas::Source));
+        // Repeat the same transition without the index for a warm baseline.
+        ++world.pass;
+        auto start=SDL_GetTicksNS();
+        StrokeIterator it{};
+        for (auto* st=stroke_iter_init(list.get(),&it);st;st=stroke_iter_next(&it))
+            world.stroke(*st,b,a);
+        double direct=(SDL_GetTicksNS()-start)*1e-6;
+        fprintf(stdout,"Dense direct return %.2f ms\n",direct);
+        pop(list.get());
+        project(a,0);
+        check(!index.skipped && get(list.get(),count-2)->points[57].x==(count-2)*123+57,
+              "edit rebuilds world index and restores hidden samples");
+        // Place each block on its own grid. The origins differ by
+        // hundreds of orders of magnitude but share one overview pixel.
+        for (int i=0;i<count-1;++i) {
+            auto* stroke=get(list.get(),i);
+            auto& src=world.sources.at(stroke->points);
+            int power=-8*(i/64+1);
+            InfiniteCanvas::Frame grid{};
+            grid.origin.x.add(power,1);
+            grid.origin.y.add(power,-1);
+            grid.level=power-2;
+            src.frame=world.intern(grid);
+        }
+        index.pass=0;
+        cold=project(0,a);
+        warm=project(a,b);
+        check(index.skipped==count-1 && get(list.get(),3000)->points[0]==v2l{},
+              "separated frame blocks collapse to the overview");
+        fprintf(stdout,"Separated %zu grids cold %.2f ms warm %.2f ms\n",
+                world.frames.size()-3,cold,warm);
+    }
     m.view->angle = 0.73f;
     m.view->flipped = true;
     m.view->pan_center = {55,-67};
@@ -178,6 +344,12 @@ static bool test_infinite_document()
     check(canvas_normalize_zoom(&m,512) && m.view->scale==2097152,"zoom in");
     check(milton_bookmark_add(&m),"detail bookmark");
     add(14);
+    m.canvas->perspective.initialized=true;
+    m.canvas->perspective.points[0]={21,39};
+    m.canvas->perspective.five_point_radius={151,73};
+    PerspectiveGuide guide{};
+    guide.state=m.canvas->perspective;
+    push(&m.canvas->perspective_guides,guide);
     push(&m.canvas->flight_path, FlightPathKeyframe{0,{55,-67},1024,0,0,0,0,0});
     push(&m.canvas->flight_path, FlightPathKeyframe{2,{},1024,0.5f,1,0,0,canvas_frame(m.canvas)});
     check(canvas_normalize_zoom(&m,4194304),"zoom out");
@@ -202,6 +374,17 @@ static bool test_infinite_document()
             && sample.scale==65536 && sample.center==v2l{} && sample.angle==0.25f,"flight midpoint");
         milton_flight_path_apply(&m,sample);
         check(milton_bookmark_go(&m,1),"restore detail");
+        check(m.canvas->perspective.points[0]==v2l{21,39} &&
+              m.canvas->perspective.five_point_radius==v2l{151,73} &&
+              m.canvas->perspective_guides.count==1 &&
+              m.canvas->perspective_guides[0].state.points[0]==v2l{21,39},"exact perspective guide restore");
+        m.flight_video->saved_view=*m.view;
+        m.flight_video->saved_frame=canvas_frame(m.canvas);
+        m.flight_video->active=true;
+        check(milton_bookmark_go(&m,0),"leave video origin");
+        milton_flight_video_cancel(&m);
+        check(canvas_frame(m.canvas)==m.flight_video->saved_frame &&
+              m.view->pan_center==m.flight_video->saved_view.pan_center,"cancel restores frame and camera");
         auto* detail = get(&m.canvas->working_layer->strokes,1);
         check(detail->points[1]==v2l{15,-18} && detail->brush.radius==71
             && detail->pressures[0]==0.5f && detail->mask && detail->mask->points[1]==v2l{3,8},
@@ -299,6 +482,58 @@ static bool test_infinite_document()
         check(g_opt.phase==3 && g_opt.removed_strokes==2 && layer->strokes.count==1,
               "optimize covered paint across frames");
         opt_free(&g_opt);
+        // Only the first segment is covered. The surviving end must still
+        // contain the fine unit that disappears in the overview.
+        check(canvas_enter_frame(&m,world.intern({{},999})),"trim source");
+        add(0);
+        auto* path=get(&layer->strokes,1);
+        path->mask=nullptr;
+        path->num_points=3;
+        path->points=arena_alloc_array(&m.canvas->arena,3,v2l);
+        path->pressures=arena_alloc_array(&m.canvas->arena,3,f32);
+        path->points[0]={0,0};
+        path->points[1]={11,17};
+        path->points[2]={(i64(1)<<57)+19,0};
+        for (int i=0;i<3;++i) path->pressures[i]=1;
+        list_refresh_bounds(layer);
+        check(canvas_enter_frame(&m,world.intern({{},1000})),"trim overview");
+        add(0);
+        auto* cutter=get(&layer->strokes,2);
+        cutter->mask=nullptr;
+        cutter->flags=StrokeFlag_ERASER;
+        cutter->brush.radius=i64(1)<<44;
+        cutter->brush.alpha=1;
+        cutter->bounding_rect=bounding_box_for_stroke(cutter);
+        list_refresh_bounds(layer);
+        g_opt.scope=OptScope_CANVAS;
+        g_opt.phase=2;
+        for (int i=0;i<100 && g_opt.phase==2;++i) opt_step(&m);
+        check(g_opt.phase==3 && g_opt.cut_strokes==1 && layer->strokes.count==3,
+              "projected optimizer trims a covered prefix");
+        opt_free(&g_opt);
+        check(canvas_enter_frame(&m,world.intern({{},999})),"return to trim source");
+        auto* kept=get(&layer->strokes,1);
+        check(kept->num_points==2 && kept->points[0]==v2l{11,17} &&
+              kept->points[1].x==(i64(1)<<57)+19,"trim preserves exact original samples");
+    }
+    if (passed) {
+        milton_reset_canvas_and_set_default(&m);
+        m.canvas->infinite_requested=true;
+        add(90);
+        auto* layer=m.canvas->working_layer;
+        get(&layer->strokes,0)->mask=nullptr;
+        m.view->pan_center={};
+        check(canvas_normalize_zoom(&m,4194304),"coarse liquefy view");
+        LiquefyIndex edits;
+        std::vector<LiquefySample> samples;
+        m.selection->liquefy_layer_id=layer->id;
+        check(liquefy_batch(&m,layer,{{{0,0},10,0}},120,edits,samples) && liquefy_finish(&m),
+              "coarse liquefy drag");
+        check(canvas_enter_frame(&m,0),"return after coarse drag");
+        auto* ink=get(&layer->strokes,0);
+        check(ink->points[0]==v2l{41050,23} && ink->points[1]==v2l{41051,-18},
+              "liquefy keeps subpixel offsets");
+        check(selection_undo_op(&m) && ink->points[0]==v2l{90,23},"undo liquefy in source frame");
     }
     milton_reset_canvas(&m);
 #if MILTON_SAVE_ASYNC

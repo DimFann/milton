@@ -518,7 +518,7 @@ milton_write_canvas(Milton* milton)
                                             const u32 perspective_magic =
                                                 PERSPECTIVE_CURRENT_FOOTER_MAGIC;
                                             const u32 perspective_version =
-                                                PERSPECTIVE_CURRENT_FORMAT_VERSION;
+                                                frames.guide_frames ? 2 : PERSPECTIVE_CURRENT_FORMAT_VERSION;
                                             const PersistPerspectiveCurrent state =
                                                 persist_perspective(milton->canvas->perspective);
                                             PerspectiveState mode_states[PerspectiveMode_COUNT];
@@ -537,6 +537,7 @@ milton_write_canvas(Milton* milton)
                                                 (u32)(sizeof(state)
                                                       + sizeof(saved_mode_states)
                                                       + sizeof(guide_count)
+                                                      + (frames.guide_frames ? sizeof(u32)*(1+PerspectiveMode_COUNT+guide_count) : 0)
                                                       + (size_t)guide_count
                                                         * sizeof(PersistPerspectiveGuideCurrent));
                                             wrote_history = write_data(&perspective_magic,
@@ -557,6 +558,16 @@ milton_write_canvas(Milton* milton)
                                                 memcpy(saved.name, guide.name, sizeof(saved.name));
                                                 saved.state = persist_perspective(guide.state);
                                                 wrote_history = write_data(&saved, sizeof(saved), 1, fd);
+                                            }
+                                            if (frames.guide_frames) {
+                                                auto id=[&](const PerspectiveState& mode) {
+                                                    u32 frame=InfiniteCanvas::guide_unchanged(mode)
+                                                        ? mode.source_frame : canvas_frame(milton->canvas);
+                                                    wrote_history=wrote_history && frames.write_id(fd,frame);
+                                                };
+                                                id(milton->canvas->perspective);
+                                                for (auto& mode : mode_states) id(mode);
+                                                for (int i=0;i<guide_count;++i) id(milton->canvas->perspective_guides[i].state);
                                             }
                                         }
                                     }

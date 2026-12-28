@@ -87,6 +87,10 @@ struct PerspectiveState
     float horizontal_scalar; // -1 = center, 0 = radius, 1 = one diameter beyond radius
     float vertical_scalar;
     v2l five_point_radius;
+    // Runtime coordinates travel with mode switches and saved presets.
+    u32 source_frame;
+    b32 have_source;
+    v2l original[4], displayed[4];
 };
 #pragma pack(pop)
 

@@ -68,7 +68,7 @@ struct PortableOverview {
     std::unique_ptr<Job> job;
     std::unique_ptr<PortableHistory::Image> local,world;
     u64 due=0;
-    bool armed=false,whole=false,world_checked=false;
+    bool armed=false,whole=false,world_checked=false,rebased=false;
 
     void clear() {
         if (job) {
@@ -78,6 +78,7 @@ struct PortableOverview {
         local.reset();
         world.reset();
         world_checked=false;
+        rebased=false;
         armed=false;
         due=0;
     }

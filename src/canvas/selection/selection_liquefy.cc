@@ -30,6 +30,7 @@ liquefy_swap_geometry(Milton* milton, SelOp* op)
             std::swap(stroke->angles, item.stroke.angles);
             std::swap(stroke->num_points, item.stroke.num_points);
             std::swap(stroke->mask, item.stroke.mask);
+            std::swap(stroke->large_dab,item.stroke.large_dab);
             std::swap(stroke->brush.radius, item.stroke.brush.radius);
 #if STROKE_DEBUG_VIZ
             std::swap(stroke->debug_flags, item.stroke.debug_flags);
@@ -93,6 +94,16 @@ liquefy_finish(Milton* milton)
     op.items = (SelOpItem*)calloc((size_t)op.n, sizeof(SelOpItem));
     if ( !op.items ) { milton_die_gracefully(loc(TXT_fatal_liquefy_history)); }
     for ( i32 i = 0; i < op.n; ++i ) { op.items[i] = state->liquefy_edits.data[i].item; }
+    if (auto* world=milton->canvas->infinite) {
+        milton_flush_save(milton);
+        for (int i=0;i<op.n;++i) {
+            auto& item=op.items[i];
+            auto* layer=layer::get_by_id(milton->canvas->root_layer,item.stroke.layer_id);
+            if (!layer || item.index<0 || item.index>=layer->strokes.count) continue;
+            auto* changed=get(&layer->strokes,item.index);
+            if (changed->id==item.stroke.id) world->commit_warp(item.stroke,*changed);
+        }
+    }
     reset(&state->liquefy_edits);
     sel_push_op(milton, op);
     return true;

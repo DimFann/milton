@@ -143,10 +143,10 @@ Older builds reject version 21. The setting starts off for new drawings.
 Use a copy for experiments. Moving the camera preserves the original
 samples. Editing a projected stroke can replace samples with coordinates
 rounded to the current frame. Return to the drawing's original scale
-before reshaping details, especially with Liquefy. At extreme zoom,
-soft and bristle tips, rounded corners and distant mask edges can render
-incorrectly. Crossing a frame boundary currently reprojects every layer
-and invalidates the GPU tile cache.
+before reshaping details, especially when Liquefy adds new samples.
+At extreme zoom, multi-sample soft and bristle strokes can still render
+incorrectly. Filtered previews may carry across zoom boundaries while
+the renderer prepares the full view.
 
 The layout extends version 20 with the following fields. Coordinates in a
 frame represent `origin + local * 4096^level` on each axis. Radii use the
@@ -165,6 +165,12 @@ independent of frame membership.
   bookmark contain the little-endian frame index. All indices are zero based.
 * Each layer or group blur appends int32 source level and int32 source
   scale after the kernel size. Zero source scale uses the current frame.
+* When perspective controls use another grid, the perspective footer
+  uses metadata version 2. Its records contain source coordinates and
+  the payload ends with one uint32 frame index for the active state,
+  then one per mode and one per named guide, in record order. Version 1
+  stores controls in the current grid. Earlier experimental readers can
+  skip the version 2 payload, losing guide metadata if they resave it.
 * Samples, pressure, tilt and mask vertices keep their existing layouts.
   Saving uses the original local samples and discards unreferenced frames.
   GPU masks generated to show large brush edges are transient.

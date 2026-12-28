@@ -209,7 +209,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                                 }
                                 Stroke local{};
                                 Stroke* master = s;
-                                if (s->large_dab && &local_dab_geometry(*s,local)==&local) s=&local;
+                                if ((s->large_dab || (s->mask && s->mask->render_clip)) && &local_dab_geometry(*s,local)==&local) s=&local;
                                 RenderElement* existing = (RenderElement*)s->render_handle;
                                 b32 needs_cook = gpu_stroke_needs_cook(existing, r, s);
                                 if ( needs_cook && r->cook_deadline && cooked_this_pass > 0

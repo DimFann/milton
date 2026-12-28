@@ -137,6 +137,7 @@ struct FlightVideoExport
     long movi_size_offset;
     long movi_data_offset;
     CanvasView saved_view;
+    u32 saved_frame;
     u8* pixels;
     DArray<FlightVideoIndex> indices;
 };

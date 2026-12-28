@@ -328,7 +328,19 @@ void gpu_rebase_zoom(RenderBackend* r, CanvasState* canvas, v2l pivot, double ra
             // Keep the compute pipelines and current presentation texture.
             state.stable=false;
             state.rebased_preview=true;
-            state.overview.clear();
+            // Preserve filtered overview textures under the existing
+            // two-image budget. They are never used for exact restores.
+            auto& overview=state.overview;
+            if (overview.job) overview.job->stop.store(true);
+            for (auto* slot : {&overview.local,&overview.world}) {
+                if (!*slot) continue;
+                auto& image=(*slot)->frame;
+                auto& old=image.view;
+                if (image.source.scene.get()!=state.frame.source.scene.get() ||
+                    !remap(old.center.x,old.center.y,old.units_per_pixel)) slot->reset();
+            }
+            overview.world_checked=bool(overview.world);
+            overview.rebased=true;
             state.margin.image.reset();
             if (state.replay) state.replay->stop.store(true);
             vulkan_presenter.projections.clear();
@@ -340,7 +352,17 @@ void gpu_rebase_zoom(RenderBackend* r, CanvasState* canvas, v2l pivot, double ra
         gpu_capture_navigation(r);
         auto& view=cache->navigation_view;
         if (cache->navigation_valid && remap(view.pan_center.x,view.pan_center.y,view.scale)) {
-            canvas_worker_invalidate(r);
+            // Keep bounded, filtered history for peripheral coverage on
+            // zoom out. Demote every carried texture to projection-only.
+            auto* worker=r->canvas_worker;
+            for (i64 i=worker->history.count;i-- > 0;) {
+                auto& entry=worker->history[i];
+                auto& old=entry.view;
+                if (!remap(old.pan_center.x,old.pan_center.y,old.scale))
+                    canvas_raster_remove(worker,i);
+                else entry.preview=true;
+            }
+            canvas_worker_invalidate(r,true);
             cache->rebased_preview=true;
             cache->capture_ready=false;
             cache->display_valid=false;
@@ -543,6 +565,15 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         state.rebased_preview=false;
     }
     auto scene = state.snapshot(m,r->moving);
+    if (overview.rebased) {
+        if (r->moving || m->working_stroke.num_points || liquefy ||
+            (r->flags & RenderBackendFlags_HISTORY_CHANGED)) overview.clear();
+        else {
+            for (auto* image : {overview.local.get(),overview.world.get()})
+                if (image) image->frame.source=scene;
+        }
+        overview.rebased=false;
+    }
     if (allow_overview) overview.poll(scene,view,w,h,bg);
     if (margin.job) {
         bool discard=!enabled || margin.job->pad!=pad || !frame.matches(scene,view,w,h) || state.background!=bg

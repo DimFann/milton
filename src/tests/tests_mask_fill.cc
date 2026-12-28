@@ -162,6 +162,75 @@ static bool test_mask_fill(SDL_Window* window)
           "coarse translucent eraser clipped to right half");
     history(MiltonInputFlags_UNDO);
     check(snapshot() && pixels==reference,"undo partial erase restores both halves");
+    if (SDL_getenv("MILTON_TEST_LONG_FLIGHT")) {
+        // One minute of offscreen MJPEG at 24 fps. Repeatedly cross a
+        // boundary and verify camera restoration without a modal dialog.
+        auto& job=*m->flight_video;
+        job.saved_frame=canvas_frame(m->canvas);
+        job.saved_view=view;
+        job.fps_index=0;
+        job.total_frames=60*flight_video_fps(&job);
+        job.width=job.height=size;
+        job.pixels=pixels.data();
+        PATH_CHAR movie[]=TO_PATH_STR("TEST_frame_crossing.avi");
+        job.file=platform_fopen(movie,TO_PATH_STR("wb"));
+        bool ok=job.file && flight_video_write_avi_header(m);
+        m->flight_path->duration=60;
+        for (int i=0;i<=12;++i)
+            push(&m->canvas->flight_path,FlightPathKeyframe{5.*i,{},1024,0,0,0,0,
+                                                          i%2 ? 0u : job.saved_frame});
+        gpu_begin_video_frames(m->renderer);
+        for (int i=0;ok && i<job.total_frames;++i) {
+            milton_flight_path_seek(m,i/24.);
+            ok=snapshot() && flight_video_write_avi_frame(m);
+            if (i%240==0) ok=ok && pixels==reference;
+        }
+        gpu_end_video_frames(m->renderer);
+        ok=flight_video_close_avi(m,ok) && ok && job.indices.count==job.total_frames;
+        job.pixels=nullptr;
+        release(&job.indices);
+        flight_video_restore_camera(m);
+        check(ok && snapshot() && pixels==reference,"one minute cross-frame MJPEG");
+        fprintf(stdout,"Cross-frame MJPEG %d frames, success %d\n",job.total_frames,int(ok));
+        persist_remove_file(movie);
+        reset(&m->canvas->flight_path);
+    }
+    // Group blur belongs to the grid where the effect was created.
+    // Compare a mixed-scale merge and its replay after a round trip.
+    milton_new_layer(m);
+    mark(false);
+    auto* blur=arena_alloc_elem(&m->canvas->arena,LayerEffect);
+    *blur={};
+    blur->type=LayerEffectType_BLUR;
+    blur->enabled=true;
+    blur->blur.original_scale=i32(view.scale);
+    blur->blur.kernel_size=3;
+    m->canvas->working_layer->effects=blur;
+    check(snapshot(),"filtered layer before merge");
+    reference=pixels;
+    check(layer_merge_down(m) && snapshot() && pixels==reference,"filtered merge preserves ink");
+    check(milton_bookmark_go(m,0) && milton_bookmark_go(m,1) && snapshot() && pixels==reference,
+          "merged group blur survives camera change");
+    milton_reset_canvas_and_set_default(m);
+    m->flags|=MiltonStateFlags_AUTOSAVE_BLOCKED;
+    m->canvas->infinite_requested=true;
+    view.scale=1024;
+    view.pan_center={};
+    view.zoom_center={64,64};
+    mark(false);
+    auto* soft=get(&m->canvas->working_layer->strokes,0);
+    soft->points[0].x=8192;
+    soft->flags=StrokeFlag_DISTANCE_TO_OPACITY;
+    soft->brush.hardness=1;
+    soft->bounding_rect=bounding_box_for_stroke(soft);
+    list_refresh_bounds(m->canvas->working_layer);
+    check(canvas_normalize_zoom(m,0.25),"soft frame entry");
+    auto* world=m->canvas->infinite;
+    if (world) {
+        view.scale=1024;
+        check(canvas_enter_frame(m,world->intern({{},-1000})) && snapshot() &&
+              abs(alpha_at(64)-91)<=1,"extreme soft center opacity");
+    }
     // A wheel step crosses the precision boundary. The first presentation
     // should reuse the previous GPU image, then settle on new scene geometry.
     milton_reset_canvas_and_set_default(m);
@@ -193,12 +262,27 @@ static bool test_mask_fill(SDL_Window* window)
     };
     tick(0);
     check(settle(),"warm camera");
+    if (worker) {
+        // Seed a settled texture to test demotion to preview-only when
+        // the next grid invalidates its exact scene key.
+        gpu_capture_navigation(renderer);
+        auto& cache=*renderer->tiles;
+        if (cache.navigation_valid) {
+            canvas_raster_retain(renderer,&cache.navigation_texture,cache.navigation_view,false,
+                                 renderer->canvas_worker->scene_revision);
+            cache.navigation_valid=false;
+        }
+    }
     tick(1);
     check(milton_frame_level(m->canvas)==-1,"wheel enters finer grid");
     if (worker) {
         check(renderer->tiles && renderer->tiles->navigation_valid &&
               renderer->tiles->navigation_view.scale==1111*4096 &&
               !renderer->canvas_worker->requested,"reuse GL camera without preview job");
+        auto* gl_worker=renderer->canvas_worker;
+        check(gl_worker->history.count && gl_worker->history[0].preview &&
+              gl_worker->history_bytes<=renderer->navigation_cache_budget,
+              "retain only budgeted GL projections");
     } else if (renderer->portable_canvas) {
         check(!vulkan_presenter.projections.empty() && vulkan_presenter.projections.back().covers_screen &&
               !renderer->portable->replay,"reuse Vulkan camera without preview job");

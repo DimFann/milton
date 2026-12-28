@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "canvas/viewport/scale_frame.h"
 #include "canvas/viewport/large_dab.cc"
+#include "canvas/viewport/large_mask.cc"
+
+struct FrameIndex;
 
 // The editor and GPU both work on an integer window into the document.
 // A point buffer identifies geometry across layer moves, cut and undo.
@@ -81,7 +84,8 @@ struct InfiniteCanvas {
             if (node>=0) {
                 const auto& entry=ranges[node];
                 Rect box=entry.bounds;
-                v2l lo=convert({box.left,box.top},a,b), hi=convert({box.right,box.bottom},a,b);
+                auto endpoint=[&](v2l q) { return map.ready ? map.apply(q) : convert(q,a,b); };
+                v2l lo=endpoint({box.left,box.top}), hi=endpoint({box.right,box.bottom});
                 if (lo==hi) {
                     std::fill_n(p+start,n,lo);
                     return;
@@ -100,8 +104,10 @@ struct InfiniteCanvas {
                 && !memcmp(displayed.data(),points,sizeof(v2l)*n);
         }
     };
+    std::map<StrokeList*, std::shared_ptr<struct FrameIndex>> indices;
     std::map<v2l*, Source> sources;
     std::map<v2l*, LargeDab> dabs;
+    std::map<v2l*, LargeMask> clips;
     std::vector<Frame> frames{Frame{}};
     u32 current = 0;
     u64 pass = 0;
@@ -134,6 +140,7 @@ struct InfiniteCanvas {
                           double xx,double xy,double yx,double yy,double radial) {
         auto it = sources.find(live);
         if (it==sources.end() || !it->second.matches(before,n,r0)) return;
+        indices.clear();
         Source s = it->second;
         if (before!=live) sources[before] = s;
         auto a = frames[s.frame];
@@ -170,7 +177,38 @@ struct InfiniteCanvas {
         if (before!=live) sources[live] = std::move(s);
     }
 
+    // A coarse Liquefy drag often moves a whole cluster by one vector.
+    // Keep the hidden detail, applying only the displacement differences
+    // in source units. A subdivided path has a new sample correspondence.
+    void commit_warp(const Stroke& before,Stroke& after) {
+        int n=before.num_points;
+        if (!n || n!=after.num_points || before.points==after.points) return;
+        auto* source=lookup(before.points,n,before.brush.radius);
+        if (!source || source->frame==current) return;
+        double scale=factor(frames[current].level,frames[source->frame].level);
+        if (scale<1) return;
+        auto delta=[&](int i) {
+            auto p=before.points[i],q=after.points[i];
+            struct Motion { double x,y; };
+            return Motion{canvas_coordinate_difference(q.x,p.x),canvas_coordinate_difference(q.y,p.y)};
+        };
+        auto base=delta(0);
+        auto points=source->original;
+        for (int i=1;i<n;++i) {
+            auto diff=delta(i);
+            double dx=(diff.x-base.x)*scale;
+            double dy=(diff.y-base.y)*scale;
+            if (!canvas_add_integral_offset(points[i].x,dx,&points[i].x) ||
+                !canvas_add_integral_offset(points[i].y,dy,&points[i].y)) return;
+        }
+        commit_transform(before.points,before.points,after.points,n,before.brush.radius,
+                         after.brush.radius,1,0,0,1,1);
+        sources[after.points].original=std::move(points);
+        after.large_dab=nullptr;
+    }
+
     void restore_transform(v2l* live, v2l* saved, int n, i64 r) {
+        indices.clear();
         if (auto* s=lookup(saved,n,r)) sources[live] = *s;
         else sources.erase(live);
     }
@@ -244,24 +282,37 @@ struct InfiniteCanvas {
         project(st.points,st.num_points,st.brush.radius,from,to);
         st.bounding_rect = bounding_box_for_stroke(&st);
         st.large_dab = nullptr;
-        if ((!st.mask || st.mask->depth < STROKE_MASK_MAX_DEPTH) && !st.bristles &&
+        bool isolated=st.bristles && st.num_points==1 && (st.flags & StrokeFlag_BRISTLE_ISOLATED)
+            && !(st.flags & (StrokeFlag_DISTANCE_TO_OPACITY|StrokeFlag_PRESERVE_OPACITY));
+        if ((!st.mask || st.mask->depth < STROKE_MASK_MAX_DEPTH) && (!st.bristles || isolated) &&
             !(st.flags & StrokeFlag_FILL) &&
-            (st.brush.shape==BrushShape_ROUND ||
-             (st.num_points==1 && st.brush.shape==BrushShape_RECTANGLE && !st.brush.corner_radius)) &&
-            !(st.flags & (StrokeFlag_DISTANCE_TO_OPACITY|StrokeFlag_BLUR|StrokeFlag_OPACITY_SMOOTH)) &&
+            (isolated || st.brush.shape==BrushShape_ROUND ||
+             (st.num_points==1 && st.brush.shape==BrushShape_RECTANGLE && st.brush.shape_aspect>0)) &&
+            !(st.flags & (StrokeFlag_BLUR|StrokeFlag_OPACITY_SMOOTH)) &&
             st.brush.radius >= (i64(1)<<49)) {
             double pressure = mlt::pressure_factor(st.pressures[0],st.brush.pressure_size_min,st.brush.pressure_size);
             if (pressure*st.brush.radius < (i64(1)<<49)) return;
             auto& s = sources[st.points];
+            bool soft=(st.flags & StrokeFlag_DISTANCE_TO_OPACITY) && st.brush.hardness<k_max_hardness;
+            bool rounded=st.brush.shape==BrushShape_RECTANGLE && st.brush.corner_radius>0;
+            if (soft || rounded) {
+                double reach=pressure*s.radius*factor(frames[s.frame].level,frames[to].level);
+                if (st.brush.shape==BrushShape_RECTANGLE) reach*=st.brush.shape_aspect;
+                if (rounded) reach*=st.brush.corner_radius;
+                if (st.num_points!=1 || reach<0x1p78) return;
+            }
             auto& dab = dabs[st.points];
+            dab.opacity=1;
             dab.expected.assign(st.points,st.points+st.num_points);
             dab.radius = st.brush.radius;
-            if (st.num_points==1) dab.prepare(s.original[0],s.radius,pressure,st,frames[s.frame],frames[to]);
+            if (isolated) {
+                if (!dab.bristle(s.original[0],s.radius,pressure,st,frames[s.frame],frames[to])) return;
+            } else if (st.num_points==1) dab.prepare(s.original[0],s.radius,pressure,st,frames[s.frame],frames[to]);
             else if (!dab.path(s.original,s.radius,st,frames[s.frame],frames[to])) return;
             // The derived tip intersects the document mask. The temporary
             // chain borrows its parent and is never serialized.
             if (dab.crossing && st.mask) {
-                dab.boundary.parent = st.mask;
+                dab.boundary.parent = st.mask->render_clip ? st.mask->render_clip : st.mask;
                 dab.boundary.depth = 1 + st.mask->depth;
             }
             st.large_dab = &dab;
@@ -270,10 +321,38 @@ struct InfiniteCanvas {
         }
     }
 
+    static bool guide_unchanged(const PerspectiveState& state) {
+        return state.initialized && state.have_source &&
+               !memcmp(state.points,state.displayed,sizeof(state.points)) &&
+               state.five_point_radius==state.displayed[3];
+    }
+
+    void guide(PerspectiveState& state,u32 from,u32 to) const {
+        if (!state.initialized) { state.have_source=false; return; }
+        if (!guide_unchanged(state)) {
+            state.source_frame=from;
+            memcpy(state.original,state.points,sizeof(state.points));
+            state.original[3]=state.five_point_radius;
+            state.have_source=true;
+        }
+        for (int i=0;i<4;++i)
+            state.displayed[i]=state.source_frame==to ? state.original[i] :
+                convert(state.original[i],frames[state.source_frame],frames[to]);
+        memcpy(state.points,state.displayed,sizeof(state.points));
+        state.five_point_radius=state.displayed[3];
+    }
+
     void mask(StrokeMask& m, u32 from, u32 to) {
         i64 zero = 0;
         project(m.points,m.count,zero,from,to);
         m.bounds = bounding_rect_for_points(m.points,m.count);
+        m.render_clip=nullptr;
+        bool clipped=m.bounds.left<=-limit || m.bounds.top<=-limit ||
+                     m.bounds.right>=limit || m.bounds.bottom>=limit;
+        if (clipped || (m.parent && m.parent->render_clip)) {
+            auto& s=sources[m.points];
+            clips[m.points].prepare(m,s.original,frames[s.frame],frames[to],clipped);
+        } else clips.erase(m.points);
     }
 
     u32 intern(const Frame& target) {
@@ -283,6 +362,8 @@ struct InfiniteCanvas {
         return u32(frames.size()-1);
     }
 };
+
+#include "frame_index.cc"
 
 i32 milton_frame_level(const CanvasState* c)
 {
@@ -320,7 +401,6 @@ bool flight_local_view(const CanvasState* canvas,const FlightPathKeyframe& sampl
 
 static bool selection_frame_ready(Milton*);
 static void selection_change_frame(Milton*,u32,u32);
-static void list_refresh_bounds(Layer*);
 
 static bool canvas_enter_frame(Milton* m, u32 target, bool zoom=false)
 {
@@ -337,6 +417,9 @@ static bool canvas_enter_frame(Milton* m, u32 target, bool zoom=false)
     if (zoom) gpu_rebase_zoom(m->renderer,c,m->view->pan_center,ratio);
     else gpu_free_strokes(m->renderer,c);
     ++world->pass;
+    world->guide(c->perspective,old,target);
+    for (auto& mode : c->perspective_mode_states) world->guide(mode,old,target);
+    for (auto& guide : c->perspective_guides) world->guide(guide.state,old,target);
     for (auto* mask : c->masks) world->mask(*mask,old,target);
     for (Layer* l=c->root_layer; l; l=l->next) {
         auto update = [&](LayerEffect* e) {
@@ -344,10 +427,13 @@ static bool canvas_enter_frame(Milton* m, u32 target, bool zoom=false)
         };
         update(l->effects);
         for (auto* g=l->groups; g; g=g->next) update(g->effects);
-        StrokeIterator it{};
-        for (auto* st=stroke_iter_init(&l->strokes,&it); st; st=stroke_iter_next(&it))
-            world->stroke(*st,old,target);
-        list_refresh_bounds(l);
+        auto& index=world->indices[&l->strokes];
+        if (!index) index=std::make_shared<FrameIndex>();
+        index->project(*world,l->strokes,old,target);
+    }
+    for (auto it=world->indices.begin();it!=world->indices.end();) {
+        if (it->second->pass!=world->pass) it=world->indices.erase(it);
+        else ++it;
     }
     for (auto& st : c->stroke_graveyard) {
         gpu_free_strokes(&st,1,m->renderer);
@@ -357,6 +443,7 @@ static bool canvas_enter_frame(Milton* m, u32 target, bool zoom=false)
     for (auto it=world->sources.begin(); it!=world->sources.end();) {
         if (it->second.pass!=world->pass) {
             world->dabs.erase(it->first);
+            world->clips.erase(it->first);
             it=world->sources.erase(it);
         } else ++it;
     }

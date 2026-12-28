@@ -878,6 +878,8 @@ main(int argc, char** argv)
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[1]) ? 0 : 1;
     if (argc==6 && !strcmp(argv[1],"--capture-parity"))
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[4],argv[5]) ? 0 : 1;
+    if (argc==4 && !strcmp(argv[1],"--profile-infinite"))
+        return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],true,argv[1]) ? 0 : 1;
     if (argc==4 && !strcmp(argv[1],"--profile-navigation"))
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],true) ? 0 : 1;
     if (argc==4 && !strcmp(argv[1],"--profile-blur-zoom"))

@@ -288,6 +288,10 @@ persist_perspective(const PerspectiveState& state)
     saved.horizontal_scalar = state.horizontal_scalar;
     saved.vertical_scalar = state.vertical_scalar;
     saved.five_point_radius = state.five_point_radius;
+    if (InfiniteCanvas::guide_unchanged(state)) {
+        memcpy(saved.points,state.original,sizeof(saved.points));
+        saved.five_point_radius=state.original[3];
+    }
     return saved;
 }
 

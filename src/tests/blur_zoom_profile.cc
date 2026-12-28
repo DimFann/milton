@@ -50,7 +50,7 @@ static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char
         gpu_resize(r,view);
         gpu_cancel_open_preview(r);
         bool drag=mode && (!strcmp(mode,"--profile-fast-drag") || !strcmp(mode,"--profile-force-refresh"));
-        if (mode && !drag && !live) return profile_edits(&m,vk,mode,output);
+        if (mode && !navigation && !drag && !live) return profile_edits(&m,vk,mode,output);
         auto clip=[&]() {
             gpu_clip_strokes_and_update(&m.root_arena,r,view,view->scale,m.canvas->root_layer,
                                          &m.working_stroke,0,0,w,h,ClipFlags_TILE_SCENE);
@@ -70,7 +70,8 @@ static bool profile_blur_zoom(PATH_CHAR* path,const CanvasView& saved,const char
             platform.width=w;
             platform.height=h;
             m.platform=&platform;
-            bool ok=profile_navigation(&m,display,presenter,vk,clip);
+            bool ok=mode ? profile_infinite(&m,display,presenter,vk)
+                         : profile_navigation(&m,display,presenter,vk,clip);
             m.platform=nullptr;
             return ok;
         }

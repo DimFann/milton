@@ -8,6 +8,7 @@ struct OptNeighbor { Layer* layer; Stroke* stroke; i64 index; OptBounds bounds; 
 struct OptPiece
 {
     i32 old_index;
+    u32 source_frame;
     Stroke stroke;
 };
 
@@ -299,6 +300,48 @@ opt_store_piece(OptLayer* plan, i32 index, Stroke* original, CutPoints* points)
     points->n = 0;
 }
 
+// Preserve the original sampling grid when trimming hidden ends. Keep the
+// shared endpoint of the first and last surviving segments. Splitting an
+// interior run could composite a translucent self-intersection twice.
+static void
+opt_projected_paint(Milton* m,OptLayer* plan,i64 index)
+{
+    auto& world=*m->canvas->infinite;
+    Stroke* paint=get(&plan->layer->strokes,index);
+    if (paint->flags & StrokeFlag_ERASER || paint->num_points<=0) return;
+    if (g_opt.scope==OptScope_VIEW && !opt_in_view(m->view,opt_bounds(paint,m->view->scale))) return;
+    std::vector<u8> hidden;
+    i64 margin=i64(ceil(2*opt_proof_scale(m)));
+    auto start=SDL_GetTicks();
+    for (i64 i=index+1;i<plan->count;++i) {
+        if (SDL_GetTicks()-start>50) break;
+        Stroke* eraser=get(&plan->layer->strokes,i);
+        if (sel_frame_covered(world,paint,eraser,margin,&hidden)) {
+            plan->dead[index]=1;
+            ++g_opt.removed_strokes;
+            return;
+        }
+    }
+    if (hidden.empty() || paint->num_points<3 || paint->num_points>STROKE_EDIT_POINTS) return;
+    int first=0,last=paint->num_points-1;
+    while (first<last && hidden[first]) ++first;
+    while (last>first && hidden[last-1]) --last;
+    if (first==last || (!first && last==paint->num_points-1)) return;
+    auto* src=world.lookup(paint->points,paint->num_points,paint->brush.radius);
+    const auto* samples=src ? src->original.data() : paint->points;
+    CutPoints keep{};
+    for (int i=first;i<=last;++i)
+        cut_points_push(&keep,samples[i],paint->pressures[i],paint->angles ? paint->angles[i] : 0);
+    opt_store_piece(plan,i32(index),paint,&keep);
+    free(keep.p); free(keep.q); free(keep.angle);
+    auto& piece=plan->pieces[plan->pieces.count-1];
+    piece.source_frame=src ? src->frame : world.current;
+    piece.stroke.large_dab=nullptr;
+    if (src) piece.stroke.brush.radius=src->radius;
+    plan->dead[index]=2;
+    ++g_opt.cut_strokes;
+}
+
 static void
 opt_append_point(CutPoints* points, v2l p, f32 pressure, f32 angle)
 {
@@ -491,6 +534,10 @@ opt_apply(Milton* milton)
                             piece.angles = arena_alloc_array(&milton->canvas->arena, piece.num_points, f32);
                             memcpy(piece.angles, p->pieces[j].stroke.angles, sizeof(f32) * (size_t)piece.num_points);
                         }
+                        if (p->projected) {
+                            auto* world=milton->canvas->infinite;
+                            world->stroke(piece,p->pieces[j].source_frame,world->current);
+                        }
                         piece.id = milton->canvas->stroke_id_count++;
                         items[j].index = (i32)next_index++;
                         items[j++].stroke = piece;
@@ -566,23 +613,7 @@ opt_step(Milton* milton)
             i64 i = o->prepare_cursor++;
             Stroke* s = get(&l->strokes, i);
             double scale = opt_proof_scale(milton);
-            if (plan->projected) {
-                // Keep projected layers out of the screen-space overlap and
-                // cutting passes. Only remove paint with an exact proof.
-                if (!plan->complex && sel_eraser_is_opaque(s)) {
-                    for (i64 j=0; j<i; ++j) {
-                        if (plan->dead[j]) continue;
-                        Stroke* earlier = get(&l->strokes,j);
-                        if (o->scope==OptScope_VIEW &&
-                            !opt_in_view(milton->view,opt_bounds(earlier,milton->view->scale))) continue;
-                        if (sel_frame_covered(*milton->canvas->infinite,earlier,s,i64(ceil(2*scale)))) {
-                            plan->dead[j]=1;
-                            ++o->removed_strokes;
-                        }
-                    }
-                }
-                continue;
-            }
+            if (plan->projected) continue;
             // Disjoint positive clips cannot paint at any zoom. Check the
             // masks alone, independent of the current tip or screen bounds.
             Rect clip=mask_unbounded_rect();
@@ -604,6 +635,7 @@ opt_step(Milton* milton)
         while ( o->layer_index < o->layers.count && SDL_GetTicks() - start < 25 ) {
             OptLayer* p = &o->layers[o->layer_index];
             if ( o->cursor >= p->count ) { ++o->layer_index; o->cursor = 0; continue; }
+            if (p->projected && !p->complex && o->stage==1) opt_projected_paint(milton,p,o->cursor);
             if (p->projected || p->dead[o->cursor]==1) { ++o->cursor; continue; }
             if ( o->stage == 1 ) {
                 if ( !p->complex ) { opt_evaluate(milton, p, o->cursor); }

@@ -7,6 +7,7 @@ static constexpr u32 max_frame_digits = 1<<22;
 // Do not serialize navigation history, temporary flight positions or deleted artwork.
 struct SavedFrames {
     std::vector<u32> ids;
+    bool guide_frames=false;
     bool write_id(FILE* file,u32 id) const {
         return ids.empty() || (id<ids.size() && ids[id]!=UINT32_MAX && write_data(&ids[id],4,1,file));
     }
@@ -31,6 +32,15 @@ static bool write_frames(FILE* file, CanvasState* canvas, SavedFrames& saved)
     auto& ids = saved.ids;
     ids.assign(world->frames.size(),UINT32_MAX);
     ids[0] = ids[world->current] = 0;
+    auto retain=[&](const PerspectiveState& state) {
+        if (InfiniteCanvas::guide_unchanged(state) && state.source_frame!=world->current) {
+            ids[state.source_frame]=0;
+            saved.guide_frames=true;
+        }
+    };
+    retain(canvas->perspective);
+    for (auto& mode : canvas->perspective_mode_states) retain(mode);
+    for (auto& guide : canvas->perspective_guides) retain(guide.state);
     for (auto& b : canvas->bookmarks) {
         if (bookmark_frame(b)>=ids.size()) return false;
         ids[bookmark_frame(b)] = 0;

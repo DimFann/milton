@@ -82,6 +82,7 @@ struct StrokeMask
     b32         inverted;
     i32         depth;   // Levels in the chain, including this one.
     StrokeMask* parent;
+    StrokeMask* render_clip; // Borrowed transient polygon for distant edges.
     b32         owns_parent;  // Only set on standalone copies made for other threads.
 };
 

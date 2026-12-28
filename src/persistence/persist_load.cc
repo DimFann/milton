@@ -49,11 +49,11 @@ read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
         StrokeMask* mask = read ? stroke_mask_create(points, count) : NULL;
         mlt_free(points, "Persist");
         if ( !mask ) { return false; }
-        if (canvas->infinite && frame_id!=canvas_frame(canvas))
-            canvas->infinite->mask(*mask,frame_id,canvas_frame(canvas));
         mask->inverted = (flags & 1u) != 0;
         mask->parent = parent_mask;
         mask->depth = parent_mask ? parent_mask->depth + 1 : 1;
+        if (canvas->infinite)
+            canvas->infinite->mask(*mask,frame_id,canvas_frame(canvas));
         push(&canvas->masks, mask);
     }
     i64 entry_count = 0;
@@ -76,8 +76,8 @@ read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
         auto* stroke = get(&layer->strokes,stroke_index);
         stroke->mask = canvas->masks[first+mask_index];
         if (stroke->large_dab) {
-            stroke->large_dab = nullptr;
-            stroke->bounding_rect = bounding_box_for_stroke(stroke);
+            u32 current=canvas_frame(canvas);
+            canvas->infinite->stroke(*stroke,current,current);
         }
     }
     return true;
@@ -114,7 +114,8 @@ read_perspective_current_footer(CanvasState* canvas, FILE* fd)
         if ( payload ) { mlt_free(payload, "Persist"); }
         return false;
     }
-    if ( version != PERSPECTIVE_CURRENT_FORMAT_VERSION ) {
+    bool framed=version==2 && canvas->infinite;
+    if ( !framed && version != PERSPECTIVE_CURRENT_FORMAT_VERSION ) {
         milton_log("Discarding unsupported perspective metadata version %u.\n", version);
         mlt_free(payload, "Persist");
         return true;
@@ -138,7 +139,8 @@ read_perspective_current_footer(CanvasState* canvas, FILE* fd)
         offset += sizeof(guide_count);
         valid = guide_count >= 0 && guide_count <= MAX_PERSPECTIVE_GUIDES
              && payload_size - offset
-                == (size_t)guide_count * sizeof(PersistPerspectiveGuideCurrent);
+                == (size_t)guide_count * sizeof(PersistPerspectiveGuideCurrent)
+                   + (framed ? sizeof(u32)*(1+PerspectiveMode_COUNT+guide_count) : 0);
     }
     if ( valid ) {
         guides = (PerspectiveGuide*)mlt_calloc(
@@ -162,6 +164,19 @@ read_perspective_current_footer(CanvasState* canvas, FILE* fd)
         valid = valid && perspective_state_valid(mode_states[i]);
     }
     valid = valid && perspective_state_valid(state);
+    if (valid && framed) {
+        offset+=size_t(guide_count)*sizeof(PersistPerspectiveGuideCurrent);
+        auto project=[&](PerspectiveState& mode) {
+            u32 frame;
+            memcpy(&frame,payload+offset,sizeof(frame));
+            offset+=sizeof(frame);
+            if (frame>=canvas->infinite->frames.size()) valid=false;
+            else canvas->infinite->guide(mode,frame,canvas_frame(canvas));
+        };
+        project(state);
+        for (auto& mode : mode_states) project(mode);
+        for (int i=0;i<guide_count;++i) project(guides[i].state);
+    }
     if ( valid ) {
         canvas->perspective = state;
         memcpy(canvas->perspective_mode_states, mode_states, sizeof(mode_states));

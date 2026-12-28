@@ -398,7 +398,7 @@ canvas_snapshot_stroke(Stroke* stroke, i64 position, CanvasSnapshotStroke* previ
     }
     Stroke local{};
     Stroke* master = stroke;
-    if (stroke->large_dab && &local_dab_geometry(*stroke,local)==&local) stroke=&local;
+    if ((stroke->large_dab || (stroke->mask && stroke->mask->render_clip)) && &local_dab_geometry(*stroke,local)==&local) stroke=&local;
     const size_t extra = stroke->bristles ? sizeof(SpeckleMap) : 0;
     CanvasSnapshotStroke* copy = (CanvasSnapshotStroke*)calloc(1, sizeof(*copy) + extra);
     if ( !copy ) { milton_die_gracefully(loc(TXT_fatal_stroke_snapshot)); }
@@ -614,13 +614,13 @@ canvas_worker_cancel(CanvasWorker* worker)
 }
 
 static void
-canvas_worker_invalidate(RenderBackend* r)
+canvas_worker_invalidate(RenderBackend* r, bool preserve_previews)
 {
     if ( !r->canvas_worker ) { return; }
     CanvasWorker* worker = r->canvas_worker;
     canvas_worker_cancel(worker);
     ++worker->scene_revision;
-    canvas_raster_trim(worker, 0);
+    if (!preserve_previews) canvas_raster_trim(worker, 0);
     canvas_snapshot_release(worker->scene);
     worker->scene = NULL;
 }

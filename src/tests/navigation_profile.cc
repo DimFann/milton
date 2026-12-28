@@ -1,3 +1,57 @@
+// Exercise wheel input with the document's own camera and real workers.
+static bool profile_infinite(Milton* m,EditorPresentation& display,VulkanPresenter& presenter,bool vk)
+{
+    m->flags|=MiltonStateFlags_RUNNING|MiltonStateFlags_AUTOSAVE_BLOCKED;
+    m->canvas->infinite_requested=true;
+    auto* r=m->renderer;
+    auto& view=*m->view;
+    if (!milton_set_zoom_at_screen_center(m)) return false;
+    printf("wheel,level,scale,first_present_ms,settled_ms,preview,skipped_strokes\n");
+    // Walk from the saved camera to the next finer frame, then across
+    // the same boundary twice. Warm the peripheral and overview caches
+    // just before the first crossing.
+    std::vector<int> events{0};
+    double scale=double(view.scale);
+    while (scale>=1024*SCALE_FACTOR && events.size()<40) {
+        events.push_back(1);
+        scale/=SCALE_FACTOR;
+    }
+    size_t boundary=events.size();
+    for (int step : {1,1,-1,-1,1,-1}) events.push_back(step);
+    i32 initial=milton_frame_level(m->canvas);
+    for (size_t i=0;i<events.size();++i) {
+        int wheel=events[i];
+        auto start=SDL_GetTicksNS();
+        double first=0;
+        bool preview=false;
+        do {
+            SDL_PumpEvents();
+            MiltonInput in{};
+            in.flags=MiltonInputFlags_IMGUI_GRABBED_INPUT;
+            in.mode_to_set=MiltonMode::MODE_COUNT;
+            if (!first) in.scale=wheel;
+            milton_update_and_render(m,&in);
+            if (!first) preview=vk ? !presenter.projections.empty() :
+                (r->tiles && r->tiles->navigation_valid);
+            if (vk) {
+                if (!presenter.draw_canvas() || !SDL_FlushRenderer(presenter.renderer)) return false;
+            } else SDL_GL_SwapWindow(display.window);
+            if (!first) first=(SDL_GetTicksNS()-start)*1e-6;
+            if ((SDL_GetTicksNS()-start)>60000000000ULL) return false;
+            SDL_Delay(2);
+        } while (gpu_canvas_rendering(r) || gpu_tile_cache_pending(r) || m->render_settings.navigation_preview ||
+                 (i+1==boundary && SDL_GetTicksNS()-start<700000000ULL));
+        if (!vk) glFinish();
+        else if (!SDL_WaitForGPUIdle(presenter.device())) return false;
+        i64 skipped=0;
+        if (auto* world=m->canvas->infinite)
+            for (auto& pair : world->indices) skipped+=pair.second->skipped;
+        printf("%d,%d,%lld,%.2f,%.2f,%d,%lld\n",wheel,milton_frame_level(m->canvas),
+               (long long)view.scale,first,(SDL_GetTicksNS()-start)*1e-6,int(preview),(long long)skipped);
+    }
+    return milton_frame_level(m->canvas)==initial;
+}
+
 // Exercise the window-thread render loop while the worker is busy. Keep
 // GPU completion separate from event pumping and renderer submission.
 template<class Clip>

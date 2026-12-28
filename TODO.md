@@ -26,37 +26,39 @@ integration is item 7 and depends on those earlier steps.
 4. [x] **Document and file format.** [MLT 21](milton_file_format.md#experimental-coordinate-frames-mlt-version-21)
    retains original samples and shared frame IDs for strokes, masks and
    cameras. Verify backups, invalid digits and save size after 128 visits.
-5. [ ] **Visible geometry.** Sample ranges now collapse using their bounds.
-   Oversized hard tips use local masks. Check a circular edge at level
-   -1000 in `--long-segment-tools` and `--vulkan-only`. Finish the additional
-   brush cases and world index below.
-6. [ ] **Overview and erasing.** Zoom transitions reuse the last GPU
-   image while the new view renders. Coarse erasers replay in drawing
-   order over fine paint. Retain filtered tiles across frame changes and
-   check mixed-scale blur and merged layers. Both graphics backends
-   pass masked half-opacity erasure and undo at a finer scale.
-7. [ ] **Editor integration.** Selection history and transforms now rebase.
-   Compare fine exports before paint removal and after undo on both
-   backends with `--optimize` and `--vulkan-only`. Finish cross-frame
-   trimming and the remaining precision and performance checks below.
+5. [ ] **Visible geometry.** A per-layer index groups up to 64 adjacent
+   strokes on the same grid. Skip projection when both cameras collapse
+   the whole group to the same position and radius. More general spatial
+   queries and the remaining brush cases are listed below.
+6. [x] **Overview and erasing prototype.** OpenGL keeps budgeted history
+   images as previews and Vulkan retains filtered overview textures.
+   Exact rendering still uses fresh geometry. Both backends exercise
+   masked half-opacity erasing, undo, group blur and merged layers.
+7. [ ] **Editor integration.** Selection history, transforms and perspective
+   presets follow the camera. Flight export restores its original frame.
+   Liquefy retains fine offsets when the original sample correspondence
+   survives. The remaining limitations below keep this opt-in.
 
 ### Before enabling infinite zoom by default
 
-- [ ] Replace the full layer walk on a frame change with a sparse world
-  index. Keep filtered GPU overview tiles across frames under a memory
-  budget. Invalidate affected ancestors and filter margins after edits.
-- [ ] Extend extreme-scale boundary evaluation to soft tips, bristles,
-  rounded rectangles and distant mask edges. Hard tips now intersect
-  their transient outline with the original mask chain. Measure error against the
-  1/256 px target across pressure ramps, cap transitions and tile seams.
-- [x] Test coverage using exact source coordinates for cleanup and
-  optimization. A single fully opaque eraser disk must contain every
-  sample disk of the round stroke, including a safety margin.
-- [ ] Extend coverage proofs to multiple eraser segments and partial cuts.
-  Projected layers skip approximate overlap and cutting passes.
-- [ ] Profile dense and widely separated drawings. Record memory per
-  frame and stroke, navigation latency and settled redraw time. Check
-  tablet gestures, liquefy, perspective guides and long video exports.
+- [ ] Extend the index to query sparse, disjoint world regions. Building
+  the index after edits still visits each stroke. GPU invalidation and
+  history maintenance also walk the document.
+- [ ] Invalidate individual affected tiles and filter margins on edits.
+  Today a scene change can discard the entire set of overview images.
+- [x] Clip distant mask edges in homogeneous coordinates. Test giant
+  rounded corners, soft single dabs, isolated hard bristles and tapered
+  round caps. Measure circle chord error against the 1/256 px target.
+- [ ] Handle extreme soft and bristle paths with multiple samples,
+  changing opacity and non-isolated buildup. Check seams at every scale.
+- [x] Prove coverage across opaque eraser segments in source coordinates.
+  Trim fully covered prefixes and suffixes without resampling survivors.
+- [ ] Split hidden interior runs only where doing so preserves opacity
+  and the compositing order at self-intersections.
+- [x] Profile dense drawings and 64 widely separated grids. Exercise
+  perspective save and reopen, Liquefy undo and a one-minute MJPEG.
+- [ ] Preserve source offsets when Liquefy inserts samples. Verify pinch
+  and pressure gestures on a physical tablet across frame changes.
 
 ### How to check the experimental editor
 
@@ -69,7 +71,7 @@ integration is item 7 and depends on those earlier steps.
    return to the base frame.
 3. Run `milton_tests --infinite-canvas` for storage, navigation, transform
    history and optimizer checks. The two-stroke fixture with masks,
-   bookmarks and a flight path stayed at 2,090 bytes after 128 extra
+   bookmarks, guide and flight path stayed at 2,250 bytes after 128 extra
    level visits. The 1,024-pan check returned exactly to its origin.
    These small cases do not measure interactive speed on large drawings.
 4. Run `milton_tests --optimize` and `milton_tests --vulkan-only` for
@@ -77,6 +79,15 @@ integration is item 7 and depends on those earlier steps.
    one inward wheel step should display the cached camera immediately.
    Verify the settled image and reverse the step to compare exports.
    Check antialiased edges and tile seams separately from interior opacity.
+
+5. Use `milton_tests --profile-infinite opengl drawing.mlt` and repeat
+   with `vulkan`. The hidden window uses the saved dimensions and crosses
+   the nearest finer boundary twice. The first presentation and settled
+   timings include different work. The step before the first crossing
+   deliberately allows 700 ms for the overview to warm up.
+6. Set `MILTON_TEST_LONG_FLIGHT=1` for the two GPU suites in step 4 to
+   encode 1,440 offscreen MJPEG frames at 128 ? 128 and check the restored
+   camera. The temporary AVI is removed at the end.
 
 ## Release notices
 

@@ -80,11 +80,12 @@ sel_stroke_covered_by(Stroke* s, Stroke* e, double margin)
     return true;
 }
 
-// A single eraser disk is convex. If it contains every full-radius
-// sample disk, it contains their connecting segments too. Test in
-// document coordinates so a rounded projection can never prove coverage.
+// A capsule using the smaller endpoint radius lies inside a tapered
+// eraser. Its convexity proves coverage of a paint segment when both full
+// endpoint disks fit. Use sparse products to avoid rounding at tangencies.
 static bool
-sel_frame_covered(const InfiniteCanvas& world, Stroke* s, Stroke* e, i64 margin)
+sel_frame_covered(const InfiniteCanvas& world, Stroke* s, Stroke* e, i64 margin,
+                  std::vector<u8>* coverage=nullptr)
 {
     if (!sel_eraser_is_opaque(e) || !(e->brush.alpha == 1) || e->bristles ||
         (e->flags & (StrokeFlag_OPACITY_SMOOTH | StrokeFlag_BLUR)) ||
@@ -104,22 +105,42 @@ sel_frame_covered(const InfiniteCanvas& world, Stroke* s, Stroke* e, i64 margin)
     radius.add(erase.level,R);
     padding.add(paint.level,r);
     padding.add(world.frames[world.current].level,margin);
-    for (i32 k=0; k<e->num_points; ++k) {
-        double pressure = mlt::pressure_factor(e->pressures[k],e->brush.pressure_size_min,e->brush.pressure_size);
-        if (!(pressure > 0 && pressure <= 1)) continue;
-        auto available = radius.scaled(pressure) - padding;
-        if (available.sign() <= 0) continue;
-        auto square = available.squared();
-        auto center = erase.at({centers[k].x,centers[k].y});
-        bool inside = true;
-        for (i32 i=0; i<s->num_points; ++i) {
-            auto point = paint.at({points[i].x,points[i].y});
-            if (((point.x-center.x).squared() + (point.y-center.y).squared() - square).sign() >= 0) {
-                inside = false;
-                break;
-            }
+    using Axis = InfiniteCanvas::Axis;
+    int pairs = max(1,s->num_points-1);
+    std::vector<u8> own;
+    if (!coverage) coverage=&own;
+    if (coverage->empty()) coverage->resize(pairs);
+    auto pressure = [&](int k) {
+        return mlt::pressure_factor(e->pressures[k],e->brush.pressure_size_min,e->brush.pressure_size);
+    };
+    int budget=32768;
+    for (int k=0;k<e->num_points;++k) {
+        int next=min(k+1,e->num_points-1);
+        double strength=min(pressure(k),pressure(next));
+        if (!(strength>0 && strength<=1)) continue;
+        Axis available=radius.scaled(strength)-padding;
+        if (available.sign()<=0) continue;
+        Axis square=available.squared();
+        auto start=erase.at({centers[k].x,centers[k].y});
+        auto end=erase.at({centers[next].x,centers[next].y});
+        Axis u=end.x-start.x,v=end.y-start.y;
+        Axis length=u.squared()+v.squared();
+        auto inside = [&](int i) {
+            auto p=paint.at({points[i].x,points[i].y});
+            Axis x=p.x-start.x,y=p.y-start.y;
+            Axis dot=x*u+y*v;
+            if (dot.sign()<=0) return (x.squared()+y.squared()-square).sign()<0;
+            if ((dot-length).sign()>=0)
+                return ((x-u).squared()+(y-v).squared()-square).sign()<0;
+            return ((x*v-y*u).squared()-square*length).sign()<0;
+        };
+        bool all=true;
+        for (int i=0;i<pairs;++i) {
+            if (--budget<0) return false;
+            if (!(*coverage)[i]) (*coverage)[i]=inside(i) && inside(min(i+1,s->num_points-1));
+            all &= (*coverage)[i]!=0;
         }
-        if (inside) return true;
+        if (all) return true;
     }
     return false;
 }

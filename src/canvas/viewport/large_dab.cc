@@ -11,6 +11,7 @@ struct LargeDab {
     StrokeMask boundary{};
     std::vector<v2l> polygon;
     bool crossing = false;
+    float opacity = 1;
 
     void finish() {
         if (polygon.size()<3) { point.x=8*extent; return; }
@@ -111,6 +112,55 @@ struct LargeDab {
         return true;
     }
 
+    // Isolated hard bristles resolve as the union of their tips. At this
+    // magnification each curved boundary is locally a half-plane. Keep the
+    // complement as one convex clip, including rotated elliptical tips.
+    bool bristle(v2l center,i64 radius,double pressure,const Stroke& st,
+                 const Frame& source,const Frame& target) {
+        Stroke master=st;
+        master.points=&center;
+        master.brush.radius=radius;
+        master.large_dab=nullptr;
+        point={};
+        crossing=false;
+        polygon={{-extent,-extent},{extent,-extent},{extent,extent},{-extent,extent}};
+        bool hit=false;
+        for (int i=0;i<st.bristles->count;++i) {
+            Stroke strand{};
+            v2l tip{};
+            f32 angle=0;
+            if (!bristle_strand(master,st.bristles->tips[i],&tip,&angle,&strand)) return false;
+            auto p=source.at({tip.x,tip.y});
+            Axis x=p.x-target.origin.x, y=p.y-target.origin.y, size;
+            size.add(source.level,strand.brush.radius);
+            size=size.scaled(pressure);
+            if (size.relative(target.level)<0x1p90) return false;
+            Axis u=x,v=y;
+            double c=1,s=0,aspect=1;
+            if (strand.brush.shape==BrushShape_ELLIPSE) {
+                c=strand.angles ? cos(angle) : strand.brush.shape_axis_x;
+                s=strand.angles ? sin(angle) : strand.brush.shape_axis_y;
+                aspect=strand.brush.shape_aspect;
+                u=x.scaled(c)+y.scaled(s);
+                v=y.scaled(c)-x.scaled(s);
+            }
+            double a=u.relative(source.level)*aspect*aspect,b=v.relative(source.level);
+            double nx=a*c-b*s, ny=a*s+b*c, length=hypot(nx,ny);
+            if (!std::isfinite(length)) continue;
+            if (!length) return true;
+            auto residual=u.scaled(aspect).squared()+v.squared()-size.scaled(aspect).squared();
+            double offset=residual.relative(i64(source.level)+target.level)/(2*length);
+            if (offset>2*extent) continue;
+            if (offset< -2*extent) return true;
+            hit=true;
+            clip(-nx/length,-ny/length,-offset);
+            if (polygon.size()<3) return true;
+        }
+        if (!hit) point.x=8*extent;
+        else { finish(); boundary.inverted=true; }
+        return true;
+    }
+
     // Clip a rotated hard rectangle against a bounded work area. Subtract
     // the extent before converting each signed side distance to double.
     void rectangle(const Axis& dx,const Axis& dy,const Axis& size,
@@ -140,14 +190,54 @@ struct LargeDab {
         size.add(source.level,radius_units);
         size = size.scaled(pressure);
         double r = radius_units*pressure;
-        double nx = dx.relative(source.level)/r, ny = dy.relative(source.level)/r;
         point = {};
         crossing = false;
         polygon.clear();
-        if (st.brush.shape==BrushShape_RECTANGLE) {
+        bool soft = (st.flags & StrokeFlag_DISTANCE_TO_OPACITY) && st.brush.hardness<k_max_hardness;
+        bool box = st.brush.shape==BrushShape_RECTANGLE;
+        double aspect = box ? st.brush.shape_aspect : 1;
+        double x=dx.relative(source.level)/r, y=dy.relative(source.level)/r;
+        double profile=hypot(x,y);
+        if (box && (soft || st.brush.corner_radius>0)) {
+            double c=st.angles ? cos(st.angles[0]) : st.brush.shape_axis_x;
+            double s=st.angles ? sin(st.angles[0]) : st.brush.shape_axis_y;
+            double length=hypot(c,s);
+            if (!(length>0)) { c=1; s=0; }
+            else { c/=length; s/=length; }
+            double u=x*c+y*s, v=y*c-x*s;
+            if (!std::isfinite(u) || !std::isfinite(v)) { point.x=8*extent; return; }
+            double corner=aspect*st.brush.corner_radius;
+            double a=fabs(u)-1+corner, b=fabs(v)-aspect+corner;
+            profile=max(fabs(u),fabs(v)/aspect);
+            if (corner>0) {
+                double dist=hypot(max(0.,a),max(0.,b))+min(max(a,b),0.)-corner;
+                profile=max(profile,1+dist/aspect);
+                if (a>0 && b>0) {
+                    // At a rounded corner use the disk tangent to both
+                    // sides. Subtract its inset in sparse coordinates.
+                    Axis radius=size.scaled(aspect).scaled(st.brush.corner_radius);
+                    auto along=(size-radius).scaled(copysign(1.,u));
+                    auto across=(size.scaled(aspect)-radius).scaled(copysign(1.,v));
+                    dx=dx-along.scaled(c)+across.scaled(s);
+                    dy=dy-along.scaled(s)-across.scaled(c);
+                    size=radius;
+                    r*=corner;
+                    box=false;
+                }
+            }
+        }
+        if (soft) {
+            // Only used when the feather is effectively constant over
+            // the local window. Preserve premultiplied paint and erasers.
+            double h=clamp((st.brush.hardness-1.)/(k_max_hardness-1.),0.,1.);
+            double t=clamp((profile-h*h)/max(1.-h*h,0.0001),0.,1.);
+            opacity=float((exp(-4*t*t)-exp(-4.))/(1-exp(-4.)));
+        }
+        if (box) {
             rectangle(dx,dy,size,st,target.level);
             return;
         }
+        double nx = dx.relative(source.level)/r, ny = dy.relative(source.level)/r;
         if (hypot(nx,ny)>1.01) { point.x = 8*extent; return; }
         if (hypot(nx,ny)<0.99) return;
 
@@ -188,6 +278,12 @@ struct LargeDab {
 
 static const Stroke& local_dab_geometry(const Stroke& input, Stroke& local)
 {
+    if (input.mask && input.mask->render_clip) {
+        Stroke clipped=input;
+        clipped.mask=input.mask->render_clip;
+        if (&local_dab_geometry(clipped,local)!=&local) local=clipped;
+        return local;
+    }
     auto* dab = input.large_dab;
     if (!dab || (dab->crossing && input.mask != dab->boundary.parent) || input.brush.radius!=dab->radius ||
         dab->expected.size()!=size_t(input.num_points) ||
@@ -196,9 +292,17 @@ static const Stroke& local_dab_geometry(const Stroke& input, Stroke& local)
     local.large_dab = nullptr;
     local.points = &dab->point;
     local.num_points = 1;
+    local.bristles = nullptr;
+    local.flags &= ~StrokeFlag_BRISTLE_ISOLATED;
     local.brush.shape = BrushShape_ROUND;
     local.brush.radius = 3*LargeDab::extent;
     local.brush.pressure_size = 0;
+    local.flags &= ~StrokeFlag_DISTANCE_TO_OPACITY;
+    local.brush.alpha *= dab->opacity;
+    local.brush.color.r *= dab->opacity;
+    local.brush.color.g *= dab->opacity;
+    local.brush.color.b *= dab->opacity;
+    local.brush.color.a *= dab->opacity;
     local.mask = dab->crossing ? &dab->boundary : input.mask;
     local.bounding_rect = bounding_box_for_stroke(&local);
     return local;

@@ -20,6 +20,7 @@ create_bucket(Arena* arena)
 void
 push(StrokeList* list, const Stroke& element)
 {
+    ++list->revision;
     int bucket_i = list->count / STROKELIST_BUCKET_COUNT;
     int i = list->count % STROKELIST_BUCKET_COUNT;
 
@@ -55,6 +56,7 @@ get(StrokeList* list, i64 idx)
 Stroke
 pop(StrokeList* list)
 {
+    ++list->revision;
     mlt_assert(list->count > 0);
     Stroke result = *get(list, list->count-1);
     list->count--;
@@ -71,6 +73,7 @@ peek(StrokeList* list)
 void
 reset(StrokeList* list)
 {
+    ++list->revision;
     list->count = 0;
     StrokeBucket* bucket = &list->root;
 
