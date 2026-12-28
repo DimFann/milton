@@ -98,20 +98,40 @@ liquefy_finish(Milton* milton)
     return true;
 }
 
+// Only use the solid footprint of paint and filter tips. Broad erasers
+// can reveal distant paint when pushed by their edge, and the empty space
+// between bristles is not a solid tip. Both retain centerline editing.
+static double
+liquefy_tip_reach(const Stroke& stroke, double radius)
+{
+    if (stroke.bristles || (stroke.flags & StrokeFlag_ERASER)) return 0.;
+    const auto& b=stroke.brush;
+    double extent=b.shape==BrushShape_RECTANGLE ? hypot(1.,b.shape_aspect) : 1.;
+    // Limit leverage on very large tips when zoomed in on a small area.
+    return min(radius*2.,extent*double(b.radius));
+}
+
 // Sample the part of each segment that crosses the brush. This lets the tool bend
 // a two-point line without adding points along its entire length.
 static bool
 liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, double dy,
-               std::vector<LiquefySample>& samples, bool closed = false)
+               std::vector<LiquefySample>& samples, bool closed = false,
+               i32 begin=0, i32 end=-1)
 {
     samples.clear();
     if ( radius <= 0 || (dx == 0 && dy == 0) ) { return false; }
-    const double radius_sq = radius * radius;
-    const double travel=hypot(dx,dy);
-    // Half a coordinate unit is the rounding floor. Bound the chord
-    // error in the warped curve relative to the brush footprint.
-    const double tolerance=max(.5,radius*.005);
-    const double spacing_sq=max(1.,radius_sq*(tolerance/travel));
+    const auto& brush=stroke.brush;
+    const double extra=closed ? 0. : liquefy_tip_reach(stroke,radius);
+    const double tip=extra>0 ? double(brush.radius) : 0.;
+    const bool rect=tip>0 && brush.shape==BrushShape_RECTANGLE;
+    const double reach=radius+extra;
+    const double fixedAngle=rect ? atan2(brush.shape_axis_y,brush.shape_axis_x) : 0.;
+    const double radius_sq = reach * reach;
+    if (end<0) end=stroke.num_points;
+    // A succession of short pen packets can bend a segment as far as
+    // one large motion. Resolve the brush falloff independently of speed.
+    const double spacing=max(1.,reach/18.);
+    const double spacing_sq=spacing*spacing;
     i32 available = (closed ? MAX_STROKE_MASK_POINTS : STROKE_EDIT_POINTS) - stroke.num_points;
     bool moved = false;
 
@@ -132,7 +152,20 @@ liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, doubl
         }
         const double distance_sq = x*x + y*y;
         if ( distance_sq < radius_sq ) {
-            const double u = 1.0 - sqrt(distance_sq) / radius;
+            // Measure falloff from the nearest point on the actual tip.
+            // A rectangular stroke can reach the drag even when its
+            // centerline is entirely outside the liquefy circle.
+            double distance=sqrt(distance_sq);
+            double size=tip*mlt::pressure_factor(pressure,brush.pressure_size_min,brush.pressure_size);
+            double dist=distance-size;
+            if (rect) {
+                double axis=stroke.angles ? angle : fixedAngle;
+                double cs=cos(axis),sn=sin(axis),minor=size*brush.shape_aspect;
+                double corner=minor*brush.corner_radius;
+                dist=hypot(max(0.,fabs(x*cs+y*sn)-size+corner),
+                           max(0.,fabs(y*cs-x*sn)-minor+corner))-corner;
+            }
+            const double u=std::clamp(1.-max(dist,distance-extra)/radius,0.,1.);
             const double weight = u*u*(3.0 - 2.0*u);
             v2l displaced;
             if ( sel_add_local_coordinate(point.x, dx * weight, &displaced.x)
@@ -144,11 +177,11 @@ liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, doubl
         samples.push_back({point, pressure, angle});
     };
 
-    for ( i32 i = 0; i < stroke.num_points; ++i ) {
+    for ( i32 i = begin; i < end; ++i ) {
         const v2l a = stroke.points[i];
         const double x = canvas_coordinate_difference(a.x, center.x);
         const double y = canvas_coordinate_difference(a.y, center.y);
-        const i32 next = i + 1 == stroke.num_points ? 0 : i + 1;
+        const i32 next = i + 1 == end ? 0 : i + 1;
         add_sample(i, next, 0, x, y);
         if ( (!closed && next == 0) || available <= 0 ) { continue; }
 
@@ -156,23 +189,18 @@ liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, doubl
         const double vx = canvas_coordinate_difference(b.x, a.x);
         const double vy = canvas_coordinate_difference(b.y, a.y);
         if (vx*vx+vy*vy<=spacing_sq ||
-            (x>radius && x+vx>radius) || (x< -radius && x+vx< -radius) ||
-            (y>radius && y+vy>radius) || (y< -radius && y+vy< -radius)) continue;
+            (x>reach && x+vx>reach) || (x< -reach && x+vx< -reach) ||
+            (y>reach && y+vy>reach) || (y< -reach && y+vy< -reach)) continue;
         const double length = sqrt(vx*vx+vy*vy);
         const double ux = vx / length, uy = vy / length;
         const double projection = -(x*ux + y*uy);
         const double perpendicular = x*uy - y*ux;
-        if ( fabs(perpendicular) >= radius ) { continue; }
+        if ( fabs(perpendicular) >= reach ) { continue; }
         const double half_chord = sqrt(radius_sq - perpendicular*perpendicular);
         const double first = max(0.0, projection - half_chord);
         const double last = min(length, projection + half_chord);
         if ( first >= last ) { continue; }
 
-        auto weight=[&](double offset) {
-            double along=offset-projection;
-            double u=max(0.,1.-sqrt(along*along+perpendicular*perpendicular)/radius);
-            return u*u*(3.-2.*u);
-        };
         auto insert=[&](double offset) {
             if (!available || offset<=0 || offset>=length) return;
             double along=offset-projection;
@@ -180,27 +208,22 @@ liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, doubl
             add_sample(i,next,offset/length,along*ux+perpendicular*uy,along*uy-perpendicular*ux);
             if (samples.size()!=n) --available;
         };
-        // Split at the closest point first. A chord crossing both slopes
-        // can have a zero midpoint residual despite appreciable curvature.
-        auto refine=[&](auto&& self,double lo,double hi,double left,double right) -> void {
-            double width=hi-lo;
-            if (!available || width<=1 || width*width<=spacing_sq) return;
-            double mid=lo+width*.5;
-            if (mid<=lo || mid>=hi) return;
-            double value=weight(mid);
-            if (fabs(value-(left+right)*.5)*travel<=tolerance &&
-                fabs(weight(lo+width*.25)-(.75*left+.25*right))*travel<=tolerance &&
-                fabs(weight(lo+width*.75)-(.25*left+.75*right))*travel<=tolerance) return;
-            self(self,lo,mid,left,value);
-            insert(mid);
-            self(self,mid,hi,value,right);
+        // Keep a stationary support point just beyond the rim. Reusing
+        // it across nearby packets avoids inserting a point for every
+        // tiny change to the brush/segment intersection.
+        const double lo=max(0.,first-spacing*.5);
+        const double hi=min(length,last+spacing*.5);
+        // Include the peak explicitly, even for a grazing intersection.
+        const double pivot=std::clamp(projection,first,last);
+        auto subdivide=[&](double a,double b) {
+            const int parts=int(ceil((b-a)/spacing));
+            for (int j=1;j<parts && available>0;++j) insert(a+(b-a)*j/parts);
         };
-        double pivot=max(first,min(last,projection));
-        insert(first);
-        if (first<pivot) refine(refine,first,pivot,weight(first),weight(pivot));
-        if (first<pivot && pivot<last) insert(pivot);
-        if (pivot<last) refine(refine,pivot,last,weight(pivot),weight(last));
-        insert(last);
+        insert(lo);
+        subdivide(lo,pivot);
+        if (pivot>lo && pivot<hi) insert(pivot);
+        subdivide(pivot,hi);
+        insert(hi);
     }
     return moved;
 }
@@ -232,7 +255,7 @@ struct LiquefySweep {
         return bounds.right>=box.left && bounds.bottom>=box.top &&
                bounds.left<=box.right && bounds.top<=box.bottom;
     }
-    bool touches(Rect bounds,const v2l* points,i32 count,bool closed) const {
+    bool touches(Rect bounds,const v2l* points,i32 count,bool closed,i32* begin=nullptr,i32* end=nullptr) const {
         if (!count || !overlaps(bounds)) return false;
         auto outside=[&](v2l p) {
             return (p.x<box.left) | ((p.x>box.right)<<1) |
@@ -241,7 +264,16 @@ struct LiquefySweep {
         int prior=closed ? outside(points[count-1]) : 15;
         for (int i=0;i<count;++i) {
             int next=outside(points[i]);
-            if (!(prior & next)) return true;
+            if (!(prior & next)) {
+                if (begin && end) {
+                    // Include both endpoints of the first and last candidate
+                    // segments, even if the brush lies between two samples.
+                    *begin=max(0,i-1);
+                    *end=count;
+                    while (*end>i+1 && (outside(points[*end-1]) & outside(points[*end-2]))) --*end;
+                }
+                return true;
+            }
             prior=next;
         }
         return false;
@@ -308,30 +340,48 @@ liquefy_batch(Milton* milton, Layer* layer, const std::vector<LiquefyDab>& dabs,
         }
         if (cost && !cost->dense() && sweep.overlaps(stroke->bounding_rect)) cost->include(*stroke);
         // Fill geometry is regenerated from the deformed mask.
-        if ((stroke->flags & StrokeFlag_FILL) || stroke->num_points<=0 ||
-            !sweep.touches(stroke->bounding_rect,stroke->points,stroke->num_points,false)) continue;
+        i32 begin=0,end=0;
+        if ((stroke->flags & StrokeFlag_FILL) || stroke->num_points<=0) continue;
+        Rect bounds=sel_paint_box(stroke);
+        if (!sweep.overlaps(bounds)) continue;
+        auto hit=sweep;
+        double extra=ceil(liquefy_tip_reach(*stroke,radius));
+        if (extra>0) hit.box=rect_enlarge(hit.box,extra>=double(INT64_MAX) ? INT64_MAX : i64(extra));
+        if (!hit.touches(bounds,stroke->points,stroke->num_points,false,&begin,&end)) continue;
         LiquefyEdit* edit=nullptr;
         for (auto& dab:dabs) {
-            if ((!edit && !liquefy_intersects(stroke->bounding_rect,dab.center,radius)) ||
-                !liquefy_deform(*stroke,dab.center,radius,dab.dx,dab.dy,samples)) continue;
+            if ((!edit && !liquefy_intersects(bounds,dab.center,radius)) ||
+                !liquefy_deform(*stroke,dab.center,radius,dab.dx,dab.dy,samples,false,begin,end)) continue;
             if (!edit) edit=liquefy_record_edit(milton,layer,i,*stroke,lookup);
-            const i32 count = (i32)samples.size();
-            if ( count > edit->capacity ) {
-                edit->capacity = min(STROKE_EDIT_POINTS, max(count, edit->capacity * 2));
-                stroke->points = arena_alloc_array(arena, edit->capacity, v2l);
-                stroke->pressures = arena_alloc_array(arena, edit->capacity, f32);
-                if ( stroke->angles ) { stroke->angles = arena_alloc_array(arena, edit->capacity, f32); }
+            const i32 tail=stroke->num_points-end;
+            const i32 next=begin+i32(samples.size());
+            const i32 count=next+tail;
+            bool grow=count>edit->capacity;
+            if (grow) edit->capacity=min(STROKE_EDIT_POINTS,max(count,edit->capacity*2));
+            // The first write preserves undo's original arrays. Subsequent
+            // dabs only shift the tail if subdivision added samples.
+            auto resize=[&](auto* old) {
+                using T=std::remove_pointer_t<decltype(old)>;
+                T* dst=grow ? arena_alloc_array(arena,edit->capacity,T) : old;
+                if (grow && begin) memcpy(dst,old,sizeof(T)*begin);
+                if (tail && (grow || end!=next)) memmove(dst+next,old+end,sizeof(T)*tail);
+                return dst;
+            };
+            stroke->points=resize(stroke->points);
+            stroke->pressures=resize(stroke->pressures);
+            if (stroke->angles) stroke->angles=resize(stroke->angles);
 #if STROKE_DEBUG_VIZ
-                stroke->debug_flags = arena_alloc_array(arena, edit->capacity, int);
+            stroke->debug_flags=resize(stroke->debug_flags);
 #endif
-            }
-            stroke->num_points = count;
-            for ( i32 p = 0; p < count; ++p ) {
-                stroke->points[p] = samples[p].point;
-                stroke->pressures[p] = samples[p].pressure;
-                if ( stroke->angles ) { stroke->angles[p] = samples[p].angle; }
+            stroke->num_points=count;
+            end=next;
+            for (i32 p=begin;p<end;++p) {
+                const auto& sample=samples[p-begin];
+                stroke->points[p]=sample.point;
+                stroke->pressures[p]=sample.pressure;
+                if (stroke->angles) stroke->angles[p]=sample.angle;
 #if STROKE_DEBUG_VIZ
-                stroke->debug_flags[p] = Stroke::NONE;
+                stroke->debug_flags[p]=Stroke::NONE;
 #endif
             }
         }

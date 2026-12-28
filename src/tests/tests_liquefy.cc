@@ -47,6 +47,37 @@ test_liquefy()
     f32 pressure[] = {0.25f, 0.75f};
     f32 angles[] = {3.0f, -3.0f};
     Stroke line = {};
+    // A co-located paint line and blur must follow the same bend even
+    // when one has only two samples and the other has one per pixel.
+    {
+        auto warp=[&](int spacing) {
+            std::vector<v2l> path;
+            for (int x=-240;x<=240;x+=spacing) path.push_back({x*1024,0});
+            Stroke s{};
+            s.flags=spacing==1 ? 0 : StrokeFlag_BLUR;
+            std::vector<LiquefySample> samples;
+            for (int y=0;y<96;++y) {
+                s.points=path.data();
+                s.num_points=i32(path.size());
+                if (!liquefy_deform(s,{0,y*1024},120*1024,0,1024,samples)) break;
+                path.clear();
+                for (auto& v:samples) path.push_back(v.point);
+            }
+            return path;
+        };
+        auto sparse=warp(480),dense=warp(1);
+        double worst=0;
+        size_t j=1;
+        for (auto p:dense) {
+            while (j+1<sparse.size() && sparse[j].x<p.x) ++j;
+            auto a=sparse[j-1],b=sparse[j];
+            double t=double(p.x-a.x)/(b.x-a.x);
+            worst=max(worst,fabs(a.y+t*(b.y-a.y)-p.y)/1024.);
+        }
+        fprintf(stderr,"Liquefy sparse vs dense: %.3f px, %zu sparse samples\n",worst,sparse.size());
+        check(worst<.5 && sparse.size()<160 && sparse.front().y==0 && sparse.back().y==0,
+              "small dabs bend sparse strokes locally like dense strokes");
+    }
     {
         std::vector<v2l> saturated(16384,points[0]);
         saturated.back()=points[1];
@@ -57,6 +88,49 @@ test_liquefy()
         check(liquefy_deform(full,{origin,origin},160,0,40,refined)
               && refined.size()>saturated.size() && refined.size()<=STROKE_EDIT_POINTS,
               "a saturated input stroke still bends between its last two samples");
+    }
+    {
+        // Replay a rightward push against a wide gray rectangle beside
+        // a narrow outline. The rectangle centerline starts outside the tool.
+        Stroke wide{};
+        wide.brush=default_brush();
+        wide.brush.radius=150;
+        wide.brush.shape=BrushShape_RECTANGLE;
+        wide.brush.shape_aspect=.2f;
+        wide.brush.shape_axis_x=1;
+        wide.brush.shape_axis_y=0;
+        wide.brush.pressure_size_min=0;
+        v2l path[]={{origin+160,origin-500},{origin+160,origin+500}};
+        float sizes[]={1,1};
+        wide.points=path;
+        wide.pressures=sizes;
+        wide.num_points=2;
+        wide.bounding_rect=bounding_box_for_stroke(&wide);
+        std::vector<LiquefySample> samples;
+        push(&active->strokes,wide);
+        LiquefyIndex lookup;
+        selection.liquefy_layer_id=active->id;
+        check(liquefy_batch(&milton,active,{{{origin,origin},20,0}},120,lookup,samples),
+              "the edge of a wide rectangle follows the drag");
+        auto* result=get(&active->strokes,0);
+        i64 peak=0;
+        for (int i=0;i<result->num_points;++i) peak=max(peak,result->points[i].x-path[0].x);
+        check(peak>=19 && liquefy_finish(&milton) && selection_undo_op(&milton)
+              && result->points==path,"wide edge keeps up with the line and undoes cleanly");
+        selection_reset(&milton);
+        reset(&canvas.history);
+        pop(&active->strokes);
+        wide.brush.shape_axis_x=0;
+        wide.brush.shape_axis_y=1;
+        check(!liquefy_deform(wide,{origin,origin},120,20,0,samples),
+              "rotated short side misses the drag");
+        wide.brush.shape=BrushShape_ROUND;
+        wide.flags=StrokeFlag_BLUR;
+        check(liquefy_deform(wide,{origin,origin},120,20,0,samples),
+              "round blur tip reaches the drag");
+        sizes[0]=sizes[1]=.1f;
+        check(!liquefy_deform(wide,{origin,origin},120,20,0,samples),
+              "pressure-reduced tip misses the drag");
     }
     {
         LiquefyPreviewCost cost;
@@ -124,6 +198,34 @@ test_liquefy()
     line.angles = angles;
     line.num_points = 2;
     line.bounding_rect = bounding_box_for_stroke(&line);
+    {
+        v2l path[]={{origin-3000,origin},points[0],points[1],{origin+3000,origin}};
+        float sizes[]={.1f,.25f,.75f,.9f},tilts[]={1,3,-3,-1};
+        auto long_line=line;
+        long_line.num_points=4;
+        long_line.points=path;
+        long_line.pressures=sizes;
+        long_line.angles=tilts;
+        long_line.bounding_rect=bounding_box_for_stroke(&long_line);
+        push(&active->strokes,long_line);
+        LiquefyIndex lookup;
+        std::vector<LiquefySample> samples;
+        std::vector<LiquefyDab> dabs;
+        for (int j=0;j<8;++j) dabs.push_back({{origin,origin+16*j},0,16});
+        selection.liquefy_layer_id=active->id;
+        check(liquefy_batch(&milton,active,dabs,160,lookup,samples),"bend the middle of a longer path");
+        auto* result=get(&active->strokes,0);
+        int last=result->num_points-1;
+        check(last>3 && result->points[0]==path[0] && result->points[last]==path[3]
+              && result->pressures[0]==sizes[0] && result->pressures[last]==sizes[3]
+              && result->angles[0]==tilts[0] && result->angles[last]==tilts[3]
+              && samples.size()==size_t(last-1),"local subdivision preserves both untouched tails");
+        check(liquefy_finish(&milton) && selection_undo_op(&milton) && result->points==path
+              && result->num_points==4,"undo restores the unsplit path");
+        selection_reset(&milton);
+        reset(&canvas.history);
+        pop(&active->strokes);
+    }
     push(&active->strokes, line);
     line.id = 2;
     line.layer_id = other->id;
