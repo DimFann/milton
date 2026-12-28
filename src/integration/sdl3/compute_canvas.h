@@ -83,8 +83,21 @@ class ComputeCanvas {
             Rect result{INT32_MAX,INT32_MAX,INT32_MIN,INT32_MIN};
             for (Point corner : {a,b,Point{a.x,b.y},Point{b.x,a.y}}) {
                 Point p;
-                if (!view.to_pixel(corner,p) || std::abs(double(p.x))>1e8 || std::abs(double(p.y))>1e8)
-                    return fallback;
+                if (!view.to_pixel(corner,p) || std::abs(double(p.x))>1e8 || std::abs(double(p.y))>1e8) {
+                    // A box outside the precise editor range need not
+                    // contribute to every tile. Bound its projected corners
+                    // with an outward error allowance before narrowing.
+                    if (view.units_per_pixel<=0 || !std::isfinite(view.rotation)) return fallback;
+                    double u=distance_axis(corner.x,view.center.x)/view.units_per_pixel;
+                    double v=distance_axis(corner.y,view.center.y)/view.units_per_pixel;
+                    double c=std::cos(view.rotation),s=std::sin(view.rotation);
+                    double x=view.anchor.x+(view.mirrored ? -1 : 1)*(u*c+v*s);
+                    double y=view.anchor.y+v*c-u*s;
+                    double pad=4+1e-12*(std::abs(u)+std::abs(v)+std::abs(x)+std::abs(y));
+                    auto bounded=[](double n){return int(std::clamp(n,-1e8,1e8));};
+                    result.extend({bounded(x-pad),bounded(y-pad),bounded(x+pad),bounded(y+pad)});
+                    continue;
+                }
                 result.extend({int(p.x)-2,int(p.y)-2,int(p.x)+3,int(p.y)+3});
             }
             return result;
@@ -174,6 +187,12 @@ class ComputeCanvas {
         clips.assign(bounds.size(),{});
         for (size_t i=building ? field_layer+1 : scene.layers.size();i>(building ? field_start : 0);--i) {
             auto& layer=scene.layers[i-1];
+            // An invisible group discards its children and contributes
+            // no filter reads. Its siblings still use the parent demand.
+            if (!layer.visible || !layer.opacity) {
+                reads[layer.depth+1]={};
+                continue;
+            }
             Rect input=reads[layer.depth+(layer.keep ? 1 : 0)];
             if (!input.empty()) {
                 if (layer.blur) input=input.grow(composite::kernel(layer.blur,view)).intersect(outer);
@@ -217,7 +236,7 @@ class ComputeCanvas {
                     [&](size_t j,Rect clip){ clips[j]=clip; },
                     [&]{ return cancel && cancel->load(); })) return -1;
             reads[layer.depth+1]=input;
-            total.extend(input);
+            if (!input.empty()) total.extend(input);
         }
         return int(std::fmax(1.,std::fmax(std::fmax(core.l-total.l,core.t-total.t),
                                          std::fmax(total.r-core.r,total.b-core.b))));

@@ -786,6 +786,29 @@ static bool test_vulkan_blur_scale()
         return offscreen.compute.export_pixels(pixels.data(),{source,0,source},view,255,width,height)
             && offscreen.compute.blur_runs==1 && !offscreen.compute.recovered_tiles;
     };
+    // Deep bookmarks can place entire filter groups beyond the local
+    // camera range. Neither those nor a zero-opacity merged group may
+    // expand the input halo of the visible half-plane.
+    {
+        auto sparse=std::make_shared<mlt::Scene>();
+        sparse->strokes={fill};
+        auto remote_blur=std::make_shared<mlt::Stroke>(*blur);
+        remote_blur->samples={{{i64(1)<<48,0}}};
+        remote_blur->brush.radius=1<<21;
+        if (!remote_blur->prepare()) return false;
+        sparse->strokes.insert(sparse->strokes.end(),4,remote_blur);
+        sparse->layers.push_back({1});
+        sparse->layers.back().opacity=0;
+        auto hidden=std::make_shared<mlt::Stroke>(*remote_blur);
+        hidden->layer=1;
+        hidden->samples={{{0,0}}};
+        if (!hidden->prepare()) return false;
+        sparse->strokes.insert(sparse->strokes.end(),4,hidden);
+        auto& gpu=offscreen.compute;
+        if (!gpu.export_pixels(base.data(),{sparse,0,sparse},view,255,width,height) ||
+            gpu.blur_runs || gpu.recovered_tiles || gpu.native_pixels>2ull*width*height ||
+            base[4*(16*width+620)]!=255 || base[4*(16*width+660)]!=0) return false;
+    }
     if (!draw(chain,base)) return false;
     auto value=[&](auto& a,int x) { return int(a[4*(16*width+x)]); };
     // The mask ends between field rows. The last native row inside
