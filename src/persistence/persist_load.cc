@@ -732,8 +732,8 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                          || keyframe.time < previous_time || keyframe.scale <= 0
                          || !isfinite(keyframe.angle) || (keyframe.flipped != 0 && keyframe.flipped != 1)
                          || (keyframe.flythrough != 0 && keyframe.flythrough != 1)
-                         || (keyframe.scene != 0 && keyframe.scene != 1)
-                         || (keyframe.flythrough && keyframe.scene) ) {
+                         || (keyframe.stop != 0 && keyframe.stop != 1)
+                         || (keyframe.flythrough && keyframe.stop) ) {
                         milton_log("Invalid flight path keyframe.\n");
                         ok = false;
                         goto END;

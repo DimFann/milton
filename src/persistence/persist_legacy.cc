@@ -452,7 +452,7 @@ static PersistFlightPathKeyframeV3
 persist_flight_path_keyframe(const FlightPathKeyframe& keyframe)
 {
     return {keyframe.time, keyframe.center, keyframe.scale, keyframe.angle,
-            keyframe.flipped, keyframe.flythrough, keyframe.scene};
+            keyframe.flipped, keyframe.flythrough, keyframe.stop};
 }
 
 static FlightPathKeyframe

@@ -30,44 +30,63 @@ flight_path_centripetal_tangent(Vector2<double> incoming, Vector2<double> outgoi
     return tangent;
 }
 
-static Vector2<double>
-flight_path_position_tangent(const DArray<FlightPathKeyframe>& keyframes, i64 index,
-                              double segment_length)
-{
-    if ( !keyframes.data[index].flythrough ) { return {}; }
-    const i64 previous = max((i64)0, index - 1);
-    const i64 next = min(keyframes.count - 1, index + 1);
-    const v2l center = keyframes.data[index].center;
-    const Vector2<double> incoming = {
-        canvas_coordinate_difference(center.x, keyframes.data[previous].center.x),
-        canvas_coordinate_difference(center.y, keyframes.data[previous].center.y)};
-    const Vector2<double> outgoing = {
-        canvas_coordinate_difference(keyframes.data[next].center.x, center.x),
-        canvas_coordinate_difference(keyframes.data[next].center.y, center.y)};
-    return flight_path_centripetal_tangent(incoming, outgoing, segment_length);
-}
+// Measure each join in its own grid. Across grids use the displacement
+// in pixels at the wider view, so a deep zoom never expands a distant
+// endpoint into an unrepresentable number of fine-grid units.
+struct FlightCurve {
+    const FlightPathKeyframe* data;
+    i64 count;
+    const InfiniteCanvas* world;
 
-static double
-flight_path_segment_length(const DArray<FlightPathKeyframe>& keyframes, i64 index)
+    double log_scale(i64 i) const {
+        double level = world ? world->frames[data[i].frame_id].level : 0;
+        return log(double(max(i64(1),data[i].scale))) + level * log(4096.0);
+    }
+
+    bool same_grid(i64 i) const {
+        auto a=data[i].frame_id, b=data[i+1].frame_id;
+        return a==b || world->frames[a].level==world->frames[b].level;
+    }
+
+    Vector2<double> segment(i64 i, i64 join) const {
+        if (i<0 || i+1>=count || data[i].stop) return {};
+        const auto& a=data[i];
+        const auto& b=data[i+1];
+        if (a.frame_id==b.frame_id)
+            return {canvas_coordinate_difference(b.center.x,a.center.x),
+                    canvas_coordinate_difference(b.center.y,a.center.y)};
+        const auto& wide=log_scale(i)>log_scale(i+1) ? a : b;
+        auto p=world->frames[a.frame_id].at({a.center.x,a.center.y});
+        auto q=world->frames[b.frame_id].at({b.center.x,b.center.y});
+        auto level=world->frames[wide.frame_id].level;
+        // A shifted origin alone must never reshape the curve.
+        double ratio=same_grid(i) ? 1.0 : double(data[join].scale)/wide.scale;
+        return {(q.x-p.x).relative(level)*ratio,(q.y-p.y).relative(level)*ratio};
+    }
+};
+
+static Vector2<double>
+flight_path_position_tangent(const FlightCurve& keyframes, i64 index, double segment_length)
 {
-    const v2l a = keyframes.data[index].center;
-    const v2l b = keyframes.data[index + 1].center;
-    return hypot(canvas_coordinate_difference(b.x, a.x), canvas_coordinate_difference(b.y, a.y));
+    if (!keyframes.data[index].flythrough) return {};
+    return flight_path_centripetal_tangent(keyframes.segment(index-1,index),
+                                            keyframes.segment(index,index),segment_length);
 }
 
 // One canvas-units-per-second speed shared by both segments that meet at a
 // flythrough keyframe, so traversal speed is continuous across the join.
 static double
-flight_path_position_speed(const DArray<FlightPathKeyframe>& keyframes, i64 index)
+flight_path_position_speed(const FlightCurve& keyframes, i64 index)
 {
     double speed = INFINITY;
     double cap = INFINITY;
     i32 sides = 0;
     for ( i64 segment = index - 1; segment <= index; ++segment ) {
-        if ( segment < 0 || segment + 1 >= keyframes.count ) { continue; }
+        if ( segment < 0 || segment + 1 >= keyframes.count || keyframes.data[segment].stop ) { continue; }
         const double interval = keyframes.data[segment + 1].time - keyframes.data[segment].time;
         if ( !(interval > 0.0) ) { return 0.0; }
-        const double length = flight_path_segment_length(keyframes, segment);
+        auto delta = keyframes.segment(segment,index);
+        const double length = hypot(delta.x,delta.y);
         const Vector2<double> tangent = flight_path_position_tangent(keyframes, index, length);
         const double segment_speed = length / interval;
         speed = sides == 0 ? segment_speed
@@ -81,7 +100,7 @@ flight_path_position_speed(const DArray<FlightPathKeyframe>& keyframes, i64 inde
 }
 
 static double
-flight_path_position_warp_slope(const DArray<FlightPathKeyframe>& keyframes, i64 index,
+flight_path_position_warp_slope(const FlightCurve& keyframes, i64 index,
                                  Vector2<double> tangent, double interval)
 {
     const double tangent_length = hypot(tangent.x, tangent.y);
@@ -92,11 +111,11 @@ flight_path_position_warp_slope(const DArray<FlightPathKeyframe>& keyframes, i64
 // Monotone cubic (Fritsch-Carlson) slope per second: continuous across the
 // keyframe and bounded so the blend never overshoots either neighbor.
 static double
-flight_path_scalar_slope(const DArray<FlightPathKeyframe>& keyframes, i64 index,
+flight_path_scalar_slope(const FlightCurve& keyframes, i64 index,
                           double incoming, double outgoing)
 {
     if ( !keyframes.data[index].flythrough || keyframes.count < 2 ) { return 0.0; }
-    const bool has_incoming = index > 0;
+    const bool has_incoming = index > 0 && !keyframes.data[index-1].stop;
     const bool has_outgoing = index + 1 < keyframes.count;
     const double incoming_interval = has_incoming
         ? keyframes.data[index].time - keyframes.data[index - 1].time : 0.0;
@@ -115,18 +134,18 @@ flight_path_scalar_slope(const DArray<FlightPathKeyframe>& keyframes, i64 index,
 }
 
 static double
-flight_path_log_scale_slope(const DArray<FlightPathKeyframe>& keyframes, i64 index)
+flight_path_log_scale_slope(const FlightCurve& keyframes, i64 index)
 {
-    const double current = log(max((i64)1, keyframes.data[index].scale));
+    const double current = keyframes.log_scale(index);
     const double incoming = index > 0
-        ? current - log(max((i64)1, keyframes.data[index - 1].scale)) : 0.0;
+        ? current - keyframes.log_scale(index-1) : 0.0;
     const double outgoing = index + 1 < keyframes.count
-        ? log(max((i64)1, keyframes.data[index + 1].scale)) - current : 0.0;
+        ? keyframes.log_scale(index+1) - current : 0.0;
     return flight_path_scalar_slope(keyframes, index, incoming, outgoing);
 }
 
 static double
-flight_path_angle_slope(const DArray<FlightPathKeyframe>& keyframes, i64 index)
+flight_path_angle_slope(const FlightCurve& keyframes, i64 index)
 {
     const f32 current = keyframes.data[index].angle;
     const double incoming = index > 0
@@ -163,46 +182,14 @@ milton_flight_path_sample(Milton const* milton, double time, FlightPathKeyframe*
     const double interval = b.time - a.time;
     const double t = interval > 0.0 ? clamp((time - a.time) / interval, 0.0, 1.0) : 0.0;
     *result = a;
-    if (t>=1) { *result=b; return true; }
-    if (t<=0) return true;
-    if (a.frame_id != b.frame_id && !b.scene) {
-        auto* world = milton->canvas->infinite;
-        if (!world || a.frame_id>=world->frames.size() || b.frame_id>=world->frames.size()) return false;
-        auto logarithm = [&](const FlightPathKeyframe& k) {
-            return 12.0*world->frames[k.frame_id].level + log2(double(k.scale));
-        };
-        double la=logarithm(a), lb=logarithm(b);
-        const auto& fine = la<lb ? a : b;
-        const auto& coarse = la<lb ? b : a;
-        double u = t*t*(3-2*t);
-        double log_size = la + (lb-la)*u;
-        double level = floor((log_size-10)/12);
-        if (level<INT32_MIN || level>INT32_MAX) return false;
-        result->transient = true;
-        result->sampled_origin = fine.center;
-        result->sampled_level = i32(level);
-        result->frame_id = fine.frame_id;
-        result->scale = i64(llround(exp2(log_size-level*12)));
-        // Interpolate around the fine endpoint in screen pixels. This keeps
-        // the zoom pivot fixed even for spans beyond double's exponent range.
-        const auto& coarse_frame = world->frames[coarse.frame_id];
-        auto p = coarse_frame.at({coarse.center.x,coarse.center.y});
-        auto q = flight_sample_frame(*world,*result).origin;
-        double gap = fabs(lb-la);
-        double weight = gap<1e-8 ? (la<lb ? u : 1-u)
-            : (1-exp2(min(la,lb)-log_size))/(1-exp2(-gap));
-        double ratio = weight*result->scale/coarse.scale;
-        result->center = {InfiniteCanvas::bounded((p.x-q.x).relative(coarse_frame.level)*ratio),
-                          InfiniteCanvas::bounded((p.y-q.y).relative(coarse_frame.level)*ratio)};
-        result->time = time;
-        result->angle = f32(a.angle+flight_path_angle_delta(a.angle,b.angle)*u);
-        result->flipped = t<0.5 ? a.flipped : b.flipped;
-        return true;
-    }
-    if ( b.scene && t < 1.0 ) {
-        *result = a;
-        result->time = time;
-        return true;
+    if (time==b.time) { *result=b; return true; }
+    result->time = time;
+    if (a.stop || t<=0) return true;
+
+    FlightCurve curve{keyframes.data,keyframes.count,milton->canvas->infinite};
+    for (i64 i=max(i64(0),right-2); i<min(keyframes.count,right+2); ++i) {
+        u32 id=curve.data[i].frame_id;
+        if (curve.world ? id>=curve.world->frames.size() : id!=0) return false;
     }
     const double t2 = t * t;
     const double t3 = t2 * t;
@@ -210,43 +197,82 @@ milton_flight_path_sample(Milton const* milton, double time, FlightPathKeyframe*
     const double h10 = t3 - 2.0 * t2 + t;
     const double h01 = -2.0 * t3 + 3.0 * t2;
     const double h11 = t3 - t2;
-    const Vector2<double> displacement = {
-        canvas_coordinate_difference(b.center.x, a.center.x),
-        canvas_coordinate_difference(b.center.y, a.center.y)};
-    const double segment_length = hypot(displacement.x, displacement.y);
-    const Vector2<double> start_tangent = flight_path_position_tangent(keyframes, right - 1,
-                                                                       segment_length);
-    const Vector2<double> end_tangent = flight_path_position_tangent(keyframes, right,
-                                                                     segment_length);
-    // The spatial curve is timing-independent; a monotone time warp matches
-    // traversal speed at flythrough joins without reshaping the curve.
-    const double u = h01
-        + flight_path_position_warp_slope(keyframes, right - 1, start_tangent, interval) * h10
-        + flight_path_position_warp_slope(keyframes, right, end_tangent, interval) * h11;
-    const double u2 = u * u;
-    const double u3 = u2 * u;
-    const double p10 = u3 - 2.0 * u2 + u;
-    const double p01 = -2.0 * u3 + 3.0 * u2;
-    const double p11 = u3 - u2;
-    result->time = time;
-    result->center.x = a.center.x + (i64)llround(
-        displacement.x * p01 + start_tangent.x * p10 + end_tangent.x * p11);
-    result->center.y = a.center.y + (i64)llround(
-        displacement.y * p01 + start_tangent.y * p10 + end_tangent.y * p11);
-    const double a_log_scale = log(max((i64)1, a.scale));
-    const double b_log_scale = log(max((i64)1, b.scale));
-    const double log_scale = h00 * a_log_scale + h01 * b_log_scale
-                           + flight_path_log_scale_slope(keyframes, right - 1) * interval * h10
-                           + flight_path_log_scale_slope(keyframes, right) * interval * h11;
-    result->scale = (i64)llround(exp(log_scale));
-    result->scale = clamp(result->scale, milton_min_scale(milton), milton_max_scale(milton));
+    const double la=curve.log_scale(right-1), lb=curve.log_scale(right);
+    const double da=flight_path_log_scale_slope(curve,right-1)*interval;
+    const double db=flight_path_log_scale_slope(curve,right)*interval;
+    const double log_scale = la + (lb-la)*h01 + da*h10 + db*h11;
+    if (!curve.same_grid(right-1)) {
+        bool inward=la>lb;
+        const auto& fine=inward ? b : a;
+        double level=floor((log_scale/log(2.0)-10)/12);
+        if (level<INT32_MIN || level>INT32_MAX) return false;
+        result->transient=true;
+        result->sampled_origin=fine.center;
+        result->sampled_level=i32(level);
+        result->frame_id=fine.frame_id;
+        result->scale=i64(llround(exp(log_scale-level*log(4096.0))));
+
+        // The curve is relative to the fine endpoint, in screen pixels.
+        // Match the same velocity used on the other side of each join.
+        auto velocity=[&](i64 i) {
+            auto delta=curve.segment(right-1,i);
+            auto tangent=flight_path_position_tangent(curve,i,hypot(delta.x,delta.y));
+            double slope=flight_path_position_warp_slope(curve,i,tangent,interval);
+            return tangent*(slope/curve.data[i].scale);
+        };
+        auto span=curve.segment(right-1,right-1)*(1.0/a.scale);
+        double gap=fabs(lb-la);
+        double distance=inward ? -h00 : h01;
+        if (gap>1e-8) {
+            // Follow the zoom pivot even when the ratio exceeds the range
+            // of double. Remove the induced endpoint velocities so that
+            // only the incoming and outgoing curve tangents steer the join.
+            double range=-expm1(-gap);
+            double pivot=-expm1(min(la,lb)-log_scale);
+            double start=da*h10/(1+fabs(log_scale-la));
+            double finish=db*h11/(1+fabs(log_scale-lb));
+            distance=(inward ? -1.0 : 1.0)*(pivot-start-finish)/range;
+        }
+        auto pixels=span*distance+velocity(right-1)*h10+velocity(right)*h11;
+        result->center={InfiniteCanvas::bounded(pixels.x*result->scale),
+                        InfiniteCanvas::bounded(pixels.y*result->scale)};
+    } else {
+        const auto displacement=curve.segment(right-1,right-1);
+        const double segment_length = hypot(displacement.x, displacement.y);
+        const Vector2<double> start_tangent = flight_path_position_tangent(curve, right - 1,
+                                                                           segment_length);
+        const Vector2<double> end_tangent = flight_path_position_tangent(curve, right,
+                                                                         segment_length);
+        // The spatial curve is timing-independent; a monotone time warp matches
+        // traversal speed at flythrough joins without reshaping the curve.
+        const double u = h01
+            + flight_path_position_warp_slope(curve, right - 1, start_tangent, interval) * h10
+            + flight_path_position_warp_slope(curve, right, end_tangent, interval) * h11;
+        const double u2 = u * u;
+        const double u3 = u2 * u;
+        const double p10 = u3 - 2.0 * u2 + u;
+        const double p01 = -2.0 * u3 + 3.0 * u2;
+        const double p11 = u3 - u2;
+        auto offset=displacement*p01 + start_tangent*p10 + end_tangent*p11;
+        if (a.frame_id!=b.frame_id) {
+            result->transient=true;
+            result->sampled_origin=a.center;
+            result->sampled_level=curve.world->frames[a.frame_id].level;
+            result->center={InfiniteCanvas::bounded(offset.x),InfiniteCanvas::bounded(offset.y)};
+        } else {
+            result->center.x=a.center.x+i64(llround(offset.x));
+            result->center.y=a.center.y+i64(llround(offset.y));
+        }
+        double local_log=log_scale-(curve.world ? curve.world->frames[a.frame_id].level*log(4096.0) : 0);
+        result->scale=clamp(i64(llround(exp(local_log))),milton_min_scale(milton),milton_max_scale(milton));
+    }
     const double b_angle = a.angle + flight_path_angle_delta(a.angle, b.angle);
     result->angle = (f32)(h00 * a.angle + h01 * b_angle
-                          + flight_path_angle_slope(keyframes, right - 1) * interval * h10
-                          + flight_path_angle_slope(keyframes, right) * interval * h11);
+                          + flight_path_angle_slope(curve, right - 1) * interval * h10
+                          + flight_path_angle_slope(curve, right) * interval * h11);
     result->flipped = t < 0.5 ? a.flipped : b.flipped;
     result->flythrough = t < 0.5 ? a.flythrough : b.flythrough;
-    result->scene = t < 0.5 ? a.scene : b.scene;
+    result->stop = t < 0.5 ? a.stop : b.stop;
     return true;
 }
 

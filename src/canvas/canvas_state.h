@@ -48,7 +48,7 @@ struct FlightPathKeyframe
     f32 angle;
     b32 flipped;
     b32 flythrough;
-    b32 scene;
+    b32 stop; // A Scene has both mode flags clear.
     u32 frame_id;
     // Interpolated samples can use a finer origin without allocating a frame.
     bool transient;

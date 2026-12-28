@@ -417,7 +417,7 @@ test_save_load()
                  && loaded_milton.canvas->flight_path[1].angle == 1.5f
                  && loaded_milton.canvas->flight_path[1].flipped == 1
                  && loaded_milton.canvas->flight_path[1].flythrough == 1
-                 && loaded_milton.canvas->flight_path[0].scene == 1) );
+                 && loaded_milton.canvas->flight_path[0].stop == 1) );
     EXPECT_TRUE( loaded_milton.flight_path->duration == 12.5
                  && loaded_milton.flight_path->loop
                  && !loaded_milton.flight_path->playing
@@ -474,11 +474,84 @@ test_flight_path()
     reset(&canvas.flight_path);
     push(&canvas.flight_path, FlightPathKeyframe{0.0, {0, 0}, 100, 0.0f, 0, 0, 0});
     push(&canvas.flight_path, FlightPathKeyframe{10.0, {1000, 500}, 100, 0.0f, 0, 0, 1});
-    check(milton_flight_path_sample(&milton, 5.0, &sample)
-          && sample.center == v2l{0, 0}
-          && milton_flight_path_sample(&milton, 10.0, &sample)
-          && sample.center == v2l{1000, 500},
-          "scene keyframes hold until their timestamp and then snap");
+    push(&canvas.flight_path, FlightPathKeyframe{14.0, {-400, 80}, 200, 0.5f, 1, 1});
+    push(&canvas.flight_path, FlightPathKeyframe{16.0, {400, 80}, 400, 1.0f});
+    check(milton_flight_path_sample(&milton, 5.0, &sample) && sample.center == v2l{500,250}
+          && milton_flight_path_sample(&milton, 9.99, &sample) && sample.center == v2l{1000,500}
+          && milton_flight_path_sample(&milton, 13.999, &sample) && sample.center == v2l{1000,500}
+          && sample.scale==100 && !sample.flipped && sample.angle==0
+          && milton_flight_path_sample(&milton, 14, &sample) && sample.center == v2l{-400,80}
+          && sample.scale==200 && sample.flipped && sample.angle==0.5f,
+          "Stop eases in and holds the full camera until the next timestamp");
+    check(milton_flight_path_sample(&milton,14.01,&sample) && sample.center==v2l{-396,80}
+          && sample.angle>0.502f,"a cut does not steer the following flythrough");
+    {
+        InfiniteCanvas world;
+        MiltonPersist persist{};
+        persist.coordinate_resolution=MLT_RESOLUTION_DEEP;
+        milton.persist=&persist;
+        canvas.infinite=&world;
+        auto detail=world.intern({{},-1});
+        reset(&canvas.flight_path);
+        push(&canvas.flight_path,FlightPathKeyframe{0,{},8192,0});
+        push(&canvas.flight_path,FlightPathKeyframe{2,{4096000000LL,0},1048576,0.4f,0,1,0,detail});
+        push(&canvas.flight_path,FlightPathKeyframe{5,{4096000000LL,4096000000LL},131072,1.0f,0,0,0,detail});
+        FlightPathKeyframe left{},join{},right{};
+        v2l l{},r{};
+        double ls=0,rs=0;
+        world.current=detail;
+        check(milton_flight_path_sample(&milton,1.998,&left) && left.transient
+              && milton_flight_path_sample(&milton,2,&join) && !join.transient
+              && milton_flight_path_sample(&milton,2.002,&right)
+              && flight_local_view(&canvas,left,&l,&ls) && flight_local_view(&canvas,right,&r,&rs)
+              && join.center==canvas.flight_path[1].center && join.frame_id==detail
+              && l.y<0 && r.x>join.center.x && join.center.x-l.x>100000
+              && fabs(double(r.x-join.center.x)/(join.center.x-l.x)-1)<0.08
+              && fabs(double(r.y)/-l.y-1)<0.08
+              && ls>join.scale && rs<join.scale && fabs(log(ls/join.scale)/log(join.scale/rs)-1)<0.08
+              && left.angle<0.3997f && right.angle>0.4003f,
+              "flythrough crosses grids on a curve with continuous pan, zoom and rotation");
+        if (!passed) fprintf(stderr,"Cross-frame offsets %lld %lld / %lld %lld, scales %.2f %.2f, angles %.6f %.6f\n",
+                             (long long)(l.x-join.center.x),(long long)l.y,(long long)(r.x-join.center.x),
+                             (long long)r.y,ls,rs,left.angle,right.angle);
+        // Moving the last camera into its own origin must not introduce
+        // a pause when both sides of a join cross a frame boundary.
+        auto unshifted=r;
+        auto& last=canvas.flight_path[2];
+        auto origin=world.frames[detail].at({last.center.x,last.center.y});
+        last.frame_id=world.intern({origin,-1});
+        last.center={};
+        check(milton_flight_path_sample(&milton,2.002,&right) && right.transient
+              && flight_local_view(&canvas,right,&r,&rs) && r==unshifted && r.x>join.center.x && r.y>0
+              && fabs(double(r.x-join.center.x)/(join.center.x-l.x)-1)<0.08
+              && fabs(double(r.y)/-l.y-1)<0.08,
+              "consecutive precision changes preserve the direction and speed of a flythrough");
+        canvas.flight_path[1].flythrough=false;
+        check(milton_flight_path_sample(&milton,1.998,&left)
+              && milton_flight_path_sample(&milton,2.002,&right)
+              && fabs(left.angle-0.4)<0.00001 && fabs(right.angle-0.4)<0.00001,
+              "Scene eases on both sides of a precision boundary");
+        canvas.flight_path[0].stop=true;
+        check(milton_flight_path_sample(&milton,1.999,&left) && !left.transient && !left.frame_id
+              && milton_flight_path_sample(&milton,2,&right) && right.frame_id==detail,
+              "Stop holds across grids until the cut");
+        // A zoom spanning more than the exponent range of double keeps
+        // the pivot exact in both directions and never interns samples.
+        auto far_frame=world.intern({origin,-200});
+        reset(&canvas.flight_path);
+        push(&canvas.flight_path,FlightPathKeyframe{0,{},65536,0,0,0,0,detail});
+        push(&canvas.flight_path,FlightPathKeyframe{2,{},65536,0,0,0,0,far_frame});
+        push(&canvas.flight_path,FlightPathKeyframe{4,{},65536,0,0,0,0,detail});
+        canvas.flight_path[0].center=canvas.flight_path[2].center={4096000000LL,4096000000LL};
+        auto frames=world.frames.size();
+        check(milton_flight_path_sample(&milton,1,&left) && milton_flight_path_sample(&milton,3,&right)
+              && left.transient && right.transient && left.center==v2l{} && right.center==v2l{}
+              && left.sampled_level==right.sampled_level && left.scale==right.scale
+              && left.sampled_level< -90 && left.sampled_level> -110 && world.frames.size()==frames,
+              "extreme frame gaps preserve the zoom pivot in both directions");
+        canvas.infinite=nullptr;
+        milton.persist=nullptr;
+    }
     reset(&canvas.flight_path);
     push(&canvas.flight_path, FlightPathKeyframe{0.0, {0, 0}, 100, 0.0f, 0, 0});
     push(&canvas.flight_path, FlightPathKeyframe{5.0, {10000, 0}, 100, 0.0f, 0, 1});
