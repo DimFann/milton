@@ -300,9 +300,9 @@ opt_store_piece(OptLayer* plan, i32 index, Stroke* original, CutPoints* points)
     points->n = 0;
 }
 
-// Preserve the original sampling grid when trimming hidden ends. Keep the
-// shared endpoint of the first and last surviving segments. Splitting an
-// interior run could composite a translucent self-intersection twice.
+// Interior runs may only be split when the two remaining swept paths
+// have disjoint footprints. Otherwise a translucent self-intersection
+// would be composited twice. Include filter and antialias margins.
 static void
 opt_projected_paint(Milton* m,OptLayer* plan,i64 index)
 {
@@ -326,18 +326,54 @@ opt_projected_paint(Milton* m,OptLayer* plan,i64 index)
     int first=0,last=paint->num_points-1;
     while (first<last && hidden[first]) ++first;
     while (last>first && hidden[last-1]) --last;
-    if (first==last || (!first && last==paint->num_points-1)) return;
+    if (first==last || std::find(hidden.begin(),hidden.end(),u8(1))==hidden.end()) return;
     auto* src=world.lookup(paint->points,paint->num_points,paint->brush.radius);
     const auto* samples=src ? src->original.data() : paint->points;
-    CutPoints keep{};
-    for (int i=first;i<=last;++i)
-        cut_points_push(&keep,samples[i],paint->pressures[i],paint->angles ? paint->angles[i] : 0);
-    opt_store_piece(plan,i32(index),paint,&keep);
-    free(keep.p); free(keep.q); free(keep.angle);
-    auto& piece=plan->pieces[plan->pieces.count-1];
-    piece.source_frame=src ? src->frame : world.current;
-    piece.stroke.large_dab=nullptr;
-    if (src) piece.stroke.brush.radius=src->radius;
+    u32 frame=src ? src->frame : world.current;
+    i64 radius=src ? src->radius : paint->brush.radius;
+    auto store=[&](int begin,int end) {
+        CutPoints keep{};
+        for (int i=begin;i<=end;++i)
+            cut_points_push(&keep,samples[i],paint->pressures[i],paint->angles ? paint->angles[i] : 0);
+        opt_store_piece(plan,i32(index),paint,&keep);
+        free(keep.p); free(keep.q); free(keep.angle);
+        auto& piece=plan->pieces[plan->pieces.count-1];
+        piece.source_frame=frame;
+        piece.stroke.large_dab=nullptr;
+        piece.stroke.brush.radius=radius;
+    };
+    const double padding=2.*radius+2.*margin*InfiniteCanvas::factor(
+        world.frames[world.current].level,world.frames[frame].level);
+    auto disjoint=[&](Rect a,Rect b) {
+        auto separated=[&](i64 l,i64 r) { return canvas_coordinate_difference(l,r)>padding+8192.; };
+        return separated(a.left,b.right) || separated(b.left,a.right) ||
+               separated(a.top,b.bottom) || separated(b.top,a.bottom);
+    };
+    auto extend=[](Rect& bounds,v2l p) {
+        bounds.left=min(bounds.left,p.x); bounds.right=max(bounds.right,p.x);
+        bounds.top=min(bounds.top,p.y); bounds.bottom=max(bounds.bottom,p.y);
+    };
+    std::vector<Rect> suffix(last+1);
+    Rect box=rect_without_size();
+    for (int i=last;i>=first;--i) { extend(box,samples[i]); suffix[i]=box; }
+    int begin=first;
+    box=rect_without_size();
+    for (int i=first;i<last;++i) {
+        extend(box,samples[i]);
+        if (!hidden[i]) continue;
+        int next=i+1;
+        while (next<last && hidden[next]) ++next;
+        if (disjoint(box,suffix[next])) {
+            store(begin,i);
+            begin=next;
+            box=rect_without_size();
+        } else {
+            for (int k=i+1;k<next;++k) extend(box,samples[k]);
+        }
+        i=next-1;
+    }
+    if (!begin && last==paint->num_points-1) return;
+    store(begin,last);
     plan->dead[index]=2;
     ++g_opt.cut_strokes;
 }

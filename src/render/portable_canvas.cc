@@ -204,6 +204,8 @@ struct PortableCanvas {
                     e = {};
                     return;
                 }
+                value->scaled_path=master.large_dab && stroke.points!=master.points &&
+                                   !master.large_dab->replay.empty();
                 if (stroke.mask) {
                     auto box=value->bounds;
                     box.low.x=max(box.low.x,mask_bounds.left);
@@ -505,8 +507,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         && cost<=64*1024*1024 && !presenter.opening && !r->moving && !liquefy;
     auto& overview=state.overview;
     bool allow_overview=enabled && r->navigation_cache_budget>=2*PortableOverview::capacity
-        && !r->preview_background && !m->working_stroke.num_points
-        && !(r->flags & RenderBackendFlags_LIQUEFY_DRAG);
+        && !r->preview_background && !(r->flags & RenderBackendFlags_LIQUEFY_DRAG);
     if (!allow_overview) overview.clear();
     u64 navigation_budget=r->navigation_cache_budget-(allow_overview ? PortableOverview::capacity : 0);
     u64 budget=navigation_budget;
@@ -653,7 +654,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         // The presentation texture is independent of the worker's storage.
         overview.project(view);
         for (const auto& image : state.navigation.images)
-            if (image->background==bg && PortableHistory::same_scene(image->frame,scene))
+            if (image->background==bg && PortableHistory::unaffected(image->frame,scene))
                 PortableHistory::project(image->frame,image->texture,view);
         if (margin.image) for (int i=0;i<4;++i) {
             const auto& a=margin.image->areas[i];
@@ -785,7 +786,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         r->moving_visible=true;
     } else if (state.piece) portable_clear_selection(r);
     if (enabled && stable && state.gpu && !intermediate && !(r->flags & RenderBackendFlags_LIQUEFY_DRAG)) {
-        if (allow_overview)
+        if (allow_overview && !m->working_stroke.num_points)
             overview.idle(m,frame,bg,changed || full || !state.stable,r->portable_precision);
         margin.idle(m,state.compute,frame,bg,changed || full || !state.stable,pad);
         if (margin.job) state.navigation.trim(navigation_budget-cost);

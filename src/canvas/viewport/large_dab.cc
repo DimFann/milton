@@ -13,6 +13,25 @@ struct LargeDab {
     bool crossing = false;
     float opacity = 1;
 
+    // Preserve relative distances, tip spacing and sample order when
+    // project() would clamp the centerline and radius independently.
+    // The normal GPU path still applies pressure, hardness and buildup.
+    std::vector<v2l> replay;
+    i64 replay_radius=0;
+    void rescale(const std::vector<v2l>& points,i64 r,const Frame& source,const Frame& target) {
+        crossing=false;
+        replay_radius=i64(1)<<48;
+        double scale=double(replay_radius)/r;
+        auto coordinate=[&](const Axis& value) {
+            return i64(llround(clamp(value.relative(source.level)*scale,-0x1p60,0x1p60)));
+        };
+        replay.reserve(points.size());
+        for (auto p:points) {
+            auto center=source.at({p.x,p.y});
+            replay.push_back({coordinate(center.x-target.origin.x),coordinate(center.y-target.origin.y)});
+        }
+    }
+
     void finish() {
         if (polygon.size()<3) { point.x=8*extent; return; }
         boundary = {};
@@ -290,6 +309,12 @@ static const Stroke& local_dab_geometry(const Stroke& input, Stroke& local)
         memcmp(dab->expected.data(),input.points,sizeof(v2l)*input.num_points)) return input;
     local = input;
     local.large_dab = nullptr;
+    if (!dab->replay.empty()) {
+        local.points=dab->replay.data();
+        local.brush.radius=dab->replay_radius;
+        local.bounding_rect=bounding_box_for_stroke(&local);
+        return local;
+    }
     local.points = &dab->point;
     local.num_points = 1;
     local.bristles = nullptr;

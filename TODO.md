@@ -26,39 +26,55 @@ integration is item 7 and depends on those earlier steps.
 4. [x] **Document and file format.** [MLT 21](milton_file_format.md#experimental-coordinate-frames-mlt-version-21)
    retains original samples and shared frame IDs for strokes, masks and
    cameras. Verify backups, invalid digits and save size after 128 visits.
-5. [ ] **Visible geometry.** A per-layer index groups up to 64 adjacent
+5. [x] **Visible geometry.** A per-layer index groups up to 64 adjacent
    strokes on the same grid. Skip projection when both cameras collapse
-   the whole group to the same position and radius. More general spatial
-   queries and the remaining brush cases are listed below.
+   the whole group to the same position and radius. Build spatial trees
+   on demand to query separate regions in the original drawing grids.
 6. [x] **Overview and erasing prototype.** OpenGL keeps budgeted history
    images as previews and Vulkan retains filtered overview textures.
    Exact rendering still uses fresh geometry. Both backends exercise
    masked half-opacity erasing, undo, group blur and merged layers.
-7. [ ] **Editor integration.** Selection history, transforms and perspective
+7. [x] **Editor integration.** Selection history, transforms and perspective
    presets follow the camera. Flight export restores its original frame.
-   Liquefy retains fine offsets when the original sample correspondence
-   survives. The remaining limitations below keep this opt-in.
+   Liquefy tracks inserted points through repeated subdivision. Keep the
+   feature opt-in pending the hardware and visual checks below.
 
-### Before enabling infinite zoom by default
+### Prototype checks
 
-- [ ] Extend the index to query sparse, disjoint world regions. Building
-  the index after edits still visits each stroke. GPU invalidation and
-  history maintenance also walk the document.
-- [ ] Invalidate individual affected tiles and filter margins on edits.
-  Today a scene change can discard the entire set of overview images.
+- [x] Query disjoint world regions in paint order. Liquefy uses this to
+  narrow the first search. Masks, bristles and complex tips stay eligible.
+  Index construction, history and GPU maintenance still visit the layer.
+- [x] Keep unaffected cached views across local edits. Include both old
+  and new paint bounds and downstream filter margins. The tile renderers
+  refresh affected tiles. Overview textures are invalidated individually
+  as whole images. Structural edits can still invalidate all views.
 - [x] Clip distant mask edges in homogeneous coordinates. Test giant
   rounded corners, soft single dabs, isolated hard bristles and tapered
   round caps. Measure circle chord error against the 1/256 px target.
-- [ ] Handle extreme soft and bristle paths with multiple samples,
-  changing opacity and non-isolated buildup. Check seams at every scale.
+- [x] Replay multi-sample soft and bristle paths with changing pressure
+  and non-isolated buildup through the continuous GPU stroke shaders.
+  Check matching alpha at levels -5, -6 and -1000 and after returning.
 - [x] Prove coverage across opaque eraser segments in source coordinates.
   Trim fully covered prefixes and suffixes without resampling survivors.
-- [ ] Split hidden interior runs only where doing so preserves opacity
+- [x] Split hidden interior runs only where doing so preserves opacity
   and the compositing order at self-intersections.
 - [x] Profile dense drawings and 64 widely separated grids. Exercise
   perspective save and reopen, Liquefy undo and a one-minute MJPEG.
-- [ ] Preserve source offsets when Liquefy inserts samples. Verify pinch
-  and pressure gestures on a physical tablet across frame changes.
+- [x] Preserve source offsets when Liquefy inserts samples on a coarser
+  grid. Check repeated dabs, undo, redo and exact return to fine detail.
+- [x] Exercise SDL pinch and reverse pinch in both GPU suites.
+- [x] Compare adjacent exports of a long tilted bristle path at levels
+  -4, -5, -6 and -1000. Check every pixel's alpha within one 8-bit step
+  at 1,024, 65,536 and 4,194,303 units per pixel on both backends.
+
+### Before enabling infinite zoom by default
+
+- [ ] Verify real tablet pinch and pressure across frame changes. Pinch
+  with the pen lifted, draw light and heavy passes, then reverse the
+  pinch and check the saved drawing. A live stroke blocks rebasing.
+
+Very distant endpoints in scaled paths are clamped. The GPU approximation
+can lose precision at tangencies. Original document samples stay unchanged.
 
 ### How to check the experimental editor
 
@@ -86,7 +102,7 @@ integration is item 7 and depends on those earlier steps.
    timings include different work. The step before the first crossing
    deliberately allows 700 ms for the overview to warm up.
 6. Set `MILTON_TEST_LONG_FLIGHT=1` for the two GPU suites in step 4 to
-   encode 1,440 offscreen MJPEG frames at 128 ? 128 and check the restored
+   encode 1,440 offscreen MJPEG frames at 128 x 128 and check the restored
    camera. The temporary AVI is removed at the end.
 
 ## Release notices

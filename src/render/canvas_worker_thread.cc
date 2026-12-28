@@ -727,8 +727,8 @@ canvas_worker_render(RenderBackend* r)
         bool continuing = false;
         if ( changed ) {
             ++worker->scene_revision;
-            if (!cache->rebased_preview) canvas_raster_trim(worker, 0);
             CanvasSnapshot* scene = canvas_snapshot_create(r, worker->scene);
+            if (!cache->rebased_preview) canvas_raster_edit(worker,scene);
             continuing = canvas_snapshot_continues_drawing(worker->scene, scene);
             canvas_snapshot_release(worker->scene);
             worker->scene = scene;

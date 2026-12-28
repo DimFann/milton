@@ -56,6 +56,8 @@ struct Stroke {
     // Editor contours follow the fragment centers used by the GL stencil.
     // Framework documents can also use integer pixel positions for masks.
     bool centered_mask=false;
+    // Local proxy whose large coordinates preserve brush ratios.
+    bool scaled_path=false;
 
     bool accepts(const Viewport& view,Point pixel) const {
         if (masks.empty()) return true;

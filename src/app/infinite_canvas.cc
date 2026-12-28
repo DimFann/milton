@@ -177,33 +177,60 @@ struct InfiniteCanvas {
         if (before!=live) sources[live] = std::move(s);
     }
 
-    // A coarse Liquefy drag often moves a whole cluster by one vector.
-    // Keep the hidden detail, applying only the displacement differences
-    // in source units. A subdivided path has a new sample correspondence.
+    std::map<v2l*,std::vector<double>> warp_parameters;
+
+    // Restore the displacement lost to rounding, interpolating that
+    // residual along the original segment for every inserted sample.
     void commit_warp(const Stroke& before,Stroke& after) {
-        int n=before.num_points;
-        if (!n || n!=after.num_points || before.points==after.points) return;
-        auto* source=lookup(before.points,n,before.brush.radius);
+        if (!before.num_points || before.points==after.points) return;
+        auto* source=lookup(before.points,before.num_points,before.brush.radius);
         if (!source || source->frame==current) return;
-        double scale=factor(frames[current].level,frames[source->frame].level);
-        if (scale<1) return;
-        auto delta=[&](int i) {
-            auto p=before.points[i],q=after.points[i];
-            struct Motion { double x,y; };
-            return Motion{canvas_coordinate_difference(q.x,p.x),canvas_coordinate_difference(q.y,p.y)};
+        auto& native=frames[source->frame];
+        auto& view=frames[current];
+        if (native.level>view.level) return;
+        auto& params=warp_parameters[before.points];
+        if (params.empty() ? before.num_points!=after.num_points : params.size()!=size_t(after.num_points)) return;
+        auto origin=native.origin;
+        auto shift=[&](Axis& axis,i64 p,i64 q) {
+            Axis delta;
+            delta.add(view.level,p);
+            axis.add(view.level,q);
+            axis=axis-delta;
         };
-        auto base=delta(0);
-        auto points=source->original;
-        for (int i=1;i<n;++i) {
-            auto diff=delta(i);
-            double dx=(diff.x-base.x)*scale;
-            double dy=(diff.y-base.y)*scale;
-            if (!canvas_add_integral_offset(points[i].x,dx,&points[i].x) ||
-                !canvas_add_integral_offset(points[i].y,dy,&points[i].y)) return;
+        shift(origin.x,before.points[0].x,after.points[0].x);
+        shift(origin.y,before.points[0].y,after.points[0].y);
+        Source result;
+        result.original.resize(after.num_points);
+        for (int i=0;i<after.num_points;++i) {
+            double parameter=params.empty() ? double(i) : params[i];
+            int j=int(parameter);
+            double t=parameter-j;
+            if (j<0 || j>=before.num_points || (t && j+1>=before.num_points)) return;
+            auto axis=[&](bool vertical,i64& value) {
+                auto at=[&](v2l p) { return vertical ? p.y : p.x; };
+                Axis delta;
+                delta.add(view.level,at(after.points[i]));
+                auto residual=[&](int k) {
+                    Axis exact,displayed;
+                    exact.add(native.level,at(source->original[k]));
+                    displayed.add(view.level,at(before.points[k]));
+                    return exact-displayed;
+                };
+                auto d=residual(j);
+                if (t) d=d+(residual(j+1)-d).scaled(t);
+                Axis old;
+                old.add(native.level,at(source->original[j]));
+                auto offset=delta+d-old+(vertical ? native.origin.y-origin.y : native.origin.x-origin.x);
+                return canvas_add_integral_offset(at(source->original[j]),round(offset.relative(native.level)),&value);
+            };
+            if (!axis(false,result.original[i].x) || !axis(true,result.original[i].y)) return;
         }
-        commit_transform(before.points,before.points,after.points,n,before.brush.radius,
-                         after.brush.radius,1,0,0,1,1);
-        sources[after.points].original=std::move(points);
+        result.radius=source->radius;
+        result.displayed_radius=after.brush.radius;
+        result.displayed.assign(after.points,after.points+after.num_points);
+        result.frame=intern({origin,native.level});
+        indices.clear();
+        sources[after.points]=std::move(result);
         after.large_dab=nullptr;
     }
 
@@ -284,31 +311,40 @@ struct InfiniteCanvas {
         st.large_dab = nullptr;
         bool isolated=st.bristles && st.num_points==1 && (st.flags & StrokeFlag_BRISTLE_ISOLATED)
             && !(st.flags & (StrokeFlag_DISTANCE_TO_OPACITY|StrokeFlag_PRESERVE_OPACITY));
-        if ((!st.mask || st.mask->depth < STROKE_MASK_MAX_DEPTH) && (!st.bristles || isolated) &&
+        if ((!st.mask || st.mask->depth < STROKE_MASK_MAX_DEPTH) &&
             !(st.flags & StrokeFlag_FILL) &&
-            (isolated || st.brush.shape==BrushShape_ROUND ||
+            (st.bristles || st.brush.shape==BrushShape_ROUND ||
              (st.num_points==1 && st.brush.shape==BrushShape_RECTANGLE && st.brush.shape_aspect>0)) &&
             !(st.flags & (StrokeFlag_BLUR|StrokeFlag_OPACITY_SMOOTH)) &&
             st.brush.radius >= (i64(1)<<49)) {
             double pressure = mlt::pressure_factor(st.pressures[0],st.brush.pressure_size_min,st.brush.pressure_size);
-            if (pressure*st.brush.radius < (i64(1)<<49)) return;
+            if (st.num_points==1 && pressure*st.brush.radius < (i64(1)<<49)) return;
             auto& s = sources[st.points];
             bool soft=(st.flags & StrokeFlag_DISTANCE_TO_OPACITY) && st.brush.hardness<k_max_hardness;
             bool rounded=st.brush.shape==BrushShape_RECTANGLE && st.brush.corner_radius>0;
-            if (soft || rounded) {
+            bool replay=(st.bristles && !isolated) || (st.num_points>1 && soft);
+            if (!replay && (soft || rounded)) {
                 double reach=pressure*s.radius*factor(frames[s.frame].level,frames[to].level);
                 if (st.brush.shape==BrushShape_RECTANGLE) reach*=st.brush.shape_aspect;
                 if (rounded) reach*=st.brush.corner_radius;
                 if (st.num_points!=1 || reach<0x1p78) return;
             }
             auto& dab = dabs[st.points];
+            dab.replay.clear();
             dab.opacity=1;
             dab.expected.assign(st.points,st.points+st.num_points);
             dab.radius = st.brush.radius;
-            if (isolated) {
-                if (!dab.bristle(s.original[0],s.radius,pressure,st,frames[s.frame],frames[to])) return;
-            } else if (st.num_points==1) dab.prepare(s.original[0],s.radius,pressure,st,frames[s.frame],frames[to]);
-            else if (!dab.path(s.original,s.radius,st,frames[s.frame],frames[to])) return;
+            if (!replay) {
+                auto& a=frames[s.frame];
+                auto& b=frames[to];
+                if (isolated) replay=!dab.bristle(s.original[0],s.radius,pressure,st,a,b);
+                else if (st.num_points==1) dab.prepare(s.original[0],s.radius,pressure,st,a,b);
+                else replay=!dab.path(s.original,s.radius,st,a,b);
+            }
+            if (replay) {
+                if (s.radius*factor(frames[s.frame].level,frames[to].level)<limit) return;
+                dab.rescale(s.original,s.radius,frames[s.frame],frames[to]);
+            }
             // The derived tip intersects the document mask. The temporary
             // chain borrows its parent and is never serialized.
             if (dab.crossing && st.mask) {

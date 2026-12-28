@@ -231,6 +231,68 @@ static bool test_mask_fill(SDL_Window* window)
         check(canvas_enter_frame(m,world->intern({{},-1000})) && snapshot() &&
               abs(alpha_at(64)-91)<=1,"extreme soft center opacity");
     }
+    if (world) {
+        check(canvas_enter_frame(m,0),"return to author pressure path");
+        soft->num_points=2;
+        soft->points=arena_alloc_array(&m->canvas->arena,2,v2l);
+        soft->points[0]={-32768,8192};
+        soft->points[1]={32768,8192};
+        soft->pressures=arena_alloc_array(&m->canvas->arena,2,f32);
+        soft->pressures[0]=.5f;
+        soft->pressures[1]=1;
+        soft->flags|=StrokeFlag_PRESSURE_TO_OPACITY;
+        soft->brush.pressure_size=0;
+        list_refresh_bounds(m->canvas->working_layer);
+        for (bool bristles:{false,true}) {
+            if (bristles) {
+                auto* tips=arena_alloc_elem(&m->canvas->arena,SpeckleMap);
+                *tips={2,{{0,-500,500},{0,-500,500}}};
+                soft->bristles=tips;
+                soft->flags=StrokeFlag_PRESSURE_TO_OPACITY;
+            }
+            int center=0;
+            for (int level:{-5,-6,-1000,-5}) {
+                check(canvas_enter_frame(m,world->intern({{},level})) && snapshot(),"large brush replay");
+                int alpha=alpha_at(64);
+                check(abs(alpha-(bristles ? 239 : 79))<=1,"pressure and overlapping tip opacity");
+                if (!center) center=alpha;
+                check(alpha>0 && alpha<255 && abs(alpha-center)<=1 && abs(alpha_at(20)-center)<=1 &&
+                      abs(alpha_at(108)-center)<=1,"stable extreme pressure path");
+            }
+            check(canvas_enter_frame(m,0),"pressure path return");
+        }
+        // Reconstruct one view from two independently panned exports.
+        // Use varying tilt and a long segment across the frame origin.
+        auto* tilted=arena_alloc_elem(&m->canvas->arena,SpeckleMap);
+        *tilted={2,{{0,0,900,800,30},{0,0,900,800,-30}}};
+        soft->bristles=tilted;
+        soft->angles=arena_alloc_array(&m->canvas->arena,2,f32);
+        soft->angles[0]=-.3f;
+        soft->angles[1]=.3f;
+        soft->points[0].x=-1048576;
+        soft->points[1].x=1048576;
+        list_refresh_bounds(m->canvas->working_layer);
+        for (int level:{-4,-5,-6,-1000}) {
+            check(canvas_enter_frame(m,world->intern({{},level})),"tilted path frame");
+            for (i64 scale:{1024,65536,4194303}) {
+                view.scale=scale;
+                view.pan_center={};
+                check(snapshot() && alpha_at(64)>0,"tilted bristle coverage");
+                reference=pixels;
+                int worst=0;
+                for (int shift:{-32,32}) {
+                    view.pan_center.x=shift*scale;
+                    check(snapshot(),"adjacent bristle export");
+                    for (int y=0;y<128;++y) for (int x=32;x<96;++x) {
+                        auto k=4*(128*y+x)+3;
+                        worst=max(worst,abs(int(pixels[k])-reference[k+4*shift]));
+                    }
+                }
+                view.pan_center={};
+                check(worst<=1,"tilted path seam across adjacent views");
+            }
+        }
+    }
     // A wheel step crosses the precision boundary. The first presentation
     // should reuse the previous GPU image, then settle on new scene geometry.
     milton_reset_canvas_and_set_default(m);
@@ -257,7 +319,10 @@ static bool test_mask_fill(SDL_Window* window)
             SDL_Delay(2);
             tick(0);
             if (SDL_GetTicks()-start>5000) return false;
-        } while (gpu_canvas_rendering(renderer) || m->render_settings.navigation_preview);
+            // A worker can publish between tick() and the activity check.
+            // Consume that result before relying on the capture texture.
+        } while (gpu_canvas_rendering(renderer) || gpu_tile_cache_pending(renderer) ||
+                 m->render_settings.navigation_preview || (worker && !renderer->tiles->capture_ready));
         return true;
     };
     tick(0);
@@ -291,7 +356,57 @@ static bool test_mask_fill(SDL_Window* window)
     tick(-1);
     check(settle() && milton_frame_level(m->canvas)==0 && snapshot() && pixels==reference,
           "reverse wheel restores original export");
-    if (worker) gpu_stop_canvas_worker(renderer);
+    if (worker) {
+        // Two cached views, with only the first in range of a group blur.
+        CanvasWorker cache{};
+        CanvasSnapshot before{},after{};
+        CanvasSnapshotLayer old{},next{};
+        CanvasSnapshotStroke paint{};
+        paint.data.bounding_rect.left=paint.data.bounding_rect.right=74*view.scale;
+        paint.key.bounds=paint.data.bounding_rect;
+        ReplayCacheEffect blur{LayerEffectType_BLUR,1,i32(view.scale),4};
+        push(&old.group_effects,blur);
+        push(&next.group_effects,blur);
+        push(&next.strokes,&paint);
+        push(&before.layers,old);
+        push(&after.layers,next);
+        cache.scene=&before;
+        CanvasRasterPreview image{};
+        image.view=view;
+        image.view.pan_center={};
+        push(&cache.history,image);
+        image.view.pan_center.x=1000*view.scale;
+        push(&cache.history,image);
+        auto bytes=canvas_raster_bytes(view,gl::color_texture_bytes_per_pixel(cache.color_format));
+        cache.history_bytes=bytes*2;
+        canvas_raster_edit(&cache,&after);
+        check(cache.history.count==1 && cache.history_bytes==bytes &&
+              cache.history[0].view.pan_center.x==image.view.pan_center.x,"GL filtered history invalidation");
+        release(&cache.history);
+        release(&next.strokes);
+        release(&old.group_effects);
+        release(&next.group_effects);
+        release(&before.layers);
+        release(&after.layers);
+        gpu_stop_canvas_worker(renderer);
+    }
+    auto* previous=ImGui::GetCurrentContext();
+    auto* input=ImGui::CreateContext();
+    ImGui::SetCurrentContext(input);
+    platform.window_id=SDL_GetWindowID(window);
+    platform.pointer={64,64};
+    SDL_Event pinch{};
+    pinch.type=SDL_EVENT_PINCH_UPDATE;
+    pinch.pinch.scale=2;
+    check(SDL_PushEvent(&pinch),"queue pinch");
+    sdl_event_loop(m,&platform);
+    check(milton_frame_level(m->canvas)==-1,"pinch enters fine frame");
+    pinch.pinch.scale=.5f;
+    check(SDL_PushEvent(&pinch),"queue reverse pinch");
+    sdl_event_loop(m,&platform);
+    check(milton_frame_level(m->canvas)==0 && snapshot() && pixels==reference,"reverse pinch restores ink");
+    ImGui::DestroyContext(input);
+    ImGui::SetCurrentContext(previous);
     milton_reset_canvas(m);
     gpu_free_strokes(m->renderer,m->canvas);
     gpu_release_data(m->renderer);

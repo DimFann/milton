@@ -32,6 +32,27 @@ struct PortableHistory {
             && mlt::raster::changes(*frame.source.scene,*scene.scene,ignored);
     }
 
+    // Compare the actual padded footprint in the cached camera. A new
+    // filter may increase the dependency radius, a removed one decrease it.
+    static bool unaffected(const mlt::Frame& frame,const mlt::Snapshot& scene) {
+        if (frame.source.scene==scene.scene) return true;
+        mlt::Bounds dirty;
+        if (!frame.source.scene || !mlt::raster::changes(*frame.source.scene,*scene.scene,dirty)) return false;
+        if (dirty.low.x>dirty.high.x) return true;
+        constexpr int limit=1000000;
+        int pad=max(mlt::raster::padding(*frame.source.scene,frame.view,limit),
+                    mlt::raster::padding(*scene.scene,frame.view,limit));
+        if (pad>=limit) return false;
+        pad+=2;
+        mlt::Bounds region{{INT64_MAX,INT64_MAX},{INT64_MIN,INT64_MIN}};
+        for (int x:{-pad,frame.width+pad}) for (int y:{-pad,frame.height+pad}) {
+            mlt::Point p;
+            if (!frame.view.to_canvas({x,y},p)) return false;
+            region.extend(p);
+        }
+        return !region.overlaps(dirty);
+    }
+
     // Changing the wheel pivot rebases the same image around another
     // canvas point. Accept only an exactly identical pixel transform.
     static bool same_pixels(const mlt::Frame& frame,const mlt::Viewport& view,int w,int h) {
@@ -46,10 +67,11 @@ struct PortableHistory {
     std::unique_ptr<Image> take(const mlt::Snapshot& scene,const mlt::Viewport& view,v3f bg,int w,int h) {
         for (size_t i=images.size();i>0;--i) {
             const auto& image = *images[i-1];
-            if (image.background!=bg || !same_pixels(image.frame,view,w,h) || !same_scene(image.frame,scene)) continue;
+            if (image.background!=bg || !same_pixels(image.frame,view,w,h) || !unaffected(image.frame,scene)) continue;
             bytes -= image.bytes();
             auto found = std::move(images[i-1]);
             images.erase(images.begin()+i-1);
+            found->frame.source=scene;
             found->frame.view=view;
             ++hits;
             return found;

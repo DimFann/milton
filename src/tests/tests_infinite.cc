@@ -146,6 +146,26 @@ static bool test_infinite_document()
         layer::layer_push_stroke(m.canvas->working_layer,st);
         push(&m.canvas->history, HistoryElement{HistoryElement_STROKE_ADD,st.layer_id});
     };
+    {
+        auto before=std::make_shared<mlt::Scene>();
+        before->layers.front().blur=64;
+        auto after=std::make_shared<mlt::Scene>(*before);
+        auto paint=std::make_shared<mlt::Stroke>();
+        after->strokes.push_back(paint);
+        mlt::Frame frame{};
+        frame.width=frame.height=128;
+        frame.source={before,0,before};
+        frame.view.units_per_pixel=1;
+        frame.view.anchor={64,64};
+        frame.view.rotation=.25;
+        frame.view.mirrored=true;
+        paint->bounds={{4000,0},{4010,10}};
+        check(PortableHistory::unaffected(frame,{after,1,after}),"retain disjoint filtered view");
+        paint->bounds={{90,0},{100,10}};
+        check(!PortableHistory::unaffected(frame,{after,1,after}),"blur reaches rotated view");
+        frame.source={after,1,after};
+        check(!PortableHistory::unaffected(frame,{before,2,before}),"invalidate old footprint");
+    }
     // A long capsule grazes the origin. Its two endpoints are thousands
     // of scale levels outside the view, yet the middle crosses this tile.
     {
@@ -285,6 +305,7 @@ static bool test_infinite_document()
         for (int i=0;i<count;++i) {
             Stroke st{};
             st.brush=default_brush();
+            st.brush.radius=1;
             st.num_points=samples;
             st.pressures=pressures.data();
             st.points=dense.data()+i*samples;
@@ -300,6 +321,22 @@ static bool test_infinite_document()
         };
         double cold=project(0,a),warm=project(a,b);
         check(index.skipped==count,"collapsed blocks skip projection");
+        auto region=[](i64 i) {
+            Rect box{};
+            box.left=box.right=i*123;
+            box.top=box.bottom=-i*457;
+            return box;
+        };
+        auto hits=index.query(world,0,{region(4012),region(8),region(8)});
+        check(hits==std::vector<i64>{8,4012},"disjoint world query ordered without duplicates");
+        auto query_start=SDL_GetTicksNS();
+        for (int i=0;i<1000;++i) hits=index.query(world,0,{region(i),region(count-1-i)});
+        double query_ms=(SDL_GetTicksNS()-query_start)*1e-6;
+        size_t spatial=index.always.capacity()*sizeof(i64);
+        for (auto& pair:index.trees)
+            spatial+=pair.second.nodes.capacity()*sizeof(FrameIndex::Node)+
+                     pair.second.entries.capacity()*sizeof(FrameIndex::Entry);
+        fprintf(stdout,"1000 two-region queries %.2f ms, spatial buffers %zu bytes\n",query_ms,spatial);
         auto bytes=index.blocks.capacity()*sizeof(FrameIndex::Block)+index.buffers.capacity()*sizeof(void*);
         fprintf(stdout,"Dense %d strokes x %d samples cold %.2f ms warm %.2f ms, index %zu bytes, frame %zu bytes, source %zu bytes plus samples and ranges\n",
                 count,samples,cold,warm,bytes,sizeof(InfiniteCanvas::Frame),sizeof(InfiniteCanvas::Source));
@@ -534,6 +571,67 @@ static bool test_infinite_document()
         check(ink->points[0]==v2l{41050,23} && ink->points[1]==v2l{41051,-18},
               "liquefy keeps subpixel offsets");
         check(selection_undo_op(&m) && ink->points[0]==v2l{90,23},"undo liquefy in source frame");
+    }
+    if (passed) {
+        milton_reset_canvas_and_set_default(&m);
+        m.canvas->infinite_requested=true;
+        m.view->pan_center={};
+        add(-200*4096+11);
+        auto* layer=m.canvas->working_layer;
+        auto* ink=get(&layer->strokes,0);
+        ink->mask=nullptr;
+        ink->points[1]={200*4096+11,23};
+        list_refresh_bounds(layer);
+        check(canvas_normalize_zoom(&m,4194304),"overview before inserting samples");
+        LiquefyIndex edits;
+        std::vector<LiquefySample> samples;
+        m.selection->liquefy_layer_id=layer->id;
+        check(liquefy_batch(&m,layer,{{{0,0},0,10},{{0,0},0,4}},120,edits,samples) && liquefy_finish(&m),
+              "multi-dab coarse drag");
+        std::vector<v2l> display(ink->points,ink->points+ink->num_points);
+        check(display.size()>2 && canvas_enter_frame(&m,0),"insert samples in coarse view");
+        for (int i=0;i<ink->num_points;++i)
+            check(ink->points[i]==v2l{display[i].x*4096+11,display[i].y*4096+23},"interpolate hidden offsets");
+        check(selection_undo_op(&m) && ink->num_points==2 && ink->points[1].x==200*4096+11,
+              "undo inserted samples");
+        check(selection_redo_op(&m) && ink->num_points==int(display.size()),"redo inserted samples");
+    }
+    for (bool loop : {false,true}) {
+        milton_reset_canvas_and_set_default(&m);
+        m.canvas->infinite_requested=true;
+        m.view->pan_center={};
+        add(0);
+        auto* layer=m.canvas->working_layer;
+        auto* line=get(&layer->strokes,0);
+        line->mask=nullptr;
+        line->brush.alpha=.5f;
+        line->num_points=4;
+        line->points=arena_alloc_array(&m.canvas->arena,4,v2l);
+        line->pressures=arena_alloc_array(&m.canvas->arena,4,f32);
+        i64 outer=(i64(1)<<57)+19, inner=(i64(1)<<54)+11;
+        int j=0;
+        for (auto x : {-outer,-inner,inner,loop ? -outer : outer}) {
+            line->points[j]={x,17};
+            line->pressures[j++]=1;
+        }
+        list_refresh_bounds(layer);
+        check(canvas_normalize_zoom(&m,4194304),"overview before interior cut");
+        add(0);
+        auto* cutter=get(&layer->strokes,1);
+        cutter->mask=nullptr;
+        cutter->flags=StrokeFlag_ERASER;
+        cutter->brush.radius=i64(1)<<44;
+        cutter->brush.alpha=1;
+        list_refresh_bounds(layer);
+        g_opt.scope=OptScope_CANVAS;
+        g_opt.phase=2;
+        for (int i=0;i<100 && g_opt.phase==2;++i) opt_step(&m);
+        check(g_opt.phase==3 && layer->strokes.count==(loop ? 2 : 3),"only split disjoint paint");
+        opt_free(&g_opt);
+        check(canvas_enter_frame(&m,0),"return from interior cut");
+        if (!loop && layer->strokes.count==3)
+            check(get(&layer->strokes,0)->points[1].x==-inner &&
+                  get(&layer->strokes,1)->points[0].x==inner,"cut keeps native endpoints");
     }
     milton_reset_canvas(&m);
 #if MILTON_SAVE_ASYNC

@@ -9,7 +9,11 @@ static std::uint32_t framework_rgba(float r, float g, float b, float a)
 static bool framework_stroke(mlt::Stroke& out, const Stroke& s)
 {
     Stroke local{};
-    if ((s.large_dab || (s.mask && s.mask->render_clip)) && &local_dab_geometry(s,local)==&local) return framework_stroke(out,local);
+    if ((s.large_dab || (s.mask && s.mask->render_clip)) && &local_dab_geometry(s,local)==&local) {
+        if (!framework_stroke(out,local)) return false;
+        out.scaled_path=s.large_dab && !s.large_dab->replay.empty();
+        return true;
+    }
     if (s.num_points <= 0) return false;
     const auto& brush = s.brush;
     mlt::Brush b;

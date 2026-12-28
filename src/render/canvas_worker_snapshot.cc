@@ -547,6 +547,82 @@ canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
 }
 
 static bool
+canvas_same_layout(CanvasSnapshotLayer& old,CanvasSnapshotLayer& next)
+{
+    if ( old.source != next.source || old.id != next.id || old.flags != next.flags
+         || old.alpha != next.alpha || old.effects.count != next.effects.count
+         || old.groups.count != next.groups.count || old.group_effects.count != next.group_effects.count ) { return false; }
+    for ( i64 j = 0; j < old.effects.count; ++j ) {
+        if ( memcmp(&old.effects[j], &next.effects[j], sizeof(ReplayCacheEffect)) != 0 ) { return false; }
+    }
+    for ( i64 j = 0; j < old.groups.count; ++j ) {
+        const CanvasSnapshotLayer::Group& a = old.groups[j];
+        const CanvasSnapshotLayer::Group& b = next.groups[j];
+        if ( a.id != b.id || a.span != b.span || a.alpha != b.alpha
+             || a.first_effect != b.first_effect || a.effect_count != b.effect_count ) { return false; }
+    }
+    for ( i64 j = 0; j < old.group_effects.count; ++j ) {
+        if ( memcmp(&old.group_effects[j], &next.group_effects[j], sizeof(ReplayCacheEffect)) != 0 ) { return false; }
+    }
+    return true;
+}
+
+// History images are immutable. Keep only those outside both the old
+// and new paint footprints, including downstream sampling dependencies.
+static void
+canvas_raster_edit(CanvasWorker* worker,CanvasSnapshot* next)
+{
+    if (!worker->history.count) return;
+    auto* old=worker->scene;
+    if (!old || old->layers.count!=next->layers.count) return canvas_raster_trim(worker,0);
+    Rect dirty=rect_without_size();
+    double units=0,pixels=4;
+    auto include=[&](CanvasSnapshotStroke* item,bool changed) {
+        if (!item) return;
+        auto& st=item->data;
+        if (changed) {
+            auto bounds=sel_paint_box(&st);
+            if (st.bristles) bounds=rect_enlarge(bounds,st.brush.radius);
+            dirty=rect_union(dirty,rect_union(bounds,item->key.bounds));
+        }
+        if (st.flags & (StrokeFlag_BLUR|StrokeFlag_OPACITY_SMOOTH|StrokeFlag_SPECTRAL_BLUR)) {
+            units+=double(st.brush.radius);
+            pixels+=5;
+        }
+    };
+    include(old->working,true);
+    include(next->working,true);
+    for (i64 i=0;i<old->layers.count;++i) {
+        auto& a=old->layers[i];
+        auto& b=next->layers[i];
+        if (!canvas_same_layout(a,b)) return canvas_raster_trim(worker,0);
+        for (auto* effects:{&a.effects,&a.group_effects}) for (auto& fx:*effects) {
+            if (fx.enabled && fx.type==LayerEffectType_BLUR) {
+                units+=3.*fx.kernel*fx.scale;
+                pixels+=3;
+            }
+        }
+        for (i64 j=0;j<max(a.strokes.count,b.strokes.count);++j) {
+            auto* before=j<a.strokes.count ? a.strokes[j] : nullptr;
+            auto* after=j<b.strokes.count ? b.strokes[j] : nullptr;
+            include(before,before!=after);
+            if (before!=after) include(after,true);
+        }
+    }
+    for (i64 i=worker->history.count;i-->0;) {
+        auto& view=worker->history[i].view;
+        double border=pixels+ceil(units/view.scale);
+        if (!(border<1000000)) return canvas_raster_trim(worker,0);
+        int pad=int(border);
+        Rect box{};
+        if (!try_raster_to_canvas_bounding_rect(&view,-pad,-pad,view.screen_size.x+2*pad,
+                view.screen_size.y+2*pad,view.scale,&box) ||
+            (box.left<=dirty.right && box.right>=dirty.left &&
+             box.top<=dirty.bottom && box.bottom>=dirty.top)) canvas_raster_remove(worker,i);
+    }
+}
+
+static bool
 canvas_snapshot_continues_drawing(CanvasSnapshot* previous, CanvasSnapshot* scene)
 {
     if ( !previous || previous->layers.count != scene->layers.count ) { return false; }
@@ -554,22 +630,7 @@ canvas_snapshot_continues_drawing(CanvasSnapshot* previous, CanvasSnapshot* scen
     for ( i64 i = 0; i < scene->layers.count; ++i ) {
         CanvasSnapshotLayer& old = previous->layers[i];
         CanvasSnapshotLayer& next = scene->layers[i];
-        if ( old.source != next.source || old.id != next.id || old.flags != next.flags
-             || old.alpha != next.alpha || old.effects.count != next.effects.count
-             || old.groups.count != next.groups.count || old.group_effects.count != next.group_effects.count
-             || next.strokes.count < old.strokes.count ) { return false; }
-        for ( i64 j = 0; j < old.effects.count; ++j ) {
-            if ( memcmp(&old.effects[j], &next.effects[j], sizeof(ReplayCacheEffect)) != 0 ) { return false; }
-        }
-        for ( i64 j = 0; j < old.groups.count; ++j ) {
-            const CanvasSnapshotLayer::Group& a = old.groups[j];
-            const CanvasSnapshotLayer::Group& b = next.groups[j];
-            if ( a.id != b.id || a.span != b.span || a.alpha != b.alpha
-                 || a.first_effect != b.first_effect || a.effect_count != b.effect_count ) { return false; }
-        }
-        for ( i64 j = 0; j < old.group_effects.count; ++j ) {
-            if ( memcmp(&old.group_effects[j], &next.group_effects[j], sizeof(ReplayCacheEffect)) != 0 ) { return false; }
-        }
+        if (!canvas_same_layout(old,next) || next.strokes.count<old.strokes.count) return false;
         for ( i64 j = 0; j < old.strokes.count; ++j ) {
             if ( old.strokes[j] != next.strokes[j] ) { return false; }
         }

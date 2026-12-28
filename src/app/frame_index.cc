@@ -17,7 +17,97 @@ struct FrameIndex {
     u64 revision=0, pass=0;
     i64 skipped=0;
 
+    // Build lazily on the first spatial edit. Keep one tree per native
+    // grid so that even coincident overview pixels remain distinguishable.
+    struct Entry {
+        Rect box;
+        i64 radius, order;
+        friend void swap(Entry& a,Entry& b) { std::swap(a,b); }
+    };
+    struct Node { Rect box; i64 radius; size_t right; };
+    struct Tree {
+        std::vector<Entry> entries;
+        std::vector<Node> nodes;
+        size_t split(size_t begin,size_t end) {
+            size_t index=nodes.size();
+            Node n{rect_without_size(),0,0};
+            for (size_t i=begin;i<end;++i) {
+                n.box=rect_union(n.box,entries[i].box);
+                n.radius=max(n.radius,entries[i].radius);
+            }
+            nodes.push_back(n);
+            if (end-begin>8) {
+                bool x=double(n.box.right)-n.box.left>double(n.box.bottom)-n.box.top;
+                size_t mid=begin+(end-begin)/2;
+                std::nth_element(entries.begin()+begin,entries.begin()+mid,entries.begin()+end,
+                    [x](const Entry& a,const Entry& b) {
+                        return x ? a.box.left<b.box.left : a.box.top<b.box.top;
+                    });
+                split(begin,mid);
+                auto right=split(mid,end);
+                nodes[index].right=right;
+            }
+            return index;
+        }
+    };
+    std::map<u32,Tree> trees;
+    std::vector<i64> always;
+
+    std::vector<i64> query(const InfiniteCanvas& world,u32 frame,const std::vector<Rect>& regions) {
+        if (trees.empty() && always.empty()) {
+            for (auto& block:blocks) for (int i=0;i<block.count;++i) {
+                auto& stroke=block.bucket->data[block.start+i];
+                i64 order=block.first+i;
+                if (!block.simple || stroke.brush.shape!=BrushShape_ROUND ||
+                    stroke.large_dab || (stroke.flags & StrokeFlag_FILL)) {
+                    always.push_back(order);
+                    continue;
+                }
+                auto& s=*buffers[order];
+                auto box=bounding_rect_for_points(s.original.data(),int(s.original.size()));
+                trees[s.frame].entries.push_back({box,s.radius,order});
+            }
+            for (auto& pair:trees) pair.second.split(0,pair.second.entries.size());
+        }
+        auto result=always;
+        for (auto& pair:trees) {
+            auto& tree=pair.second;
+            auto& a=world.frames[pair.first];
+            auto& b=world.frames[frame];
+            InfiniteCanvas::Projection projection(a,b);
+            auto project=[&](v2l p) {
+                if (pair.first==frame) return p;
+                return projection.ready ? projection.apply(p) : InfiniteCanvas::convert(p,a,b);
+            };
+            auto hits=[&](Rect box,i64 radius) {
+                auto lo=project({box.left,box.top}),hi=project({box.right,box.bottom});
+                double reach=double(radius)*InfiniteCanvas::factor(a.level,b.level)+4;
+                for (auto r:regions)
+                    if (double(lo.x)-reach<=r.right && double(hi.x)+reach>=r.left &&
+                        double(lo.y)-reach<=r.bottom && double(hi.y)+reach>=r.top) return true;
+                return false;
+            };
+            auto visit=[&](auto&& self,size_t index,size_t begin,size_t end)->void {
+                auto& node=tree.nodes[index];
+                if (!hits(node.box,node.radius)) return;
+                if (node.right) {
+                    size_t mid=begin+(end-begin)/2;
+                    self(self,index+1,begin,mid);
+                    self(self,node.right,mid,end);
+                } else for (size_t i=begin;i<end;++i) {
+                    auto& item=tree.entries[i];
+                    if (hits(item.box,item.radius)) result.push_back(item.order);
+                }
+            };
+            visit(visit,0,0,tree.entries.size());
+        }
+        std::sort(result.begin(),result.end());
+        return result;
+    }
+
     void build(InfiniteCanvas& world,StrokeList& list) {
+        trees.clear();
+        always.clear();
         blocks.clear();
         buffers.clear();
         revision=list.revision;
