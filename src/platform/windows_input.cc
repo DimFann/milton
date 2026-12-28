@@ -334,7 +334,7 @@ ink_capture_message(void* userdata, void* window, unsigned int msg, Uint64 wpara
     ScreenToClient(hwnd, &p);
     batch->position = v2i{p.x, p.y};
 
-    // The history is tied to the native message, not the later SDL_SYSWMEVENT.
+    // Read pointer history while the native message is current.
     // Capture it before SDL retrieves another Windows message.
     POINTER_PEN_INFO history[EASYTAB_PACKETQUEUE_SIZE];
     UINT32 count = EASYTAB_PACKETQUEUE_SIZE;

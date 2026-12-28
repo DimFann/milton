@@ -27,7 +27,7 @@
 #include <AppKit/AppKit.h>
 
 void
-platform_init(PlatformState* platform, SDL_SysWMinfo* sysinfo)
+platform_init(PlatformState* platform, SDL_Window* window)
 {
 
 }
@@ -170,9 +170,8 @@ platform_save_dialog_mac(FileKind kind)
 }
 
 EasyTabResult
-platform_handle_sysevent(PlatformState* platform, SDL_SysWMEvent* sysevent)
+platform_handle_sysevent(PlatformState* platform, const SDL_Event& native_event)
 {
-    mlt_assert(sysevent->msg->subsystem == SDL_SYSWM_COCOA);
     return EASYTAB_EVENT_NOT_HANDLED;
 }
 
@@ -188,19 +187,9 @@ platform_open_link_mac(char* link)
 NSWindow*
 macos_get_window(PlatformState* ps)
 {
-    NSWindow* result = NULL;
-    SDL_Window* window = ps->window;
-    if (window) {
-        SDL_SysWMinfo info = {};
-        if (SDL_GetWindowWMInfo(window, &info)) {
-            if (info.subsystem == SDL_SYSWM_COCOA) {
-                NSWindow* nsw = info.info.cocoa.window;
-                result = nsw;
-            }
-        }
-    }
-    return result;
-
+    if (!ps->window) return nil;
+    return (__bridge NSWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(ps->window),
+                                                     SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
 }
 
 void
@@ -403,9 +392,9 @@ platform_ui_scale(PlatformState* p)
     int framebuffer_w = 0;
 
     SDL_GetWindowSize(p->window, &display_w, &foo);
-    SDL_GL_GetDrawableSize(p->window, &framebuffer_w, &foo);
+    SDL_GetWindowSizeInPixels(p->window, &framebuffer_w, &foo);
 
-    float scale = display_w > 0 ? framebuffer_w / display_w : 1;
+    float scale = display_w > 0 ? float(framebuffer_w) / display_w : 1;
 
     return scale;
 }
