@@ -20,7 +20,7 @@ persist_has_payload(FILE* file, i64 bytes)
 }
 
 static bool
-read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
+read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained, GeometryCodec* geometry = nullptr)
 {
     i32 mask_count = 0;
     if ( !fread_checked(&mask_count, sizeof(mask_count), 1, fd) || mask_count <= 0 || mask_count > (1 << 20) ) {
@@ -42,10 +42,10 @@ read_stroke_masks_footer(CanvasState* canvas, FILE* fd, b32 chained)
         }
         StrokeMask* parent_mask = parent >= 0 ? canvas->masks[first + parent] : NULL;
         if ( parent_mask && parent_mask->depth >= STROKE_MASK_MAX_DEPTH ) { return false; }
-        if (count > 16384 && !persist_has_payload(fd,i64(count)*sizeof(v2l))) return false;
+        if (count > 16384 && !persist_has_payload(fd,geometry && geometry->compact ? ((i64(count)+4095)/4096)*8 : i64(count)*sizeof(v2l))) return false;
         v2l* points = (v2l*)mlt_calloc((size_t)count, sizeof(v2l), "Persist");
         if ( !points ) { return false; }
-        bool read = fread_checked(points, sizeof(v2l), (size_t)count, fd);
+        bool read = geometry ? geometry->read(fd,points,count) : fread_checked(points, sizeof(v2l), (size_t)count, fd);
         StrokeMask* mask = read ? stroke_mask_create(points, count) : NULL;
         mlt_free(points, "Persist");
         if ( !mask ) { return false; }
@@ -196,6 +196,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 {
     // Declare variables here to silence compiler warnings about using GOTO.
     RetiredStrokes retired;
+    GeometryCodec geometry;
     i32 history_count = 0;
     i32 num_layers = 0;
     i32 saved_working_layer_id = 0;
@@ -229,6 +230,11 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         u32 milton_magic = (u32)-1;
         READ(&milton_magic, sizeof(u32), 1, fd);
         READ(&milton_binary_version, sizeof(u32), 1, fd);
+        if (milton_binary_version==MLT_VERSION_COMPACT) {
+            geometry.compact=true;
+            READ(&milton_binary_version,sizeof(u32),1,fd);
+            if (milton_binary_version<13 || milton_binary_version>MLT_VERSION_FRAMES) { ok=false; goto END; }
+        }
 
         if (ok) {
             if ( milton_binary_version < MILTON_MINOR_VERSION ) {
@@ -398,7 +404,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     READ(&stroke.num_points, sizeof(i32), 1, fd);
 
                     if (stroke.num_points<=0 || stroke.num_points>STROKE_EDIT_POINTS ||
-                        (stroke.num_points>16384 && !persist_has_payload(fd,i64(stroke.num_points)*
+                        (stroke.num_points>16384 && !persist_has_payload(fd,geometry.compact ? ((i64(stroke.num_points)+4095)/4096)*16 : i64(stroke.num_points)*
                             (sizeof(f32)+(milton_binary_version>=4 ? sizeof(v2l) : sizeof(v2i)))))) {
                         milton_log("Invalid stroke point count %d\n",stroke.num_points);
                         ok=false;
@@ -406,7 +412,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     } else {
                         if ( milton_binary_version >= 4 ) {
                             stroke.points = arena_alloc_array(&canvas->arena, stroke.num_points, v2l);
-                            READ(stroke.points, sizeof(v2l), (size_t)stroke.num_points, fd);
+                            if (!geometry.read(fd,stroke.points,stroke.num_points)) { ok=false; goto END; }
                         } else {
                             stroke.points = arena_alloc_array(&canvas->arena, stroke.num_points, v2l);
                             v2i* points_32bit = (v2i*)mlt_calloc((size_t)stroke.num_points, sizeof(v2i), "Persist");
@@ -420,7 +426,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                         stroke.debug_flags = arena_alloc_array(&canvas->arena, stroke.num_points, int);
 #endif
                         stroke.pressures = arena_alloc_array(&canvas->arena, stroke.num_points, f32);
-                        READ(stroke.pressures, sizeof(f32), (size_t)stroke.num_points, fd);
+                        if (!geometry.read(fd,stroke.pressures,stroke.num_points)) { ok=false; goto END; }
                         READ(&stroke.layer_id, sizeof(i32), 1, fd);
                         if ( milton_binary_version >= 13 ) {
                             i32 angle_count = 0;
@@ -432,7 +438,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                             }
                             if ( angle_count ) {
                                 stroke.angles = arena_alloc_array(&canvas->arena, angle_count, f32);
-                                READ(stroke.angles, sizeof(f32), (size_t)angle_count, fd);
+                                if (!geometry.read(fd,stroke.angles,angle_count)) { ok=false; goto END; }
                                 for ( i32 ai = 0; ai < angle_count; ++ai ) {
                                     f32 angle = stroke.angles[ai];
                                     if ( angle != angle || angle < -1000.0f || angle > 1000.0f ) {
@@ -671,7 +677,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                     canvas->bookmarks[i].name[VIEW_BOOKMARK_NAME_LEN - 1] = 0;
                 }
               } else if ( footer_magic == STROKE_MASKS_FOOTER_MAGIC || footer_magic == STROKE_MASK_CHAINS_FOOTER_MAGIC ) {
-                ok = read_stroke_masks_footer(canvas, fd, footer_magic == STROKE_MASK_CHAINS_FOOTER_MAGIC);
+                ok = read_stroke_masks_footer(canvas, fd, footer_magic == STROKE_MASK_CHAINS_FOOTER_MAGIC, &geometry);
                 if ( !ok ) {
                     milton_log("Invalid stroke mask footer.\n");
                     goto END;

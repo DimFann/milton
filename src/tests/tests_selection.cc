@@ -918,8 +918,27 @@ test_selection_mask_region()
     stroke.bounding_rect=bounding_box_for_stroke(&stroke);
     push(&layer->strokes,stroke);
     lasso_rect(-10,-10,10,10,SelLasso_REPLACE);
+    auto mask_count=canvas.masks.count;
+    auto undo_count=selection.undo.count;
+    for (int pass=0;pass<3;++pass) {
+        sel_enter_transform(&milton);
+        check(selection.n==1 && layer->strokes.count==2 && selection.pending_cut.n==1,
+              "opening transform does not split strokes");
+        if (pass) {
+            selection.cx+=20;
+            check(sel_apply(&milton) && layer->strokes.count==3,"first edit creates the clipped pieces");
+            if (pass==2) {
+                sel_deselect(&milton);
+                check(selection.undo.count==undo_count+2 && selection_undo_op(&milton)
+                      && selection_undo_op(&milton),"committed split and move undo independently");
+            } else sel_cancel_xform(&milton);
+        }
+        sel_deselect(&milton);
+        check(layer->strokes.count==2 && selection.undo.count==undo_count
+              && (pass==2 || canvas.masks.count==mask_count),"unmodified or cancelled transforms leave no split");
+    }
     sel_enter_transform(&milton);
-    check(selection.n==1 && layer->strokes.count==3 && selection.h0x<=10 && selection.h0y<=10
+    check(selection.n==1 && layer->strokes.count==2 && selection.h0x<=10 && selection.h0y<=10
           && (stroke_at(selection.items[0].index)->flags & StrokeFlag_BLUR),
           "only the visible blur intersects the lasso");
     sel_do_delete(&milton);

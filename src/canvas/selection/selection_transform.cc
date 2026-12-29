@@ -188,7 +188,7 @@ sel_enter_transform(Milton* milton)
 {
     Selection* s = milton->selection;
     u32 toast_before = s->toast_until;
-    sel_pick_from_region(milton);
+    sel_pick_from_region(milton,true);
     if ( s->active ) {
         s->xform_mode = true;
         s->resume_lasso = s->armed;

@@ -107,6 +107,13 @@ test_optimize()
         get(&target->strokes,0)->mask=left;
         get(&target->strokes,1)->mask=empty;
         begin(OptScope_LAYER);
+        g_opt.review=true;
+        g_opt.masks_only=true;
+        while (g_opt.phase==2) opt_step(&milton);
+        check(g_opt.phase==4 && g_opt.after_bytes<g_opt.before_bytes && target->strokes.count==2,
+              "mask-only review estimates savings without applying edits");
+        opt_free(&g_opt);
+        begin(OptScope_LAYER);
         finish();
         check(target->strokes.count==1 && get(&target->strokes,0)->mask==left,
               "optimize removes only the copy with mutually disjoint masks");
@@ -788,6 +795,9 @@ test_optimize()
 extern "C" int
 main(int argc, char** argv)
 {
+    if (argc==2 && !strcmp(argv[1],"--compact")) return test_compact() ? 0 : 1;
+    if (argc==4 && (!strcmp(argv[1],"--compact-copy") || !strcmp(argv[1],"--clean-copy")))
+        return test_compact_copy(argv[2],argv[3],!strcmp(argv[1],"--clean-copy")) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--generate-extended-benchmarks")) return generate_benchmark_canvases(true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--generate-benchmarks")) return generate_benchmark_canvases() ? 0 : 1;
     if (argc == 2 && strcmp(argv[1],"--vulkan-only") == 0) {

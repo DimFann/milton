@@ -34,4 +34,5 @@
 #include "tests_framework.cc"
 #include "benchmark_canvases.cc"
 #include "tests_backend_switch.cc"
+#include "tests_compact.cc"
 #include "tests_optimize.cc"

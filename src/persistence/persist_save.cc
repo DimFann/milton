@@ -80,7 +80,7 @@ stroke_masks_index(DArray<StrokeMask*>* unique, StrokeMask* mask)
 // MSK2: unique masks (point count, parent index or -1, flags (1 = inverted), points),
 // then (layer id, stroke index, mask index) per masked stroke.
 static bool
-write_stroke_masks_footer(CanvasState* canvas, FILE* fd, const SavedFrames& frames = {})
+write_stroke_masks_footer(CanvasState* canvas, FILE* fd, const SavedFrames& frames = {}, GeometryCodec* geometry = nullptr)
 {
     DArray<StrokeMask*> unique = {};
     i64 entry_count = 0;
@@ -112,7 +112,8 @@ write_stroke_masks_footer(CanvasState* canvas, FILE* fd, const SavedFrames& fram
                 && write_data(&mask->count, sizeof(i32), 1, fd)
                 && write_data(&parent, sizeof(parent), 1, fd)
                 && write_data(&flags, sizeof(flags), 1, fd)
-                && write_data(source ? source->original.data() : mask->points, sizeof(v2l), (size_t)mask->count, fd);
+                && (geometry ? geometry->write(fd,source ? source->original.data() : mask->points,mask->count)
+                             : write_data(mask->points,sizeof(v2l),mask->count,fd));
         }
         ok = ok && write_data(&entry_count, sizeof(entry_count), 1, fd);
         for ( Layer* layer = canvas->root_layer; ok && layer; layer = layer->next ) {
@@ -193,20 +194,18 @@ milton_write_canvas(Milton* milton)
         return end_data_tracking();
     }
 
-    if (milton->canvas->infinite) {
-        auto* path = milton->persist->mlt_file_path;
-        if (auto* original = platform_fopen(path,TO_PATH_STR("rb"))) {
-            u32 header[2]{};
-            bool upgrade = fread(header,sizeof(u32),2,original)==2 &&
-                header[0]==MILTON_MAGIC_NUMBER && header[1]<MLT_VERSION_FRAMES;
-            fclose(original);
-            PATH_CHAR backup[MAX_PATH]{};
-            if (upgrade && !backup_legacy_resolution_file(path,backup,true)) {
-                milton_log("Could not preserve the original drawing before converting to MLT 21.\n");
-                milton->flags |= MiltonStateFlags_MOVE_FILE_FAILED;
-                return end_data_tracking();
-            }
-        }
+    GeometryCodec geometry;
+    auto* path=milton->persist->mlt_file_path;
+    ExistingDrawing original(path);
+    geometry.compact=milton->persist->mlt_binary_version>=MLT_VERSION_WIDE_BRUSH && (original.compact || compact_geometry(milton->canvas));
+    bool frames_upgrade=original.version && milton->canvas->infinite && original.version<MLT_VERSION_FRAMES;
+    bool compact_upgrade=original.version && geometry.compact && !original.compact;
+    PATH_CHAR backup[MAX_PATH]{};
+    if (original.inaccessible || ((frames_upgrade || compact_upgrade) &&
+        !backup_legacy_resolution_file(path,backup,frames_upgrade,!frames_upgrade))) {
+        milton_log("Could not preserve the original drawing before saving.\n");
+        milton->flags |= MiltonStateFlags_MOVE_FILE_FAILED;
+        return end_data_tracking();
     }
     int pid = (int)getpid();
     PATH_CHAR tmp_fname[MAX_PATH] = {};
@@ -246,7 +245,8 @@ milton_write_canvas(Milton* milton)
 
             mlt_assert(sizeof(CanvasView) == milton->save_frame.view.size);
 
-            if ( write_data(&milton_binary_version, sizeof(u32), 1, fd) &&
+            if ( (!geometry.compact || write_data(&MLT_VERSION_COMPACT,sizeof(u32),1,fd)) &&
+                 write_data(&milton_binary_version, sizeof(u32), 1, fd) &&
                  (milton_binary_version < MLT_VERSION_WIDE_BRUSH
                   || write_data(&milton->persist->coordinate_resolution, sizeof(u32), 1, fd)) &&
                  write_data(&milton->save_frame.view, sizeof(CanvasView), 1, fd) &&
@@ -292,8 +292,8 @@ milton_write_canvas(Milton* milton)
                                      !write_brushes(&saved_brush, 1, fd, milton_binary_version) ||
                                      !write_data(&stroke->flags, sizeof(stroke->flags), 1, fd) ||
                                      !write_data(&stroke->num_points, sizeof(i32), 1, fd) ||
-                                     !write_data(source ? source->original.data() : stroke->points, sizeof(v2l), (size_t)stroke->num_points, fd) ||
-                                     !write_data(stroke->pressures, sizeof(f32), (size_t)stroke->num_points, fd) ||
+                                     !geometry.write(fd,source ? source->original.data() : stroke->points,stroke->num_points) ||
+                                     !geometry.write(fd,stroke->pressures,stroke->num_points) ||
                                      !write_data(&stroke->layer_id, sizeof(i32), 1, fd) ) {
                                     could_write_strokes = false;
                                     break;
@@ -301,7 +301,7 @@ milton_write_canvas(Milton* milton)
                                 if ( milton_binary_version >= 13 ) {
                                     i32 angle_count = stroke->angles ? stroke->num_points : 0;
                                     if ( !write_data(&angle_count, sizeof(angle_count), 1, fd)
-                                         || (angle_count && !write_data(stroke->angles, sizeof(f32), (size_t)angle_count, fd)) ) {
+                                         || (angle_count && !geometry.write(fd,stroke->angles,angle_count)) ) {
                                         could_write_strokes = false;
                                         break;
                                     }
@@ -481,7 +481,7 @@ milton_write_canvas(Milton* milton)
                                                 && frames.bookmarks(fd,milton->canvas->bookmarks.data,n);
                                         }
                                         if ( wrote_history ) {
-                                            wrote_history = write_stroke_masks_footer(milton->canvas, fd, frames);
+                                            wrote_history = write_stroke_masks_footer(milton->canvas, fd, frames, &geometry);
                                         }
                                         if ( wrote_history && milton_binary_version >= MLT_VERSION_BITMAP_TIPS ) {
                                             wrote_history = write_empty_tip_footer(fd);

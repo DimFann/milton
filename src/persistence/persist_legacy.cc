@@ -947,7 +947,7 @@ persist_path_exists(PATH_CHAR* path)
 
 // Copies the legacy file next to itself before upgrading. Reuses an identical existing backup.
 static bool
-backup_legacy_resolution_file(PATH_CHAR* path, PATH_CHAR* backup, bool frames = false)
+backup_legacy_resolution_file(PATH_CHAR* path, PATH_CHAR* backup, bool frames = false, bool compact = false)
 {
     size_t len = PATH_STRLEN(path);
     if ( len + 32 >= MAX_PATH ) { return false; }
@@ -958,7 +958,9 @@ backup_legacy_resolution_file(PATH_CHAR* path, PATH_CHAR* backup, bool frames = 
         base[len - 4] = 0;
     }
     for ( int i = 1; i < 100; ++i ) {
-        if (frames && i==1) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-frames.mlt"), base); }
+        if (compact && i==1) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-compact.mlt"), base); }
+        else if (compact) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-compact-%d.mlt"), base, i); }
+        else if (frames && i==1) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-frames.mlt"), base); }
         else if (frames) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-frames-%d.mlt"), base, i); }
         else if ( i == 1 ) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-deep-zoom.mlt"), base); }
         else { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-deep-zoom-%d.mlt"), base, i); }

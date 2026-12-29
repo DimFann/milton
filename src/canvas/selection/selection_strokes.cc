@@ -80,6 +80,65 @@ sel_op_free(SelOp* op)
     *op = {};
 }
 
+static Stroke
+sel_copy_clipped(Milton* milton, Stroke* st, StrokeMask* mask)
+{
+    Stroke copy = *st;
+    copy.points = arena_alloc_array(&milton->canvas->arena, st->num_points, v2l);
+    copy.pressures = arena_alloc_array(&milton->canvas->arena, st->num_points, f32);
+    memcpy(copy.points, st->points, sizeof(v2l) * (size_t)st->num_points);
+    memcpy(copy.pressures, st->pressures, sizeof(f32) * (size_t)st->num_points);
+    if ( st->angles ) {
+        copy.angles = arena_alloc_array(&milton->canvas->arena, st->num_points, f32);
+        memcpy(copy.angles, st->angles, sizeof(f32) * (size_t)st->num_points);
+    }
+    copy.mask = mask;
+    copy.render_handle = 0;
+    copy.id = milton->canvas->stroke_id_count++;
+    return copy;
+}
+
+static void
+sel_materialize_cut(Milton* milton,Layer* l)
+{
+    auto* s=milton->selection;
+    auto& op=s->pending_cut;
+    if (!op.n || s->cut_applied) return;
+    for (i32 i=0;i<op.n2;++i) {
+        auto* original=get(&l->strokes,op.items[i/2].index);
+        auto& piece=op.items2[i].stroke;
+        piece=sel_copy_clipped(milton,original,piece.mask);
+    }
+    i32 cut=0;
+    for (i32 i=0;i<s->n;++i) {
+        auto& index=s->items[i].index;
+        while (cut<op.n && op.items[cut].index<=index) ++cut;
+        index+=cut;
+    }
+    list_remove(milton,l,op.items,op.n);
+    list_insert(l,op.items2,op.n2);
+    s->cut_applied=true;
+}
+
+static void
+sel_discard_cut(Milton* milton)
+{
+    auto* s=milton->selection;
+    auto& op=s->pending_cut;
+    if (s->cut_applied) {
+        if (auto* l=sel_layer(milton)) {
+            list_remove(milton,l,op.items2,op.n2);
+            list_insert(l,op.items,op.n);
+            milton->render_settings.do_full_redraw=true;
+        }
+    }
+    s->cut_applied=false;
+    sel_op_free(&op);
+    for (auto* mask:s->pending_masks) stroke_mask_free(mask);
+    release(&s->pending_masks);
+    s->pending_masks={};
+}
+
 static void
 sel_adopt_temps(Milton* milton)
 {
@@ -92,6 +151,7 @@ static void
 sel_free_items(Milton* milton)
 {
     Selection* s = milton->selection;
+    sel_discard_cut(milton);
     // Strokes may still reference transformed masks, so the canvas takes ownership of them.
     sel_adopt_temps(milton);
     s->region_orig = s->region;
@@ -126,6 +186,19 @@ sel_push_op(Milton* milton, SelOp op)
     push(&milton->canvas->history, h);
     clear_stroke_redo(milton);
     s->dirty = true;
+}
+
+static void
+sel_commit_cut(Milton* milton)
+{
+    auto* s=milton->selection;
+    if (!s->cut_applied) return;
+    for (auto* mask:s->pending_masks) push(&milton->canvas->masks,mask);
+    release(&s->pending_masks);
+    s->pending_masks={};
+    sel_push_op(milton,s->pending_cut);
+    s->pending_cut={};
+    s->cut_applied=false;
 }
 
 // Records a change of the marching-ants area so Ctrl+Z restores the previous one.
@@ -183,6 +256,7 @@ sel_snapshot(Milton* milton)
     s->box_angle = s->region && milton->view && milton->settings && !milton->settings->lasso_whole
                  ? milton->view->angle : 0;
     SelExtent box{s->origin,cos(s->box_angle),sin(s->box_angle)};
+    i32 cut=0;
     for ( i32 i = 0; i < s->n; ++i ) {
         SelItem* it = &s->items[i];
         Stroke* st = get(&l->strokes, it->index);
@@ -201,10 +275,14 @@ sel_snapshot(Milton* milton)
         it->orig_ax = st->brush.shape_axis_x;
         it->orig_ay = st->brush.shape_axis_y;
         it->orig_mask = st->mask;
+        auto& op=s->pending_cut;
+        while (cut<op.n && op.items[cut].index<it->index) ++cut;
+        if (cut<op.n && op.items[cut].index==it->index)
+            it->orig_mask=op.items2[2*cut+1].stroke.mask;
 
         Rect visible=sel_paint_box(st);
         SelExtent part{box.origin,box.cs,box.sn};
-        if (st->mask && !sel_clip_area(visible,st->mask,nullptr,false,&part)) continue;
+        if (it->orig_mask && !sel_clip_area(visible,it->orig_mask,nullptr,false,&part)) continue;
         if (part.left>part.right) {
             for (i64 x:{visible.left,visible.right})
                 for (i64 y:{visible.top,visible.bottom}) part.include({x,y});
@@ -374,6 +452,7 @@ sel_apply(Milton* milton)
     double cs = cos(s->theta), sn = sin(s->theta);
     double rs = sqrt(fabs(s->sx * s->sy));
     b32 identity = !sel_is_dirty(s);
+    if (identity && s->pending_cut.n && !s->cut_applied) return true;
 
     for ( i32 i = 0; i < s->n; ++i ) {
         SelItem* it = &s->items[i];
@@ -440,6 +519,7 @@ sel_apply(Milton* milton)
             return false;
         }
     }
+    sel_materialize_cut(milton,l);
     s->region = region;
 
     for ( i32 i = 0; i < s->n; ++i ) {
@@ -505,6 +585,7 @@ sel_commit_xform(Milton* milton)
     if ( !l ) { return; }
 
     SelOp op = {};
+    sel_commit_cut(milton);
     op.kind = SelOp_TRANSFORM;
     auto* world = milton->canvas->infinite;
     if (world) milton_flush_save(milton);
@@ -587,6 +668,8 @@ sel_do_delete(Milton* milton)
     if ( !l || s->n == 0 ) { sel_free_items(milton); return; }
 
     SelOp op = {};
+    sel_materialize_cut(milton,l);
+    sel_commit_cut(milton);
     op.kind = SelOp_DELETE;
     op.layer_id = s->layer_id;
     op.n = s->n;

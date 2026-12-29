@@ -228,7 +228,7 @@ sel_lasso_footprint_side(Stroke* st, DArray<v2l>* poly, const LassoGeometry& g, 
 // the inside and the outside of the region. Without one, or when a clip chain is too deep, the centerline is
 // split instead. The split is recorded as one undoable CUT op. Caller frees the result.
 static i32*
-sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
+sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g, bool preview=false)
 {
     Selection* s = milton->selection;
     DArray<v2l>* poly = &s->lasso;
@@ -237,6 +237,12 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
     i32 npicked = 0, cap_picked = (i32)(count > 0 ? count : 1);
     // Antialiasing reaches about a pixel beyond the brush radius.
     double margin = 2.0 * (double)max(milton->view ? milton->view->scale : (i64)1, (i64)1);
+    // At the depth limit the legacy centerline split can produce more
+    // than two pieces, so use its ordinary eager path for that selection.
+    if (preview) for (i64 i=0;i<count;++i) {
+        auto* mask=get(&l->strokes,i)->mask;
+        if (mask && mask->depth>=STROKE_MASK_MAX_DEPTH) { preview=false; break; }
+    }
     struct ChainKey { StrokeMask* parent; b32 inverted; StrokeMask* mask; };
     DArray<ChainKey> chains = {};
     auto chained = [&](StrokeMask* parent, b32 inverted) -> StrokeMask* {
@@ -246,27 +252,11 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
         }
         StrokeMask* mask = stroke_mask_chain(s->region, inverted, parent);
         if ( mask ) {
-            push(&milton->canvas->masks, mask);
+            push(preview ? &s->pending_masks : &milton->canvas->masks, mask);
             push(&chains, ChainKey{ parent, inverted, mask });
         }
         return mask;
     };
-    auto copy_stroke = [&](Stroke* st, StrokeMask* mask) -> Stroke {
-        Stroke copy = *st;
-        copy.points = arena_alloc_array(&milton->canvas->arena, st->num_points, v2l);
-        copy.pressures = arena_alloc_array(&milton->canvas->arena, st->num_points, f32);
-        memcpy(copy.points, st->points, sizeof(v2l) * (size_t)st->num_points);
-        memcpy(copy.pressures, st->pressures, sizeof(f32) * (size_t)st->num_points);
-        if ( st->angles ) {
-            copy.angles = arena_alloc_array(&milton->canvas->arena, st->num_points, f32);
-            memcpy(copy.angles, st->angles, sizeof(f32) * (size_t)st->num_points);
-        }
-        copy.mask = mask;
-        copy.render_handle = 0;
-        copy.id = milton->canvas->stroke_id_count++;
-        return copy;
-    };
-
     SelOpItem* old_items = NULL; i32 n_old = 0, cap_old = 0;
     SelOpItem* new_items = NULL; i32 n_new = 0, cap_new = 0;
     CutPoints cur = {};
@@ -324,7 +314,9 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
                 }
                 new_items[n_new] = {};
                 new_items[n_new].index = (i32)new_index;
-                new_items[n_new].stroke = copy_stroke(st, half ? inside_mask : outside_mask);
+                auto* mask=half ? inside_mask : outside_mask;
+                if (preview) new_items[n_new].stroke.mask=mask;
+                else new_items[n_new].stroke=sel_copy_clipped(milton,st,mask);
                 ++n_new;
                 if ( half ) {
                     if ( npicked == cap_picked ) { cap_picked *= 2; picked = (i32*)realloc(picked, sizeof(i32) * (size_t)cap_picked); }
@@ -528,6 +520,17 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
         op.items = old_items;
         op.n2 = n_new;
         op.items2 = new_items;
+        if (preview) {
+            s->pending_cut=op;
+            // The selection refers to original indices until the first edit.
+            i32 cut=0;
+            for (i32 i=0;i<npicked;++i) {
+                while (cut<n_old && op.items2[2*cut+1].index<=picked[i]) ++cut;
+                picked[i]-=cut;
+            }
+            *out_n=npicked;
+            return picked;
+        }
         list_remove(milton, l, op.items, op.n);
         list_insert(l, op.items2, op.n2);
         sel_push_op(milton, op);
@@ -538,7 +541,7 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g)
 }
 
 static void
-sel_pick_from_lasso(Milton* milton)
+sel_pick_from_lasso(Milton* milton,bool preview=false)
 {
     Selection* s = milton->selection;
     sel_deselect(milton);
@@ -558,7 +561,7 @@ sel_pick_from_lasso(Milton* milton)
     i32* picked = NULL;
     i32 npicked = 0;
     if ( !milton->settings->lasso_whole ) {
-        picked = sel_lasso_split(milton, l, &npicked, g);
+        picked = sel_lasso_split(milton, l, &npicked, g,preview && s->region);
         if ( npicked < 0 ) {
             s->toast_n = -2;
             s->toast_until = SDL_GetTicks() + 3000;

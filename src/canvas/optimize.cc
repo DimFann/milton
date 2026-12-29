@@ -35,9 +35,13 @@ struct OptState
     i64 prepare_cursor;
     b32 preparing;
     b32 too_many_strokes;
+    bool masks_only, review;
+    u64 before_bytes, after_bytes;
     i64 layer_index, cursor;
     i64 removed_strokes, removed_erasers, cut_strokes, skipped_layers, skipped_strokes;
 };
+
+static u64 estimated_geometry_bytes(Milton* milton,OptState* plan);
 
 static OptState g_opt;
 static i32 g_opt_scope = OptScope_LAYER;
@@ -614,7 +618,7 @@ opt_step(Milton* milton)
                     o->prepare_layer = l->next;
                     continue;
                 }
-                if ( !(l->flags & LayerFlags_VISIBLE) || opt_invalid_layer(l) || l->strokes.count > INT_MAX ) {
+                if ( (!o->masks_only && !(l->flags & LayerFlags_VISIBLE)) || opt_invalid_layer(l) || l->strokes.count > INT_MAX ) {
                     ++o->skipped_layers;
                     if ( l->flags & LayerFlags_VISIBLE ) {
                         double a = clamp((double)l->alpha, 0.0, 1.0);
@@ -629,14 +633,15 @@ opt_step(Milton* milton)
                 p.count = l->strokes.count;
                 p.complex = layer_has_replay_dependencies(l) || l->effects != NULL;
                 p.projected = milton->canvas->infinite && milton->canvas->infinite->projected(l);
-                if ( p.complex || p.projected ) {
+                if (o->masks_only && p.projected) ++o->skipped_layers;
+                if (!o->masks_only && (p.complex || p.projected)) {
                     if (p.complex) ++o->skipped_layers;
                     double a = clamp((double)l->alpha, 0.0, 1.0);
                     o->complex_alpha += (1.0 - o->complex_alpha) * a;
                     if ( a > 0.0 ) { o->complex_alpha = min(1.0, o->complex_alpha + 1.0 / 255.0); }
                 }
                 p.dead = (u8*)mlt_calloc((size_t)max(p.count, (i64)1), 1, "Optimize state");
-                p.bounds = (OptBounds*)mlt_calloc((size_t)max(p.count, (i64)1), sizeof(OptBounds), "Optimize bounds");
+                if (!o->masks_only) p.bounds = (OptBounds*)mlt_calloc((size_t)max(p.count, (i64)1), sizeof(OptBounds), "Optimize bounds");
                 push(&o->layers, p);
                 o->prepare_cursor = 0;
             }
@@ -660,10 +665,11 @@ opt_step(Milton* milton)
                 else ++o->removed_strokes;
                 continue;
             }
+            if (o->masks_only) continue;
             plan->bounds[i] = plan->complex ? opt_footprint_bounds(s, scale) : opt_bounds(s, scale);
             if ( !plan->complex && s->num_points > 0 ) { push(&o->strokes, OptNeighbor{l, s, i, plan->bounds[i]}); }
         }
-        if ( !o->prepare_layer ) { o->stage = 1; }
+        if ( !o->prepare_layer ) { o->stage = o->masks_only ? 3 : 1; }
         return;
     }
     if ( o->stage == 1 || o->stage == 2 ) {
@@ -704,6 +710,12 @@ opt_step(Milton* milton)
             return;
         }
     }
+    if (o->review) {
+        o->before_bytes=estimated_geometry_bytes(milton,nullptr);
+        o->after_bytes=estimated_geometry_bytes(milton,o);
+        o->phase=4;
+        return;
+    }
     opt_apply(milton);
     o->phase = 3;
 }
@@ -731,10 +743,17 @@ optimize_draw(Milton* milton)
         if ( ImGui::RadioButton(loc(TXT_opt_view), o->scope == OptScope_VIEW) ) { o->scope = g_opt_scope = OptScope_VIEW; }
         if ( ImGui::RadioButton(loc(TXT_opt_entire), o->scope == OptScope_LAYER) ) { o->scope = g_opt_scope = OptScope_LAYER; }
         if ( ImGui::RadioButton(loc(TXT_opt_canvas), o->scope == OptScope_CANVAS) ) { o->scope = g_opt_scope = OptScope_CANVAS; }
+        ImGui::Checkbox(loc(TXT_opt_masks_only),&o->masks_only);
+        ImGui::BeginDisabled(o->masks_only);
         ImGui::PushItemWidth(ui * 200);
         if ( ImGui::SliderFloat(loc(TXT_opt_opacity), &o->min_pct, 0.0f, 50.0f, "%.0f%%") ) { g_opt_min_pct = o->min_pct; }
         ImGui::PopItemWidth();
-        if ( ImGui::Button(loc(TXT_opt_apply), ImVec2(ui * 240, 0)) ) { o->phase = 2; o->stage = 0; }
+        ImGui::EndDisabled();
+        if ( ImGui::Button(loc(TXT_opt_analyze), ImVec2(ui * 240, 0)) ) {
+            o->review=true;
+            o->phase=2;
+            o->stage=0;
+        }
         ImGui::SameLine();
         if ( ImGui::Button(loc(TXT_cancel), ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }
     } else if ( o->phase == 2 ) {
@@ -756,6 +775,20 @@ optimize_draw(Milton* milton)
         }
         opt_step(milton);
         if ( milton->platform ) { milton->platform->force_next_frame = true; }
+    } else if (o->phase==4) {
+        ImGui::Text(loc(TXT_opt_estimate),o->before_bytes/1024.,o->after_bytes/1024.);
+        ImGui::Text(loc(TXT_opt_planned),(long long)o->removed_strokes,
+                    (long long)o->removed_erasers,(long long)o->cut_strokes);
+        ImGui::Text("%s",loc(TXT_opt_warn));
+        ImGui::Text("%s",loc(TXT_opt_save));
+        ImGui::BeginDisabled(!(o->removed_strokes || o->removed_erasers || o->cut_strokes));
+        if (ImGui::Button(loc(TXT_opt_apply))) {
+            opt_apply(milton);
+            o->phase=3;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button(loc(TXT_cancel))) { ImGui::CloseCurrentPopup(); opt_free(o); }
     } else if ( o->too_many_strokes ) {
         ImGui::TextWrapped("%s", loc(TXT_opt_limit));
         if ( ImGui::Button(loc(TXT_ok), ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }
