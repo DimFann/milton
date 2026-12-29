@@ -4,6 +4,7 @@ static bool profile_pen(Milton* m,EditorPresentation& display,VulkanPresenter& p
 {
     m->flags|=MiltonStateFlags_RUNNING|MiltonStateFlags_AUTOSAVE_BLOCKED;
     m->canvas->infinite_requested=true;
+    m->settings->infinite_zoom_policy=ZoomAlways; // Isolated benchmark, autosave blocked.
     m->current_mode=MiltonMode::PEN;
     m->mode_gui_visibility[Milton::GuiVisibleCategory_DRAWING]=false;
     auto* r=m->renderer;
@@ -103,6 +104,7 @@ static bool profile_infinite(Milton* m,EditorPresentation& display,VulkanPresent
 {
     m->flags|=MiltonStateFlags_RUNNING|MiltonStateFlags_AUTOSAVE_BLOCKED;
     m->canvas->infinite_requested=true;
+    m->settings->infinite_zoom_policy=ZoomAlways; // Isolated benchmark, autosave blocked.
     auto* r=m->renderer;
     auto& view=*m->view;
     if (!milton_set_zoom_at_screen_center(m)) return false;

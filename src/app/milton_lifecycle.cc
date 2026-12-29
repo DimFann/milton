@@ -256,9 +256,7 @@ milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
             milton->view->pan_center = pan_center;
             if (canvas_infinite_enabled(milton) && (fabs(double(pan_center.x))>0x1p35 ||
                 fabs(double(pan_center.y))>0x1p35) && !milton->working_stroke.num_points &&
-                selection_frame_ready(milton)) {
-                milton_flush_save(milton);
-                if (!milton->canvas->infinite) milton->canvas->infinite = new InfiniteCanvas;
+                selection_frame_ready(milton) && (pan_delta.x || pan_delta.y) && canvas_begin_frames(milton)) {
                 auto& world = *milton->canvas->infinite;
                 auto origin = world.frames[world.current];
                 origin.origin = origin.at({pan_center.x,pan_center.y});

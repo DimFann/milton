@@ -92,6 +92,10 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
             if (gui->prefer_legacy_tablet != gui->pending_legacy_tablet &&
                 tablet_preference(true, gui->pending_legacy_tablet))
                 gui->prefer_legacy_tablet = gui->pending_legacy_tablet;
+            if (settings->infinite_zoom_policy!=gui->original_settings->infinite_zoom_policy) {
+                milton->canvas->infinite_disabled=false;
+                milton->canvas->infinite_requested=false;
+            }
             milton_settings_save(settings);
             *opened = false;
         }
@@ -195,6 +199,11 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
                 settings->brush_scrub_speed = defaults.brush_scrub_speed;
                 settings->zoom_drag_speed = defaults.zoom_drag_speed;
             }
+            const char* policies[]={loc(TXT_frames_ask),loc(TXT_frames_always),loc(TXT_frames_new_only),loc(TXT_frames_off)};
+            int policy=settings->infinite_zoom_policy;
+            if (ImGui::Combo(loc(TXT_infinite_zoom),&policy,policies,IM_ARRAYSIZE(policies)))
+                settings->infinite_zoom_policy=u8(policy);
+            ImGui::TextWrapped("%s",loc(TXT_frames_active));
             const float peek_range = 20;
             int peek_out_percent = 100 * (settings->peek_out_increment / peek_range);
             if (ImGui::SliderInt(loc(TXT_peek_out_increment_percent), &peek_out_percent, 0, 100)) {

@@ -1185,6 +1185,7 @@ END:
                 free(milton->save_frame.pixels);
                 milton->save_frame = {};
             }
+            canvas->loaded_drawing = true;
             milton->canvas->background_color_set = true;
             i32 id = milton->view->working_layer_id;
             {  // Use working_layer_id to make working_layer point to the correct thing

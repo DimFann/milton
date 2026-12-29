@@ -38,12 +38,20 @@ static bool test_infinite_document()
     m.persist->mlt_file_path = path;
     PATH_CHAR backup[] = TO_PATH_STR("TEST_infinite_frames.pre-frames.mlt");
     persist_remove_file(backup);
-    m.canvas->infinite_requested = true;
+    // Start with the same defaults as a new document in the editor.
     bool passed = true;
     auto check = [&](bool value,const char* message) {
         if (!value) fprintf(stderr,"Infinite canvas FAILED: %s\n",message);
         passed &= value;
     };
+    if (!SDL_GetHint("MILTON_INFINITE_CANVAS")) {
+        check(canvas_infinite_enabled(&m) && !m.canvas->infinite,"lazy default on new drawings");
+        m.settings->infinite_zoom_policy=ZoomBounded;
+        check(!canvas_normalize_zoom(&m,512) && !m.canvas->infinite,"bounded preference");
+        m.settings->infinite_zoom_policy=ZoomNewOnly;
+        check(canvas_infinite_enabled(&m),"new drawings only");
+        m.settings->infinite_zoom_policy=ZoomAskExisting;
+    }
     {
         InfiniteCanvas world;
         u32 fine = world.intern({{},-1000});
@@ -377,6 +385,31 @@ static bool test_infinite_document()
     m.view->pan_center = {55,-67};
     add(-36);
     milton_save(&m);
+    milton_load(&m,false,false);
+    check(m.canvas->loaded_drawing && !m.canvas->infinite,"opening keeps the original format");
+    if (!SDL_GetHint("MILTON_INFINITE_CANVAS")) {
+        m.settings->infinite_zoom_policy=ZoomNewOnly;
+        check(!canvas_infinite_enabled(&m),"existing file stays bounded with new-only policy");
+        m.settings->infinite_zoom_policy=ZoomAskExisting;
+    }
+    // Headless execution takes the safe default at the upgrade prompt.
+    auto start=*m.view;
+    check(canvas_normalize_zoom(&m,2048) && !m.canvas->infinite_disabled && !m.canvas->infinite,
+          "ordinary zoom needs no upgrade");
+    check(!canvas_normalize_zoom(&m,512) && m.canvas->infinite_disabled && !m.canvas->infinite,
+          "declining a zoom upgrade keeps the canvas bounded");
+    m.canvas->infinite_disabled=false;
+    m.view->pan_center={i64(1)<<36,0};
+    milton_resize_and_pan(&m,{0,0},m.view->screen_size);
+    check(!m.canvas->infinite_disabled,"resizing alone never prompts");
+    milton_resize_and_pan(&m,{1,0},m.view->screen_size);
+    check(m.canvas->infinite_disabled && !m.canvas->infinite,"long pans respect refusal");
+    milton_save(&m);
+    check(!persist_path_exists(backup) && ExistingDrawing(path).version<MLT_VERSION_FRAMES,
+          "declining keeps the original layout on save");
+    m.canvas->infinite_disabled=false;
+    m.settings->infinite_zoom_policy=ZoomAlways;
+    *m.view=start;
     check(milton_bookmark_add(&m),"first bookmark");
     check(canvas_normalize_zoom(&m,512) && m.view->scale==2097152,"zoom in");
     check(milton_bookmark_add(&m),"detail bookmark");
@@ -404,6 +437,9 @@ static bool test_infinite_document()
     check(!(m.flags & MiltonStateFlags_LAST_SAVE_FAILED),"save");
     milton_load(&m,false);
     check(m.canvas->infinite && m.canvas->working_layer->strokes.count==2,"reopen");
+    m.settings->infinite_zoom_policy=ZoomBounded;
+    check(canvas_infinite_enabled(&m),"existing frames survive bounded preference");
+    m.settings->infinite_zoom_policy=ZoomAskExisting;
     if (passed) {
         check(m.canvas->infinite->frames.size()==3,"unreferenced frame pruning");
         FlightPathKeyframe sample{};

@@ -109,7 +109,9 @@ struct CanvasState
 {
     Arena  arena;
     struct InfiniteCanvas* infinite;
-    bool infinite_requested;
+    bool infinite_requested; // Per-document overrides reset on close.
+    bool infinite_disabled;
+    bool loaded_drawing;
     double continuous_units;
 
     i32         layer_guid;  // to create unique ids;

@@ -36,8 +36,8 @@ integration is item 7 and depends on those earlier steps.
    masked half-opacity erasing, undo, group blur and merged layers.
 7. [x] **Editor integration.** Selection history, transforms and perspective
    presets follow the camera. Flight export restores its original frame.
-   Liquefy tracks inserted points through repeated subdivision. Keep the
-   feature opt-in pending the hardware and visual checks below.
+   Liquefy tracks inserted points through repeated subdivision. New drawings
+   use infinite zoom by default. Existing drawings ask before upgrading.
 
 ### Prototype checks
 
@@ -67,7 +67,7 @@ integration is item 7 and depends on those earlier steps.
   -4, -5, -6 and -1000. Check every pixel's alpha within one 8-bit step
   at 1,024, 65,536 and 4,194,303 units per pixel on both backends.
 
-### Before enabling infinite zoom by default
+### Before removing the experimental label
 
 - [ ] Verify real tablet pinch and pressure across frame changes. Pinch
   with the pen lifted, draw light and heavy passes, then reverse the

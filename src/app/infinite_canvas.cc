@@ -519,10 +519,64 @@ static bool canvas_enter_frame(Milton* m, u32 target, bool zoom=false)
     return true;
 }
 
-static bool canvas_infinite_enabled(Milton* m)
+bool canvas_infinite_enabled(Milton* m)
 {
-    return m->canvas->infinite || (milton_coordinate_resolution(m)==MLT_RESOLUTION_DEEP
-        && (m->canvas->infinite_requested || SDL_GetHintBoolean("MILTON_INFINITE_CANVAS",false)));
+    auto* c=m->canvas;
+    if (c->infinite) return true;
+    if (c->infinite_disabled || milton_coordinate_resolution(m)!=MLT_RESOLUTION_DEEP) return false;
+    if (c->infinite_requested) return true;
+    if (!m->settings) return false;
+    auto policy=m->settings->infinite_zoom_policy;
+    return SDL_GetHintBoolean("MILTON_INFINITE_CANVAS",
+        policy!=ZoomBounded && !(c->loaded_drawing && policy==ZoomNewOnly));
+}
+
+// The first rebase changes the format on the next save, including autosave.
+// Do not prompt for ordinary navigation or when opening an existing frame file.
+enum FrameChoice { FrameKeep, FrameAllow, FrameAlways, FrameNewOnly };
+
+static FrameChoice canvas_confirm_frames(Milton* m)
+{
+    if (!m->platform || !m->platform->window) return FrameKeep;
+    SDL_MessageBoxButtonData buttons[]={
+        {0,FrameAllow,loc(TXT_frames_allow)},
+        {0,FrameAlways,loc(TXT_frames_always)},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,
+            FrameKeep,loc(TXT_frames_keep)},
+        {0,FrameNewOnly,loc(TXT_frames_new_only)}
+    };
+    SDL_MessageBoxData box{};
+    box.flags=SDL_MESSAGEBOX_WARNING;
+    box.window=m->platform->window;
+    box.title=loc(TXT_frames_title);
+    box.message=loc(TXT_frames_warning);
+    box.numbuttons=4;
+    box.buttons=buttons;
+    platform_cursor_show();
+    SDL_CaptureMouse(false);
+    int answer=FrameKeep;
+    if (!SDL_ShowMessageBox(&box,&answer) || answer<0) return FrameKeep;
+    return FrameChoice(answer);
+}
+
+static bool canvas_begin_frames(Milton* m)
+{
+    auto* c=m->canvas;
+    if (!c->infinite && c->loaded_drawing && m->settings->infinite_zoom_policy!=ZoomAlways) {
+        auto choice=canvas_confirm_frames(m);
+        if (choice==FrameAlways || choice==FrameNewOnly) {
+            m->settings->infinite_zoom_policy=choice==FrameAlways ? ZoomAlways : ZoomNewOnly;
+            milton_settings_save(m->settings);
+        }
+        if (choice!=FrameAllow && choice!=FrameAlways) {
+            c->infinite_requested=false;
+            c->infinite_disabled=true;
+            return false;
+        }
+    }
+    milton_flush_save(m);
+    if (!c->infinite) c->infinite=new InfiniteCanvas;
+    return true;
 }
 
 // The pan center is the cursor anchor, including for rotated/mirrored views.
@@ -536,8 +590,7 @@ static bool canvas_normalize_zoom(Milton* m, double requested)
         return true;
     }
     if (m->working_stroke.num_points || !selection_frame_ready(m)) return false;
-    milton_flush_save(m);
-    if (!m->canvas->infinite) m->canvas->infinite = new InfiniteCanvas;
+    if (!canvas_begin_frames(m)) return false;
     auto& world = *m->canvas->infinite;
     auto base = world.frames[world.current];
     i64 level = base.level;

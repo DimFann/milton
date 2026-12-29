@@ -232,6 +232,7 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     if ( preview != 0 && preview != BRUSH_PREVIEW_FIT && preview != 48 && preview != 64 ) {
         loaded.brush_preview_size = 48;
     }
+    if (loaded.infinite_zoom_policy>ZoomBounded) loaded.infinite_zoom_policy=ZoomAskExisting;
     *settings = loaded;
     return true;
 }

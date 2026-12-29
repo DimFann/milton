@@ -199,6 +199,7 @@ settings_init(MiltonSettings* s, u64 dedicated_vram_bytes)
     s->navigation_cache_mb = 512;
     s->stroke_buffer_mb = 128;
     s->minimum_open_animation = 1;
+    s->infinite_zoom_policy = ZoomAskExisting;
     s->default_zoom_level = 2.0f;
     s->fill_opacity = 1.0f;
     s->fill_preserve_opacity = 0;

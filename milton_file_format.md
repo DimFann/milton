@@ -138,7 +138,17 @@ original frame. A bookmark captures both the local view and the frame.
 Crossing a level or rebasing a long pan activates version 21 on save.
 Before replacing an older MLT, Milton keeps a byte-identical
 `<name>.pre-frames.mlt` beside it, numbering conflicting backups.
-Older builds reject version 21. The setting starts off for new drawings.
+Older builds reject version 21. Larger drawings may use the compact
+MLT 22 wrapper around this layout.
+
+New deep-resolution drawings enable infinite zoom by default. Opening a
+drawing without frames keeps its existing coordinate layout until the
+first zoom or pan that needs a new frame. By default Milton asks before
+that transition. Choosing **Keep bounded** suppresses further prompts
+until the drawing is reopened or infinite zoom is enabled from the Canvas
+menu. **Settings > Navigation** controls the default for new drawings and
+whether existing drawings can upgrade automatically. Drawings saved with
+frames always retain infinite zoom support.
 
 Use a copy for experiments. Moving the camera preserves the original
 samples. Editing a projected stroke can replace samples with coordinates
