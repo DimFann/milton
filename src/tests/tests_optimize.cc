@@ -795,6 +795,8 @@ test_optimize()
 extern "C" int
 main(int argc, char** argv)
 {
+    if ((argc==2 || argc==3) && !strcmp(argv[1],"--deep-transform"))
+        return test_deep_transform(argc==3 ? argv[2] : nullptr) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--compact")) return test_compact() ? 0 : 1;
     if (argc==4 && (!strcmp(argv[1],"--compact-copy") || !strcmp(argv[1],"--clean-copy")))
         return test_compact_copy(argv[2],argv[3],!strcmp(argv[1],"--clean-copy")) ? 0 : 1;

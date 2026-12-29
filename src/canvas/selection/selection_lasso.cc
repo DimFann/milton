@@ -279,7 +279,8 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g, bo
         if ( !in_bounds ) { ++new_index; continue; }
         i32 side = sel_mask_side(st->mask, s->region);
         if ( side == 0 ) { side = sel_lasso_footprint_side(st, poly, g, margin); }
-        if (side>=0 && s->region && (st->mask || side==0)) {
+        if (side>=0 && s->region && (st->mask || side==0)
+            && !sel_fine_mask(milton->canvas->infinite,st->mask)) {
             Rect inside=sel_paint_box(st);
             if (!sel_clip_area(inside,st->mask,s->region)) side=-1;
             else if (!side && st->mask) {
@@ -623,7 +624,12 @@ sel_pick_from_lasso(Milton* milton,bool preview=false)
                 hit = sel_mask_contains(st->mask, s->lasso.data[e]);
             }
         }
-        if (hit && st->mask && s->region) {
+        if (fill && !hit && sel_fine_mask(milton->canvas->infinite,st->mask)) {
+            v2l p=st->points[0];
+            hit=point_in_poly(&s->lasso,g.origin,canvas_coordinate_difference(p.x,g.origin.x),
+                              canvas_coordinate_difference(p.y,g.origin.y));
+        }
+        if (hit && st->mask && s->region && !sel_fine_mask(milton->canvas->infinite,st->mask)) {
             Rect visible=sel_paint_box(st);
             hit=sel_clip_area(visible,st->mask,s->region);
         }

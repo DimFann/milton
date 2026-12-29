@@ -1,3 +1,4 @@
+#include <optional>
 // ---- Stroke list helpers
 
 static Layer*
@@ -91,6 +92,12 @@ sel_copy_clipped(Milton* milton, Stroke* st, StrokeMask* mask)
     if ( st->angles ) {
         copy.angles = arena_alloc_array(&milton->canvas->arena, st->num_points, f32);
         memcpy(copy.angles, st->angles, sizeof(f32) * (size_t)st->num_points);
+    }
+    // Both halves still represent the complete native stroke. The
+    // displayed points alone can all coincide at an overview zoom.
+    if (auto* world=milton->canvas->infinite) {
+        if (auto* source=world->lookup(st->points,st->num_points,st->brush.radius))
+            world->sources[copy.points]=*source;
     }
     copy.mask = mask;
     copy.render_handle = 0;
@@ -240,6 +247,18 @@ sel_mask_contains(StrokeMask* mask, v2l p)
     return true;
 }
 
+// A fine polygon can project to a line or a single point. Its lack of
+// area on the active grid is not evidence that it clips out the stroke.
+static bool sel_fine_mask(const InfiniteCanvas* world,StrokeMask* mask)
+{
+    if (!world) return false;
+    for (;mask;mask=mask->parent) {
+        auto* source=world->lookup(mask->points,mask->count,0);
+        if (source && world->frames[source->frame].level<world->frames[world->current].level) return true;
+    }
+    return false;
+}
+
 // Take the current strokes as the new original and reset the box around them.
 static void
 sel_snapshot(Milton* milton)
@@ -282,7 +301,10 @@ sel_snapshot(Milton* milton)
 
         Rect visible=sel_paint_box(st);
         SelExtent part{box.origin,box.cs,box.sn};
-        if (it->orig_mask && !sel_clip_area(visible,it->orig_mask,nullptr,false,&part)) continue;
+        if (it->orig_mask && !sel_clip_area(visible,it->orig_mask,nullptr,false,&part)) {
+            if (!sel_fine_mask(milton->canvas->infinite,it->orig_mask)) continue;
+            visible=sel_paint_box(st);
+        }
         if (part.left>part.right) {
             for (i64 x:{visible.left,visible.right})
                 for (i64 y:{visible.top,visible.bottom}) part.include({x,y});
@@ -593,10 +615,9 @@ sel_commit_xform(Milton* milton)
     sel_scale_vector(s,ax,ay);
     sel_scale_vector(s,bx,by);
     double cs=cos(s->theta),sn=sin(s->theta);
-    auto transform = [&](v2l* live,v2l* before,v2l* after,int n,i64 r0,i64 r1) {
-        world->commit_transform(live,before,after,n,r0,r1,
-            ax*cs-ay*sn,bx*cs-by*sn,ax*sn+ay*cs,bx*sn+by*cs,sqrt(fabs(s->sx*s->sy)));
-    };
+    std::optional<InfiniteCanvas::Transform> transform;
+    if (world) transform.emplace(world->frames[world->current],s->origin,s->c0x,s->c0y,s->cx,s->cy,
+        ax*cs-ay*sn,bx*cs-by*sn,ax*sn+ay*cs,bx*sn+by*cs,sqrt(fabs(s->sx*s->sy)));
     op.layer_id = s->layer_id;
     op.n = s->n;
     op.items = (SelOpItem*)calloc((size_t)s->n, sizeof(SelOpItem));
@@ -622,11 +643,11 @@ sel_commit_xform(Milton* milton)
         if (world) {
             world->sources.erase(oi->old_pts);
             world->sources.erase(oi->new_pts);
-            transform(st->points,oi->old_pts,oi->new_pts,oi->num_points,oi->old_radius,oi->new_radius);
+            world->commit_transform(st->points,oi->old_pts,oi->new_pts,oi->num_points,oi->old_radius,oi->new_radius,*transform);
             auto* before = it->orig_mask;
             auto* after = st->mask;
             while (before && after && before!=after && before->count==after->count) {
-                transform(before->points,before->points,after->points,before->count,0,0);
+                world->commit_transform(before->points,before->points,after->points,before->count,0,0,*transform);
                 before = before->parent;
                 after = after->parent;
             }

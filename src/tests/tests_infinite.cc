@@ -480,7 +480,8 @@ static bool test_infinite_document()
             after[i]=st->points[i]=before[i]+v2l{2,3};
         }
         auto* world = m.canvas->infinite;
-        world->commit_transform(st->points,before,after,2,1,1,0,-1,1,0,1);
+        InfiniteCanvas::Transform transform(world->frames[world->current],before[0],0,0,2,3,0,-1,1,0,1);
+        world->commit_transform(st->points,before,after,2,1,1,transform);
         sel_push_op(&m,op);
         check(milton_bookmark_go(&m,1) && st->points[0]==v2l{8192-23,12288+14}
               && st->points[1]==v2l{8192+18,12288+24} && st->brush.radius==71,

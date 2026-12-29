@@ -134,47 +134,71 @@ struct InfiniteCanvas {
         return it != sources.end() && it->second.matches(p,n,radius) ? &it->second : nullptr;
     }
 
-    // Apply the transform to the original samples in their own grid.
-    // Include the sub-grid displacement missing from the handle preview.
-    void commit_transform(v2l* live, v2l* before, v2l* after, int n, i64 r0, i64 r1,
-                          double xx,double xy,double yx,double yy,double radial) {
-        auto it = sources.find(live);
+    // One affine map for the whole selection. A rounded preview point is
+    // unsuitable as an anchor: a half-unit error here spans 2048 units one
+    // grid down. Keep both handle centers exact in sparse world coordinates.
+    struct Transform {
+        using Position=mlt::experimental::Position;
+        Position center, destination;
+        double xx,xy,yx,yy,radial;
+        struct Grid { v2l pivot; u32 target; };
+        std::map<u32,Grid> grids;
+
+        Transform(const Frame& view,v2l base,double x0,double y0,double x,double y,
+                  double a,double b,double c,double d,double scale)
+            : xx(a),xy(b),yx(c),yy(d),radial(scale) {
+            Axis unit;
+            unit.add(view.level,1);
+            auto p=view.at({base.x,base.y});
+            center={p.x+unit.scaled(x0),p.y+unit.scaled(y0)};
+            destination={p.x+unit.scaled(x),p.y+unit.scaled(y)};
+        }
+
+        Position apply(const Position& p) const {
+            auto dx=p.x-center.x,dy=p.y-center.y;
+            return {destination.x+dx.scaled(xx)+dy.scaled(xy),
+                    destination.y+dx.scaled(yx)+dy.scaled(yy)};
+        }
+    };
+
+    void commit_transform(v2l* live,v2l* before,v2l* after,int n,i64 r0,i64 r1,Transform& t) {
+        auto it=sources.find(live);
         if (it==sources.end() || !it->second.matches(before,n,r0)) return;
         indices.clear();
-        Source s = it->second;
-        if (before!=live) sources[before] = s;
-        auto a = frames[s.frame];
-        auto& b = frames[current];
-        if (a.level>b.level && !(xx==1 && yy==1 && !xy && !yx)) return;
-        auto start = s.original[0];
-        auto exact = a.at({start.x,start.y});
-        auto coarse = b.at({before[0].x,before[0].y});
-        auto dx = exact.x-coarse.x, dy = exact.y-coarse.y;
-        auto origin = b.at({after[0].x,after[0].y});
-        origin.x = origin.x + dx.scaled(xx) + dy.scaled(xy);
-        origin.y = origin.y + dx.scaled(yx) + dy.scaled(yy);
-        if (xx==1 && yy==1 && !xy && !yx) {
-            origin.x = origin.x - (exact.x-a.origin.x);
-            origin.y = origin.y - (exact.y-a.origin.y);
-        } else {
-            for (auto& point : s.original) {
-                double x = canvas_coordinate_difference(point.x,start.x);
-                double y = canvas_coordinate_difference(point.y,start.y);
-                double u = x*xx+y*xy, v = x*yx+y*yy;
+        Source s=it->second;
+        if (before!=live) sources[before]=s;
+        bool translation=t.xx==1 && t.yy==1 && !t.xy && !t.yx;
+        if (frames[s.frame].level>frames[current].level && !translation) return;
+
+        // Reuse a single transformed origin per source grid, including for
+        // clip polygons. Only the final sample offsets round to native units.
+        auto [grid,inserted]=t.grids.try_emplace(s.frame);
+        if (inserted) {
+            const auto& a=frames[s.frame];
+            v2l pivot=translation ? v2l{} : s.original[0];
+            auto origin=t.apply(a.at({pivot.x,pivot.y}));
+            grid->second={pivot,intern({origin,a.level})};
+        }
+        auto [pivot,target]=grid->second;
+        if (!translation) {
+            for (auto& point:s.original) {
+                double x=canvas_coordinate_difference(point.x,pivot.x);
+                double y=canvas_coordinate_difference(point.y,pivot.y);
+                double u=x*t.xx+y*t.xy,v=x*t.yx+y*t.yy;
                 if (!(fabs(u)<0x1p63 && fabs(v)<0x1p63)) return;
-                point = {i64(llround(u)),i64(llround(v))};
+                point={i64(llround(u)),i64(llround(v))};
             }
             if (s.radius) {
-                if (!(s.radius*radial<0x1p63)) return;
-                s.radius = max(i64(1),i64(llround(s.radius*radial)));
+                if (!(s.radius*t.radial<0x1p63)) return;
+                s.radius=max(i64(1),i64(llround(s.radius*t.radial)));
             }
         }
         s.ranges.clear();
-        s.frame = intern({origin,a.level});
+        s.frame=target;
         s.displayed.assign(after,after+n);
-        s.displayed_radius = r1;
-        sources[after] = s;
-        if (before!=live) sources[live] = std::move(s);
+        s.displayed_radius=r1;
+        sources[after]=s;
+        if (before!=live) sources[live]=std::move(s);
     }
 
     std::map<v2l*,std::vector<double>> warp_parameters;

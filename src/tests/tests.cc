@@ -18,6 +18,7 @@
 #include "blur_zoom_profile.cc"
 #include "canvas_profile_tests.cc"
 #include "tests_input.cc"
+#include "tests_deep_transform.cc"
 #include "tests_infinite.cc"
 #include "tests_precision.cc"
 #include "tests_selection.cc"
