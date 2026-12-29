@@ -309,6 +309,11 @@ test_deep_zoom_documents()
           && loaded->points[32770]==v2l{32770,65540} && loaded->pressures[16385]==.75f
           && loaded->angles[32770]==.5f && loaded->mask,"extended geometry survives reload");
 
+    PATH_CHAR compact_backup[]=TO_PATH_STR("TEST_deep_zoom_legacy.pre-compact.mlt");
+    check(header_version()==MLT_VERSION_COMPACT && persist_path_exists(compact_backup),
+          "extended geometry upgrades with a backup");
+    persist_remove_file(compact_backup);
+
     // Geometry that cannot be multiplied stays legacy, untouched and without a backup.
     v2l distant = {INT64_MAX / deep + 1, 0};
     check(write_legacy(distant), "write out-of-range legacy drawing");

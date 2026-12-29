@@ -594,10 +594,25 @@ test_preserve_opacity_settings()
     saved.navigation_cache_mb = 1536;
     saved.stroke_buffer_mb = 256;
     saved.minimum_open_animation = 0;
+    saved.infinite_zoom_policy = ZoomNewOnly;
     saved.fill_opacity = 0.4f;
     passed = passed && round_trip(saved, 0, &loaded) && loaded.navigation_cache_mb == 1536
              && loaded.stroke_buffer_mb == 256 && !loaded.minimum_open_animation
+             && loaded.infinite_zoom_policy == ZoomNewOnly
              && loaded.fill_opacity == 0.4f;
+    {
+        FILE* previous = tmpfile();
+        if (!previous) return false;
+        u16 size=offsetof(MiltonSettings,infinite_zoom_policy);
+        fwrite(&size,sizeof(size),1,previous);
+        fwrite(&saved,size,1,previous);
+        rewind(previous);
+        MiltonSettings defaults{};
+        settings_init(&defaults);
+        passed = passed && read_milton_settings(&defaults,previous)
+            && defaults.infinite_zoom_policy==ZoomAskExisting && !defaults.minimum_open_animation;
+        fclose(previous);
+    }
     {
         FILE* gradient_file = tmpfile();
         MiltonSettings gradient_loaded = {};

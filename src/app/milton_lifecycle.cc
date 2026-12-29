@@ -1,6 +1,7 @@
 // Portions from upstream src/milton.cc. Copyright (c) 2015 Sergio Gonzalez. All rights reserved.
 // License: https://github.com/serge-rgb/milton#license
 
+void
 reset_working_stroke(Milton* milton)
 {
     milton->working_stroke.group_id = 0;
@@ -253,6 +254,14 @@ milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
              && canvas_add_integral_offset(milton->view->pan_center.x, dx, &pan_center.x)
              && canvas_add_integral_offset(milton->view->pan_center.y, dy, &pan_center.y) ) {
             milton->view->pan_center = pan_center;
+            if (canvas_infinite_enabled(milton) && (fabs(double(pan_center.x))>0x1p35 ||
+                fabs(double(pan_center.y))>0x1p35) && !milton->working_stroke.num_points &&
+                selection_frame_ready(milton) && (pan_delta.x || pan_delta.y) && canvas_begin_frames(milton)) {
+                auto& world = *milton->canvas->infinite;
+                auto origin = world.frames[world.current];
+                origin.origin = origin.at({pan_center.x,pan_center.y});
+                if (canvas_enter_frame(milton,world.intern(origin))) milton->view->pan_center = {};
+            }
         } else {
             milton_warn_navigation_limit(milton);
         }
@@ -283,6 +292,7 @@ milton_reset_canvas(Milton* milton)
     selection_reset(milton);
 
     // Clear history
+    delete canvas->infinite;
     release(&canvas->history);
     release(&canvas->redo_stack);
     release(&canvas->background_changes);

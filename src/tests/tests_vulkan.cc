@@ -12,6 +12,18 @@ static bool test_vulkan_tiles()
     scene->layers.front().extra_blurs.push_back(3);
     PortableCanvas offscreen;
     if (!offscreen.init_compute(false)) return false;
+    {
+        InfiniteDabFixture fixture;
+        auto disk = std::make_shared<mlt::Stroke>();
+        if (!framework_stroke(*disk,fixture.stroke)) return false;
+        auto source = std::make_shared<mlt::Scene>();
+        source->strokes.push_back(disk);
+        mlt::Viewport camera{};
+        camera.anchor = {64,64};
+        std::vector<u8> pixels(128*128*4);
+        if (!offscreen.compute.export_pixels(pixels.data(),{source,0,source},camera,0x000000ff,128,128)
+            || !InfiniteDabFixture::valid(pixels.data(),false)) return false;
+    }
     std::vector<u8> actual(w*h*4), expected(actual.size());
     for (int x : {1008,2060}) {
         scene = std::make_shared<mlt::Scene>(*scene);
@@ -774,6 +786,29 @@ static bool test_vulkan_blur_scale()
         return offscreen.compute.export_pixels(pixels.data(),{source,0,source},view,255,width,height)
             && offscreen.compute.blur_runs==1 && !offscreen.compute.recovered_tiles;
     };
+    // Deep bookmarks can place entire filter groups beyond the local
+    // camera range. Neither those nor a zero-opacity merged group may
+    // expand the input halo of the visible half-plane.
+    {
+        auto sparse=std::make_shared<mlt::Scene>();
+        sparse->strokes={fill};
+        auto remote_blur=std::make_shared<mlt::Stroke>(*blur);
+        remote_blur->samples={{{i64(1)<<48,0}}};
+        remote_blur->brush.radius=1<<21;
+        if (!remote_blur->prepare()) return false;
+        sparse->strokes.insert(sparse->strokes.end(),4,remote_blur);
+        sparse->layers.push_back({1});
+        sparse->layers.back().opacity=0;
+        auto hidden=std::make_shared<mlt::Stroke>(*remote_blur);
+        hidden->layer=1;
+        hidden->samples={{{0,0}}};
+        if (!hidden->prepare()) return false;
+        sparse->strokes.insert(sparse->strokes.end(),4,hidden);
+        auto& gpu=offscreen.compute;
+        if (!gpu.export_pixels(base.data(),{sparse,0,sparse},view,255,width,height) ||
+            gpu.blur_runs || gpu.recovered_tiles || gpu.native_pixels>2ull*width*height ||
+            base[4*(16*width+620)]!=255 || base[4*(16*width+660)]!=0) return false;
+    }
     if (!draw(chain,base)) return false;
     auto value=[&](auto& a,int x) { return int(a[4*(16*width+x)]); };
     // The mask ends between field rows. The last native row inside
@@ -851,6 +886,44 @@ static bool test_vulkan_blur_scale()
     dark->brush.rgba=255;
     edited->strokes[0]=dark;
     if (!draw(edited,shifted) || offscreen.compute.reused_blur || value(shifted,603)!=0) return false;
+
+    // Packed editor snapshots append live ink after a merged child.
+    // The field survives pen movement but must track changes to the child.
+    {
+        auto packed=std::make_shared<mlt::Scene>(*chain);
+        packed->layers[0].depth=1;
+        packed->layers[0].limit=packed->strokes.size();
+        packed->layers.push_back({1});
+        auto& root=packed->layers.back();
+        root.first=root.limit=packed->strokes.size();
+        if (!draw(packed,base)) return false;
+        auto ink=std::make_shared<mlt::Stroke>(*dark);
+        ink->layer=1;
+        auto live=std::make_shared<mlt::Scene>(*packed);
+        live->strokes.push_back(ink);
+        ++live->layers.back().limit;
+        if (!draw(live,shifted) || !merged_gpu.reused_blur || shifted==base) return false;
+        auto changed=std::make_shared<mlt::Scene>(*live);
+        changed->strokes[0]=dark;
+        if (!draw(changed,base) || merged_gpu.reused_blur || shifted==base) return false;
+        if (!draw(live,base) || merged_gpu.reused_blur || shifted!=base) return false;
+
+        // Add a separate, translucent top layer. Compare a live stroke
+        // restored from both planes with an independent full replay.
+        auto backdrop=std::make_shared<mlt::Scene>(*packed);
+        backdrop->layers.push_back({2,{},.65f});
+        backdrop->layers.back().first=backdrop->layers.back().limit=backdrop->strokes.size();
+        auto pen=std::make_shared<mlt::Stroke>(*ink);
+        pen->layer=2;
+        auto painted=std::make_shared<mlt::Scene>(*backdrop);
+        painted->strokes.push_back(pen);
+        ++painted->layers.back().limit;
+        if (!draw(painted,base) || !draw(chain,shifted)) return false;
+        if (!merged_gpu.prepare({backdrop,0,backdrop},view,255,width,height,nullptr)
+            || !merged_gpu.prepare({painted,0,painted},view,255,width,height,nullptr,true)
+            || !merged_gpu.reused_paint() || merged_gpu.recovered_tiles
+            || !merged_gpu.read(shifted.data()) || shifted!=base) return false;
+    }
 
     // Interleaved ink breaks up shared runs. Replaying six separate
     // 128px kernels must not multiply the halo cost on every native tile.

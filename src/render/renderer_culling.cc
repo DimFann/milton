@@ -207,6 +207,9 @@ gpu_clip_strokes_and_update(Arena* arena,
                                     push(clip_array, element);
                                     continue;
                                 }
+                                Stroke local{};
+                                Stroke* master = s;
+                                if ((s->large_dab || (s->mask && s->mask->render_clip)) && &local_dab_geometry(*s,local)==&local) s=&local;
                                 RenderElement* existing = (RenderElement*)s->render_handle;
                                 b32 needs_cook = gpu_stroke_needs_cook(existing, r, s);
                                 if ( needs_cook && r->cook_deadline && cooked_this_pass > 0
@@ -216,6 +219,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                                 }
                                 if ( needs_cook ) { cooked_this_pass++; r->cook_burst_done++; }
                                 gpu_cook_stroke(arena, r, s);
+                                master->render_handle = s->render_handle;
                                 if ( gpu_render_cancelled(r) ) { return; }
                                 i64 start = clip_array->count;
                                 gpu_append_stroke(r, &render_view, s);

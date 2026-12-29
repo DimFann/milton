@@ -26,6 +26,7 @@ struct LayerEffect
     };
 
     LayerEffect* next;
+    i32 source_level, source_scale; // Preserve blur width across scale frames.
 };
 
 enum LayerFlags

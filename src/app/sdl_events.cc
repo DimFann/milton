@@ -832,6 +832,17 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                 }
                 break;
             }
+            case SDL_EVENT_PINCH_UPDATE: {
+                if (canvas_infinite_enabled(milton) && !ImGui::GetIO().WantCaptureMouse
+                    && event.pinch.scale>0 && milton_set_zoom_at_point(milton,platform->pointer)
+                    && canvas_normalize_zoom(milton,double(milton->view->scale)/event.pinch.scale)) {
+                    milton_update_brushes(milton);
+                    gpu_update_scale(milton->renderer,milton->view->scale);
+                    milton->render_settings.do_full_redraw = true;
+                    platform->force_next_frame = true;
+                }
+                break;
+            }
             case SDL_EVENT_MOUSE_WHEEL: {
                 if ( event.wheel.windowID != platform->window_id ) {
                     break;

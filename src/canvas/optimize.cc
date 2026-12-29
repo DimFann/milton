@@ -8,6 +8,7 @@ struct OptNeighbor { Layer* layer; Stroke* stroke; i64 index; OptBounds bounds; 
 struct OptPiece
 {
     i32 old_index;
+    u32 source_frame;
     Stroke stroke;
 };
 
@@ -17,7 +18,7 @@ struct OptLayer
     i64 count;
     u8* dead;
     OptBounds* bounds;
-    b32 complex;
+    b32 complex, projected;
     DArray<OptPiece> pieces;
 };
 
@@ -34,9 +35,13 @@ struct OptState
     i64 prepare_cursor;
     b32 preparing;
     b32 too_many_strokes;
+    bool masks_only, review;
+    u64 before_bytes, after_bytes;
     i64 layer_index, cursor;
     i64 removed_strokes, removed_erasers, cut_strokes, skipped_layers, skipped_strokes;
 };
+
+static u64 estimated_geometry_bytes(Milton* milton,OptState* plan);
 
 static OptState g_opt;
 static i32 g_opt_scope = OptScope_LAYER;
@@ -299,6 +304,84 @@ opt_store_piece(OptLayer* plan, i32 index, Stroke* original, CutPoints* points)
     points->n = 0;
 }
 
+// Interior runs may only be split when the two remaining swept paths
+// have disjoint footprints. Otherwise a translucent self-intersection
+// would be composited twice. Include filter and antialias margins.
+static void
+opt_projected_paint(Milton* m,OptLayer* plan,i64 index)
+{
+    auto& world=*m->canvas->infinite;
+    Stroke* paint=get(&plan->layer->strokes,index);
+    if (paint->flags & StrokeFlag_ERASER || paint->num_points<=0) return;
+    if (g_opt.scope==OptScope_VIEW && !opt_in_view(m->view,opt_bounds(paint,m->view->scale))) return;
+    std::vector<u8> hidden;
+    i64 margin=i64(ceil(2*opt_proof_scale(m)));
+    auto start=SDL_GetTicks();
+    for (i64 i=index+1;i<plan->count;++i) {
+        if (SDL_GetTicks()-start>50) break;
+        Stroke* eraser=get(&plan->layer->strokes,i);
+        if (sel_frame_covered(world,paint,eraser,margin,&hidden)) {
+            plan->dead[index]=1;
+            ++g_opt.removed_strokes;
+            return;
+        }
+    }
+    if (hidden.empty() || paint->num_points<3 || paint->num_points>STROKE_EDIT_POINTS) return;
+    int first=0,last=paint->num_points-1;
+    while (first<last && hidden[first]) ++first;
+    while (last>first && hidden[last-1]) --last;
+    if (first==last || std::find(hidden.begin(),hidden.end(),u8(1))==hidden.end()) return;
+    auto* src=world.lookup(paint->points,paint->num_points,paint->brush.radius);
+    const auto* samples=src ? src->original.data() : paint->points;
+    u32 frame=src ? src->frame : world.current;
+    i64 radius=src ? src->radius : paint->brush.radius;
+    auto store=[&](int begin,int end) {
+        CutPoints keep{};
+        for (int i=begin;i<=end;++i)
+            cut_points_push(&keep,samples[i],paint->pressures[i],paint->angles ? paint->angles[i] : 0);
+        opt_store_piece(plan,i32(index),paint,&keep);
+        free(keep.p); free(keep.q); free(keep.angle);
+        auto& piece=plan->pieces[plan->pieces.count-1];
+        piece.source_frame=frame;
+        piece.stroke.large_dab=nullptr;
+        piece.stroke.brush.radius=radius;
+    };
+    const double padding=2.*radius+2.*margin*InfiniteCanvas::factor(
+        world.frames[world.current].level,world.frames[frame].level);
+    auto disjoint=[&](Rect a,Rect b) {
+        auto separated=[&](i64 l,i64 r) { return canvas_coordinate_difference(l,r)>padding+8192.; };
+        return separated(a.left,b.right) || separated(b.left,a.right) ||
+               separated(a.top,b.bottom) || separated(b.top,a.bottom);
+    };
+    auto extend=[](Rect& bounds,v2l p) {
+        bounds.left=min(bounds.left,p.x); bounds.right=max(bounds.right,p.x);
+        bounds.top=min(bounds.top,p.y); bounds.bottom=max(bounds.bottom,p.y);
+    };
+    std::vector<Rect> suffix(last+1);
+    Rect box=rect_without_size();
+    for (int i=last;i>=first;--i) { extend(box,samples[i]); suffix[i]=box; }
+    int begin=first;
+    box=rect_without_size();
+    for (int i=first;i<last;++i) {
+        extend(box,samples[i]);
+        if (!hidden[i]) continue;
+        int next=i+1;
+        while (next<last && hidden[next]) ++next;
+        if (disjoint(box,suffix[next])) {
+            store(begin,i);
+            begin=next;
+            box=rect_without_size();
+        } else {
+            for (int k=i+1;k<next;++k) extend(box,samples[k]);
+        }
+        i=next-1;
+    }
+    if (!begin && last==paint->num_points-1) return;
+    store(begin,last);
+    plan->dead[index]=2;
+    ++g_opt.cut_strokes;
+}
+
 static void
 opt_append_point(CutPoints* points, v2l p, f32 pressure, f32 angle)
 {
@@ -491,6 +574,10 @@ opt_apply(Milton* milton)
                             piece.angles = arena_alloc_array(&milton->canvas->arena, piece.num_points, f32);
                             memcpy(piece.angles, p->pieces[j].stroke.angles, sizeof(f32) * (size_t)piece.num_points);
                         }
+                        if (p->projected) {
+                            auto* world=milton->canvas->infinite;
+                            world->stroke(piece,p->pieces[j].source_frame,world->current);
+                        }
                         piece.id = milton->canvas->stroke_id_count++;
                         items[j].index = (i32)next_index++;
                         items[j++].stroke = piece;
@@ -531,7 +618,7 @@ opt_step(Milton* milton)
                     o->prepare_layer = l->next;
                     continue;
                 }
-                if ( !(l->flags & LayerFlags_VISIBLE) || opt_invalid_layer(l) || l->strokes.count > INT_MAX ) {
+                if ( (!o->masks_only && !(l->flags & LayerFlags_VISIBLE)) || opt_invalid_layer(l) || l->strokes.count > INT_MAX ) {
                     ++o->skipped_layers;
                     if ( l->flags & LayerFlags_VISIBLE ) {
                         double a = clamp((double)l->alpha, 0.0, 1.0);
@@ -545,14 +632,16 @@ opt_step(Milton* milton)
                 p.layer = l;
                 p.count = l->strokes.count;
                 p.complex = layer_has_replay_dependencies(l) || l->effects != NULL;
-                if ( p.complex ) {
-                    ++o->skipped_layers;
+                p.projected = milton->canvas->infinite && milton->canvas->infinite->projected(l);
+                if (o->masks_only && p.projected) ++o->skipped_layers;
+                if (!o->masks_only && (p.complex || p.projected)) {
+                    if (p.complex) ++o->skipped_layers;
                     double a = clamp((double)l->alpha, 0.0, 1.0);
                     o->complex_alpha += (1.0 - o->complex_alpha) * a;
                     if ( a > 0.0 ) { o->complex_alpha = min(1.0, o->complex_alpha + 1.0 / 255.0); }
                 }
                 p.dead = (u8*)mlt_calloc((size_t)max(p.count, (i64)1), 1, "Optimize state");
-                p.bounds = (OptBounds*)mlt_calloc((size_t)max(p.count, (i64)1), sizeof(OptBounds), "Optimize bounds");
+                if (!o->masks_only) p.bounds = (OptBounds*)mlt_calloc((size_t)max(p.count, (i64)1), sizeof(OptBounds), "Optimize bounds");
                 push(&o->layers, p);
                 o->prepare_cursor = 0;
             }
@@ -565,6 +654,7 @@ opt_step(Milton* milton)
             i64 i = o->prepare_cursor++;
             Stroke* s = get(&l->strokes, i);
             double scale = opt_proof_scale(milton);
+            if (plan->projected) continue;
             // Disjoint positive clips cannot paint at any zoom. Check the
             // masks alone, independent of the current tip or screen bounds.
             Rect clip=mask_unbounded_rect();
@@ -575,10 +665,11 @@ opt_step(Milton* milton)
                 else ++o->removed_strokes;
                 continue;
             }
+            if (o->masks_only) continue;
             plan->bounds[i] = plan->complex ? opt_footprint_bounds(s, scale) : opt_bounds(s, scale);
             if ( !plan->complex && s->num_points > 0 ) { push(&o->strokes, OptNeighbor{l, s, i, plan->bounds[i]}); }
         }
-        if ( !o->prepare_layer ) { o->stage = 1; }
+        if ( !o->prepare_layer ) { o->stage = o->masks_only ? 3 : 1; }
         return;
     }
     if ( o->stage == 1 || o->stage == 2 ) {
@@ -586,7 +677,8 @@ opt_step(Milton* milton)
         while ( o->layer_index < o->layers.count && SDL_GetTicks() - start < 25 ) {
             OptLayer* p = &o->layers[o->layer_index];
             if ( o->cursor >= p->count ) { ++o->layer_index; o->cursor = 0; continue; }
-            if (p->dead[o->cursor]==1) { ++o->cursor; continue; }
+            if (p->projected && !p->complex && o->stage==1) opt_projected_paint(milton,p,o->cursor);
+            if (p->projected || p->dead[o->cursor]==1) { ++o->cursor; continue; }
             if ( o->stage == 1 ) {
                 if ( !p->complex ) { opt_evaluate(milton, p, o->cursor); }
             } else {
@@ -618,6 +710,12 @@ opt_step(Milton* milton)
             return;
         }
     }
+    if (o->review) {
+        o->before_bytes=estimated_geometry_bytes(milton,nullptr);
+        o->after_bytes=estimated_geometry_bytes(milton,o);
+        o->phase=4;
+        return;
+    }
     opt_apply(milton);
     o->phase = 3;
 }
@@ -645,10 +743,17 @@ optimize_draw(Milton* milton)
         if ( ImGui::RadioButton(loc(TXT_opt_view), o->scope == OptScope_VIEW) ) { o->scope = g_opt_scope = OptScope_VIEW; }
         if ( ImGui::RadioButton(loc(TXT_opt_entire), o->scope == OptScope_LAYER) ) { o->scope = g_opt_scope = OptScope_LAYER; }
         if ( ImGui::RadioButton(loc(TXT_opt_canvas), o->scope == OptScope_CANVAS) ) { o->scope = g_opt_scope = OptScope_CANVAS; }
+        ImGui::Checkbox(loc(TXT_opt_masks_only),&o->masks_only);
+        ImGui::BeginDisabled(o->masks_only);
         ImGui::PushItemWidth(ui * 200);
         if ( ImGui::SliderFloat(loc(TXT_opt_opacity), &o->min_pct, 0.0f, 50.0f, "%.0f%%") ) { g_opt_min_pct = o->min_pct; }
         ImGui::PopItemWidth();
-        if ( ImGui::Button(loc(TXT_opt_apply), ImVec2(ui * 240, 0)) ) { o->phase = 2; o->stage = 0; }
+        ImGui::EndDisabled();
+        if ( ImGui::Button(loc(TXT_opt_analyze), ImVec2(ui * 240, 0)) ) {
+            o->review=true;
+            o->phase=2;
+            o->stage=0;
+        }
         ImGui::SameLine();
         if ( ImGui::Button(loc(TXT_cancel), ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }
     } else if ( o->phase == 2 ) {
@@ -670,6 +775,20 @@ optimize_draw(Milton* milton)
         }
         opt_step(milton);
         if ( milton->platform ) { milton->platform->force_next_frame = true; }
+    } else if (o->phase==4) {
+        ImGui::Text(loc(TXT_opt_estimate),o->before_bytes/1024.,o->after_bytes/1024.);
+        ImGui::Text(loc(TXT_opt_planned),(long long)o->removed_strokes,
+                    (long long)o->removed_erasers,(long long)o->cut_strokes);
+        ImGui::Text("%s",loc(TXT_opt_warn));
+        ImGui::Text("%s",loc(TXT_opt_save));
+        ImGui::BeginDisabled(!(o->removed_strokes || o->removed_erasers || o->cut_strokes));
+        if (ImGui::Button(loc(TXT_opt_apply))) {
+            opt_apply(milton);
+            o->phase=3;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button(loc(TXT_cancel))) { ImGui::CloseCurrentPopup(); opt_free(o); }
     } else if ( o->too_many_strokes ) {
         ImGui::TextWrapped("%s", loc(TXT_opt_limit));
         if ( ImGui::Button(loc(TXT_ok), ImVec2(ui * 100, 0)) ) { ImGui::CloseCurrentPopup(); opt_free(o); }

@@ -34,6 +34,9 @@ class ComputeCanvas {
     Word pigment_bytes = 0;
     SDL_GPUBuffer* paint=nullptr;
     Word paint_bytes=0;
+    SDL_GPUBuffer* spill=nullptr;
+    Word spill_bytes=0;
+    bool layered_paint=false;
     Frame checkpoint;
     size_t skip_strokes=0;
     bool save_paint=false;
@@ -83,8 +86,21 @@ class ComputeCanvas {
             Rect result{INT32_MAX,INT32_MAX,INT32_MIN,INT32_MIN};
             for (Point corner : {a,b,Point{a.x,b.y},Point{b.x,a.y}}) {
                 Point p;
-                if (!view.to_pixel(corner,p) || std::abs(double(p.x))>1e8 || std::abs(double(p.y))>1e8)
-                    return fallback;
+                if (!view.to_pixel(corner,p) || std::abs(double(p.x))>1e8 || std::abs(double(p.y))>1e8) {
+                    // A box outside the precise editor range need not
+                    // contribute to every tile. Bound its projected corners
+                    // with an outward error allowance before narrowing.
+                    if (view.units_per_pixel<=0 || !std::isfinite(view.rotation)) return fallback;
+                    double u=distance_axis(corner.x,view.center.x)/view.units_per_pixel;
+                    double v=distance_axis(corner.y,view.center.y)/view.units_per_pixel;
+                    double c=std::cos(view.rotation),s=std::sin(view.rotation);
+                    double x=view.anchor.x+(view.mirrored ? -1 : 1)*(u*c+v*s);
+                    double y=view.anchor.y+v*c-u*s;
+                    double pad=4+1e-12*(std::abs(u)+std::abs(v)+std::abs(x)+std::abs(y));
+                    auto bounded=[](double n){return int(std::clamp(n,-1e8,1e8));};
+                    result.extend({bounded(x-pad),bounded(y-pad),bounded(x+pad),bounded(y+pad)});
+                    continue;
+                }
                 result.extend({int(p.x)-2,int(p.y)-2,int(p.x)+3,int(p.y)+3});
             }
             return result;
@@ -174,6 +190,12 @@ class ComputeCanvas {
         clips.assign(bounds.size(),{});
         for (size_t i=building ? field_layer+1 : scene.layers.size();i>(building ? field_start : 0);--i) {
             auto& layer=scene.layers[i-1];
+            // An invisible group discards its children and contributes
+            // no filter reads. Its siblings still use the parent demand.
+            if (!layer.visible || !layer.opacity) {
+                reads[layer.depth+1]={};
+                continue;
+            }
             Rect input=reads[layer.depth+(layer.keep ? 1 : 0)];
             if (!input.empty()) {
                 if (layer.blur) input=input.grow(composite::kernel(layer.blur,view)).intersect(outer);
@@ -217,7 +239,7 @@ class ComputeCanvas {
                     [&](size_t j,Rect clip){ clips[j]=clip; },
                     [&]{ return cancel && cancel->load(); })) return -1;
             reads[layer.depth+1]=input;
-            total.extend(input);
+            if (!input.empty()) total.extend(input);
         }
         return int(std::fmax(1.,std::fmax(std::fmax(core.l-total.l,core.t-total.t),
                                          std::fmax(total.r-core.r,total.b-core.b))));
@@ -294,6 +316,7 @@ public:
     ~ComputeCanvas() {
         release_extra_fields();
         if (coverage) SDL_ReleaseGPUBuffer(device,coverage);
+        if (spill) SDL_ReleaseGPUBuffer(device,spill);
         if (paint) SDL_ReleaseGPUBuffer(device,paint);
         if (pigments) SDL_ReleaseGPUBuffer(device,pigments);
         if (fields) SDL_ReleaseGPUBuffer(device,fields);
@@ -341,7 +364,7 @@ private:
         info.entrypoint = "main";
         info.format = SDL_GPU_SHADERFORMAT_SPIRV;
         info.num_uniform_buffers = 1;
-        info.num_readwrite_storage_buffers = 5;
+        info.num_readwrite_storage_buffers = 6;
         info.num_readonly_storage_buffers = info.num_readwrite_storage_textures = 1;
         info.threadcount_x = info.threadcount_y = 8;
         info.threadcount_z = 1;
@@ -401,17 +424,27 @@ private:
         skip_strokes=0;
         save_paint=false;
         auto& scene=*snapshot.scene;
-        bool eligible=scene.layers.size()==1 && scene.layers[0].depth==0
-            && scene.layers[0].visible && scene.layers[0].opacity>0
-            && !scene.layers[0].blur && scene.layers[0].extra_blurs.empty();
+        if (!spill) {
+            SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,16};
+            spill=SDL_CreateGPUBuffer(device,&info);
+            if (!spill) return false;
+        }
+        layered_paint=scene.layers.size()>1;
+        bool eligible=!scene.layers.empty() && (!layered_paint || packed_root(scene));
+        if (eligible) {
+            auto& root=scene.layers.back();
+            eligible=!root.depth && !root.keep && !root.under && root.visible && root.opacity>0
+                && !root.blur && root.extra_blurs.empty();
+        }
         if (eligible && checkpoint.source.scene && checkpoint.same_view(view,w,h)
-            && checkpoint.source.scene->layers.front().id==scene.layers.front().id) {
+            && same_layers(*checkpoint.source.scene,scene)) {
             auto& saved=checkpoint.source.scene->strokes;
             if (saved.size()<=scene.strokes.size()
                 && std::equal(saved.begin(),saved.end(),scene.strokes.begin())) {
                 int reach=1;
                 for (size_t i=saved.size();i<scene.strokes.size();++i) {
                     const auto& stroke=*scene.strokes[i];
+                    if (stroke.layer!=scene.layers.back().id) return true;
                     auto mode=stroke.brush.mode;
                     if (mode!=PaintMode::blur && mode!=PaintMode::spectral_blur
                         && mode!=PaintMode::smooth_opacity) continue;
@@ -430,7 +463,7 @@ private:
         checkpoint={};
         if (eligible && capture && !incremental && !scene.strokes.empty()
             && (border>1 || scene.strokes.size()>=256) && std::uint64_t(w)*h<=4194304) {
-            Word bytes=Word(w*h)*16;
+            Word bytes=Word(w*h)*(layered_paint ? 32 : 16);
             if (paint_bytes<bytes) {
                 SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,bytes};
                 if (auto* next=SDL_CreateGPUBuffer(device,&info)) {
@@ -514,6 +547,7 @@ private:
             else update.extend(repair);
         }
         if (!reserve([&]{ return prepare_paint(scene,view,w,h,reuse,capture,border); })) return false;
+        if (skip_strokes) levels=2;
         std::vector<Rect> bounds(scene.scene->strokes.size());
         for (size_t i=skip_strokes;i<bounds.size();++i)
             bounds[i]=Rect::project(scene.scene->strokes[i]->bounds,view,{-border,-border,w+border,h+border});
@@ -541,8 +575,7 @@ private:
         if (!fields && !reserve([&]{ return reserve_fields(16); })) return false;
         // Use larger tiles when the actual stack and filter planes fit.
         // This avoids replaying the same wide blur margins many times.
-        // Nested layers have no paint checkpoint. Borrow its two planes
-        // after the pigment buffer, keeping the field buffer intact.
+        // Expanded tiles spill layers 2 and 3 into a separate buffer.
         bool expanded=border>320 && levels<=6 && ((levels>2 && levels<=4) || (runs.empty() && !cached.scene));
         if (expanded) for (size_t i=skip_strokes;i<bounds.size();++i) {
             if (!runs.empty() && run_ids[i]>=0) continue;
@@ -834,8 +867,8 @@ public:
             std::swap(coverage_bytes,owner.coverage_bytes);
             std::swap(pigments,owner.pigments);
             std::swap(pigment_bytes,owner.pigment_bytes);
-            // Nested scenes have no editable-layer checkpoint. Borrow
-            // the fourth scratch allocation only when its contents are idle.
+            std::swap(spill,owner.spill);
+            std::swap(spill_bytes,owner.spill_bytes);
             if (!owner.checkpoint.source.scene) {
                 std::swap(paint,owner.paint);
                 std::swap(paint_bytes,owner.paint_bytes);

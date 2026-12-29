@@ -78,6 +78,9 @@ inline bool paint_segments(const Stroke& stroke,const segments::Path& path,const
             if (cancel && cancel->load()) return false;
             auto z=segments::endpoint(path.points[i],path.tips[k]);
             float r=std::fmax(a.r,z.r)+0.75f;
+            // Discard off-screen proxy segments before narrowing to int.
+            if (std::fmin(a.x,z.x)-r>=w || std::fmax(a.x,z.x)+r<0 ||
+                std::fmin(a.y,z.y)-r>=h || std::fmax(a.y,z.y)+r<0) { a=z; continue; }
             int l=int(std::fmax(0.f,std::fmin(a.x,z.x)-r)),right=int(std::fmin(float(w-1),std::fmax(a.x,z.x)+r));
             int top=int(std::fmax(0.f,std::fmin(a.y,z.y)-r)),bottom=int(std::fmin(float(h-1),std::fmax(a.y,z.y)+r));
             for (int y=top;y<=bottom;++y) for (int x=l;x<=right;++x) {

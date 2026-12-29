@@ -56,12 +56,14 @@ gui_flight_path_frame(Milton* milton, const FlightPathKeyframe& keyframe,
 {
     CanvasView* view = milton->view;
     v2l center;
-    if ( view->screen_size.h <= 0
-         || !try_canvas_to_raster_with_scale(view, keyframe.center, view->scale, &center) ) {
+    v2l local;
+    double scale;
+    if ( view->screen_size.h <= 0 || !flight_local_view(milton->canvas,keyframe,&local,&scale)
+         || !try_canvas_to_raster_with_scale(view, local, view->scale, &center) ) {
         return false;
     }
     frame->center = ImVec2((f32)center.x, (f32)center.y);
-    const double half_h = (double)view->screen_size.h * 0.5 * keyframe.scale / view->scale;
+    const double half_h = (double)view->screen_size.h * 0.5 * scale / view->scale;
     const double half_w = half_h * 16.0 / 9.0;
     const double angle = (double)keyframe.angle - view->angle;
     const double c = cos(angle);
@@ -93,14 +95,18 @@ gui_flight_path_edit(Milton* milton, const FlightPathKeyframe& original,
     CanvasView* view = milton->view;
     FlightPathKeyframe edited = original;
     if ( handle == FlightPathOverlayHandle_MOVE ) {
+        v2l ignored;
+        double local_scale;
+        if (!flight_local_view(milton->canvas,original,&ignored,&local_scale) || local_scale<=0) return false;
+        double units = view->scale * double(original.scale) / local_scale;
         double x = (double)pointer.x - start.x;
         const double y = (double)pointer.y - start.y;
         if ( view->flipped ) { x = -x; }
         const double c = cos((double)view->angle);
         const double s = sin((double)view->angle);
-        if ( !canvas_add_integral_offset(original.center.x, round((x*c - y*s) * view->scale),
+        if ( !canvas_add_integral_offset(original.center.x, round((x*c - y*s) * units),
                                          &edited.center.x)
-             || !canvas_add_integral_offset(original.center.y, round((y*c + x*s) * view->scale),
+             || !canvas_add_integral_offset(original.center.y, round((y*c + x*s) * units),
                                              &edited.center.y) ) {
             return false;
         }
@@ -290,16 +296,18 @@ gui_flight_path_overlay(Milton* milton, PlatformState* platform, MiltonInput* in
     draw->PushClipRect(bounds.Min, bounds.Max, true);
     const ImU32 red = IM_COL32(245, 65, 65, 230);
     for ( i64 i = 1; i < keyframes.count; ++i ) {
-        if ( keyframes[i].scene ) { continue; }
+        if ( keyframes[i - 1].stop ) { continue; }
         ImVec2 previous;
         bool have_previous = false;
         for ( i32 step = 0; step <= 32; ++step ) {
             const double time = keyframes[i - 1].time
                               + (keyframes[i].time - keyframes[i - 1].time) * step / 32.0;
             FlightPathKeyframe sample;
-            v2l raster;
+            v2l raster, local;
+            double scale;
             if ( milton_flight_path_sample(milton, time, &sample)
-                 && try_canvas_to_raster_with_scale(milton->view, sample.center,
+                 && flight_local_view(milton->canvas,sample,&local,&scale)
+                 && try_canvas_to_raster_with_scale(milton->view, local,
                                                      milton->view->scale, &raster) ) {
                 const ImVec2 center((f32)raster.x, (f32)raster.y);
                 if ( have_previous ) { draw->AddLine(previous, center, red, ui * 2); }
@@ -392,9 +400,9 @@ gui_flight_path_window(Milton* milton)
         has_selected_keyframe = false;
     }
     ImGui::SameLine();
-    const char* frame_type_items[] = {loc(TXT_ui_ease), loc(TXT_ui_flythrough), loc(TXT_ui_scene)};
+    const char* frame_type_items[] = {loc(TXT_ui_scene), loc(TXT_ui_flythrough), loc(TXT_ui_flight_stop)};
     int frame_type = has_selected_keyframe
-                   ? ((*keyframes)[path->selected_keyframe].scene ? 2
+                   ? ((*keyframes)[path->selected_keyframe].stop ? 2
                       : (*keyframes)[path->selected_keyframe].flythrough ? 1 : 0)
                    : 0;
     if ( !has_selected_keyframe ) {
@@ -408,14 +416,14 @@ gui_flight_path_window(Milton* milton)
     if ( frame_type_changed && has_selected_keyframe ) {
         FlightPathKeyframe& keyframe = (*keyframes)[path->selected_keyframe];
         keyframe.flythrough = frame_type == 1;
-        keyframe.scene = frame_type == 2;
+        keyframe.stop = frame_type == 2;
     }
     if ( !has_selected_keyframe ) {
         ImGui::PopStyleVar();
         ImGui::PopItemFlag();
     }
     if ( ImGui::IsItemHovered() ) {
-        ImGui::SetTooltip("%s", loc(TXT_ui_ease_stops_at_the_keyframe_flythrough_smoothly));
+        ImGui::SetTooltip("%s", loc(TXT_ui_flight_modes));
     }
     ImGui::SameLine();
     bool snap_to_keyframes = path->snap_to_keyframes != 0;
@@ -495,10 +503,10 @@ gui_flight_path_window(Milton* milton)
         milton_flight_path_select(milton, hovered_keyframe, false, false);
         path->playhead = (*keyframes)[hovered_keyframe].time;
         FlightPathKeyframe& keyframe = (*keyframes)[hovered_keyframe];
-        const int frame_type = keyframe.scene ? 2 : keyframe.flythrough ? 1 : 0;
+        const int frame_type = keyframe.stop ? 2 : keyframe.flythrough ? 1 : 0;
         const int next_type = (frame_type + 1) % 3;
         keyframe.flythrough = next_type == 1;
-        keyframe.scene = next_type == 2;
+        keyframe.stop = next_type == 2;
         if ( path->snap_to_keyframes ) { milton_flight_path_seek(milton, path->playhead); }
     }
     if ( dragging_keyframe >= 0 && dragging_keyframe < keyframes->count
@@ -555,16 +563,16 @@ gui_flight_path_window(Milton* milton)
     for ( i64 i = 0; i < keyframes->count; ++i ) {
         FlightPathKeyframe* keyframe = &(*keyframes)[i];
         const f32 x = origin.x + (f32)keyframe->time * path->pixels_per_second;
-        const char* frame_type = keyframe->scene ? loc(TXT_ui_scene)
-                               : keyframe->flythrough ? loc(TXT_ui_flythrough) : loc(TXT_ui_ease);
+        const char* frame_type = keyframe->stop ? loc(TXT_ui_flight_stop)
+                               : keyframe->flythrough ? loc(TXT_ui_flythrough) : loc(TXT_ui_scene);
         if ( hovered_keyframe == i ) {
             ImGui::SetTooltip(loc(TXT_ui_keyframe_lld_s_n_2f_seconds),
                               (long long)(i + 1), frame_type, keyframe->time);
         }
-        const ImU32 type_color = keyframe->scene ? IM_COL32(225, 75, 75, 255)
+        const ImU32 type_color = keyframe->stop ? IM_COL32(225, 75, 75, 255)
                                : keyframe->flythrough ? IM_COL32(75, 190, 100, 255)
                                : accent;
-        if ( keyframe->scene ) {
+        if ( keyframe->stop ) {
             draw->AddRectFilled(ImVec2(x - key_radius, key_y - key_radius),
                                 ImVec2(x + key_radius, key_y + key_radius), type_color);
             draw->AddRect(ImVec2(x - key_radius, key_y - key_radius),

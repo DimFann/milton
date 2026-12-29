@@ -137,6 +137,7 @@ struct FlightVideoExport
     long movi_size_offset;
     long movi_data_offset;
     CanvasView saved_view;
+    u32 saved_frame;
     u8* pixels;
     DArray<FlightVideoIndex> indices;
 };
@@ -157,6 +158,10 @@ enum PrimitiveFSM
 };
 
 static constexpr i32 BRUSH_PREVIEW_FIT = 32; // Reuse the former 32px setting in existing files.
+
+enum InfiniteZoomPolicy : u8 {
+    ZoomAskExisting, ZoomAlways, ZoomNewOnly, ZoomBounded
+};
 
 #pragma pack(push, 1)
 struct MiltonSettings
@@ -213,6 +218,7 @@ struct MiltonSettings
     u8    blur_smoothing_unbound_migrated;
     i32   stroke_buffer_mb;
     u8    minimum_open_animation;
+    u8    infinite_zoom_policy;
 };
 #pragma pack(pop)
 
@@ -527,6 +533,9 @@ void milton_set_gui_visibility(Milton* milton, b32 visible);
 
 // Zoom limits depend on the document's coordinate resolution.
 i64     milton_coordinate_resolution(Milton const* milton);
+bool    canvas_infinite_enabled(Milton*);
+i32     milton_frame_level(const CanvasState*);
+bool    flight_local_view(const CanvasState*,const FlightPathKeyframe&,v2l*,double*);
 i64     milton_min_scale(Milton const* milton);
 i64     milton_default_scale(Milton const* milton);
 double  milton_zoom_level(Milton const* milton, i64 scale);

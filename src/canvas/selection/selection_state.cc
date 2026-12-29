@@ -129,6 +129,10 @@ struct Selection
     i32         layer_id;
     i32         n;
     SelItem*    items;
+    // Ctrl+T previews a split without changing the document or undo stack.
+    SelOp pending_cut;
+    DArray<StrokeMask*> pending_masks;
+    bool cut_applied;
 
     // Box and drag coordinates are relative to this canvas-space origin.
     v2l         origin;

@@ -13,3 +13,4 @@
 #include "selection_membrane_outline.cc"
 #include "selection_frame.cc"
 #include "selection_export.cc"
+#include "selection_frames.cc"

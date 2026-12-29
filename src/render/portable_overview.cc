@@ -68,7 +68,7 @@ struct PortableOverview {
     std::unique_ptr<Job> job;
     std::unique_ptr<PortableHistory::Image> local,world;
     u64 due=0;
-    bool armed=false,whole=false,world_checked=false;
+    bool armed=false,whole=false,world_checked=false,rebased=false;
 
     void clear() {
         if (job) {
@@ -78,13 +78,24 @@ struct PortableOverview {
         local.reset();
         world.reset();
         world_checked=false;
+        rebased=false;
         armed=false;
         due=0;
     }
 
     void poll(const mlt::Snapshot& scene,const mlt::Viewport& view,int w,int h,v3f bg) {
-        auto* image=local ? local.get() : world.get();
-        if (image && (image->background!=bg || image->frame.source.scene.get()!=scene.scene.get())) clear();
+        for (auto* slot:{&local,&world}) {
+            auto& image=*slot;
+            if (!image) continue;
+            if (image->background==bg && PortableHistory::unaffected(image->frame,scene)) {
+                image->frame.source=scene;
+            } else {
+                image.reset();
+                world_checked=false;
+                armed=false;
+                due=0;
+            }
+        }
         if (!job) return;
         // A pan can arrive between completion and publication. Use that
         // result immediately, but cancel unfinished work for the old view.

@@ -288,6 +288,10 @@ persist_perspective(const PerspectiveState& state)
     saved.horizontal_scalar = state.horizontal_scalar;
     saved.vertical_scalar = state.vertical_scalar;
     saved.five_point_radius = state.five_point_radius;
+    if (InfiniteCanvas::guide_unchanged(state)) {
+        memcpy(saved.points,state.original,sizeof(saved.points));
+        saved.five_point_radius=state.original[3];
+    }
     return saved;
 }
 
@@ -448,7 +452,7 @@ static PersistFlightPathKeyframeV3
 persist_flight_path_keyframe(const FlightPathKeyframe& keyframe)
 {
     return {keyframe.time, keyframe.center, keyframe.scale, keyframe.angle,
-            keyframe.flipped, keyframe.flythrough, keyframe.scene};
+            keyframe.flipped, keyframe.flythrough, keyframe.stop};
 }
 
 static FlightPathKeyframe
@@ -676,6 +680,9 @@ read_layer_groups(Layer* layer, Arena* arena, FILE* fd, u32 version)
                  || !fread_checked(&effect->blur.original_scale, sizeof(i32), 1, fd)
                  || !fread_checked(&effect->blur.kernel_size, sizeof(i32), 1, fd)
                  || effect->blur.original_scale <= 0 || effect->blur.kernel_size < 0 ) { return false; }
+            if (version>=MLT_VERSION_FRAMES &&
+                (!fread_checked(&effect->source_level,4,1,fd) ||
+                 !fread_checked(&effect->source_scale,4,1,fd) || effect->source_scale<0)) return false;
             *effect_tail = effect;
             effect_tail = &effect->next;
         }
@@ -940,7 +947,7 @@ persist_path_exists(PATH_CHAR* path)
 
 // Copies the legacy file next to itself before upgrading. Reuses an identical existing backup.
 static bool
-backup_legacy_resolution_file(PATH_CHAR* path, PATH_CHAR* backup)
+backup_legacy_resolution_file(PATH_CHAR* path, PATH_CHAR* backup, bool frames = false, bool compact = false)
 {
     size_t len = PATH_STRLEN(path);
     if ( len + 32 >= MAX_PATH ) { return false; }
@@ -951,7 +958,11 @@ backup_legacy_resolution_file(PATH_CHAR* path, PATH_CHAR* backup)
         base[len - 4] = 0;
     }
     for ( int i = 1; i < 100; ++i ) {
-        if ( i == 1 ) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-deep-zoom.mlt"), base); }
+        if (compact && i==1) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-compact.mlt"), base); }
+        else if (compact) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-compact-%d.mlt"), base, i); }
+        else if (frames && i==1) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-frames.mlt"), base); }
+        else if (frames) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-frames-%d.mlt"), base, i); }
+        else if ( i == 1 ) { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-deep-zoom.mlt"), base); }
         else { PATH_SNPRINTF(backup, MAX_PATH, TO_PATH_STR("%s.pre-deep-zoom-%d.mlt"), base, i); }
         backup[MAX_PATH - 1] = 0;
         if ( persist_path_exists(backup) ) {

@@ -107,6 +107,13 @@ test_optimize()
         get(&target->strokes,0)->mask=left;
         get(&target->strokes,1)->mask=empty;
         begin(OptScope_LAYER);
+        g_opt.review=true;
+        g_opt.masks_only=true;
+        while (g_opt.phase==2) opt_step(&milton);
+        check(g_opt.phase==4 && g_opt.after_bytes<g_opt.before_bytes && target->strokes.count==2,
+              "mask-only review estimates savings without applying edits");
+        opt_free(&g_opt);
+        begin(OptScope_LAYER);
         finish();
         check(target->strokes.count==1 && get(&target->strokes,0)->mask==left,
               "optimize removes only the copy with mutually disjoint masks");
@@ -788,6 +795,11 @@ test_optimize()
 extern "C" int
 main(int argc, char** argv)
 {
+    if ((argc==2 || argc==3) && !strcmp(argv[1],"--deep-transform"))
+        return test_deep_transform(argc==3 ? argv[2] : nullptr) ? 0 : 1;
+    if (argc==2 && !strcmp(argv[1],"--compact")) return test_compact() ? 0 : 1;
+    if (argc==4 && (!strcmp(argv[1],"--compact-copy") || !strcmp(argv[1],"--clean-copy")))
+        return test_compact_copy(argv[2],argv[3],!strcmp(argv[1],"--clean-copy")) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--generate-extended-benchmarks")) return generate_benchmark_canvases(true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--generate-benchmarks")) return generate_benchmark_canvases() ? 0 : 1;
     if (argc == 2 && strcmp(argv[1],"--vulkan-only") == 0) {
@@ -834,6 +846,7 @@ main(int argc, char** argv)
     if ( argc == 2 && strcmp(argv[1], "--legacy-resolution-migration") == 0 ) {
         return test_legacy_resolution_migration() && test_deep_zoom_documents() ? 0 : 1;
     }
+    if (argc==2 && !strcmp(argv[1],"--infinite-canvas")) return test_infinite_document() ? 0 : 1;
     if ( argc == 2 && strcmp(argv[1], "--deep-zoom-documents") == 0 ) {
         return test_deep_zoom_documents() ? 0 : 1;
     }
@@ -877,6 +890,8 @@ main(int argc, char** argv)
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[1]) ? 0 : 1;
     if (argc==6 && !strcmp(argv[1],"--capture-parity"))
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],false,argv[4],argv[5]) ? 0 : 1;
+    if (argc==4 && (!strcmp(argv[1],"--profile-pen") || !strcmp(argv[1],"--profile-infinite") || !strcmp(argv[1],"--profile-bookmarks")))
+        return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],true,argv[1]) ? 0 : 1;
     if (argc==4 && !strcmp(argv[1],"--profile-navigation"))
         return test_profile_canvas(argv[3],false,false,false,false,nullptr,0,false,nullptr,argv[2],true) ? 0 : 1;
     if (argc==4 && !strcmp(argv[1],"--profile-blur-zoom"))

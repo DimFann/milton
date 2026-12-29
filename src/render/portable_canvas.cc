@@ -174,7 +174,7 @@ struct PortableCanvas {
         return v.show_warp;
     }
 
-    bool gpu = false, sample_pending = false;
+    bool gpu = false, sample_pending = false, rebased_preview = false;
     v3f background{};
     bool incomplete = false;
 
@@ -187,7 +187,9 @@ struct PortableCanvas {
         incomplete = false;
         size_t index = 0;
         bool has_working = false;
-        auto append = [&](const Stroke& stroke, unsigned layer, bool live) {
+        auto append = [&](const Stroke& master, unsigned layer, bool live) {
+            Stroke local{};
+            const Stroke& stroke = local_dab_geometry(master,local);
             if (!stroke.num_points || (stroke.flags & StrokeFlag_CUT)) return;
             Rect mask_bounds=mask_unbounded_rect();
             if (stroke.mask && !clip_mask_bounds(mask_bounds,stroke.mask)) return;
@@ -202,6 +204,8 @@ struct PortableCanvas {
                     e = {};
                     return;
                 }
+                value->scaled_path=master.large_dab && stroke.points!=master.points &&
+                                   !master.large_dab->replay.empty();
                 if (stroke.mask) {
                     auto box=value->bounds;
                     box.low.x=max(box.low.x,mask_bounds.left);
@@ -301,6 +305,76 @@ static void portable_invalidate(RenderBackend* r)
     r->portable_pending = false;
     delete r->portable;
     r->portable = nullptr;
+}
+
+// A scale boundary changes the geometry grid, but the published pixels
+// still describe the same drawing. Reproject only the presentation camera.
+// Worker snapshots, exact tile keys and exports keep their own coordinates.
+void gpu_rebase_zoom(RenderBackend* r, CanvasState* canvas, v2l pivot, double ratio)
+{
+    auto remap = [&](auto& x,auto& y,auto& scale) {
+        double dx = mlt::distance_axis(x,pivot.x)*ratio;
+        double dy = mlt::distance_axis(y,pivot.y)*ratio;
+        double units = scale*ratio;
+        if (!(fabs(dx)<0x1p52 && fabs(dy)<0x1p52 && units>=1 && units<=INT32_MAX)) return false;
+        x=llround(dx);
+        y=llround(dy);
+        scale=llround(units);
+        return true;
+    };
+    if (r->portable_canvas && r->portable && !vulkan_presenter.opening && !r->moving) {
+        auto& state=*r->portable;
+        auto& view=state.frame.view;
+        if (state.frame.source.scene && remap(view.center.x,view.center.y,view.units_per_pixel)) {
+            // Immutable snapshots and revision checks reject old jobs.
+            // Keep the compute pipelines and current presentation texture.
+            state.stable=false;
+            state.rebased_preview=true;
+            // Preserve filtered overview textures under the existing
+            // two-image budget. They are never used for exact restores.
+            auto& overview=state.overview;
+            if (overview.job) overview.job->stop.store(true);
+            for (auto* slot : {&overview.local,&overview.world}) {
+                if (!*slot) continue;
+                auto& image=(*slot)->frame;
+                auto& old=image.view;
+                if (image.source.scene.get()!=state.frame.source.scene.get() ||
+                    !remap(old.center.x,old.center.y,old.units_per_pixel)) slot->reset();
+            }
+            overview.world_checked=bool(overview.world);
+            overview.rebased=true;
+            state.margin.image.reset();
+            if (state.replay) state.replay->stop.store(true);
+            vulkan_presenter.projections.clear();
+            gpu_release_geometry(r,canvas,true);
+            return;
+        }
+    } else if (r->canvas_worker && r->tiles && !r->moving) {
+        auto* cache=r->tiles;
+        gpu_capture_navigation(r);
+        auto& view=cache->navigation_view;
+        if (cache->navigation_valid && remap(view.pan_center.x,view.pan_center.y,view.scale)) {
+            // Keep bounded, filtered history for peripheral coverage on
+            // zoom out. Demote every carried texture to projection-only.
+            auto* worker=r->canvas_worker;
+            for (i64 i=worker->history.count;i-- > 0;) {
+                auto& entry=worker->history[i];
+                auto& old=entry.view;
+                if (!remap(old.pan_center.x,old.pan_center.y,old.scale))
+                    canvas_raster_remove(worker,i);
+                else entry.preview=true;
+            }
+            canvas_worker_invalidate(r,true);
+            cache->rebased_preview=true;
+            cache->capture_ready=false;
+            cache->display_valid=false;
+            free(r->sampling_pixels);
+            r->sampling_pixels=nullptr;
+            gpu_release_geometry(r,canvas,true);
+            return;
+        }
+    }
+    gpu_free_strokes(r,canvas);
 }
 
 static bool portable_sample(RenderBackend* r)
@@ -433,8 +507,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         && cost<=64*1024*1024 && !presenter.opening && !r->moving && !liquefy;
     auto& overview=state.overview;
     bool allow_overview=enabled && r->navigation_cache_budget>=2*PortableOverview::capacity
-        && !r->preview_background && !m->working_stroke.num_points
-        && !(r->flags & RenderBackendFlags_LIQUEFY_DRAG);
+        && !r->preview_background && !(r->flags & RenderBackendFlags_LIQUEFY_DRAG);
     if (!allow_overview) overview.clear();
     u64 navigation_budget=r->navigation_cache_budget-(allow_overview ? PortableOverview::capacity : 0);
     u64 budget=navigation_budget;
@@ -475,7 +548,33 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         r->tile_root=nullptr;
         return true;
     }
+    // Coalesce wheel events before rebuilding the immutable stroke list.
+    // Only reuse a full-screen projection during active camera motion.
+    if (state.rebased_preview) {
+        if ((r->flags & RenderBackendFlags_CANVAS_TRANSFORMING) &&
+            (r->flags & RenderBackendFlags_NAVIGATION_PREVIEW) &&
+            !(r->flags & RenderBackendFlags_HISTORY_CHANGED) &&
+            !r->moving && !m->working_stroke.num_points && !liquefy &&
+            frame.width==w && frame.height==h && state.background==bg &&
+            frame.view.units_per_pixel<=2*view.units_per_pixel &&
+            PortableHistory::project(frame,presenter.current(),view) &&
+            presenter.projections.back().covers_screen) {
+            r->tile_root=nullptr;
+            return true;
+        }
+        presenter.projections.clear();
+        state.rebased_preview=false;
+    }
     auto scene = state.snapshot(m,r->moving);
+    if (overview.rebased) {
+        if (r->moving || m->working_stroke.num_points || liquefy ||
+            (r->flags & RenderBackendFlags_HISTORY_CHANGED)) overview.clear();
+        else {
+            for (auto* image : {overview.local.get(),overview.world.get()})
+                if (image) image->frame.source=scene;
+        }
+        overview.rebased=false;
+    }
     if (allow_overview) overview.poll(scene,view,w,h,bg);
     if (margin.job) {
         bool discard=!enabled || margin.job->pad!=pad || !frame.matches(scene,view,w,h) || state.background!=bg
@@ -555,7 +654,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         // The presentation texture is independent of the worker's storage.
         overview.project(view);
         for (const auto& image : state.navigation.images)
-            if (image->background==bg && PortableHistory::same_scene(image->frame,scene))
+            if (image->background==bg && PortableHistory::unaffected(image->frame,scene))
                 PortableHistory::project(image->frame,image->texture,view);
         if (margin.image) for (int i=0;i<4;++i) {
             const auto& a=margin.image->areas[i];
@@ -687,7 +786,7 @@ static bool render_portable_canvas(Milton* m, i64 scale)
         r->moving_visible=true;
     } else if (state.piece) portable_clear_selection(r);
     if (enabled && stable && state.gpu && !intermediate && !(r->flags & RenderBackendFlags_LIQUEFY_DRAG)) {
-        if (allow_overview)
+        if (allow_overview && !m->working_stroke.num_points)
             overview.idle(m,frame,bg,changed || full || !state.stable,r->portable_precision);
         margin.idle(m,state.compute,frame,bg,changed || full || !state.stable,pad);
         if (margin.job) state.navigation.trim(navigation_budget-cost);

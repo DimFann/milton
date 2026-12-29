@@ -36,12 +36,20 @@ struct Path {
         float flip=view.mirrored ? -1.f : 1.f;
         float radius=float(double(b.radius)/view.units_per_pixel);
         // Very distant endpoints need the double-precision path clipper.
-        if (radius>1048576) return false;
+        if (!stroke.scaled_path && radius>1048576) return false;
         points.clear();
         points.reserve(stroke.samples.size()+1);
         for (const auto& sample : stroke.samples) {
             double x,y;
-            if (!view.project(sample.point,x,y) || std::abs(x)>1048576 || std::abs(y)>1048576) return false;
+            // A rescaled infinite path must stay on the continuous
+            // segment shader. Clipping to dabs changes opacity and buildup.
+            if (stroke.scaled_path) {
+                double dx=distance_axis(sample.point.x,view.center.x)/view.units_per_pixel;
+                double dy=distance_axis(sample.point.y,view.center.y)/view.units_per_pixel;
+                double c=std::cos(view.rotation),s=std::sin(view.rotation);
+                x=view.anchor.x+flip*(dx*c+dy*s);
+                y=view.anchor.y+dy*c-dx*s;
+            } else if (!view.project(sample.point,x,y) || std::abs(x)>1048576 || std::abs(y)>1048576) return false;
             float angle=float(flip*(sample.tilt-view.rotation));
             float size=pressure_factor(sample.pressure,b.minimum_size,b.pressure_size);
             points.push_back({float(x-0.5),float(y-0.5),std::cos(angle)*size,std::sin(angle)*size,size,sample.pressure});

@@ -631,6 +631,8 @@ selection_draw_overlay(Milton* milton)
         i64 total_points = 0;
         for ( i32 i = 0; i < s->n; ++i ) {
             Stroke* st = get(&l->strokes, s->items[i].index);
+            Stroke preview=*st;
+            if (s->pending_cut.n && !s->cut_applied) { preview.mask=s->items[i].orig_mask; st=&preview; }
             // Clipped highlights test every sampled point against the mask polygons.
             i64 edges = 0;
             for ( StrokeMask* level = st->mask; level; level = level->parent ) { edges += level->count; }
@@ -640,6 +642,8 @@ selection_draw_overlay(Milton* milton)
         i32 min_stride = (i32)max((i64)1, total_points / budget);
         for ( i32 i = 0; i < s->n; ++i ) {
             Stroke* st = get(&l->strokes, s->items[i].index);
+            Stroke preview=*st;
+            if (s->pending_cut.n && !s->cut_applied) { preview.mask=s->items[i].orig_mask; st=&preview; }
             i32 stride = max(min_stride, max(1, st->num_points / 1500));
             if ( st->mask ) {
                 sel_overlay_masked_path(dl, view, st, stride, accent, ui * 1.5f, &overlay_limited);

@@ -364,6 +364,10 @@ canvas_worker_thread(void* data)
         CanvasState canvas = {};
         canvas.root_layer = canvas_worker_install(r, &arena, &layers, scene, &working,
                                                    active ? active->working : NULL, &revision);
+        // A failed tile pass can consume a full frame before falling back
+        // to replay. Keep using the valid replay prefix through pen-up.
+        bool continue_replay = r->tiles && r->tiles->failed && r->replay_valid
+                               && canvas_snapshot_continues_drawing(active, scene);
         canvas_snapshot_release(active);
         active = scene;
         if ( r->width != view.screen_size.w || r->height != view.screen_size.h ) { gpu_resize(r, &view); }
@@ -401,7 +405,8 @@ canvas_worker_thread(void* data)
 #if defined(TESTING)
             use_tiles = use_tiles && SDL_GetAtomicInt(&worker->reference_only) == 0;
 #endif
-            bool tiled = !preview && use_tiles && gpu_render_tile_cache(r, 0, 0, r->width, r->height);
+            bool tiled = !preview && use_tiles && !(continue_replay && !new_view)
+                         && gpu_render_tile_cache(r, 0, 0, r->width, r->height);
             if ( !tiled ) {
                 if ( !preview && !use_tiles && !finish_geometry ) {
                     // Keep the first progressive bristle preview. For filtered
@@ -453,7 +458,10 @@ canvas_worker_thread(void* data)
             tile_copy_display_texture(texture, r->width, r->height);
             u8* pixels = NULL;
             size_t retired_bytes = (size_t)canvas_raster_bytes(view);
-            if ( complete && !preview ) {
+            // During a stroke, sample the published texture on demand via
+            // canvas_sample_restored instead of reading back every packet.
+            bool sample = complete && !preview && !scene->working;
+            if ( sample ) {
                 SDL_LockMutex(worker->mutex);
                 if ( worker->spare_bytes == retired_bytes ) {
                     pixels = worker->spare_pixels;
@@ -462,7 +470,7 @@ canvas_worker_thread(void* data)
                 SDL_UnlockMutex(worker->mutex);
                 pixels = gpu_read_sampling_pixels(r, pixels);
             }
-            if ( complete && !preview && !pixels ) {
+            if ( sample && !pixels ) {
                 glDeleteTextures(1, &texture);
                 failed = true; break;
             }
@@ -707,6 +715,18 @@ canvas_worker_render(RenderBackend* r)
     bool camera_preview = navigating && !scene_control
                           && ((r->flags & RenderBackendFlags_CANVAS_TRANSFORMING)
                               || cache->navigation_valid || (worker->requested && worker->requested_preview));
+    // During the wheel burst the old GPU image can cover the entire
+    // zoomed-in view. Skip the half-resolution replay in that case. A
+    // pan, a larger zoom or pen input must still request fresh geometry.
+    if (camera_preview && cache->rebased_preview && cache->navigation_valid &&
+        cache->navigation_view.scale <= 2*r->tile_view.scale &&
+        !(r->tile_working && r->tile_working->num_points)) {
+        int columns=(r->width+31)/32, remaining=columns*((r->height+31)/32);
+        reset(&worker->coverage);
+        for (int i=0;i<remaining;++i) push(&worker->coverage,(u8)0);
+        canvas_raster_cover(r,cache->navigation_view,columns,&remaining);
+        if (!remaining) camera_preview=false;
+    }
     bool changed = false;
     if ( navigating && !camera_preview ) {
         canvas_worker_cancel(worker);
@@ -715,16 +735,17 @@ canvas_worker_render(RenderBackend* r)
         bool continuing = false;
         if ( changed ) {
             ++worker->scene_revision;
-            canvas_raster_trim(worker, 0);
             CanvasSnapshot* scene = canvas_snapshot_create(r, worker->scene);
+            if (!cache->rebased_preview) canvas_raster_edit(worker,scene);
             continuing = canvas_snapshot_continues_drawing(worker->scene, scene);
             canvas_snapshot_release(worker->scene);
             worker->scene = scene;
         }
         if ( changed && !continuing ) {
-            cache->navigation_valid = false;
+            if (!cache->rebased_preview) cache->navigation_valid = false;
             if ( worker->preview ) { glDeleteTextures(1, &worker->preview); worker->preview = 0; }
         }
+        cache->rebased_preview = false;
         if ( camera_preview && (!changed || continuing) ) { gpu_capture_navigation(r); }
         bool view_changed = memcmp(&worker->requested_view, &r->tile_view, sizeof(CanvasView)) != 0;
         bool mode_changed = worker->requested_preview != camera_preview;

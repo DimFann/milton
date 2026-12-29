@@ -48,7 +48,12 @@ struct FlightPathKeyframe
     f32 angle;
     b32 flipped;
     b32 flythrough;
-    b32 scene;
+    b32 stop; // A Scene has both mode flags clear.
+    u32 frame_id;
+    // Interpolated samples can use a finer origin without allocating a frame.
+    bool transient;
+    i32 sampled_level;
+    v2l sampled_origin;
 };
 
 struct HistoryElement
@@ -82,6 +87,10 @@ struct PerspectiveState
     float horizontal_scalar; // -1 = center, 0 = radius, 1 = one diameter beyond radius
     float vertical_scalar;
     v2l five_point_radius;
+    // Runtime coordinates travel with mode switches and saved presets.
+    u32 source_frame;
+    b32 have_source;
+    v2l original[4], displayed[4];
 };
 #pragma pack(pop)
 
@@ -99,6 +108,11 @@ struct PerspectiveGuide
 struct CanvasState
 {
     Arena  arena;
+    struct InfiniteCanvas* infinite;
+    bool infinite_requested; // Per-document overrides reset on close.
+    bool infinite_disabled;
+    bool loaded_drawing;
+    double continuous_units;
 
     i32         layer_guid;  // to create unique ids;
     Layer*      root_layer;

@@ -371,7 +371,7 @@ sel_set_region_from_lasso(Milton* milton, i32 op = SelLasso_REPLACE)
 
 // Select the working layer's strokes inside the region, honoring the whole/split setting.
 static void
-sel_pick_from_region(Milton* milton)
+sel_pick_from_region(Milton* milton,bool preview=false)
 {
     Selection* s = milton->selection;
     StrokeMask* region = s->region;
@@ -379,7 +379,7 @@ sel_pick_from_region(Milton* milton)
     reset(&s->lasso);
     for ( i32 i = 0; i < region->count; ++i ) { push(&s->lasso, region->points[i]); }
     s->lasso_bridges = sel_region_bridges(s, region);
-    sel_pick_from_lasso(milton);
+    sel_pick_from_lasso(milton,preview);
     s->lasso_bridges = NULL;
     reset(&s->lasso);
     s->region = s->region_orig = region;

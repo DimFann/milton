@@ -106,6 +106,28 @@ test_long_segment_tools()
         pop(&layer->strokes);
         list_refresh_bounds(layer);
     }
+    {
+        InfiniteDabFixture fixture;
+        fixture.stroke.id = milton.canvas->stroke_id_count++;
+        fixture.stroke.layer_id = layer->id;
+        auto* drawn = layer::layer_push_stroke(layer,fixture.stroke);
+        CanvasView before = *view;
+        view->scale = 1024;
+        view->zoom_center = {64,64};
+        gpu_update_canvas(r,milton.canvas,view);
+        gpu_clip_strokes_and_update(&milton.root_arena,r,view,view->scale,layer,
+                                    &milton.working_stroke,0,0,size,size);
+        gpu_render_canvas(r,0,0,size,size,0);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->canvas_texture, 0);
+        std::vector<u8> pixels(size*size*4);
+        glReadPixels(0,0,size,size,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        passed &= InfiniteDabFixture::valid(pixels.data(),true);
+        gpu_free_strokes(drawn,1,r);
+        pop(&layer->strokes);
+        list_refresh_bounds(layer);
+        *view = before;
+        gpu_update_canvas(r,milton.canvas,view);
+    }
     v2l background_points[5][2] = {};
     f32 background_pressures[5][2] = {};
     for ( int i = 0; i < 5; ++i ) {

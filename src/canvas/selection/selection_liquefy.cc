@@ -9,6 +9,8 @@ struct LiquefySample
     v2l point;
     f32 pressure;
     f32 angle;
+    i32 segment;
+    double parameter;
 };
 
 static void
@@ -30,6 +32,7 @@ liquefy_swap_geometry(Milton* milton, SelOp* op)
             std::swap(stroke->angles, item.stroke.angles);
             std::swap(stroke->num_points, item.stroke.num_points);
             std::swap(stroke->mask, item.stroke.mask);
+            std::swap(stroke->large_dab,item.stroke.large_dab);
             std::swap(stroke->brush.radius, item.stroke.brush.radius);
 #if STROKE_DEBUG_VIZ
             std::swap(stroke->debug_flags, item.stroke.debug_flags);
@@ -93,6 +96,17 @@ liquefy_finish(Milton* milton)
     op.items = (SelOpItem*)calloc((size_t)op.n, sizeof(SelOpItem));
     if ( !op.items ) { milton_die_gracefully(loc(TXT_fatal_liquefy_history)); }
     for ( i32 i = 0; i < op.n; ++i ) { op.items[i] = state->liquefy_edits.data[i].item; }
+    if (auto* world=milton->canvas->infinite) {
+        milton_flush_save(milton);
+        for (int i=0;i<op.n;++i) {
+            auto& item=op.items[i];
+            auto* layer=layer::get_by_id(milton->canvas->root_layer,item.stroke.layer_id);
+            if (!layer || item.index<0 || item.index>=layer->strokes.count) continue;
+            auto* changed=get(&layer->strokes,item.index);
+            if (changed->id==item.stroke.id) world->commit_warp(item.stroke,*changed);
+        }
+        world->warp_parameters.clear();
+    }
     reset(&state->liquefy_edits);
     sel_push_op(milton, op);
     return true;
@@ -174,7 +188,7 @@ liquefy_deform(const Stroke& stroke, v2l center, double radius, double dx, doubl
                 point = displaced;
             }
         }
-        samples.push_back({point, pressure, angle});
+        samples.push_back({point,pressure,angle,index,t});
     };
 
     for ( i32 i = begin; i < end; ++i ) {
@@ -331,7 +345,19 @@ liquefy_batch(Milton* milton, Layer* layer, const std::vector<LiquefyDab>& dabs,
     bool changed = false;
     LiquefySweep sweep(dabs,radius);
     Arena* arena = &milton->canvas->arena;
-    for ( i64 i = 0; i < layer->strokes.count; ++i ) {
+    std::vector<i64> candidates;
+    bool indexed=false;
+    // Once a drag changes points the native bounds are stale until commit.
+    if (auto* world=milton->canvas->infinite; world && lookup.empty()) {
+        auto found=world->indices.find(&layer->strokes);
+        if (found!=world->indices.end() && found->second->revision==layer->strokes.revision) {
+            candidates=found->second->query(*world,world->current,{sweep.box});
+            indexed=true;
+        }
+    }
+    i64 total=indexed ? i64(candidates.size()) : layer->strokes.count;
+    for (i64 position=0;position<total;++position) {
+        i64 i=indexed ? candidates[position] : position;
         Stroke* stroke = get(&layer->strokes, i);
         if (stroke->mask) {
             Rect contact=sweep.box;
@@ -356,6 +382,26 @@ liquefy_batch(Milton* milton, Layer* layer, const std::vector<LiquefyDab>& dabs,
             const i32 tail=stroke->num_points-end;
             const i32 next=begin+i32(samples.size());
             const i32 count=next+tail;
+            // Track the original segment through successive subdivision
+            // passes. Geometry and pressure stay in the normal edit buffer.
+            if (auto* world=milton->canvas->infinite; world && next!=end &&
+                world->sources.count(edit->item.stroke.points)) {
+                auto& parameters=world->warp_parameters[edit->item.stroke.points];
+                if (parameters.empty()) {
+                    parameters.resize(stroke->num_points);
+                    for (int j=0;j<stroke->num_points;++j) parameters[j]=j;
+                }
+                std::vector<double> inserted;
+                inserted.reserve(samples.size());
+                for (auto& sample:samples) {
+                    auto j=sample.segment;
+                    double t=parameters[j];
+                    if (sample.parameter>0) t+=(parameters[j+1]-t)*sample.parameter;
+                    inserted.push_back(t);
+                }
+                parameters.erase(parameters.begin()+begin,parameters.begin()+end);
+                parameters.insert(parameters.begin()+begin,inserted.begin(),inserted.end());
+            }
             bool grow=count>edit->capacity;
             if (grow) edit->capacity=min(STROKE_EDIT_POINTS,max(count,edit->capacity*2));
             // The first write preserves undo's original arrays. Subsequent

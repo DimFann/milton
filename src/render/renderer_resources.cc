@@ -205,7 +205,7 @@ struct GroupRenderTextures
 struct CanvasTileCache;
 static bool tile_interrupted(CanvasTileCache* cache);
 struct CanvasWorker;
-static void canvas_worker_invalidate(RenderBackend* r);
+static void canvas_worker_invalidate(RenderBackend* r, bool preserve_previews=false);
 static bool canvas_worker_has_result(RenderBackend* r);
 
 struct PortableCanvas;

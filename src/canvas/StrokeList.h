@@ -25,6 +25,7 @@ struct StrokeBucket
 struct StrokeList
 {
     StrokeBucket    root;
+    u64             revision; // Rebuild the scale-frame index after structural edits.
     i64             count;
     Stroke*         operator[](i64 i);
 

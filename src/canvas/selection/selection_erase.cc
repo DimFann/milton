@@ -80,6 +80,78 @@ sel_stroke_covered_by(Stroke* s, Stroke* e, double margin)
     return true;
 }
 
+// A capsule using the smaller endpoint radius lies inside a tapered
+// eraser. Its convexity proves coverage of a paint segment when both full
+// endpoint disks fit. Use sparse products to avoid rounding at tangencies.
+static bool
+sel_frame_covered(const InfiniteCanvas& world, Stroke* s, Stroke* e, i64 margin,
+                  std::vector<u8>* coverage=nullptr)
+{
+    if (!sel_eraser_is_opaque(e) || !(e->brush.alpha == 1) || e->bristles ||
+        (e->flags & (StrokeFlag_OPACITY_SMOOTH | StrokeFlag_BLUR)) ||
+        s->num_points <= 0 || s->brush.shape != BrushShape_ROUND || s->bristles ||
+        (s->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_FILL))) return false;
+
+    auto* a = world.lookup(s->points,s->num_points,s->brush.radius);
+    auto* b = world.lookup(e->points,e->num_points,e->brush.radius);
+    const auto& paint = world.frames[a ? a->frame : world.current];
+    const auto& erase = world.frames[b ? b->frame : world.current];
+    const auto* points = a ? a->original.data() : s->points;
+    const auto* centers = b ? b->original.data() : e->points;
+    i64 r = a ? a->radius : s->brush.radius;
+    i64 R = b ? b->radius : e->brush.radius;
+    if (r <= 0 || R <= 0) return false;
+    InfiniteCanvas::Axis radius, padding;
+    radius.add(erase.level,R);
+    padding.add(paint.level,r);
+    padding.add(world.frames[world.current].level,margin);
+    using Axis = InfiniteCanvas::Axis;
+    int pairs = max(1,s->num_points-1);
+    std::vector<u8> own;
+    if (!coverage) coverage=&own;
+    if (coverage->empty()) coverage->resize(pairs);
+    auto pressure = [&](int k) {
+        return mlt::pressure_factor(e->pressures[k],e->brush.pressure_size_min,e->brush.pressure_size);
+    };
+    int budget=32768;
+    for (int k=0;k<e->num_points;++k) {
+        int next=min(k+1,e->num_points-1);
+        double strength=min(pressure(k),pressure(next));
+        if (!(strength>0 && strength<=1)) continue;
+        Axis available=radius.scaled(strength)-padding;
+        if (available.sign()<=0) continue;
+        Axis square=available.squared();
+        auto start=erase.at({centers[k].x,centers[k].y});
+        auto end=erase.at({centers[next].x,centers[next].y});
+        Axis u=end.x-start.x,v=end.y-start.y;
+        Axis length=u.squared()+v.squared();
+        auto inside = [&](int i) {
+            auto p=paint.at({points[i].x,points[i].y});
+            Axis x=p.x-start.x,y=p.y-start.y;
+            Axis dot=x*u+y*v;
+            if (dot.sign()<=0) return (x.squared()+y.squared()-square).sign()<0;
+            if ((dot-length).sign()>=0)
+                return ((x-u).squared()+(y-v).squared()-square).sign()<0;
+            return ((x*v-y*u).squared()-square*length).sign()<0;
+        };
+        bool all=true;
+        for (int i=0;i<pairs;++i) {
+            if (--budget<0) return false;
+            if (!(*coverage)[i]) (*coverage)[i]=inside(i) && inside(min(i+1,s->num_points-1));
+            all &= (*coverage)[i]!=0;
+        }
+        if (all) return true;
+    }
+    return false;
+}
+
+static bool
+sel_cleanup_covered(Milton* milton, Stroke* s, Stroke* e, double margin)
+{
+    auto* world = milton->canvas->infinite;
+    return world ? sel_frame_covered(*world,s,e,i64(ceil(margin))) : sel_stroke_covered_by(s,e,margin);
+}
+
 static void
 sel_toast(Milton* milton, i32 n)
 {
@@ -116,7 +188,7 @@ sel_cleanup_layer(Milton* milton, Layer* l)
         if ( !sel_eraser_is_opaque(e) ) { continue; }
         for ( i64 i = 0; i < j; ++i ) {
             if ( covered[i] ) { continue; }
-            if ( sel_stroke_covered_by(get(&l->strokes, i), e, margin) ) {
+            if ( sel_cleanup_covered(milton, get(&l->strokes, i), e, margin) ) {
                 covered[i] = 1;
                 ++n;
             }
@@ -157,7 +229,7 @@ selection_auto_cleanup(Milton* milton, Layer* l)
     i32 n = 0, cap = 0;
     SelOpItem* items = NULL;
     for ( i64 i = 0; i < ei; ++i ) {
-        if ( !sel_stroke_covered_by(get(&l->strokes, i), e, margin) ) { continue; }
+        if ( !sel_cleanup_covered(milton, get(&l->strokes, i), e, margin) ) { continue; }
         if ( n == cap ) {
             cap = cap ? cap * 2 : 32;
             items = (SelOpItem*)realloc(items, sizeof(SelOpItem) * (size_t)cap);

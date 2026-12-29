@@ -487,6 +487,7 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
     export_->width = size.w;
     export_->height = size.h;
     export_->saved_view = *milton->view;
+    export_->saved_frame = canvas_frame(milton->canvas);
     PATH_STRNCPY(export_->output_path, output_path, MAX_PATH);
     if ( export_->format >= FlightVideoFormat_MP4 ) {
         if ( !platform_create_temp_directory(TO_PATH_STR("milton-flight"),
@@ -541,6 +542,17 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
     milton->platform->force_next_frame = true;
 }
 
+static void
+flight_video_restore_camera(Milton* m)
+{
+    auto* job=m->flight_video;
+    if (!canvas_enter_frame(m,job->saved_frame)) return;
+    *m->view=job->saved_view;
+    m->canvas->continuous_units=0;
+    milton_update_brushes(m);
+    gpu_update_canvas(m->renderer,m->canvas,m->view);
+}
+
 void
 milton_flight_video_cancel(Milton* milton)
 {
@@ -561,8 +573,7 @@ milton_flight_video_cancel(Milton* milton)
     release(&export_->indices);
     if ( export_->format >= FlightVideoFormat_MP4 ) { flight_video_delete_sequence(milton); }
     if ( was_active && milton->view && milton->renderer ) {
-        *milton->view = export_->saved_view;
-        gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+        flight_video_restore_camera(milton);
     }
     export_->active = false;
 }
@@ -636,8 +647,7 @@ milton_flight_video_tick(Milton* milton)
                 export_->pixels = NULL;
             }
             release(&export_->indices);
-            *milton->view = export_->saved_view;
-            gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+            flight_video_restore_camera(milton);
             export_->process = platform_process_start(export_->command);
             if ( !export_->process ) {
                 export_->active = false;
@@ -654,8 +664,7 @@ milton_flight_video_tick(Milton* milton)
         mlt_free(export_->pixels, "Flight video pixels");
         export_->pixels = NULL;
         release(&export_->indices);
-        *milton->view = export_->saved_view;
-        gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+        flight_video_restore_camera(milton);
         export_->active = false;
         platform_dialog(completed ? loc(TXT_dialog_flight_path_video_export_completed)
                                   : loc(TXT_dialog_video_frames_rendered_but_finalizing_the_avi_file),

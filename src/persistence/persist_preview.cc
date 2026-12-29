@@ -5,21 +5,8 @@ static constexpr int PREVIEW_EDGE = 512;
 static constexpr u32 PREVIEW_MAX_BYTES = 1024 * 1024;
 
 static void
-milton_prepare_save(Milton* m)
+preview_downsample(SaveFrame& frame,const u8* pixels)
 {
-    // Snapshot the camera and its matching, completed canvas on the UI
-    // thread. The save thread never touches renderer-owned pixel storage.
-    SaveFrame& frame = m->save_frame;
-    const u8* pixels = nullptr;
-    bool ready = gpu_preview_source(m, &pixels);
-    if ( !ready && !m->working_stroke.num_points && frame.pixels && !memcmp(&frame.view, m->view, sizeof(CanvasView))
-         && gpu_open_preview_active(m->renderer) ) { return; }
-    free(frame.pixels);
-    frame = {};
-    frame.view = *m->view;
-    frame.pending = !ready;
-    if ( !ready ) { return; }
-
     int w = frame.view.screen_size.w, h = frame.view.screen_size.h;
     int step = max(1, (max(w, h) + PREVIEW_EDGE - 1) / PREVIEW_EDGE);
     frame.size = {(w + step - 1) / step, (h + step - 1) / step};
@@ -42,6 +29,25 @@ milton_prepare_save(Milton* m)
             out[3] = 255;
         }
     }
+}
+
+static void
+milton_prepare_save(Milton* m)
+{
+    // Snapshot the camera and its matching, completed canvas on the UI
+    // thread. The save thread never touches renderer-owned pixel storage.
+    SaveFrame& frame = m->save_frame;
+    const u8* pixels = nullptr;
+    bool ready = gpu_preview_source(m, &pixels);
+    if ( !ready && !m->working_stroke.num_points && frame.pixels && !memcmp(&frame.view, m->view, sizeof(CanvasView))
+         && gpu_open_preview_active(m->renderer) ) { return; }
+    free(frame.pixels);
+    frame = {};
+    frame.view = *m->view;
+    frame.pending = !ready;
+    if ( !ready ) { return; }
+
+    preview_downsample(frame,pixels);
 }
 
 static u32

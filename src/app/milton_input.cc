@@ -354,8 +354,13 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( input->scale ) {
         milton->render_settings.do_full_redraw = true;
 
-        milton->view->scale = wheel_zoom_scale(milton->render_settings.wheel,
-            milton->view->scale, input->scale > 0 ? 1 : -1, milton_min_scale(milton), milton_max_scale(milton));
+        double previous = milton->canvas->continuous_units;
+        if (llround(previous)!=milton->view->scale) previous = double(milton->view->scale);
+        double requested = input->scale>0 ? previous/SCALE_FACTOR : previous*SCALE_FACTOR;
+        if (!canvas_normalize_zoom(milton, requested)) {
+            milton->view->scale = wheel_zoom_scale(milton->render_settings.wheel,
+                milton->view->scale, input->scale > 0 ? 1 : -1, milton_min_scale(milton), milton_max_scale(milton));
+        }
 
         milton_update_brushes(milton);
         gpu_update_scale(milton->renderer, milton->view->scale);
