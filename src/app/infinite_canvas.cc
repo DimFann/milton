@@ -522,6 +522,7 @@ static bool canvas_enter_frame(Milton* m, u32 target, bool zoom=false)
 bool canvas_infinite_enabled(Milton* m)
 {
     auto* c=m->canvas;
+    if (!c) return false;
     if (c->infinite) return true;
     if (c->infinite_disabled || milton_coordinate_resolution(m)!=MLT_RESOLUTION_DEEP) return false;
     if (c->infinite_requested) return true;
