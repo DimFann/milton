@@ -77,7 +77,90 @@ test_brush_cursor()
         platform_set_drawing_cursor(&milton);
         check(SDL_CursorVisible() && SDL_GetCursor() == platform.cursor_brush_outline,
               "switching back must restore the native outline");
-        SDL_SetCursor(original_cursor);
+        SDL_Cursor* open = create_icon_cursor(g_icon_hand_open_png, sizeof(g_icon_hand_open_png), 1.0f);
+        SDL_Cursor* closed = create_icon_cursor(g_icon_hand_closed_png, sizeof(g_icon_hand_closed_png), 1.0f);
+        check(open && closed, "both pan icons must load as native cursors");
+        const SDL_Keymod mods = SDL_GetModState();
+        SDL_SetModState(SDL_KMOD_NONE);
+        g_icon_textures[GuiIcon_HAND_OPEN] = 11;
+        g_icon_textures[GuiIcon_HAND_CLOSED] = 12;
+        for ( int pen = 0; pen <= 1; ++pen ) {
+            platform.tablet.proximity = pen;
+            platform.is_space_down = true;
+            auto check_hand = [&](GuiIcon expected, SDL_Cursor* cursor, GLuint texture) {
+                GuiIcon icon = pan_cursor_icon(&milton);
+                check(icon == expected, "pan cursor must follow contact state");
+                if ( icon != expected ) { return; }
+                CursorOverlay overlay;
+                overlay.select(platform, cursor, TabletCursor::Icon, icon);
+                check(pen ? overlay.shape == TabletCursor::Icon && g_icon_textures[overlay.icon] == texture
+                              && !SDL_CursorVisible()
+                          : overlay.shape == TabletCursor::Hidden && SDL_CursorVisible() && SDL_GetCursor() == cursor,
+                      "only the pen uses a hand overlay independent of the mouse");
+            };
+            check_hand(GuiIcon_HAND_OPEN, open, 11);
+            platform.is_pointer_down = true;
+            panning_update(&platform, false);
+            check_hand(GuiIcon_HAND_CLOSED, closed, 12);
+            platform.is_pointer_down = false;
+            panning_update(&platform, false);
+            check_hand(GuiIcon_HAND_OPEN, open, 11);
+            platform.is_space_down = false;
+            check(pan_cursor_icon(&milton) == GuiIcon_COUNT, "Space release restores the tool");
+        }
+        platform.is_space_down = true;
+        SDL_SetModState(SDL_KMOD_LCTRL);
+        check(pan_cursor_icon(&milton) == GuiIcon_COUNT, "Ctrl+Space reserves the zoom cursor");
+        SDL_SetModState(mods);
+        ImGuiContext* context = ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = NULL;
+        io.DisplaySize = ImVec2(800, 600);
+        io.Fonts->AddFontDefault();
+        io.Fonts->Build();
+        io.AddMousePosEvent(20, 20);
+        ImGui::NewFrame();
+        MiltonGui gui = {};
+        gui.scale = 1;
+        gui_picker_from_rgb(&gui.picker, v3f{1, 0, 0});
+        platform.pointer = {500, 400};
+        g_icon_textures[GuiIcon_MEMBRANE] = 13;
+        auto verify_tip = [&](TabletCursor shape, GuiIcon icon = GuiIcon_COUNT) {
+            CursorOverlay overlay;
+            platform.tablet.proximity = true;
+            overlay.select(platform, open, shape, icon);
+            check(overlay.shape == shape && !SDL_CursorVisible(), "pen hides the native cursor");
+            ImDrawList* draw = ImGui::GetForegroundDrawList();
+            const int first = draw->VtxBuffer.Size;
+            draw_tablet_cursor(overlay, platform.pointer, &gui);
+            check(draw->VtxBuffer.Size > first, "tablet cursor must draw visible geometry");
+            bool red = false;
+            for ( int i = first; i < draw->VtxBuffer.Size; ++i ) {
+                const ImDrawVert& v = draw->VtxBuffer[i];
+                check(fabsf(v.pos.x - 500) < 40 && fabsf(v.pos.y - 400) < 40,
+                      "tablet cursor must follow the tip independently of the mouse");
+                red |= v.col == IM_COL32(255, 0, 0, 255);
+            }
+            check(red == (shape == TabletCursor::Eyedropper), "only eyedropper includes sampled red swatch");
+            platform.tablet.proximity = false;
+            overlay.select(platform, open, shape, icon);
+            check(overlay.shape == TabletCursor::Hidden && SDL_CursorVisible() && SDL_GetCursor() == open,
+                  "leaving pen proximity restores the native cursor");
+        };
+        verify_tip(TabletCursor::Arrow);
+        verify_tip(TabletCursor::Move);
+        verify_tip(TabletCursor::Crosshair);
+        verify_tip(TabletCursor::Eyedropper);
+        verify_tip(TabletCursor::Icon, GuiIcon_MEMBRANE);
+        verify_tip(TabletCursor::Icon, GuiIcon_HAND_OPEN);
+        verify_tip(TabletCursor::Icon, GuiIcon_HAND_CLOSED);
+        ImGui::EndFrame();
+        ImGui::DestroyContext(context);
+        g_icon_textures[GuiIcon_MEMBRANE] = 0;
+        g_icon_textures[GuiIcon_HAND_OPEN] = g_icon_textures[GuiIcon_HAND_CLOSED] = 0;
+        cursor_set_and_show(original_cursor);
+        if ( open ) { SDL_DestroyCursor(open); }
+        if ( closed ) { SDL_DestroyCursor(closed); }
         if ( platform.cursor_brush_outline ) { SDL_DestroyCursor(platform.cursor_brush_outline); }
         SDL_DestroyCursor(platform.cursor_brush);
     }

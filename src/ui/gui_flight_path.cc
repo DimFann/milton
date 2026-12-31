@@ -269,7 +269,7 @@ gui_flight_path_overlay(Milton* milton, PlatformState* platform, MiltonInput* in
     }
     if ( hovered >= 0 || drag.active ) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-        if ( platform->cursor_sizeall ) { cursor_set_and_show(platform->cursor_sizeall); }
+        if ( !platform->tablet.proximity && platform->cursor_sizeall ) { cursor_set_and_show(platform->cursor_sizeall); }
         if ( drag.active ) {
             platform->num_point_results = 0;
             platform->is_pointer_down = false;

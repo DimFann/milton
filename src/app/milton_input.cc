@@ -23,6 +23,19 @@ canvas_transform_active(Milton const* milton, MiltonInput const* input, i64 scal
            || canvas_view_changed(&milton->render_settings, *milton->view, scale);
 }
 
+static GuiIcon
+pan_cursor_icon(const Milton* milton)
+{
+    const PlatformState* platform = milton->platform;
+    if ( platform->is_panning ) { return GuiIcon_HAND_CLOSED; }
+    if ( platform->waiting_for_pan_input ||
+         (platform->is_space_down && !(SDL_GetModState() & SDL_KMOD_CTRL)
+          && milton->current_mode != MiltonMode::TRANSFORM && milton->current_mode != MiltonMode::DRAG_ZOOM) ) {
+        return GuiIcon_HAND_OPEN;
+    }
+    return GuiIcon_COUNT;
+}
+
 static bool
 block_drawing_for_interaction(Milton* milton, MiltonInput const* input)
 {
@@ -809,7 +822,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
 
     // Disable hover if panning.
-    if ( input->flags & MiltonInputFlags_PANNING ) {
+    if ( (input->flags & MiltonInputFlags_PANNING) || pan_cursor_icon(milton) != GuiIcon_COUNT ) {
         brush_outline_should_draw = false;
     }
     if ( selection_cursor(milton) != 0 ) {

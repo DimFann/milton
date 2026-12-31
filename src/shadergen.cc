@@ -232,7 +232,7 @@ output_icons()
         "add", "blur", "brush", "erase", "fill", "grid", "lasso", "liquefy", "membrane",
         "line", "rect", "rename", "save", "trash", "wrench",
         "mergedown", "eye_open", "eye_closed",
-        "flip", "home", "nearest", "reset_rotation", "reset_zoom",
+        "flip", "home", "nearest", "reset_rotation", "reset_zoom", "hand_open", "hand_closed",
     };
     FILE* of = fopen("src/icons.gen.h", "w");
     if ( !of ) {

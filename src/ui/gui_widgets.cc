@@ -21,6 +21,7 @@ enum GuiIcon
     GuiIcon_MERGE_DOWN, GuiIcon_EYE_OPEN, GuiIcon_EYE_CLOSED,
     GuiIcon_FLIP, GuiIcon_HOME, GuiIcon_NEAREST, GuiIcon_RESET_ROTATION, GuiIcon_RESET_ZOOM,
 
+    GuiIcon_HAND_OPEN, GuiIcon_HAND_CLOSED,
     GuiIcon_COUNT
 };
 
@@ -103,6 +104,8 @@ gui_load_icons()
     ICON(GuiIcon_NEAREST, nearest);
     ICON(GuiIcon_RESET_ROTATION, reset_rotation);
     ICON(GuiIcon_RESET_ZOOM, reset_zoom);
+    ICON(GuiIcon_HAND_OPEN, hand_open);
+    ICON(GuiIcon_HAND_CLOSED, hand_closed);
 #undef ICON
 }
 

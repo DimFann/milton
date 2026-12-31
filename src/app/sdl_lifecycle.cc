@@ -137,7 +137,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
     i32 display_hz = platform_monitor_refresh_hz();
 
     platform_setup_cursor(&milton->root_arena, &platform);
-    platform.cursor_membrane = create_membrane_cursor();
+    platform.cursor_membrane = create_icon_cursor(g_icon_membrane_png, sizeof(g_icon_membrane_png), 0.75f);
+    SDL_Cursor* hand_open = create_icon_cursor(g_icon_hand_open_png, sizeof(g_icon_hand_open_png), 1.0f);
+    SDL_Cursor* hand_closed = create_icon_cursor(g_icon_hand_closed_png, sizeof(g_icon_hand_closed_png), 1.0f);
 
     // Sometimes SDL sets the window position such that it's impossible to move
     // without using Windows shortcuts that not everyone knows. Check if this
@@ -180,17 +182,6 @@ milton_main(bool is_fullscreen, char* file_to_open)
         ImGuiIO& imgui_io = ImGui::GetIO();
 
         MiltonInput milton_input = sdl_event_loop(milton, &platform);
-        if ( eyedropper_uses_tablet(milton, &milton_input) && SDL_GetKeyboardFocus() == window
-             && platform.pointer.x >= 0 && platform.pointer.x < platform.width
-             && platform.pointer.y >= 0 && platform.pointer.y < platform.height ) {
-            v2l point = VEC2L(platform.pointer);
-            platform_pixel_to_point(&platform, &point);
-            if ( platform_cursor_get_position(&platform) != platform.pointer ) {
-                // Unlike platform_cursor_set_position, do not flush queued pen or mouse samples.
-                SDL_WarpMouseInWindow(window, (int)point.x, (int)point.y);
-            }
-        }
-
         // Handle pen orientation to switch to eraser or pen.
         if ( platform.tablet.proximity && !platform.pen_scrub_hold && !platform.pen_zoom_hold
              && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE
@@ -345,6 +336,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
         panning_update(&platform, milton->current_mode == MiltonMode::TRANSFORM);
 
+        const GuiIcon pan_icon = pan_cursor_icon(milton);
+        CursorOverlay overlay;
         static b32 first_run = true;
         if ( first_run ) {
             first_run = false;
@@ -386,8 +379,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     if ( pointer_outside_client && !platform.is_pointer_down && !platform.is_panning ) {
                         cursor_set_and_show(platform.cursor_default);
                     }
-                    else if ( platform.is_panning || platform.waiting_for_pan_input ) {
-                        cursor_set_and_show(platform.cursor_sizeall);
+                    else if ( pan_icon != GuiIcon_COUNT ) {
+                        SDL_Cursor* hand = pan_icon == GuiIcon_HAND_CLOSED ? hand_closed : hand_open;
+                        overlay.select(platform, hand ? hand : platform.cursor_sizeall, TabletCursor::Icon, pan_icon);
                     }
                     // Show resize icon
                     #if !MILTON_HARDWARE_BRUSH_CURSOR
@@ -396,49 +390,51 @@ milton_main(bool is_fullscreen, char* file_to_open)
                              || x < PAD
                              || y > milton->view->screen_size.h - PAD
                              || y < PAD ) {
-                            cursor_set_and_show(platform.cursor_default);
+                            overlay.select(platform, platform.cursor_default, TabletCursor::Arrow);
                         }
                         #undef PAD
                     #endif
                     else if ( milton->gui->hud_visible ) {
-                        cursor_set_and_show(platform.cursor_default);
+                        overlay.select(platform, platform.cursor_default, TabletCursor::Arrow);
                     }
                     else if ( ImGui::GetIO().WantCaptureMouse ) {
-                        cursor_set_and_show(platform.cursor_default);
+                        overlay.select(platform, platform.cursor_default, TabletCursor::Arrow);
                     }
                     else if ( (SDL_GetModState() & SDL_KMOD_CTRL)
                               && milton_perspective_control_hovered(milton, {x, y}) ) {
-                        cursor_set_and_show(platform.cursor_sizeall);
+                        overlay.select(platform, platform.cursor_sizeall, TabletCursor::Move);
                     }
                     else if ( milton->current_mode == MiltonMode::EXPORTING && !milton->gui->exporter.use_selection ) {
-                        cursor_set_and_show(platform.cursor_crosshair);
+                        overlay.select(platform, platform.cursor_crosshair, TabletCursor::Crosshair);
                         was_exporting = true;
                     }
                     else if ( was_exporting ) {
-                        cursor_set_and_show(platform.cursor_default);
+                        overlay.select(platform, platform.cursor_default, TabletCursor::Arrow);
                         was_exporting = false;
                     }
                     else if ( milton->current_mode == MiltonMode::EYEDROPPER
                               || (current_mode_is_for_drawing(milton) && (SDL_GetModState() & SDL_KMOD_ALT)
                                   && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE
                                   && !platform.is_right_button_down && !selection_lasso_armed(milton)) ) {
-                        cursor_set_and_show(milton->current_mode == MiltonMode::EYEDROPPER && platform.cursor_eyedropper
-                                            ? platform.cursor_eyedropper : platform.cursor_pick);
+                        const bool sampling = milton->current_mode == MiltonMode::EYEDROPPER;
+                        overlay.select(platform, sampling && platform.cursor_eyedropper
+                                       ? platform.cursor_eyedropper : platform.cursor_pick,
+                                       sampling ? TabletCursor::Eyedropper : TabletCursor::Crosshair);
                         platform.is_pointer_down = false;
                     }
                     else if ( gui_picker_shown(milton->gui)
                               && is_inside_rect_scalar(get_bounds_for_picker_and_colors(&milton->gui->picker), x,y) ) {
-                        cursor_set_and_show(platform.cursor_default);
+                        overlay.select(platform, platform.cursor_default, TabletCursor::Arrow);
                     }
                     else if ( milton->current_mode == MiltonMode::MEMBRANE ) {
-                        cursor_set_and_show(platform.cursor_membrane ? platform.cursor_membrane
-                                                                      : platform.cursor_crosshair);
+                        overlay.select(platform, platform.cursor_membrane ? platform.cursor_membrane
+                                       : platform.cursor_crosshair, TabletCursor::Icon, GuiIcon_MEMBRANE);
                     }
                     else if ( current_mode_is_for_drawing(milton) && selection_cursor(milton) == 1 ) {
-                        cursor_set_and_show(platform.cursor_pick);
+                        overlay.select(platform, platform.cursor_pick, TabletCursor::Crosshair);
                     }
                     else if ( current_mode_is_for_drawing(milton) && selection_cursor(milton) == 2 ) {
-                        cursor_set_and_show(platform.cursor_default);
+                        overlay.select(platform, platform.cursor_default, TabletCursor::Arrow);
                     }
                     else if ( milton->current_mode == MiltonMode::PEN ||
                               milton->current_mode == MiltonMode::ERASER ||
@@ -454,16 +450,16 @@ milton_main(bool is_fullscreen, char* file_to_open)
                     else if ( milton->current_mode == MiltonMode::TRANSFORM
                               || milton->current_mode == MiltonMode::DRAG_ZOOM
                               || milton->current_mode == MiltonMode::PEEK_OUT ) {
-                        cursor_set_and_show(platform.cursor_crosshair);
+                        overlay.select(platform, platform.cursor_crosshair, TabletCursor::Crosshair);
                     }
                     else if ( milton->current_mode == MiltonMode::HISTORY ) {
-                        cursor_set_and_show(platform.cursor_default);
+                        overlay.select(platform, platform.cursor_default, TabletCursor::Arrow);
                     }
                     else if ( milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE ) {
                         platform_cursor_hide();
                     }
                     else {
-                        cursor_set_and_show(platform.cursor_default);
+                        overlay.select(platform, platform.cursor_default, TabletCursor::Arrow);
                     }
                 }
         }
@@ -484,6 +480,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
             ImGuiIO& io = ImGui::GetIO();
             io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
             for ( bool& down : io.MouseDown ) { down = false; }
+        }
+        else if ( platform.tablet.proximity ) {
+            // Keep UI hover in sync when SDL reports pen motion without moving the mouse.
+            imgui_io.AddMousePosEvent((float)platform.pointer.x, (float)platform.pointer.y);
         }
         ImGui::NewFrame();
 
@@ -670,6 +670,11 @@ milton_main(bool is_fullscreen, char* file_to_open)
         selection_draw_overlay(milton);
         gui_perf_stats(milton);
         optimize_draw(milton);
+        if ( platform.tablet.proximity && ImGui::GetMouseCursor() == ImGuiMouseCursor_ResizeAll
+             && overlay.shape != TabletCursor::Icon ) {
+            overlay.select(platform, platform.cursor_sizeall, TabletCursor::Move);
+        }
+        draw_tablet_cursor(overlay, platform.pointer, milton->gui);
         {
             i64 pending, done;
             gpu_get_cook_progress(milton->renderer, &pending, &done);
@@ -736,8 +741,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
     }
 
     gui_save_tool_state(milton);
+    SDL_SetCursor(platform.cursor_default);
+    if ( hand_open ) { SDL_DestroyCursor(hand_open); }
+    if ( hand_closed ) { SDL_DestroyCursor(hand_closed); }
     if ( platform.cursor_eyedropper ) {
-        SDL_SetCursor(platform.cursor_default);
         SDL_DestroyCursor(platform.cursor_eyedropper);
     }
 #if MILTON_HARDWARE_BRUSH_CURSOR

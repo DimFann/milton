@@ -21,15 +21,15 @@ cursor_set_and_show(SDL_Cursor* cursor)
 }
 
 static SDL_Surface*
-membrane_cursor_surface()
+icon_cursor_surface(const u8* png, int size, float scale)
 {
     int source_width = 0, source_height = 0;
-    u8* icon = stbi_load_from_memory(g_icon_membrane_png, (int)sizeof(g_icon_membrane_png),
+    u8* icon = stbi_load_from_memory(png, size,
                                      &source_width, &source_height, NULL, 4);
     if ( !icon ) { return NULL; }
 
-    const int width = max(1, (int)roundf(source_width*0.75f));
-    const int height = max(1, (int)roundf(source_height*0.75f));
+    const int width = max(1, (int)roundf(source_width*scale));
+    const int height = max(1, (int)roundf(source_height*scale));
     SDL_Surface* surface = SDL_CreateSurface(width + 2, height + 2, SDL_PIXELFORMAT_RGBA32);
     if ( surface ) {
         SDL_FillSurfaceRect(surface, NULL, 0);
@@ -70,14 +70,32 @@ membrane_cursor_surface()
 }
 
 static SDL_Cursor*
-create_membrane_cursor()
+create_icon_cursor(const u8* png, int size, float scale)
 {
-    SDL_Surface* surface = membrane_cursor_surface();
+    SDL_Surface* surface = icon_cursor_surface(png, size, scale);
     if ( !surface ) { return NULL; }
-    // The membrane glyph is centered around the sampling point.
     SDL_Cursor* cursor = SDL_CreateColorCursor(surface, surface->w/2, surface->h/2);
     SDL_DestroySurface(surface);
     return cursor;
+}
+
+// Native and tablet cursors use the same crosshair, hotspot and preview geometry.
+template <typename Fill>
+static void
+pick_cursor_rects(bool swatch, u32 white, u32 black, u32 color, Fill fill)
+{
+    for ( int t : {2, 0} ) {
+        const u32 value = t ? white : black;
+        for ( int start : {1, 19} ) {
+            fill(start, 15 - t, 12, 2 + 2*t, value);
+            fill(15 - t, start, 2 + 2*t, 12, value);
+        }
+    }
+    if ( swatch ) {
+        fill(33, 33, 16, 16, black);
+        fill(34, 34, 14, 14, white);
+        fill(35, 35, 12, 12, color);
+    }
 }
 
 static SDL_Surface*
@@ -94,30 +112,17 @@ pick_cursor_surface(i32 unit, bool swatch, u32 color)
         SDL_Rect rect = {x * unit, y * unit, w * unit, h * unit};
         SDL_FillSurfaceRect(surface, &rect, value);
     };
-    const u32 white = SDL_MapSurfaceRGBA(surface, 255, 255, 255, 255);
-    const u32 black = SDL_MapSurfaceRGBA(surface, 0, 0, 0, 255);
-    for ( int pass = 0; pass < 2; ++pass ) {
-        int t = pass == 0 ? 2 : 0;
-        u32 value = pass == 0 ? white : black;
-        for ( int i = 3; i <= 14; ++i ) {
-            for ( int w = -t; w <= 1 + t; ++w ) {
-                fill(15 - i, 15 + w, 1, 1, value); fill(16 + i, 15 + w, 1, 1, value);
-                fill(15 + w, 15 - i, 1, 1, value); fill(15 + w, 16 + i, 1, 1, value);
-            }
-        }
-    }
-    if ( swatch ) {
-        const v4i c = color_u32_to_v4i(color);
-        fill(33, 33, 16, 16, black);
-        fill(34, 34, 14, 14, white);
-        fill(35, 35, 12, 12, SDL_MapSurfaceRGBA(surface, (u8)c.r, (u8)c.g, (u8)c.b, 255));
-    }
+    const v4i c = color_u32_to_v4i(color);
+    pick_cursor_rects(swatch, SDL_MapSurfaceRGBA(surface, 255, 255, 255, 255),
+                      SDL_MapSurfaceRGBA(surface, 0, 0, 0, 255),
+                      SDL_MapSurfaceRGBA(surface, (u8)c.r, (u8)c.g, (u8)c.b, 255), fill);
     return surface;
 }
 
 void
 platform_update_eyedropper_cursor(PlatformState* platform, v3f rgb, f32 scale)
 {
+    if ( platform->tablet.proximity ) { return; } // The pen preview samples the picker directly.
     const u32 color = color_v4i_to_u32(v4i{(i32)roundf(rgb.r * 255), (i32)roundf(rgb.g * 255),
                                            (i32)roundf(rgb.b * 255), 255});
     const i32 unit = clamp((i32)roundf(scale), 1, 4);
