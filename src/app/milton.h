@@ -324,6 +324,7 @@ struct SaveFrame
 struct Milton
 {
     SaveFrame save_frame;
+    struct AnimationSave* save_animation;
     BrushLibrary* brush_library;
     u32 flags;  // See MiltonStateFlags
 
@@ -457,6 +458,7 @@ enum MiltonInputFlags
     MiltonInputFlags_PRIMARY_PRESS       = 1 << 13,
     MiltonInputFlags_PRIMARY_RELEASE     = 1 << 14,
     MiltonInputFlags_FOCUS_LOST          = 1 << 15,
+    MiltonInputFlags_ANIMATION_CHANGED   = 1 << 16,
 };
 
 struct MiltonInput

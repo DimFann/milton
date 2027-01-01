@@ -610,6 +610,128 @@ test_panel_docking()
     zoom_frame(false);
     passed = passed && timeline.zoom == 1.75f;
 
+    // Drive the whole panel with both a drawing undo and a pending redo.
+    io.DisplaySize.x = 1500;
+    CanvasState canvas{};
+    PlatformState platform{};
+    milton.platform = &platform;
+    milton.canvas = &canvas;
+    canvas.root_layer = canvas.working_layer = &lower;
+    canvas.animation = &timeline;
+    timeline = AnimationTimeline{};
+    timeline.layer = lower.id;
+    push(&canvas.history,HistoryElement{HistoryElement_STROKE_ADD,lower.id});
+    push(&canvas.redo_stack,HistoryElement{HistoryElement_STROKE_ADD,upper.id});
+    int edits = 0;
+    auto edit_frame = [&](ImVec2 point, bool down, bool commit) {
+        io.MousePos = point;
+        io.MouseDown[0] = down;
+        input.flags = 0;
+        ImGui::NewFrame();
+        gui_animation_window(&milton,&input,false);
+        ImGui::Render();
+        passed = passed && input.flags == (commit ? MiltonInputFlags_ANIMATION_CHANGED : 0)
+                 && canvas.history.count == 1+edits && canvas.history[0].layer_id == lower.id
+                 && (edits ? canvas.redo_stack.count == 0 :
+                     canvas.redo_stack.count == 1 && canvas.redo_stack[0].layer_id == upper.id);
+    };
+    edit_frame({0,0},false,false);
+    edit_frame({0,0},false,false);
+    auto* panel = ImGui::FindWindowByName(loc_window(TXT_ui_animation));
+    if (panel && panel->DC.ChildWindows.Size) {
+        const auto& style = ImGui::GetStyle();
+        const float height = ImGui::GetFrameHeight();
+        const ImVec2 add(panel->Pos.x+style.WindowPadding.x+ImGui::CalcTextSize(loc(TXT_ui_animation_frame)).x+
+                         style.ItemSpacing.x+5,panel->Pos.y+style.WindowPadding.y+height*1.5f);
+        edit_frame(add,true,false);
+        ++edits;
+        edit_frame(add,false,true);
+        auto& row = timeline.keys[lower.id];
+        const ImVec2 origin = panel->DC.ChildWindows[0]->Pos;
+        const float unit = ImGui::GetFontSize()*1.45f;
+        auto gesture = [&](float from, float to, float y, bool changed = true) {
+            auto point = [&](float at) { return ImVec2(origin.x+(7+(1+at)*2)*unit,origin.y+y*height); };
+            edit_frame(point(from),true,false);
+            for (int i=1; i<=4; ++i) { edit_frame(point(from+(to-from)*i/4),true,false); }
+            if (changed) { ++edits; }
+            edit_frame(point(to),false,true);
+            edit_frame(point(to),false,false);
+        };
+        gesture(2.8f,5.8f,1.5f); // Extend the block.
+        gesture(2.5f,4.5f,1.5f); // Move it.
+        gesture(2.1f,3.1f,1.5f); // Ripple from its left edge.
+        passed = passed && row.size()==1 && row[0].start==3 && row[0].end==9;
+        gesture(4,6,0.5f,false); // Scrub to an interior cell.
+        const float spacing = style.ItemSpacing.x+2*style.FramePadding.x;
+        const ImVec2 split(add.x+ImGui::CalcTextSize(loc(TXT_ui_animation_add)).x+
+                           ImGui::CalcTextSize(loc(TXT_ui_animation_copy)).x+2*spacing,add.y);
+        edit_frame(split,true,false);
+        ++edits;
+        edit_frame(split,false,true);
+        passed = passed && row.size()==2 && row[1].start==6;
+        io.AddKeyEvent(ImGuiKey_Delete,true);
+        ++edits;
+        edit_frame(split,false,true);
+        io.AddKeyEvent(ImGuiKey_Delete,false);
+        edit_frame(split,false,false);
+        passed = passed && row.size()==1 && row[0].end==6;
+        timeline.set_range_end(8);
+        gesture(-0.1f,2.9f,0.5f,true);
+        gesture(8.1f,5.1f,0.5f,true);
+        passed = passed && timeline.playback_start==3 && timeline.playback_end==5;
+        timeline.fps = 18;
+        timeline.zoom = 1.5f;
+        if (canvas.history.count==9 && canvas.history[7].type==HistoryElement_ANIMATION_RANGE &&
+            canvas.history[8].type==HistoryElement_ANIMATION_RANGE && timeline.undo_rows.size()==6) {
+            milton_apply_animation_range(&canvas,pop(&canvas.history),false);
+            passed = passed && timeline.playback_start==3 && timeline.playback_end==8;
+            milton_apply_animation_range(&canvas,pop(&canvas.history),false);
+            passed = passed && timeline.playback_start==0 && timeline.playback_end==8;
+            const int starts[] = {0,0,2,3,3,3};
+            const int ends[] = {3,6,8,9,6,6};
+            auto matches = [&](int i) {
+                return row.size()==(i==4 ? 2 : 1) && row[0].start==starts[i] && row[0].end==ends[i]
+                    && (i!=4 || (row[1].start==6 && row[1].end==9));
+            };
+            for (int i=5; i>=0; --i) {
+                const auto h = pop(&canvas.history);
+                const bool ok = milton_apply_animation_row(&canvas,h,false);
+                passed = passed && h.type==HistoryElement_ANIMATION_ROW && ok && (i ? matches(i-1) : row.empty());
+            }
+            for (int i=0; i<6; ++i) {
+                const bool ok = milton_apply_animation_row(&canvas,pop(&canvas.redo_stack),true);
+                passed = passed && ok && matches(i);
+            }
+            milton_apply_animation_range(&canvas,pop(&canvas.redo_stack),true);
+            milton_apply_animation_range(&canvas,pop(&canvas.redo_stack),true);
+            passed = passed && timeline.playback_start==3 && timeline.playback_end==5 &&
+                     timeline.fps==18 && timeline.zoom==1.5f && row.size()==1 && row[0].end==6;
+
+            // Undo the ranges and deletion, then swap the two identical halves.
+            milton_apply_animation_range(&canvas,pop(&canvas.history),false);
+            milton_apply_animation_range(&canvas,pop(&canvas.history),false);
+            milton_apply_animation_row(&canvas,pop(&canvas.history),false);
+            timeline.begin_motion(row);
+            timeline.original = row;
+            timeline.original_length = timeline.length;
+            timeline.source = 1;
+            timeline.press = 7;
+            timeline.handle = AnimationTimeline::Body;
+            timeline.drag(-3,false,true);
+            timeline.drag(0,false,true);
+            milton_commit_animation_row(&milton,timeline.original);
+            passed = passed && canvas.history.count==6 && canvas.redo_stack.count==3;
+            timeline.drag(-3,false,true);
+            timeline.handle = AnimationTimeline::NoDrag;
+            milton_commit_animation_row(&milton,timeline.original);
+            passed = passed && canvas.history.count==7 && !canvas.redo_stack.count && row[0].selected;
+            milton_apply_animation_row(&canvas,pop(&canvas.history),false);
+            passed = passed && row[1].selected && !row[0].selected && timeline.fps==18 && timeline.zoom==1.5f;
+        } else { passed = false; }
+    } else { passed = false; }
+    release(&canvas.history);
+    release(&canvas.redo_stack);
+
     ImGui::DestroyContext();
     fprintf(passed ? stdout : stderr, "Panel docking: %s\n", passed ? "passed" : "FAILED");
     return passed;

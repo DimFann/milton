@@ -44,6 +44,15 @@ gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requeste
         const ImGuiIO& io = ImGui::GetIO();
         const ImVec2 mouse = io.MousePos;
         float scroll = ImGui::GetScrollX();
+        if (t.restore_scroll) {
+            scroll = t.scroll_x*base_width*t.zoom;
+            ImGui::SetScrollX(scroll);
+            ImGui::SetScrollY(t.scroll_y*base_height);
+            t.restore_scroll = false;
+            scrolled = true;
+        } else {
+            t.scroll_y = ImGui::GetScrollY()/base_height;
+        }
         // Toolbar zoom keeps a visible playhead fixed, otherwise use the center.
         const float head_offset = (t.frame+1)*base_width*t.zoom-scroll;
         float offset = head_offset >= 0 && head_offset < right-left ? head_offset : (right-left)*0.5f;
@@ -67,6 +76,7 @@ gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requeste
             scrolled = true;
         }
         const float w = base_width*t.zoom;
+        t.scroll_x = scroll/w;
         const float x = left-scroll+w; // One shaded cell before frame 1.
         const bool ruler = mouse.y >= pos.y && mouse.y < pos.y+base_height;
         // The ruler snaps to boundaries. Inside a layer, the whole cell selects its frame.
@@ -78,6 +88,7 @@ gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requeste
         for (Layer* l = top; l; l = l->prev) { ++rows; }
         ImGui::InvisibleButton("##grid", ImVec2(names + (count+1)*w, max((rows+1.5f)*base_height, size.y - ImGui::GetStyle().ScrollbarSize)));
         const bool clicked = ImGui::IsItemActivated();
+        if (ImGui::IsItemDeactivated()) { t.dirty = true; }
         const bool active = ImGui::IsItemActive();
         const float radius = base_height*0.47f;
         const float start_x = x+t.playback_start*w;
@@ -93,6 +104,7 @@ gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requeste
             t.range_on_release = t.toggle_on_release = t.collapse_on_release = false;
             if (on_start || on_end) {
                 t.handle = on_start ? AnimationTimeline::RangeStart : AnimationTimeline::RangeEnd;
+                t.range_at_press = t.range_value();
                 t.press = on_start ? t.playback_start : t.playback_end;
                 t.press_x = mouse.x;
             } else if (ruler) { animation_clear_selection(t.keys[t.layer]); }

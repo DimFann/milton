@@ -431,7 +431,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         }
 
         if ( gui->show_animation ) {
-            gui_animation_window(milton, reset_gui);
+            gui_animation_window(milton, input, reset_gui);
         }
         if ( gui->show_flight_path ) {
             gui_flight_path_window(milton);

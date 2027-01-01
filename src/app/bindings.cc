@@ -158,7 +158,7 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
         } break;
         case Action_NEW: {
             YesNoCancelAnswer save_file = YesNoCancelAnswer::NO_;
-            if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+            if ( layer::count_strokes(milton->canvas->root_layer) > 0 || canvas_has_animation(milton->canvas) ) {
                 if ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) {
                     save_file = platform_dialog_yesnocancel(default_will_be_lost, loc(TXT_dialog_save));
                 }
@@ -207,7 +207,7 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
             // If current canvas is MiltonPersist, then prompt to save
             if ( ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) ) {
                 b32 save_file = false;
-                if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+                if ( layer::count_strokes(milton->canvas->root_layer) > 0 || canvas_has_animation(milton->canvas) ) {
                     save_file = platform_dialog_yesno(default_will_be_lost, loc(TXT_dialog_save));
                 }
                 if ( save_file ) {

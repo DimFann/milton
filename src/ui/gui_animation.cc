@@ -1,21 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <map>
-#include <vector>
+#include "animation.h"
 #include <algorithm>
-
-namespace animation {
-struct Block
-{
-    int start, end; // Exclusive end, in grid cells.
-    bool filled;
-    bool selected = false;
-    bool anchor = false;
-    int drag_index = -1; // Stable across preview sorting and swaps.
-};
-}
-using AnimationBlock = animation::Block;
-using AnimationRow = std::vector<AnimationBlock>;
 
 static void
 animation_clear_selection(AnimationRow& row)
@@ -83,19 +69,15 @@ struct AnimationMotion
     }
 };
 
-// Temporary UI state only. Layer IDs survive renames and changes in stacking order.
-struct AnimationTimeline
+// Interaction state is never serialized.
+struct AnimationTimeline : AnimationDocument
 {
-    int length = 120; // Editable grid can extend beyond playback.
-    enum { MinZoomPercent = 60, MaxZoomPercent = 500 };
-    float zoom = 2.0f;
-    int playback_start = 0;
-    int playback_end = 24; // Exclusive end, also the last one-based frame number.
-    int new_length = 3;
-    std::map<int, AnimationRow> keys;
+    bool restore_scroll = true;
+    bool dirty = false;
     enum Handle { NoDrag, Start, Body, End, Group, RangeStart, RangeEnd };
     Handle handle = NoDrag;
     AnimationRow original;
+    AnimationRows undo_rows, redo_rows;
     std::vector<AnimationMotion> motion;
     bool held_preview = false;
     bool swapping = false;
@@ -105,18 +87,24 @@ struct AnimationTimeline
     int original_length = 120;
     int source = 0;
     int press = 0;
+    int range_at_press = 0;
     float press_x = 0;
     bool range_on_release = false;
     bool toggle_on_release = false;
     bool collapse_on_release = false;
-    int layer = -1;
-    int frame = 0;
-    int edit_cell = 0; // Layer cells remain editable outside the playback range.
-    int fps = 12;
     bool playing = false;
-    bool loop = true;
     double fraction = 0;
     int last_draw = -1;
+
+    // Coalesce preview updates into one save request on release.
+    bool take_edit()
+    {
+        if (!dirty || handle != NoDrag || ImGui::IsMouseDown(0) || ImGui::GetIO().WantTextInput) {
+            return false;
+        }
+        dirty = false;
+        return true;
+    }
 
     void begin_motion(AnimationRow& row)
     {
@@ -417,6 +405,24 @@ struct AnimationTimeline
 
 #include "gui_animation_grid.cc"
 
+static bool canvas_has_animation(const CanvasState* canvas)
+{
+    const auto* t = canvas->animation;
+    if (!t) { return false; }
+    if (t->layer >= 0 && canvas->working_layer && t->layer != canvas->working_layer->id) { return true; }
+    if (!t->same_controls(AnimationSettings{}) || t->frame || t->edit_cell ||
+        t->scroll_x || t->scroll_y || t->length != AnimationSettings{}.length) { return true; }
+    for (auto* l = canvas->root_layer; l; l = l->next) {
+        auto it = t->keys.find(l->id);
+        if (it != t->keys.end() && !it->second.empty()) { return true; }
+    }
+    // Returning the range to its defaults can still leave undoable changes.
+    for (const auto& h : canvas->history) {
+        if (h.type == HistoryElement_ANIMATION_RANGE || h.type == HistoryElement_ANIMATION_ROW) { return true; }
+    }
+    return false;
+}
+
 struct AnimationDock
 {
     bool floating = false;
@@ -524,16 +530,17 @@ gui_animation_zoom(float zoom, float slider, float field)
     return clamp(percent,(int)AnimationTimeline::MinZoomPercent,(int)AnimationTimeline::MaxZoomPercent)/100.f;
 }
 
+static void milton_commit_animation_range(Milton* milton, int previous);
+static void milton_commit_animation_row(Milton* milton, const AnimationRow& previous);
+
 static void
-gui_animation_window(Milton* milton, bool reset)
+gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
 {
-    static AnimationTimeline t;
+    auto& timeline = milton->canvas->animation;
+    if (!timeline) { timeline = new AnimationTimeline; }
+    AnimationTimeline& t = *timeline;
     static AnimationDock dock;
     MiltonGui* gui = milton->gui;
-    if (gui->reset_animation) {
-        t = AnimationTimeline{};
-        gui->reset_animation = false;
-    }
     if (reset) { dock = {}; }
     Layer* top = milton->canvas->root_layer;
     if (!top) { return; }
@@ -553,6 +560,8 @@ gui_animation_window(Milton* milton, bool reset)
         const int tick = ImGui::GetFrameCount();
         if (tick != t.last_draw+1) { t.playing = false; t.handle = AnimationTimeline::NoDrag; }
         t.last_draw = tick;
+        const AnimationSettings before = t;
+        const bool was_playing = t.playing;
         int previous = t.frame;
         if (t.playing) { t.advance(ImGui::GetIO().DeltaTime); }
         auto& keys = t.keys[t.layer];
@@ -571,9 +580,16 @@ gui_animation_window(Milton* milton, bool reset)
         ImGui::BeginGroup();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(loc(TXT_ui_animation_frame));
+        AnimationRow previous_row;
+        bool editing_row = false;
         auto frame_button = [&](const char* label) {
             next_left(button_width(label));
-            return ImGui::Button(label);
+            const bool clicked = ImGui::Button(label);
+            if (clicked) {
+                previous_row = keys;
+                editing_row = true;
+            }
+            return clicked;
         };
         if (frame_button(loc(TXT_ui_animation_add))) { t.insert_frame(false); }
         ImGui::BeginDisabled(t.current_block() < 0);
@@ -588,7 +604,9 @@ gui_animation_window(Milton* milton, bool reset)
         const int current = animation_block_at(keys,t.edit_cell);
         const bool has_selection = animation_selection_count(keys) > 0;
         ImGui::BeginDisabled(!has_selection && current < 0);
-        if ((frame_button(loc(TXT_ui_animation_delete)) || del) && t.handle == AnimationTimeline::NoDrag) {
+        if ((frame_button(loc(TXT_ui_animation_delete)) || del) && t.handle == AnimationTimeline::NoDrag &&
+            (has_selection || current >= 0)) {
+            if (!editing_row) { previous_row = keys; editing_row = true; }
             t.seek(t.frame);
             t.snap_until = t.animate_until = 0;
             if (has_selection) {
@@ -598,6 +616,7 @@ gui_animation_window(Milton* milton, bool reset)
             } else if (current >= 0) { keys.erase(keys.begin()+current); }
         }
         ImGui::EndDisabled();
+        if (editing_row) { milton_commit_animation_row(milton,previous_row); }
         const float field = 54*s;
         const char* new_label = loc(TXT_ui_animation_length);
         next_left(text_width(new_label)+gap+field);
@@ -649,6 +668,9 @@ gui_animation_window(Milton* milton, bool reset)
         int end_frame = t.playback_end;
         number(end_label,"##animation_end",end_frame,9999,end_width+extra);
         if (end_frame != t.playback_end) { t.set_range_end(end_frame); }
+        if (before.range_value() != t.range_value()) {
+            milton_commit_animation_range(milton,before.range_value());
+        }
         number("FPS","##fps",t.fps,240,fps_width+extra);
         if (extra > 0) { ImGui::SameLine(right-zoom_width); }
         else { ImGui::SetCursorPosX(max(left,right-zoom_width)); }
@@ -674,7 +696,16 @@ gui_animation_window(Milton* milton, bool reset)
         if (max(left,center)+controls+gap+loop_width <= right) { ImGui::SameLine(); }
         else { ImGui::SetCursorPosX(max(left,left+(width-loop_width)*0.5f)); }
         ImGui::Checkbox(loc(TXT_ui_loop), &t.loop);
+        const auto drag = t.handle;
         const bool scrolled = gui_animation_grid(t, top, previous != t.frame || t.playing,zoom);
+        if (t.handle == AnimationTimeline::NoDrag &&
+            (drag == AnimationTimeline::RangeStart || drag == AnimationTimeline::RangeEnd)) {
+            milton_commit_animation_range(milton,t.range_at_press);
+        } else if (drag != AnimationTimeline::NoDrag && t.handle == AnimationTimeline::NoDrag) {
+            milton_commit_animation_row(milton,t.original);
+        }
+        t.dirty |= !t.same_controls(before) || (!t.playing && (was_playing || previous != t.frame));
+        if (t.take_edit()) { input->flags |= MiltonInputFlags_ANIMATION_CHANGED; }
         if (scrolled || t.playing || previous != t.frame || ImGui::GetTime() < t.animate_until) { milton->platform->force_next_frame = true; }
     }
     ImGui::End();

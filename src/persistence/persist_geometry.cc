@@ -149,7 +149,7 @@ struct GeometryCodec {
 // Preserve the envelope even when edits shrink a drawing below the threshold.
 struct ExistingDrawing {
     u32 version=0;
-    bool compact=false, inaccessible=false;
+    bool compact=false, animated=false, inaccessible=false;
 
     explicit ExistingDrawing(PATH_CHAR* path) {
         if (!path || !*path) return;
@@ -161,6 +161,8 @@ struct ExistingDrawing {
         u32 header[2]{};
         if (fread(header,sizeof(header),1,f)==1 && header[0]==MILTON_MAGIC_NUMBER) {
             version=header[1];
+            animated=version==MLT_VERSION_ANIMATION;
+            if (animated && fread(&version,4,1,f)!=1) inaccessible=true;
             compact=version==MLT_VERSION_COMPACT;
             if (compact && fread(&version,sizeof(version),1,f)!=1) inaccessible=true;
         }

@@ -2,6 +2,7 @@
 #include "persist_legacy.cc"
 #include "persist_bitmap.cc"
 #include "persist_speckle.cc"
+#include "persist_animation.cc"
 #include "persist_preview.cc"
 #include "persist_frames.cc"
 #include "persist_geometry.cc"

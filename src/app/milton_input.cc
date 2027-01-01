@@ -331,6 +331,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             ((input->flags & MiltonInputFlags_REDO)) ||
             ((input->flags & MiltonInputFlags_BACKGROUND_CHANGED)) ||
             ((input->flags & MiltonInputFlags_BOOKMARKS_CHANGED)) ||
+            ((input->flags & MiltonInputFlags_ANIMATION_CHANGED)) ||
             ((input->flags & MiltonInputFlags_PERSPECTIVE_CHANGED));
 
     if ( liquefy_active(milton)
@@ -403,12 +404,25 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
     { // Undo / Redo
         if ( (input->flags & (MiltonInputFlags_UNDO | MiltonInputFlags_REDO)) ) {
-            selection_prepare_history(milton);
+            auto& stack = (input->flags & MiltonInputFlags_UNDO)
+                          ? milton->canvas->history : milton->canvas->redo_stack;
+            if (!stack.count || (peek(&stack)->type != HistoryElement_ANIMATION_RANGE &&
+                                 peek(&stack)->type != HistoryElement_ANIMATION_ROW)) {
+                selection_prepare_history(milton);
+            }
         }
         if ( (input->flags & MiltonInputFlags_UNDO) ) {
             // Grab undo elements. They might be from deleted layers, so discard dead results.
             while ( milton->canvas->history.count > 0 ) {
                 HistoryElement h = pop(&milton->canvas->history);
+                if ( h.type == HistoryElement_ANIMATION_ROW ) {
+                    if (milton_apply_animation_row(milton->canvas,h,false)) { break; }
+                    continue;
+                }
+                if ( h.type == HistoryElement_ANIMATION_RANGE ) {
+                    milton_apply_animation_range(milton->canvas,h,false);
+                    break;
+                }
                 if ( h.type == HistoryElement_SELECTION_OP ) {
                     if ( selection_undo_op(milton, &geometry_history) ) {
                         stroke_history_only = false;
@@ -455,6 +469,15 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             while ( redo_next ) {
                 HistoryElement h = pop(&milton->canvas->redo_stack);
                 switch ( h.type ) {
+                case HistoryElement_ANIMATION_ROW: {
+                    if (!milton_apply_animation_row(milton->canvas,h,true)) {
+                        redo_next = milton->canvas->redo_stack.count > 0;
+                        continue;
+                    }
+                } break;
+                case HistoryElement_ANIMATION_RANGE: {
+                    milton_apply_animation_range(milton->canvas,h,true);
+                } break;
                 case HistoryElement_SELECTION_OP: {
                     if ( selection_redo_op(milton, &geometry_history) ) {
                         stroke_history_only = false;

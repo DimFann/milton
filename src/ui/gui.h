@@ -152,7 +152,6 @@ struct MiltonGui
     b32 show_hotkeys;
     b32 show_flight_path;
     bool show_animation;
-    bool reset_animation;
     b32 show_perspective;
     i32 perspective_dragging;
     b32 perspective_dragging_radius;

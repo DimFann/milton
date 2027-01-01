@@ -314,10 +314,25 @@ test_deep_zoom_documents()
           "extended geometry upgrades with a backup");
     persist_remove_file(compact_backup);
 
+    restored.canvas->animation = new AnimationTimeline;
+    restored.canvas->animation->fps = 30;
+    PATH_CHAR animation_backup[]=TO_PATH_STR("TEST_deep_zoom_legacy.pre-animation.mlt");
+    check(milton_save(&restored)>0 && header_version()==MLT_VERSION_ANIMATION && ExistingDrawing(path).compact,
+          "settings alone should preserve compact geometry in an animation drawing");
+    check(ExistingDrawing(animation_backup).compact && !ExistingDrawing(animation_backup).animated,
+          "keep the pre-animation drawing readable by older releases");
+    persist_remove_file(animation_backup);
+    milton_load(&restored,false);
+    check(restored.canvas->animation && restored.canvas->animation->fps == 30 &&
+          restored.canvas->working_layer->strokes.count == 1 &&
+          get(&restored.canvas->working_layer->strokes,0)->num_points == 32771,
+          "compact drawing and timeline settings survive reload");
+
     // Geometry that cannot be multiplied stays legacy, untouched and without a backup.
     v2l distant = {INT64_MAX / deep + 1, 0};
     check(write_legacy(distant), "write out-of-range legacy drawing");
     milton_load(&restored, false);
+    check(!restored.canvas->animation, "older files must not inherit the last timeline");
     loaded = restored.canvas->working_layer->strokes.count
              ? get(&restored.canvas->working_layer->strokes, 0) : NULL;
     check(restored.persist->coordinate_resolution == MLT_RESOLUTION_LEGACY
@@ -330,6 +345,92 @@ test_deep_zoom_documents()
     milton_save(&restored);
     check(header_version() == MLT_VERSION_WIDE_BRUSH - 1, "legacy fallback must keep its legacy file format");
 
+    persist_remove_file(path);
+    milton_reset_canvas_and_set_default(&source);
+    source.persist->mlt_file_path = path;
+    const int bottom = source.canvas->working_layer->id;
+    milton_new_layer(&source);
+    const int top = source.canvas->working_layer->id;
+    source.canvas->animation = new AnimationTimeline;
+    auto& timeline = *source.canvas->animation;
+    timeline.layer = bottom;
+    timeline.keys[bottom] = {{0,3,false,true,true},{7,15,true},{153,161,true,true}};
+    milton_commit_animation_row(&source,{{0,3,false},{7,15,true,true,true}});
+    timeline.keys[top] = {{4,7,true},{7,9,false}};
+    timeline.keys[999] = {{5,9,true}}; // Removed layer
+    timeline.length = 200;
+    timeline.zoom = 1.75f;
+    timeline.scroll_x = 2.25f;
+    timeline.scroll_y = 0.5f;
+    int previous_range = timeline.range_value();
+    timeline.set_range_start(5);
+    milton_commit_animation_range(&source,previous_range);
+    previous_range = timeline.range_value();
+    timeline.set_range_end(46);
+    milton_commit_animation_range(&source,previous_range);
+    timeline.fps = 17;
+    timeline.loop = false;
+    timeline.new_length = 6;
+    timeline.seek(12);
+    timeline.edit_cell = 153;
+    timeline.playing = true;
+    timeline.keys[bottom][0].drag_index = 7;
+    milton_prepare_save(&source);
+    timeline.keys[bottom].clear();
+    check(milton_write_canvas(&source)>0 && header_version()==MLT_VERSION_ANIMATION,
+          "write a snapshot independent of later UI edits");
+    milton_load(&restored,false);
+    auto check_timeline = [&]() {
+        auto* t = restored.canvas->animation;
+        if (!t || t->keys.size()!=2 || t->keys[bottom].size()!=3 || t->keys[top].size()!=2) {
+            check(false,"animation rows belong only to live layers");
+            return;
+        }
+        const auto& a = t->keys[bottom];
+        const auto& b = t->keys[top];
+        check(a[0].start==0 && a[0].end==3 && !a[0].filled && a[0].selected && a[0].anchor &&
+              a[1].start==7 && a[1].end==15 && a[1].filled && !a[1].selected &&
+              a[2].start==153 && a[2].end==161 && a[2].filled && a[2].selected && !a[2].anchor &&
+              b[0].start==4 && b[0].end==7 && b[0].filled && b[1].start==7 && b[1].end==9 && !b[1].filled,
+              "frame positions, gaps, content flags and disjoint selection survive reload");
+        check(t->same_controls(timeline) && t->frame==12 && t->edit_cell==153 && t->layer==bottom &&
+              t->length==200 && t->scroll_x==2.25f && t->scroll_y==0.5f &&
+              !t->playing && a[0].drag_index==-1 && t->handle==AnimationTimeline::NoDrag,
+              "restore settings and playhead without resuming playback or drags");
+    };
+    check_timeline();
+    auto& history = restored.canvas->history;
+    if (restored.canvas->animation && history.count == 3 && history[0].type == HistoryElement_ANIMATION_ROW &&
+        history[1].type == HistoryElement_ANIMATION_RANGE && history[2].type == HistoryElement_ANIMATION_RANGE) {
+        auto& t = *restored.canvas->animation;
+        milton_apply_animation_range(restored.canvas,pop(&history),false);
+        check(t.playback_start==5 && t.playback_end==24,"undo end after reopen");
+        milton_apply_animation_range(restored.canvas,pop(&history),false);
+        check(t.playback_start==0 && t.playback_end==24,"undo start after reopen");
+        check(milton_apply_animation_row(restored.canvas,pop(&history),false) &&
+              t.keys[bottom].size()==2 && t.keys[bottom][1].anchor && t.keys[top].size()==2,
+              "undo a frame edit after reopen without changing the other layer");
+        check(milton_apply_animation_row(restored.canvas,pop(&restored.canvas->redo_stack),true),
+              "redo a frame edit after reopen");
+        milton_apply_animation_range(restored.canvas,pop(&restored.canvas->redo_stack),true);
+        milton_apply_animation_range(restored.canvas,pop(&restored.canvas->redo_stack),true);
+        check(t.same_controls(timeline),"redo both range changes without affecting other controls");
+    } else { check(false,"preserve playback range history"); }
+    check(milton_save(&restored)>0,"save again without opening the panel");
+    milton_load(&restored,false);
+    check_timeline();
+    milton_reset_canvas_and_set_default(&source);
+    milton_reset_canvas_and_set_default(&restored);
+    check(!source.canvas->animation && !restored.canvas->animation,"new drawings start without animation");
+    if (FILE* bad = tmpfile()) {
+        const i32 overlapping[] = {2, 0,5,1, 4,8,0};
+        fwrite(overlapping,sizeof(overlapping),1,bad);
+        rewind(bad);
+        AnimationDocument invalid;
+        u32 remaining = max_animation_blocks;
+        check(!read_animation_row(bad,invalid,0,remaining),"reject overlapping animation blocks");
+        fclose(bad);
+    } else { check(false,"temporary file for invalid animation data"); }
     persist_remove_file(path);
     persist_remove_file(backup);
     arena_free(&source.root_arena);

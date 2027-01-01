@@ -437,6 +437,16 @@ static bool test_infinite_document()
     check(!(m.flags & MiltonStateFlags_LAST_SAVE_FAILED),"save");
     milton_load(&m,false);
     check(m.canvas->infinite && m.canvas->working_layer->strokes.count==2,"reopen");
+    if (passed) {
+        const int id = m.canvas->working_layer->id;
+        m.canvas->animation = new AnimationTimeline;
+        m.canvas->animation->keys[id] = {{4,9,true}};
+        milton_save(&m);
+        milton_load(&m,false);
+        check(m.canvas->infinite && m.canvas->animation && m.canvas->animation->keys[id].size()==1 &&
+              m.canvas->animation->keys[id][0].end==9,"animation and infinite canvas origins coexist");
+        persist_remove_file(TO_PATH_STR("TEST_infinite_frames.pre-animation.mlt"));
+    }
     m.settings->infinite_zoom_policy=ZoomBounded;
     check(canvas_infinite_enabled(&m),"existing frames survive bounded preference");
     m.settings->infinite_zoom_policy=ZoomAskExisting;

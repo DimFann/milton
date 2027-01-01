@@ -34,6 +34,10 @@ preview_downsample(SaveFrame& frame,const u8* pixels)
 static void
 milton_prepare_save(Milton* m)
 {
+    // The editor can continue dragging or playing while the writer runs.
+    delete m->save_animation;
+    m->save_animation = new AnimationSave;
+    snapshot_animation(*m->save_animation,m->canvas);
     // Snapshot the camera and its matching, completed canvas on the UI
     // thread. The save thread never touches renderer-owned pixel storage.
     SaveFrame& frame = m->save_frame;

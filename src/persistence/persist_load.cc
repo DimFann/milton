@@ -197,6 +197,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
     // Declare variables here to silence compiler warnings about using GOTO.
     RetiredStrokes retired;
     GeometryCodec geometry;
+    u32 blocks_left = max_animation_blocks;
     i32 history_count = 0;
     i32 num_layers = 0;
     i32 saved_working_layer_id = 0;
@@ -230,6 +231,14 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         u32 milton_magic = (u32)-1;
         READ(&milton_magic, sizeof(u32), 1, fd);
         READ(&milton_binary_version, sizeof(u32), 1, fd);
+        if (milton_binary_version == MLT_VERSION_ANIMATION) {
+            READ(&milton_binary_version,4,1,fd);
+            if (milton_binary_version < 13 || milton_binary_version > MLT_VERSION_COMPACT) {
+                ok = false;
+                goto END;
+            }
+            canvas->animation = new AnimationTimeline;
+        }
         if (milton_binary_version==MLT_VERSION_COMPACT) {
             geometry.compact=true;
             READ(&milton_binary_version,sizeof(u32),1,fd);
@@ -337,6 +346,10 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         num_layers = 0;
         READ(&num_layers, sizeof(i32), 1, fd);
         READ(&layer_guid, sizeof(i32), 1, fd);
+        if (canvas->animation && !read_animation_settings(fd,*canvas->animation)) {
+            ok = false;
+            goto END;
+        }
         if (milton_binary_version>=MLT_VERSION_FRAMES &&
             (milton->persist->coordinate_resolution!=MLT_RESOLUTION_DEEP || !read_frames(fd,canvas))) {
             ok = false;
@@ -361,6 +374,10 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
 
             READ(&layer->id, sizeof(i32), 1, fd);
             READ(&layer->flags, sizeof(layer->flags), 1, fd);
+            if (canvas->animation && !read_animation_row(fd,*canvas->animation,layer->id,blocks_left)) {
+                ok = false;
+                goto END;
+            }
 
             if ( ok ) {
                 i32 num_strokes = 0;
@@ -583,6 +600,24 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         reserve(&milton->canvas->history, history_count);
         READ(milton->canvas->history.data, sizeof(*milton->canvas->history.data), (size_t)history_count, fd);
         milton->canvas->history.count = history_count;
+        blocks_left = max_animation_blocks;
+        for (const auto& h : canvas->history) {
+            if (h.type == HistoryElement_ANIMATION_ROW) {
+                auto row = std::make_shared<AnimationRow>();
+                if (!canvas->animation || !canvas->animation->keys.count(h.layer_id) ||
+                    !read_animation_blocks(fd,*row,canvas->animation->length,blocks_left)) {
+                    ok = false;
+                    goto END;
+                }
+                canvas->animation->undo_rows.push_back(row);
+            }
+            if (h.type != HistoryElement_ANIMATION_RANGE) { continue; }
+            const int end = h.layer_id & 0xffff;
+            if (!canvas->animation || h.layer_id < 0 || (h.layer_id >> 16) >= end || end > 9999) {
+                ok = false;
+                goto END;
+            }
+        }
 
         // MLT 3
         // Layer alpha
