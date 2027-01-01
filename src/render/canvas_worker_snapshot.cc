@@ -476,7 +476,7 @@ canvas_snapshot_matches(CanvasSnapshot* scene, RenderBackend* r)
 {
     if ( !scene ) { return false; }
     i64 index = 0;
-    for ( Layer* layer = r->tile_root; layer; layer = layer->next, ++index ) {
+    for ( Layer* layer = onion_layer(r,nullptr,r->tile_root); layer; layer = onion_layer(r,layer,layer->next), ++index ) {
         if ( index >= scene->layers.count ) { return false; }
         CanvasSnapshotLayer& old = scene->layers[index];
         if ( old.source != layer || old.id != layer->id || old.flags != layer->flags
@@ -486,7 +486,7 @@ canvas_snapshot_matches(CanvasSnapshot* scene, RenderBackend* r)
         int selected=0;
         for ( Stroke* stroke = stroke_iter_init(&layer->strokes, &iterator); stroke;
               stroke = stroke_iter_next(&iterator) ) {
-            if (moving_stroke(r->moving,layer,iterator.i,selected)) continue;
+            if (!layer->shows(*stroke) || moving_stroke(r->moving,layer,iterator.i,selected)) continue;
             if (position>=old.strokes.count
                 || !canvas_snapshot_stroke_matches(old.strokes[position],stroke,position,false)) return false;
             ++position;
@@ -515,7 +515,7 @@ canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
     CanvasSnapshot* scene = (CanvasSnapshot*)calloc(1, sizeof(*scene));
     if ( !scene ) { milton_die_gracefully(loc(TXT_fatal_canvas_snapshot)); }
     SDL_SetAtomicInt(&scene->refs, 1);
-    for ( Layer* source = r->tile_root; source; source = source->next ) {
+    for ( Layer* source = onion_layer(r,nullptr,r->tile_root); source; source = onion_layer(r,source,source->next) ) {
         CanvasSnapshotLayer layer = {};
         layer.source = source; layer.id = source->id; layer.flags = source->flags; layer.alpha = source->alpha;
         CanvasSnapshotLayer* old = NULL;
@@ -529,6 +529,7 @@ canvas_snapshot_create(RenderBackend* r, CanvasSnapshot* previous)
         for ( Stroke* stroke = stroke_iter_init(&source->strokes, &iterator); stroke;
               stroke = stroke_iter_next(&iterator) ) {
             if (moving_stroke(r->moving,source,iterator.i,selected)) continue;
+            if (!source->shows(*stroke)) continue;
             i64 position=layer.strokes.count;
             CanvasSnapshotStroke* prior = old && position < old->strokes.count ? old->strokes[position] : NULL;
             push(&layer.strokes, canvas_snapshot_stroke(stroke, position, prior));

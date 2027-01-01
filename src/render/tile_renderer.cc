@@ -901,7 +901,7 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
     CanvasTileCache* cache = r->tiles;
     tile_scene_release(cache);
     ++cache->frame;
-    for ( Layer* layer = r->tile_root; layer; layer = layer->next ) {
+    for ( Layer* layer = onion_layer(r,nullptr,r->tile_root); layer; layer = onion_layer(r,layer,layer->next) ) {
         if ( !(layer->flags & LayerFlags_VISIBLE) ) { continue; }
         TileLayer scene = {};
         scene.layer = layer;
@@ -915,6 +915,7 @@ gpu_render_tile_cache(RenderBackend* r, i32, i32, i32, i32)
         StrokeIterator iterator = {};
         i64 position = 0;
         for (auto* stroke=stroke_iter_init(&layer->strokes,&iterator); stroke; stroke=stroke_iter_next(&iterator)) {
+            if (!layer->shows(*stroke)) continue;
             if (layer->groups) ranges[stroke->group_id].push_back(stroke);
             else push(&scene.strokes,tile_stroke_key(stroke,position++));
         }

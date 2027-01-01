@@ -365,6 +365,46 @@ test_deep_zoom_documents()
               c.animation->keys[painted->id].empty(),"redo conversion after reopening");
     } else { check(false,"conversion history survives saving"); }
 
+    animation_convert_layer(&restored,painted);
+    auto& timeline_art = *restored.canvas->animation;
+    auto& holds = timeline_art.keys[painted->id];
+    auto original = holds;
+    timeline_art.seek(4);
+    int from = timeline_art.split_frame(false);
+    milton_commit_animation_row(&restored,original);
+    if (from >= 0 && holds.size()==2) {
+        animation_copy_artwork(&restored,painted,from,holds[1].cel);
+        animation_sync_artwork(restored.canvas);
+        check(painted->strokes.count==2 && !painted->shows(*painted->strokes[0]) &&
+              painted->shows(*painted->strokes[1]) && painted->strokes[0]->points!=painted->strokes[1]->points &&
+              peek(&restored.canvas->history)->type==HistoryElement_STROKE_ADD_JOINED,
+              "split copies independent artwork in one history step");
+        timeline_art.seek(8);
+        original = holds;
+        timeline_art.split_frame(true);
+        milton_commit_animation_row(&restored,original);
+        animation_sync_artwork(restored.canvas);
+        check(!painted->shows(*painted->strokes[0]) && !painted->shows(*painted->strokes[1]),
+              "blank split hides both earlier drawings");
+        milton_save(&restored);
+        milton_load(&restored,false);
+        painted = restored.canvas->working_layer;
+        auto* saved = restored.canvas->animation;
+        check(saved && saved->frame==8 && painted->strokes.count==2 &&
+              painted->active_cel==saved->keys[painted->id].back().cel &&
+              saved->next_cel>painted->active_cel,"save and restore active blank and artwork IDs");
+        if (saved && painted->strokes.count==2) {
+            saved->seek(7);
+            animation_sync_artwork(restored.canvas);
+            check(!painted->shows(*painted->strokes[0]) && painted->shows(*painted->strokes[1]),
+                  "reopened hold exposes only its own drawing");
+            saved->seek(0);
+            animation_sync_artwork(restored.canvas);
+            check(painted->shows(*painted->strokes[0]) && !painted->shows(*painted->strokes[1]),
+                  "first drawing survives split and reload");
+        }
+    } else { check(false,"split converted drawing"); }
+
     // Geometry that cannot be multiplied stays legacy, untouched and without a backup.
     v2l distant = {INT64_MAX / deep + 1, 0};
     check(write_legacy(distant), "write out-of-range legacy drawing");
@@ -407,6 +447,11 @@ test_deep_zoom_documents()
     timeline.keys[999] = {{5,9,true}}; // Removed layer
     timeline.length = 200;
     timeline.zoom = 1.75f;
+    timeline.onions.enabled = true;
+    timeline.onions.previous = 3;
+    timeline.onions.next = 0;
+    timeline.onions.previous_color = {0.6f,0.3f,0.9f};
+    timeline.onions.next_color = {0.7f,0.8f,0.2f};
     timeline.scroll_x = 2.25f;
     timeline.scroll_y = 0.5f;
     int previous_range = timeline.range_value();
@@ -437,6 +482,7 @@ test_deep_zoom_documents()
         check(layer::get_by_id(root,bottom)->animated() && layer::get_by_id(root,top)->animated() &&
               !layer::get_by_id(root,still)->animated() && layer::get_by_id(root,empty)->flags==LayerFlags_ANIMATION &&
               t->keys[still].empty() && t->keys[empty].empty(),"layer type survives independently of visibility and rows");
+        check(t->onions == timeline.onions,"onion colors, counts and visibility survive reopening");
         const auto& a = t->keys[bottom];
         const auto& b = t->keys[top];
         check(a[0].start==0 && a[0].end==3 && !a[0].filled && a[0].selected && a[0].anchor &&

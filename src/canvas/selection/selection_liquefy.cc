@@ -359,6 +359,7 @@ liquefy_batch(Milton* milton, Layer* layer, const std::vector<LiquefyDab>& dabs,
     for (i64 position=0;position<total;++position) {
         i64 i=indexed ? candidates[position] : position;
         Stroke* stroke = get(&layer->strokes, i);
+        if (!layer->shows(*stroke)) continue;
         if (stroke->mask) {
             Rect contact=sweep.box;
             if (!sel_clip_area(contact,stroke->mask)) continue;

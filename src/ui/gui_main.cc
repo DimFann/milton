@@ -534,10 +534,12 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         const StrokeMask* selection = exporter->use_selection ? selection_export_region(milton) : NULL;
 
         ImGui::SetNextWindowPos(ImVec2(100, 30), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize({ui_scale*350, ui_scale*275}, ImGuiCond_FirstUseEver);
+        const bool animation = canvas->animation && animation_export_available(canvas);
+        ImGui::SetNextWindowSize({ui_scale*350, ui_scale*(animation ? 340 : 275)}, ImGuiCond_FirstUseEver);
 
         const char* title = exporter->use_selection ? loc(TXT_ui_export_selected_area_detail) : loc(TXT_export_DOTS);
         if ( ImGui::Begin(title, &opened, ImGuiWindowFlags_NoCollapse) ) {
+            FileKind kind = animation ? gui_export_format(milton,exporter) : FileKind_IMAGE;
             Rect bounds = {};
             bool has_bounds = false;
             if ( exporter->use_selection ) {
@@ -558,7 +560,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                 i64 raster_w = bounds.right - bounds.left;
                 i64 raster_h = bounds.bottom - bounds.top;
                 v2l extent = {raster_w, raster_h};
-                v2i limits = {65535,65535};
+                v2i limits = export_limits(kind);
                 ImGui::Text("%s: %lldx%lld", loc(TXT_current_selection),
                             (long long)raster_w, (long long)raster_h);
                 if ( !gui_export_resolution(exporter, extent, limits) ) {
@@ -566,17 +568,24 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                 } else {
                     i32 w = exporter->resolution.w;
                     i32 h = exporter->resolution.h;
-                    ImGui::Text("%s", loc(TXT_background_COLON));
+                    if (kind==FileKind_VIDEO_MP4 && ((w|h)&1))
+                        ImGui::TextDisabled(loc(TXT_export_mp4_padding),w+(w&1),h+(h&1));
                     static int radio_v = 0;
-                    ImGui::RadioButton(loc(TXT_background_color), &radio_v, 0);
-                    ImGui::RadioButton(loc(TXT_transparent_background), &radio_v, 1);
-
-                    if ( ImGui::Button(loc(TXT_export_selection_to_image_DOTS)) ) {
-                        if (PATH_CHAR* path=platform_save_dialog(FileKind_IMAGE)) {
-                            pending_image={path,bounds,{w,h},radio_v ? 0.f : 1.f,selection};
+                    if (kind==FileKind_IMAGE) {
+                        ImGui::Text("%s", loc(TXT_background_COLON));
+                        ImGui::RadioButton(loc(TXT_background_color), &radio_v, 0);
+                        ImGui::RadioButton(loc(TXT_transparent_background), &radio_v, 1);
+                    }
+                    ImGui::BeginDisabled(kind!=FileKind_IMAGE &&
+                                         (!milton->flight_video->ffmpeg_verified || milton->flight_video->active));
+                    if (ImGui::Button(loc(kind==FileKind_IMAGE ? TXT_export_selection_to_image_DOTS : TXT_export_DOTS))) {
+                        if (PATH_CHAR* path=platform_save_dialog(kind)) {
+                            float alpha = kind==FileKind_IMAGE && radio_v ? 0.f : 1.f;
+                            pending_export={path,bounds,{w,h},alpha,selection,kind,exporter->loop_count};
                             opened=false;
                         }
                     }
+                    ImGui::EndDisabled();
                 }
             }
             if ( ImGui::Button(loc(TXT_cancel)) ) { opened = false; }

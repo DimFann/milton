@@ -24,7 +24,7 @@ gui_animation_phantom(ImDrawList* draw, const AnimationTimeline& t, float x, flo
 }
 
 static bool
-gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requested_zoom = 0)
+gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requested_zoom = 0, float footer = 0)
 {
     const float base_height = ImGui::GetFrameHeight();
     const float base_width = ImGui::GetFontSize() * 1.45f;
@@ -32,7 +32,7 @@ gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requeste
     const int count = t.length;
     bool scrolled = false;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    if (ImGui::BeginChild("Frames", ImVec2(0, 0), 0, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+    if (ImGui::BeginChild("Frames", ImVec2(0, -footer), 0, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         ImDrawList* draw = ImGui::GetWindowDrawList();
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const ImVec2 pos = ImGui::GetWindowPos();

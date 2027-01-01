@@ -152,6 +152,11 @@ linux_set_GTK_filter(GtkFileChooser* chooser, GtkFileFilter* filter, FileKind ki
             gtk_file_filter_add_pattern(filter, "*.[mM][pP]4");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
+    case FileKind_GIF: {
+            gtk_file_filter_set_name(filter, loc(TXT_filter_gif));
+            gtk_file_filter_add_pattern(filter, "*.[gG][iI][fF]");
+            gtk_file_chooser_add_filter(chooser, filter);
+        } break;
     case FileKind_VIDEO_WEBM: {
             gtk_file_filter_set_name(filter, loc(TXT_filter_webm));
             gtk_file_filter_add_pattern(filter, "*.[wW][eE][bB][mM]");
@@ -380,6 +385,7 @@ platform_save_dialog(FileKind kind)
         chooser, kind == FileKind_IMAGE ? "untitled.jpg"
                : kind == FileKind_VIDEO_AVI ? "flight_path.avi"
                : kind == FileKind_VIDEO_MP4 ? "flight_path.mp4"
+               : kind == FileKind_GIF ? "animation.gif"
                : kind == FileKind_VIDEO_WEBM ? "flight_path.webm" : "untitled.mlt");
     gtk_window_set_keep_above(GTK_WINDOW(dialog), TRUE);
     if ( gtk_dialog_run(GTK_DIALOG(dialog)) != GTK_RESPONSE_ACCEPT ) {

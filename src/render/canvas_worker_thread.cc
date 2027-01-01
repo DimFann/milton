@@ -13,6 +13,7 @@ canvas_worker_has_bristles(Layer* layers, const Stroke* working)
         StrokeIterator iterator = {};
         for ( Stroke* stroke = stroke_iter_init(&layer->strokes, &iterator); stroke;
               stroke = stroke_iter_next(&iterator) ) {
+            if (!layer->shows(*stroke)) continue;
             if ( stroke->bristles ) { return true; }
         }
     }
@@ -61,6 +62,7 @@ canvas_worker_install(RenderBackend* r, Arena* arena, DArray<CanvasWorkerLayer*>
             bool same = i < target->previous.count && target->previous[i] == payload;
             if ( !same && i < old_count ) { gpu_free_strokes(&old, 1, r); }
             Stroke copy = payload->data;
+            copy.cel = 0; // The snapshot already contains only visible artwork.
             copy.render_handle = old.render_handle;
             copy.content_revision = same ? old.content_revision : ++*revision;
             push(&layer->strokes, copy);

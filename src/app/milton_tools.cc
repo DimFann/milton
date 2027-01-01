@@ -414,9 +414,16 @@ milton_commit_animation_row(Milton* milton, const AnimationRow& previous, bool c
     // The drag index distinguishes swaps between otherwise identical blocks.
     if (!conversion && current.size() == previous.size() &&
         std::equal(current.begin(),current.end(),previous.begin(),[](const auto& a, const auto& b) {
-            return a.start == b.start && a.end == b.end && a.filled == b.filled && a.drag_index == b.drag_index;
+            return a.start == b.start && a.end == b.end && a.filled == b.filled && a.cel == b.cel && a.drag_index == b.drag_index;
         })) { return; }
-    t.undo_rows.push_back(std::make_shared<AnimationRow>(previous));
+    auto saved = std::make_shared<AnimationRow>(previous);
+    auto* layer = layer::get_by_id(canvas->root_layer,t.layer);
+    // A static state needs only its artwork ID in type-change history.
+    if (conversion && layer->animated() && layer->static_cel) {
+        saved->push_back({0,1,false});
+        saved->back().cel = layer->static_cel;
+    }
+    t.undo_rows.push_back(saved);
     push(&canvas->history,HistoryElement{conversion ? HistoryElement_ANIMATION_TYPE : HistoryElement_ANIMATION_ROW,t.layer});
     clear_stroke_redo(milton);
     t.dirty = true;
@@ -437,8 +444,16 @@ milton_apply_animation_row(CanvasState* canvas, HistoryElement entry, bool redo)
     if (t.layer != entry.layer_id) { animation_clear_selection(t.keys[t.layer]); }
     t.layer = entry.layer_id;
     auto& row = t.keys[t.layer];
+    if (entry.type == HistoryElement_ANIMATION_TYPE && layer->animated() && layer->static_cel) {
+        row.push_back({0,1,false});
+        row.back().cel = layer->static_cel;
+    }
     to.push_back(std::make_shared<AnimationRow>(std::move(row)));
-    row = *saved;
+    if (layer->animated()) { row = *saved; }
+    else {
+        layer->static_cel = saved->empty() ? 0 : saved->front().cel;
+        row.clear();
+    }
     push(redo ? &canvas->history : &canvas->redo_stack,entry);
     t.playing = false;
     t.handle = AnimationTimeline::NoDrag;

@@ -26,6 +26,8 @@ copy_stroke(Arena* arena, CanvasView* view, Stroke* in_stroke, Stroke* out_strok
     out_stroke->render_handle = 0;
 }
 
+#include "milton_animation.cc"
+
 // Commits a one-point blur stroke at the working stroke's tip. Undo removes it with the rest of the stroke.
 static void
 blur_push_repeat(Milton* milton)
@@ -44,10 +46,11 @@ blur_push_repeat(Milton* milton)
     repeat.layer_id = milton->view->working_layer_id;
     repeat.bounding_rect = bounding_box_for_stroke(&repeat);
     repeat.id = canvas->stroke_id_count++;
+    bool created = animation_assign_stroke(milton,canvas->working_layer,repeat);
     layer::layer_push_stroke(canvas->working_layer, repeat);
 
     if ( milton->blur_repeat_count == 0 ) { clear_stroke_redo(milton); }
-    HistoryElement h = { milton->blur_repeat_count > 0 ? HistoryElement_STROKE_ADD_JOINED : HistoryElement_STROKE_ADD,
+    HistoryElement h = { created || milton->blur_repeat_count > 0 ? HistoryElement_STROKE_ADD_JOINED : HistoryElement_STROKE_ADD,
                          canvas->working_layer->id };
     push(&canvas->history, h);
     ++milton->blur_repeat_count;
@@ -361,6 +364,9 @@ drag_zoom_tick(Milton* milton, MiltonInput const* input)
     if (canvas_infinite_enabled(milton) && scaled>0 && std::isfinite(scaled)) {
         if (!milton_set_zoom_at_point_with_scale(milton,drag->new_zoom_center,previous_scale)) return;
         if (canvas_normalize_zoom(milton,scaled)) {
+            // Setting the anchor uploaded the previous scale. Keep foreground
+            // replay in sync with the worker even if this is the last drag event.
+            gpu_update_scale(milton->renderer,milton->view->scale);
             drag->start_point = cursor;
             drag->start_size = milton->view->scale;
             return;
@@ -438,7 +444,7 @@ milton_find_nearest_stroke_point(Milton* milton, v2l centre, v2l* result, i32* l
         if ( !(layer->flags & LayerFlags_VISIBLE) || !(layer->alpha > 0.0f) ) { continue; }
         for ( i64 si = 0; si < layer->strokes.count; ++si ) {
             Stroke* stroke = get(&layer->strokes, si);
-            if ( stroke->num_points <= 0 || !stroke->points
+            if ( !layer->shows(*stroke) || stroke->num_points <= 0 || !stroke->points
                  || (stroke->flags & (StrokeFlag_ERASER | StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH))
                  || !(stroke->brush.alpha > 0.0f) ) {
                 continue;

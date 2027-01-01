@@ -281,6 +281,10 @@ milton_write_canvas(Milton* milton)
                         flags |= LayerFlags_ANIMATION;
                     }
 
+                    const int static_cel = snapshot.static_cels.at(layer->id);
+                    bool cels = static_cel || (flags & LayerFlags_ANIMATION);
+                    for (int i=0; !cels && i<num_strokes; ++i) { cels = layer->strokes[i]->cel != 0; }
+                    if (cels) { flags |= mlt_layer_cels; }
                     bool could_write_strokes = true;
                     bool could_write_effects = true;
 
@@ -289,6 +293,7 @@ milton_write_canvas(Milton* milton)
                          write_data(&layer->id, sizeof(i32), 1, fd) &&
                          write_data(&flags, sizeof(flags), 1, fd) &&
                          write_animation_row(fd,snapshot,layer->id,blocks_left) &&
+                         (!cels || write_data(&static_cel,sizeof(i32),1,fd)) &&
                          write_data(&num_strokes, sizeof(i32), 1, fd) ) {
                         for ( i32 stroke_i = 0;
                               could_write_strokes && stroke_i < num_strokes;
@@ -300,7 +305,8 @@ milton_write_canvas(Milton* milton)
                                 auto* source = world ? world->lookup(stroke->points,stroke->num_points,stroke->brush.radius) : nullptr;
                                 Brush saved_brush = stroke->brush;
                                 if (source) saved_brush.radius = source->radius;
-                                if ( !frames.write_id(fd,source ? source->frame : canvas_frame(milton->canvas)) ||
+                                if ( (cels && !write_data(&stroke->cel,sizeof(i32),1,fd)) ||
+                                     !frames.write_id(fd,source ? source->frame : canvas_frame(milton->canvas)) ||
                                      !write_brushes(&saved_brush, 1, fd, milton_binary_version) ||
                                      !write_data(&stroke->flags, sizeof(stroke->flags), 1, fd) ||
                                      !write_data(&stroke->num_points, sizeof(i32), 1, fd) ||

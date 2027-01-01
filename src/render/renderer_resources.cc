@@ -241,6 +241,8 @@ struct RenderBackend
     CanvasTileCache* tiles;
     Arena* tile_arena;
     Layer* tile_root;
+    struct OnionPreview* onions;
+    bool drawing_onions;
     Stroke* tile_working;
     CanvasView tile_view;
     bool tile_internal;

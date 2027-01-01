@@ -72,6 +72,7 @@ struct AnimationMotion
 // Interaction state is never serialized.
 struct AnimationTimeline : AnimationDocument
 {
+    int next_cel = 1;
     bool restore_scroll = true;
     bool dirty = false;
     enum Handle { NoDrag, Start, Body, End, Group, RangeStart, RangeEnd };
@@ -93,6 +94,7 @@ struct AnimationTimeline : AnimationDocument
     bool toggle_on_release = false;
     bool collapse_on_release = false;
     bool playing = false;
+    bool shortcut_pending = false;
     double fraction = 0;
     int last_draw = -1;
 
@@ -146,6 +148,12 @@ struct AnimationTimeline : AnimationDocument
         edit_cell = frame;
     }
 
+    void toggle_playback()
+    {
+        if (!playing && frame >= playback_end-1) seek(playback_start);
+        playing = !playing;
+    }
+
     void set_range_start(int start)
     {
         playback_start = clamp(start,0,playback_end-1);
@@ -187,11 +195,12 @@ struct AnimationTimeline : AnimationDocument
         return index;
     }
 
-    void insert_frame(bool copy)
+    int insert_frame(bool copy)
     {
         AnimationRow& row = keys[layer];
         const int current = current_block();
-        if (copy && current < 0) { return; }
+        if (copy && current < 0) { return -1; }
+        const int source = copy ? row[current].cel : -1;
         const int start = current < 0 ? edit_cell : row[current].end;
         const int duration = copy ? row[current].end-row[current].start : new_length;
         const bool filled = copy && row[current].filled;
@@ -200,10 +209,12 @@ struct AnimationTimeline : AnimationDocument
         animation_clear_selection(row);
         make_room(row,index,start+duration);
         row.insert(row.begin()+index, {start,start+duration,filled,true,true});
+        row[index].cel = next_cel++;
         snap_until = animate_until = 0;
         length = max(length,row.back().end);
         seek(start);
         edit_cell = start;
+        return source;
     }
 
     bool can_split()
@@ -213,20 +224,22 @@ struct AnimationTimeline : AnimationDocument
         return edit_cell == frame && index >= 0 && row[index].start < frame;
     }
 
-    void split_frame(bool blank)
+    int split_frame(bool blank)
     {
-        if (!can_split()) { return; }
+        if (!can_split()) { return -1; }
         AnimationRow& row = keys[layer];
         const int index = animation_block_at(row,frame);
         animation_clear_selection(row);
         AnimationBlock second = row[index];
         second.start = frame;
+        second.cel = next_cel++;
         second.selected = second.anchor = true;
         if (blank) { second.filled = false; }
         row[index].end = frame;
         row.insert(row.begin()+index+1,second);
         snap_until = animate_until = 0;
         seek(frame);
+        return blank ? -1 : row[index].cel;
     }
 
     // Only occupied cells collide. A stationary block can sit in a selection gap.
@@ -403,6 +416,40 @@ struct AnimationTimeline : AnimationDocument
     }
 };
 
+static bool animation_shortcuts_active(Milton* m)
+{
+    return m->gui && m->gui->show_animation && m->canvas && m->canvas->animation;
+}
+
+static void animation_shortcut(Milton* m, BindableAction action)
+{
+    if (!animation_shortcuts_active(m)) return;
+    auto& t = *m->canvas->animation;
+    if (t.handle != AnimationTimeline::NoDrag) return;
+    if (action == Action_ANIMATION_PLAY) {
+        t.toggle_playback();
+    } else {
+        auto& row = t.keys[t.layer];
+        auto target = std::upper_bound(row.begin(),row.end(),t.frame,
+            [](int cell, const AnimationBlock& block) { return cell < block.start; });
+        if (action == Action_ANIMATION_PREVIOUS) {
+            // In a gap the last block is the destination. Inside a hold skip
+            // that entire block, including when the playhead is on its start.
+            if (target == row.begin()) return;
+            --target;
+            if (t.frame < target->end) {
+                if (target == row.begin()) return;
+                --target;
+            }
+        }
+        if (target == row.end() || target->start < t.playback_start || target->start >= t.playback_end) return;
+        animation_clear_selection(row);
+        t.seek(target->start);
+    }
+    t.shortcut_pending = true;
+    t.dirty = true;
+}
+
 static void gui_layer_type_icon(ImVec2 p, float side, bool animated)
 {
     auto* draw = ImGui::GetWindowDrawList();
@@ -425,6 +472,7 @@ static void gui_layer_type_icon(ImVec2 p, float side, bool animated)
 }
 
 #include "gui_animation_grid.cc"
+#include "gui_onion.cc"
 
 static bool canvas_has_animation(const CanvasState* canvas)
 {
@@ -564,6 +612,8 @@ static AnimationTimeline& animation_focus_layer(CanvasState* canvas, Layer* laye
     return t;
 }
 
+static void animation_copy_artwork(Milton*, Layer*, int source, int target);
+
 static void animation_convert_layer(Milton* milton, Layer* layer)
 {
     auto& t = animation_focus_layer(milton->canvas,layer);
@@ -572,7 +622,15 @@ static void animation_convert_layer(Milton* milton, Layer* layer)
     previous.swap(row);
     layer->flags ^= LayerFlags_ANIMATION;
     if (layer->animated()) {
-        row.push_back({t.playback_start,t.playback_end,layer->strokes.count > 0,true,true});
+        bool filled = false;
+        for (i64 i=0; i<layer->strokes.count && !filled; ++i) {
+            filled = layer->strokes[i]->cel == layer->static_cel;
+        }
+        row.push_back({t.playback_start,t.playback_end,filled,true,true});
+        row.back().cel = layer->static_cel;
+    } else {
+        int index = animation_block_at(previous,t.frame);
+        layer->static_cel = index < 0 ? t.next_cel++ : previous[index].cel;
     }
     milton_commit_animation_row(milton,previous,true);
 }
@@ -606,7 +664,8 @@ gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
         const AnimationSettings before = t;
         const bool was_playing = t.playing;
         int previous = t.frame;
-        if (t.playing) { t.advance(ImGui::GetIO().DeltaTime); }
+        // The time before a keyboard start may include a long idle wait.
+        if (t.playing && !t.shortcut_pending) { t.advance(ImGui::GetIO().DeltaTime); }
         auto& keys = t.keys[t.layer];
         const ImGuiStyle& style = ImGui::GetStyle();
         const float gap = style.ItemSpacing.x;
@@ -635,12 +694,13 @@ gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
             }
             return clicked;
         };
+        int source_cel = -1;
         if (frame_button(loc(TXT_ui_animation_add))) { t.insert_frame(false); }
         ImGui::BeginDisabled(t.current_block() < 0);
-        if (frame_button(loc(TXT_ui_animation_copy))) { t.insert_frame(true); }
+        if (frame_button(loc(TXT_ui_animation_copy))) { source_cel = t.insert_frame(true); }
         ImGui::EndDisabled();
         ImGui::BeginDisabled(!t.can_split());
-        if (frame_button(loc(TXT_ui_animation_split))) { t.split_frame(false); }
+        if (frame_button(loc(TXT_ui_animation_split))) { source_cel = t.split_frame(false); }
         if (frame_button(loc(TXT_ui_animation_split_blank))) { t.split_frame(true); }
         ImGui::EndDisabled();
         const bool del = active_layer->animated() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)
@@ -660,7 +720,12 @@ gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
             } else if (current >= 0) { keys.erase(keys.begin()+current); }
         }
         ImGui::EndDisabled();
-        if (editing_row) { milton_commit_animation_row(milton,previous_row); }
+        if (editing_row) {
+            milton_commit_animation_row(milton,previous_row);
+            if (source_cel >= 0) {
+                animation_copy_artwork(milton,active_layer,source_cel,keys[t.current_block()].cel);
+            }
+        }
         ImGui::EndDisabled();
         const float field = 54*s;
         const char* new_label = loc(TXT_ui_animation_length);
@@ -733,8 +798,7 @@ gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
         if (ImGui::Button(loc(TXT_ui_animation_start))) { t.seek(t.playback_start); }
         ImGui::SameLine();
         if (ImGui::Button(loc(t.playing ? TXT_ui_pause : TXT_ui_play), ImVec2(play_width,0))) {
-            if (!t.playing && t.frame >= t.playback_end-1) { t.seek(t.playback_start); }
-            t.playing = !t.playing;
+            t.toggle_playback();
         }
         ImGui::SameLine();
         if (ImGui::Button(loc(TXT_ui_animation_end))) { t.seek(t.playback_end-1); }
@@ -742,12 +806,17 @@ gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
         else { ImGui::SetCursorPosX(max(left,left+(width-loop_width)*0.5f)); }
         ImGui::Checkbox(loc(TXT_ui_loop), &t.loop);
         const auto drag = t.handle;
-        const bool scrolled = gui_animation_grid(t, top, previous != t.frame || t.playing,zoom);
+        const bool scrolled = gui_animation_grid(t, top, t.shortcut_pending || previous != t.frame || t.playing,zoom,gui_onion_height());
+        t.shortcut_pending = false;
+        gui_onion_controls(t.onions);
         if (t.handle == AnimationTimeline::NoDrag &&
             (drag == AnimationTimeline::RangeStart || drag == AnimationTimeline::RangeEnd)) {
             milton_commit_animation_range(milton,t.range_at_press);
         } else if (drag != AnimationTimeline::NoDrag && t.handle == AnimationTimeline::NoDrag) {
             milton_commit_animation_row(milton,t.original);
+        }
+        if (before.layer != t.layer && milton->view) {
+            milton_set_working_layer(milton,layer::get_by_id(milton->canvas->root_layer,t.layer));
         }
         t.dirty |= !t.same_controls(before) || (!t.playing && (was_playing || previous != t.frame));
         if (t.take_edit()) { input->flags |= MiltonInputFlags_ANIMATION_CHANGED; }

@@ -3,5 +3,6 @@
 #include "sdl_events.cc"
 #include "tablet_cursor.cc"
 #include "image_export.cc"
+#include "animation_export.cc"
 #include "backend_switch.cc"
 #include "sdl_lifecycle.cc"

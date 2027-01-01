@@ -386,12 +386,27 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             }
 
             if ( ok ) {
+                const bool cels = canvas->animation && (layer->flags & mlt_layer_cels);
+                layer->flags &= ~mlt_layer_cels;
+                if (cels) {
+                    READ(&layer->static_cel,sizeof(i32),1,fd);
+                    if (layer->static_cel < 0 || layer->static_cel > (INT_MAX >> 3)) { ok=false; goto END; }
+                }
                 i32 num_strokes = 0;
                 READ(&num_strokes, sizeof(i32), 1, fd);
 
+                // Early animation layers allowed drawing before adding any holds.
+                if (!cels && layer->animated() && num_strokes && canvas->animation->keys[layer->id].empty()) {
+                    auto& t = *canvas->animation;
+                    t.keys[layer->id].push_back({t.playback_start,t.playback_end,true});
+                }
                 for ( i32 stroke_i = 0; ok && stroke_i < num_strokes; ++stroke_i ) {
                     Stroke stroke = {};
 
+                    if (cels) {
+                        READ(&stroke.cel,sizeof(i32),1,fd);
+                        if (stroke.cel < 0 || stroke.cel > (INT_MAX >> 3)) { ok=false; goto END; }
+                    }
                     stroke.id = milton->canvas->stroke_id_count++;
 
                     u32 frame_id = 0;
@@ -1253,6 +1268,7 @@ END:
                 upgrade_loaded_legacy_resolution(milton, confirm_upgrade);
             }
 
+            animation_restore_artwork(canvas);
             SaveFrame& frame = milton->save_frame;
             if ( frame.pixels && file_size.w > 0 && file_size.h > 0 ) {
                 frame.view = *milton->view;

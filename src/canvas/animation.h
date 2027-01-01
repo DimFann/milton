@@ -14,14 +14,31 @@ struct Block
     bool selected = false;
     bool anchor = false;
     int drag_index = -1; // Stable across preview sorting and swaps.
+    int cel = 0;
 };
 }
 using AnimationBlock = animation::Block;
 using AnimationRow = std::vector<AnimationBlock>;
 using AnimationRows = std::vector<std::shared_ptr<const AnimationRow>>;
 
+struct OnionSettings
+{
+    static constexpr int limit = 8;
+    bool enabled = false;
+    int previous = 1, next = 1;
+    v3f previous_color = {0.12f,0.46f,1.f};
+    v3f next_color = {1.f,0.82f,0.05f};
+
+    bool operator==(const OnionSettings& other) const
+    {
+        return enabled == other.enabled && previous == other.previous && next == other.next &&
+               previous_color == other.previous_color && next_color == other.next_color;
+    }
+};
+
 struct AnimationSettings
 {
+    OnionSettings onions;
     int length = 120; // Editable grid can extend beyond playback.
     enum { MinZoomPercent = 60, MaxZoomPercent = 500 };
     float zoom = 2.0f;
@@ -40,7 +57,7 @@ struct AnimationSettings
 
     bool same_controls(const AnimationSettings& other) const
     {
-        return zoom == other.zoom && playback_start == other.playback_start &&
+        return onions == other.onions && zoom == other.zoom && playback_start == other.playback_start &&
                playback_end == other.playback_end && new_length == other.new_length &&
                fps == other.fps && loop == other.loop;
     }
@@ -54,6 +71,7 @@ struct AnimationDocument : AnimationSettings
 // Keep history indices and immutable row snapshots together for async saves.
 struct AnimationSave : AnimationDocument
 {
+    std::map<int,int> static_cels;
     std::vector<HistoryElement> history;
     AnimationRows undo_rows;
 };

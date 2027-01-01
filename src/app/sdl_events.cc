@@ -293,6 +293,50 @@ finish_held_actions(Milton* milton, PlatformState* platform, MiltonInput* input,
     });
 }
 
+static bool animation_contact_active(const PlatformState* p)
+{
+    return p->is_pointer_down || p->is_middle_button_down || p->is_right_button_down ||
+           p->tablet.down || p->pen_zoom_hold || p->pen_scrub_hold || p->mouse_scrub_hold ||
+           p->imgui_pointer_captured || p->is_panning || p->waiting_for_pan_input || ImGui::IsAnyMouseDown();
+}
+
+// Use event time so a queued press and release retain their actual duration.
+// Space still enters the normal navigation path immediately. A contact cancels
+// the tap for the whole press, even if it ends before Space comes up.
+static void animation_space_event(Milton* m, PlatformState* p, const SDL_Event& e)
+{
+    auto& start = p->space_tap_start_ns;
+    if (!start && (e.type != SDL_EVENT_KEY_DOWN || e.key.key != SDLK_SPACE)) return;
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+        (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.state) || e.type == SDL_EVENT_MOUSE_WHEEL ||
+        e.type == SDL_EVENT_PEN_DOWN || e.type == SDL_EVENT_PEN_UP ||
+        e.type == SDL_EVENT_PEN_BUTTON_DOWN || e.type == SDL_EVENT_FINGER_DOWN ||
+        e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_PINCH_UPDATE ||
+        e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE ||
+        animation_contact_active(p) || ImGui::GetIO().WantCaptureKeyboard || ImGui::GetIO().WantTextInput ||
+        !animation_shortcuts_active(m) || !m->settings->space_tap_playback) {
+        start = 0;
+        return;
+    }
+    if (e.type != SDL_EVENT_KEY_DOWN && e.type != SDL_EVENT_KEY_UP) return;
+    if (e.key.key != SDLK_SPACE || e.key.windowID != p->window_id ||
+        (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_SHIFT | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+        start = 0;
+        return;
+    }
+    const u64 now = e.key.timestamp ? e.key.timestamp : SDL_GetTicksNS();
+    if (e.type == SDL_EVENT_KEY_DOWN) {
+        if (!p->is_space_down && !e.key.repeat) start = now;
+    } else {
+        if (start && p->is_space_down && now >= start &&
+            now-start <= u64(m->settings->space_tap_ms)*1000000) {
+            animation_shortcut(m,Action_ANIMATION_PLAY);
+            p->force_next_frame = true;
+        }
+        start = 0;
+    }
+}
+
 bool
 shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, MiltonInput* input, b32 is_keyup)
 {
@@ -328,6 +372,8 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
                          || active_key == milton->settings->rotate_alt_key) ) {
                     continue;  // Reserved for rotation
                 }
+                if (b->action >= Action_ANIMATION_PREVIOUS && b->action <= Action_ANIMATION_PLAY &&
+                    (!animation_shortcuts_active(milton) || io.WantTextInput || animation_contact_active(platform))) continue;
                 if ( b->action == Action_TOGGLE_PRESERVE_OPACITY
                      && milton->current_mode != MiltonMode::PEN ) {
                     continue;
@@ -479,6 +525,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
             }
         }
         if (!SDL_PollEvent(&event)) break;
+        animation_space_event(milton,platform,event);
         if (event.type != SDL_EVENT_KEY_DOWN && ImGui::GetIO().BackendPlatformUserData)
             ImGui_ImplSDL3_ProcessEvent(&event);
 
@@ -569,6 +616,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     if (!native_pen && !history && EasyTab)
                         mlt::legacy_tablet_frame(*EasyTab, event.common.timestamp, tablet);
                     const bool bit_touch = tablet.down;
+                    if (bit_touch || bit_touch_old) platform->space_tap_start_ns = 0;
                     const bool bit_lower = tablet.lower;
                     const bool bit_upper = tablet.upper;
 

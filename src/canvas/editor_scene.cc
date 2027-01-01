@@ -96,6 +96,7 @@ static bool editor_scene(const CanvasState* canvas, const CanvasView& view, Edit
         StrokeIterator iterator{};
         for (auto* s = stroke_iter_init(&l->strokes,&iterator); s; s=stroke_iter_next(&iterator))
         {
+            if (!l->shows(*s)) continue;
             mlt::Stroke converted;
             if (s->group_id || !framework_stroke(converted,*s)
                 || !doc.begin(converted.brush,converted.samples.front(),std::move(converted.masks))) return false;

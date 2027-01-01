@@ -64,6 +64,9 @@ enum BindableAction
     Action_MODE_MEMBRANE,
     Action_MODE_LIQUEFY,
     Action_SELECT_INVERT,
+    Action_ANIMATION_PREVIOUS,
+    Action_ANIMATION_NEXT,
+    Action_ANIMATION_PLAY,
     Action_COUNT,
 
     // Press-and-release actions.

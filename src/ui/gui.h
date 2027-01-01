@@ -91,6 +91,8 @@ struct Exporter
 {
     ExporterState state;
     b32 use_selection;
+    int format_index;
+    int loop_count;
     // Pivot: The raster point where we click to begin the rectangle
     v2i pivot;
     // Needle, the point that we drag.

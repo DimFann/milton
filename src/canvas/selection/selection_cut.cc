@@ -224,7 +224,7 @@ sel_cut_impl(Milton* milton, Layer* l, Stroke* cutter, i64 limit, b32 push_undo,
         Rect sb = st->bounding_rect;
         if ( st->brush.shape == BrushShape_RECTANGLE ) { sb = rect_enlarge(sb, (i64)ceil((double)st->brush.radius * 0.5)); }
         b32 overlaps = !(sb.right < cb.left || sb.left > cb.right || sb.bottom < cb.top || sb.top > cb.bottom);
-        if ( si < limit && overlaps && (cut_erasers || !(st->flags & StrokeFlag_ERASER))
+        if ( l->shows(*st) && si < limit && overlaps && (cut_erasers || !(st->flags & StrokeFlag_ERASER))
              && !(st->flags & StrokeFlag_FILL) && st->num_points > 0 ) {
             auto break_piece = [&]() {
                 if ( cur.n == 0 ) { return; }

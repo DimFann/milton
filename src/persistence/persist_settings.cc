@@ -66,14 +66,16 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
     // New press actions occupy the old sentinel and release slots.
     const long start = ftell(fd);
     constexpr long liquefy_slot = offsetof(MiltonSettings, bindings) + Action_MODE_LIQUEFY * sizeof(Binding);
-    Binding liquefy_entry = {}, invert_entry = {};
-    if ( start < 0 || struct_size < liquefy_slot + 2 * sizeof(Binding)
+    Binding liquefy_entry = {}, invert_entry = {}, previous_entry = {};
+    if ( start < 0 || struct_size < liquefy_slot + 3 * sizeof(Binding)
          || fseek(fd, liquefy_slot, SEEK_CUR) != 0 || fread(&liquefy_entry, sizeof(liquefy_entry), 1, fd) != 1
          || fread(&invert_entry, sizeof(invert_entry), 1, fd) != 1
+         || fread(&previous_entry, sizeof(previous_entry), 1, fd) != 1
          || fseek(fd, start, SEEK_SET) != 0 ) { return false; }
     const bool pre_liquefy = liquefy_entry.action != Action_MODE_LIQUEFY || liquefy_entry.on_release;
     const bool pre_invert = pre_liquefy || invert_entry.action != Action_SELECT_INVERT || invert_entry.on_release;
-    const int trailing_missing = (int)pre_liquefy + (int)pre_invert;
+    const bool pre_animation = pre_invert || previous_entry.action != Action_ANIMATION_PREVIOUS || previous_entry.on_release;
+    const int trailing_missing = (int)pre_liquefy + (int)pre_invert + (pre_animation ? 3 : 0);
     const size_t comparable_size = struct_size + trailing_missing * sizeof(Binding);
 
     // Express the cutoffs in the file layouts before the trailing press actions were added.
@@ -122,6 +124,19 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         }
 
         for ( int action = first_new; action < Action_COUNT; ++action ) {
+            if (action >= Action_ANIMATION_PREVIOUS && action <= Action_ANIMATION_PLAY) {
+                MiltonBindings defaults{};
+                set_default_bindings(&defaults);
+                Binding b = defaults.bindings[action];
+                bool taken = loaded.rotate_key == b.bound_key || loaded.rotate_alt_key == b.bound_key;
+                for (int i=Action_FIRST; i<action; ++i) {
+                    const auto& existing = loaded.bindings.bindings[i];
+                    taken |= existing.modifiers == Modifier_NONE && existing.bound_key == b.bound_key;
+                }
+                if (taken) b.bound_key = Binding::UNBOUND;
+                loaded.bindings.bindings[action] = b;
+                continue;
+            }
             if ( action == Action_MODE_MEMBRANE ) {
                 Binding& menu = loaded.bindings.bindings[Action_TOGGLE_MENU];
                 if ( menu.bound_key == 'm' && menu.modifiers == Modifier_NONE ) { menu.bound_key = Binding::UNBOUND; }
@@ -233,6 +248,11 @@ read_milton_settings(MiltonSettings* settings, FILE* fd)
         loaded.brush_preview_size = 48;
     }
     if (loaded.infinite_zoom_policy>ZoomBounded) loaded.infinite_zoom_policy=ZoomAskExisting;
+    if (struct_size + missing * sizeof(Binding) <= offsetof(MiltonSettings,space_tap_playback)) {
+        loaded.space_tap_playback = 1;
+        loaded.space_tap_ms = 250;
+    }
+    if (loaded.space_tap_ms < 1 || loaded.space_tap_ms > 1000) loaded.space_tap_ms = 250;
     *settings = loaded;
     return true;
 }

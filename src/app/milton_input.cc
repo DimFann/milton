@@ -451,6 +451,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     if ( l->strokes.count > 0 ) {
                         selection_auto_undo(milton, milton->canvas->history.count + 1);
                         Stroke stroke = pop(&l->strokes);
+                        animation_refresh_marker(milton->canvas,l,stroke.cel);
                         stroke_history_only &= !(stroke.flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH));
                         push(&milton->canvas->stroke_graveyard, stroke);
                         push(&milton->canvas->redo_stack, h);
@@ -505,6 +506,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                         if ( stroke.layer_id == h.layer_id ) {
                             stroke_history_only &= !(stroke.flags & (StrokeFlag_BLUR | StrokeFlag_OPACITY_SMOOTH));
                             push(&l->strokes, stroke);
+                            animation_refresh_marker(milton->canvas,l,stroke.cel);
                             push(&milton->canvas->history, h);
                             selection_auto_redo(milton, milton->canvas->history.count);
 
@@ -526,6 +528,14 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                             && peek(&milton->canvas->redo_stack)->type == HistoryElement_STROKE_ADD_JOINED;
             }
         }
+    }
+
+    const bool cel_changed = animation_sync_artwork(milton->canvas);
+    if (cel_changed) {
+        if (milton->selection) selection_prepare_history(milton);
+        render_flags |= RenderBackendFlags_HISTORY_CHANGED;
+        milton->render_settings.do_full_redraw = true;
+        stroke_history_only = false;
     }
 
     // If the current mode is Pen or Eraser, we show the hover. It can be unset under various conditions later.
@@ -640,6 +650,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     const bool liquefy_mode = milton->current_mode == MiltonMode::LIQUEFY;
     if ( (current_mode_is_for_drawing(milton) || fill_mode) && !drawing_blocked && !sel_consumed &&
         (input->input_count > 0 || end_stroke) ) {
+        if (input->input_count && milton->canvas->animation) milton->canvas->animation->playing = false;
         if ( !is_user_drawing(milton) && !liquefy_active(milton)
              && gui_consume_input(milton->gui, input) ) {
             milton_update_brushes(milton);
@@ -755,11 +766,12 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
                 mlt_assert(new_stroke.num_points > 0);
                 mlt_assert(new_stroke.num_points <= STROKE_MAX_POINTS);
+                bool created = animation_assign_stroke(milton,milton->canvas->working_layer,new_stroke);
                 auto* stroke = layer::layer_push_stroke(milton->canvas->working_layer, new_stroke);
 
                 // Invalidate working stroke render element
 
-                HistoryElement h = { milton->blur_repeat_count > 0 ? HistoryElement_STROKE_ADD_JOINED
+                HistoryElement h = { created || milton->blur_repeat_count > 0 ? HistoryElement_STROKE_ADD_JOINED
                                                                    : HistoryElement_STROKE_ADD,
                                      milton->canvas->working_layer->id };
                 push(&milton->canvas->history, h);
@@ -1072,10 +1084,16 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                                  && (milton->flight_path->playing || playback_preview_frame);
     bool navigating = rendered_playback ? selection_transforming
                                         : transforming || selection_transforming;
+    const bool onions_changed = gpu_begin_onions(milton);
+    if (onions_changed) {
+        render_flags |= RenderBackendFlags_HISTORY_CHANGED;
+        stroke_history_only = false;
+        milton->render_settings.do_full_redraw = true;
+    }
     if ( render_flags & RenderBackendFlags_HISTORY_CHANGED ) {
-        // Geometry swaps invalidate the old and new stroke bounds. Keep the
-        // stationary view on screen while those changes are replayed.
-        if ( !navigating && !has_working_stroke && (geometry_history
+        // Frame changes and geometry swaps keep the camera fixed. Request
+        // the new artwork immediately instead of starting a navigation preview.
+        if ( !navigating && !has_working_stroke && (cel_changed || onions_changed || geometry_history
              || (stroke_history_only && gpu_can_update_history_tiles(milton->renderer, milton->canvas, *milton->view))) ) {
             render_flags |= RenderBackendFlags_LOCAL_STROKE_HISTORY;
             milton->render_settings.navigation_preview = false;
@@ -1200,6 +1218,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
         gpu_render(milton->renderer, view_x, view_y, view_width, view_height);
     }
+    gpu_end_onions(milton->renderer);
 #if MILTON_SAVE_ASYNC
     // A save can precede the worker's first complete image of the new scene.
     // Refresh only that same view, never a subsequent pan or a paused edit.

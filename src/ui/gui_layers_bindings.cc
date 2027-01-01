@@ -400,7 +400,9 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             const ImGuiStyle& st = ImGui::GetStyle();
             constexpr bool show_merge_down = true;
             if ( show_merge_down ) {
-                const bool can_merge = milton->canvas->working_layer->prev != NULL;
+                auto* upper = milton->canvas->working_layer;
+                const bool animated = upper->prev && (upper->animated() || upper->prev->animated());
+                const bool can_merge = upper->prev && !animated;
                 if ( !can_merge ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
                 if ( gui_icon_button("merge_down", GuiIcon_MERGE_DOWN, loc(TXT_ui_merge_down), ImVec2(bw, 0),
                                      floorf(ImGui::GetFrameHeight()*0.8f)) && can_merge ) {
@@ -411,7 +413,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                     merge_open = true;
                 }
                 if ( !can_merge ) { ImGui::PopStyleVar(); }
-                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_combine_this_layer_s_strokes_into_the)); }
+                if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(animated ? TXT_merge_static_only : TXT_ui_combine_this_layer_s_strokes_into_the)); }
                 ImGui::SameLine();
             }
             ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 3*bw - 2*st.ItemSpacing.x - st.WindowPadding.x);
@@ -469,7 +471,6 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                     ImGui::Spacing();
                     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.3f, 1.0f));
                     ImGui::TextWrapped("%s", loc(TXT_ui_this_cannot_be_undone_and_all_undo));
-                    if (wl->animated()) { ImGui::TextWrapped("%s",loc(TXT_merge_animation)); }
                     ImGui::PopStyleColor();
                     ImGui::TextWrapped("%s", loc(TXT_ui_the_original_strokes_eraser_scope_opacity_and));
                                             ImGui::Spacing();

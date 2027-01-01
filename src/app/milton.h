@@ -101,6 +101,7 @@ enum FlightVideoFormat
     FlightVideoFormat_MJPEG_AVI,
     FlightVideoFormat_MP4,
     FlightVideoFormat_WEBM,
+    FlightVideoFormat_GIF,
 
     FlightVideoFormat_COUNT,
 };
@@ -219,6 +220,8 @@ struct MiltonSettings
     i32   stroke_buffer_mb;
     u8    minimum_open_animation;
     u8    infinite_zoom_policy;
+    u8    space_tap_playback;
+    i32   space_tap_ms;
 };
 #pragma pack(pop)
 

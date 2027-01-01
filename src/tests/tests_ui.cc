@@ -1506,6 +1506,99 @@ test_input_priority()
     input.mode_to_set = MiltonMode::MODE_COUNT;
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && input.mode_to_set == MiltonMode::MEMBRANE && gui.menu_visible;
+    CanvasState canvas{};
+    AnimationTimeline timeline;
+    canvas.animation = &timeline;
+    milton.canvas = &canvas;
+    gui.show_animation = true;
+    settings_init(&settings);
+    set_default_bindings(&settings.bindings);
+    auto press = [&](SDL_Keycode code, bool repeat=false) {
+        SDL_Event e{};
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.key = code;
+        e.key.repeat = repeat;
+        return shortcut_handle_key(&milton,&platform,&e,&input,false);
+    };
+    timeline.layer = 1;
+    timeline.keys[1] = {{0,3,true},{3,8,false},{12,16,true},{24,26,true}};
+    timeline.keys[2] = {{1,2,true}};
+    passed = passed && press(SDLK_Z) && timeline.frame==0 &&
+             press(SDLK_X) && timeline.frame==3 && press(SDLK_X,true) && timeline.frame==12 &&
+             press(SDLK_X) && timeline.frame==12 && press(SDLK_Z) && timeline.frame==3;
+    timeline.seek(6);
+    passed = passed && press(SDLK_Z) && timeline.frame==0;
+    timeline.seek(6);
+    passed = passed && press(SDLK_X) && timeline.frame==12;
+    timeline.seek(9);
+    passed = passed && press(SDLK_Z) && timeline.frame==3;
+    timeline.seek(9);
+    passed = passed && press(SDLK_X) && timeline.frame==12;
+    timeline.set_range_start(2);
+    timeline.seek(3);
+    passed = passed && press(SDLK_Z) && timeline.frame==3;
+    timeline.set_range_start(0);
+    timeline.layer = 3;
+    passed = passed && press(SDLK_X) && press(SDLK_Z) && timeline.frame==3;
+    timeline.layer = 1;
+    passed = passed && press(SDLK_C) && timeline.playing &&
+             press(SDLK_C,true) && timeline.playing && press(SDLK_C) && !timeline.playing;
+    binding(&settings.bindings,Modifier_NONE,'p',Action_ANIMATION_PLAY);
+    passed = passed && !press(SDLK_C) && press(SDLK_P) && timeline.playing;
+    timeline.seek(timeline.playback_end-1);
+    passed = passed && press(SDLK_P) && timeline.playing && timeline.frame==timeline.playback_start;
+    auto tap = [&](u64 elapsed, Uint32 interrupt=0) {
+        timeline.playing = false;
+        SDL_Event e{};
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.key = SDLK_SPACE;
+        e.key.timestamp = 1000000000;
+        animation_space_event(&milton,&platform,e);
+        platform.is_space_down = true;
+        if (interrupt) {
+            SDL_Event contact{};
+            contact.type = interrupt;
+            animation_space_event(&milton,&platform,contact);
+        }
+        e.key.repeat = true;
+        e.key.timestamp += elapsed;
+        animation_space_event(&milton,&platform,e);
+        e.type = SDL_EVENT_KEY_UP;
+        animation_space_event(&milton,&platform,e);
+        platform.is_space_down = false;
+        return timeline.playing;
+    };
+    passed = passed && settings.space_tap_ms==250 && tap(250000000) && !tap(250000001) &&
+             !tap(10000000,SDL_EVENT_MOUSE_BUTTON_DOWN) && !tap(10000000,SDL_EVENT_PEN_DOWN) &&
+             !tap(10000000,SDL_EVENT_FINGER_DOWN) && !tap(10000000,SDL_EVENT_WINDOW_FOCUS_LOST) &&
+             !tap(10000000,SDL_EVENT_KEY_DOWN);
+    platform.is_pointer_down = true;
+    passed = passed && !tap(10000000);
+    platform.is_pointer_down = false;
+    settings.space_tap_ms = 50;
+    passed = passed && !tap(51000000) && tap(49000000);
+    settings.space_tap_playback = 0;
+    passed = passed && !tap(10000000);
+    settings.space_tap_playback = 1;
+    gui.show_animation = false;
+    passed = passed && !tap(10000000) && !press(SDLK_X);
+    gui.show_animation = true;
+    settings.space_tap_ms = 250;
+    SDL_Event space{};
+    space.type = SDL_EVENT_KEY_DOWN;
+    space.key.key = SDLK_SPACE;
+    space.key.scancode = SDL_SCANCODE_SPACE;
+    SDL_Event release = space;
+    release.type = SDL_EVENT_KEY_UP;
+    passed = passed && SDL_PushEvent(&space) && SDL_PushEvent(&release);
+    sdl_event_loop(&milton,&platform);
+    passed = passed && timeline.playing && !platform.is_space_down;
+    SDL_Event down{};
+    down.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    down.button.button = SDL_BUTTON_RIGHT;
+    passed = passed && SDL_PushEvent(&space) && SDL_PushEvent(&down) && SDL_PushEvent(&release);
+    sdl_event_loop(&milton,&platform);
+    passed = passed && timeline.playing && !platform.is_space_down;
     ImGui::DestroyContext();
     SDL_Quit();
     fprintf(passed ? stdout : stderr,
@@ -1639,7 +1732,9 @@ test_export_resolution()
     auto matches = [](v2i size, i32 width, i32 height) {
         return size.w == width && size.h == height;
     };
-    bool passed = matches(export_linked_resolution(landscape, limits, 0, 3000), 3000, 2000)
+    bool passed = matches(export_linked_resolution({1920,1080},export_limits(FileKind_GIF),0,1920),1024,576)
+               && matches(export_linked_resolution({1080,1920},export_limits(FileKind_GIF),1,1920),576,1024)
+               && matches(export_linked_resolution(landscape, limits, 0, 3000), 3000, 2000)
                && matches(export_linked_resolution(landscape, limits, 1, 2000), 3000, 2000)
                && matches(export_linked_resolution(landscape, limits, 0, 1), 2, 1)
                && matches(export_linked_resolution({2, 3}, limits, 1, 0), 1, 2)

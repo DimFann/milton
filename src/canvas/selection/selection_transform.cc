@@ -247,10 +247,11 @@ sel_fill(Milton* milton)
     st.layer_id = layer->id;
     st.bounding_rect = bounding_box_for_stroke(&st);
     st.id = canvas->stroke_id_count++;
+    bool created = animation_assign_stroke(milton,layer,st);
     layer::layer_push_stroke(layer, st);
 
     if ( gui_mark_color_used(milton->gui) && milton->renderer ) { gpu_update_picker(milton->renderer, &milton->gui->picker); }
-    HistoryElement h = { HistoryElement_STROKE_ADD, layer->id };
+    HistoryElement h = { created ? HistoryElement_STROKE_ADD_JOINED : HistoryElement_STROKE_ADD, layer->id };
     push(&canvas->history, h);
     clear_stroke_redo(milton);
     s->dirty = true;

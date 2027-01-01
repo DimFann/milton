@@ -248,9 +248,9 @@ struct VulkanPresenter {
         return true;
     }
 
-    bool compose(ImDrawData* ui)
+    bool compose(ImDrawData* ui, bool include_canvas=true)
     {
-        if (!draw_canvas()) return false;
+        if (include_canvas && !draw_canvas()) return false;
         ImGui_ImplSDLRenderer3_RenderDrawData(ui,renderer);
         return true;
     }

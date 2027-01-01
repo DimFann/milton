@@ -116,7 +116,7 @@ sel_lasso_precision_safe(Layer* layer, DArray<v2l>* poly, const LassoGeometry& g
     }
     for ( i64 i = 0; i < layer->strokes.count; ++i ) {
         Stroke* st = get(&layer->strokes, i);
-        if ( st->num_points <= 0 || !sel_lasso_near_bounds(st->bounding_rect, g.bounds) ) { continue; }
+        if ( !layer->shows(*st) || st->num_points <= 0 || !sel_lasso_near_bounds(st->bounding_rect, g.bounds) ) { continue; }
         if ( st->num_points == 1 ) {
             v2l p = st->points[0];
             if ( p.x >= g.bounds.left && p.x <= g.bounds.right
@@ -271,7 +271,7 @@ sel_lasso_split(Milton* milton, Layer* l, i32* out_n, const LassoGeometry& g, bo
         n_pieces = 0;
         cur.n = 0;
         // Pad by the antialiasing margin and a rectangle tip's corners, which the bounding box omits.
-        if ( st->num_points <= 0 ) { ++new_index; continue; }
+        if ( !l->shows(*st) || st->num_points <= 0 ) { ++new_index; continue; }
         const Brush& bb = st->brush;
         double tip = bb.shape == BrushShape_RECTANGLE ? sqrt(1.0 + (double)bb.shape_aspect * (double)bb.shape_aspect) : 1.0;
         i64 pad = (i64)ceil(margin + (double)bb.radius * (tip - 1.0)) + 1;
@@ -574,7 +574,7 @@ sel_pick_from_lasso(Milton* milton,bool preview=false)
     }
     for ( i64 si = 0; si < cnt; ++si ) {
         Stroke* st = get(&l->strokes, si);
-        if ( st->num_points <= 0 ) { continue; }
+        if ( !l->shows(*st) || st->num_points <= 0 ) { continue; }
         if ( !sel_lasso_near_bounds(st->bounding_rect, g.bounds) ) {
             continue;
         }

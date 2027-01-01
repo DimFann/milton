@@ -399,6 +399,7 @@ test_preserve_opacity_settings()
     // missing: how many of the previously newest press actions (PRESERVE_OPACITY, BLUR, FILL)
     // the file predates. Positive counts also omit the contextual blur toggle, Membrane and Liquefy.
     // -1 starts at Membrane, -2 at Liquefy and -3 omits only Invert selection.
+    // -4 omits just the three animation actions.
     // pre_nav: a fill-era-minus-one file written before navigation_cache_mb existed.
     auto round_trip = [](const MiltonSettings& source, int missing, MiltonSettings* loaded,
                          bool pre_nav = false, bool pre_precision = false, bool pre_reserved = false) {
@@ -406,14 +407,14 @@ test_preserve_opacity_settings()
         if ( !file ) { return false; }
         bool ok = false;
         if ( missing ) {
-            const int binding_missing = missing + 4;
+            const int binding_missing = missing + 7;
             MiltonSettings fixture = source;
             for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
                 fixture.bindings.bindings[i].action = (BindableAction)(i - binding_missing);
             }
             const int first = Action_COUNT - binding_missing;
             const size_t offset = offsetof(MiltonSettings, bindings) + first * sizeof(Binding);
-            const size_t end = missing == -3 ? sizeof(source)
+            const size_t end = missing <= -3 ? offsetof(MiltonSettings,space_tap_playback)
                                : missing == -2 ? offsetof(MiltonSettings, liquefy_fast_preview)
                                : missing == -1 ? offsetof(MiltonSettings, high_precision_canvas)
                                : missing == 1 ? (pre_nav ? offsetof(MiltonSettings, navigation_cache_mb)
@@ -457,6 +458,16 @@ test_preserve_opacity_settings()
     MiltonSettings old = saved;
     old.stroke_buffer_mb = 192;
     old.minimum_open_animation = 0;
+    passed = passed && round_trip(old,-4,&loaded) && loaded.space_tap_playback && loaded.space_tap_ms==250
+             && loaded.bindings.bindings[Action_ANIMATION_PREVIOUS].bound_key=='z'
+             && loaded.bindings.bindings[Action_ANIMATION_NEXT].bound_key==Binding::UNBOUND
+             && loaded.rotate_alt_key=='x' && loaded.bindings.bindings[Action_ANIMATION_PLAY].bound_key=='c'
+             && loaded.bindings.bindings[ActionRelease_DRAG_ZOOM].action==ActionRelease_DRAG_ZOOM;
+    old.space_tap_playback = 0;
+    old.space_tap_ms = 167;
+    binding(&old.bindings,Modifier_ALT,'p',Action_ANIMATION_PLAY);
+    passed = passed && round_trip(old,0,&loaded) && !loaded.space_tap_playback && loaded.space_tap_ms==167
+             && loaded.bindings.bindings[Action_ANIMATION_PLAY].bound_key=='p';
     const Binding& invert = loaded.bindings.bindings[Action_SELECT_INVERT];
     passed = passed && round_trip(old, -3, &loaded) && invert.action == Action_SELECT_INVERT
              && invert.bound_key == 'i' && invert.modifiers == Modifier_CTRL
@@ -618,7 +629,7 @@ test_preserve_opacity_settings()
         MiltonSettings gradient_loaded = {};
         settings_init(&gradient_loaded);
         MiltonSettings gradient_fixture = saved;
-        constexpr int binding_missing = 4;
+        constexpr int binding_missing = 7;
         for ( int i = ActionRelease_PEEK_OUT; i < Action_COUNT_WITH_RELEASE; ++i ) {
             gradient_fixture.bindings.bindings[i].action =
                 (BindableAction)(i - binding_missing);

@@ -92,7 +92,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                         }
                     }
                 }
-                if ( ImGui::MenuItem(loc(TXT_export_to_image_DOTS)) ) {
+                if ( ImGui::MenuItem(loc(TXT_export_to_DOTS)) ) {
                     milton_enter_mode(milton, MiltonMode::EXPORTING);
                     gui->exporter.use_selection = false;
                 }

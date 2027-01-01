@@ -199,6 +199,14 @@ gui_settings_window(MiltonInput* input, Milton* milton, b32* opened)
                 settings->brush_scrub_speed = defaults.brush_scrub_speed;
                 settings->zoom_drag_speed = defaults.zoom_drag_speed;
             }
+            bool tap = settings->space_tap_playback != 0;
+            if (ImGui::Checkbox(loc(TXT_space_tap_playback),&tap)) settings->space_tap_playback = tap;
+            ImGui::BeginDisabled(!tap);
+            int duration = settings->space_tap_ms;
+            if (ImGui::SliderInt(loc(TXT_space_tap_ms),&duration,1,1000,"%d ms",ImGuiSliderFlags_AlwaysClamp)) {
+                settings->space_tap_ms = duration;
+            }
+            ImGui::EndDisabled();
             const char* policies[]={loc(TXT_frames_ask),loc(TXT_frames_always),loc(TXT_frames_new_only),loc(TXT_frames_off)};
             int policy=settings->infinite_zoom_policy;
             if (ImGui::Combo(loc(TXT_infinite_zoom),&policy,policies,IM_ARRAYSIZE(policies)))

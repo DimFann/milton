@@ -688,10 +688,11 @@ milton_main(bool is_fullscreen, char* file_to_open)
         PROFILE_GRAPH_BEGIN(system);
         presentation.present(milton->settings->vsync_off ? 0 : 1);
         gpu_open_preview_presented(milton->renderer);
-        if (pending_image.path) {
-            run_image_export(milton,presentation,pending_image);
-            mlt_free(pending_image.path,"Strings");
-            pending_image={};
+        if (pending_export.path) {
+            if (pending_export.kind==FileKind_IMAGE) run_image_export(milton,presentation,pending_export);
+            else run_animation_export(milton,presentation,pending_export);
+            mlt_free(pending_export.path,"Strings");
+            pending_export={};
             platform.force_next_frame=true;
             milton->render_settings.do_full_redraw=true;
         }

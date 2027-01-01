@@ -283,6 +283,7 @@ milton_reset_canvas(Milton* milton)
     if ( milton->flight_video ) { milton_flight_video_cancel(milton); }
     delete milton->save_animation;
     milton->save_animation = nullptr;
+    gpu_clear_onions(milton->renderer);
     delete milton->canvas->animation;
     CanvasState* canvas = milton->canvas;
 
@@ -546,6 +547,7 @@ milton_new_layer_with_id(Milton* milton, i32 new_id)
     {
         layer->id = new_id;
         layer->flags = LayerFlags_VISIBLE;
+        layer->active_cel = layer->static_cel = 0;
         layer->strokes.arena = &canvas->arena;
         layer->alpha = 1.0f;
         strokelist_init_bucket(&layer->strokes.root);
