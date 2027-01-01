@@ -164,6 +164,7 @@ gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requeste
         int row = 0;
         float row_top = y;
         const int expanded = t.layer;
+        std::vector<ImVec2> static_rows;
         for (Layer* l = top; l; l = l->prev, ++row) {
             const float h = l->id == expanded ? 1.5f*base_height : base_height;
             const float a = row_top;
@@ -185,6 +186,11 @@ gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requeste
             draw->PushClipRect(ImVec2(pos.x,a), ImVec2(left-3,a+h), true);
             draw->AddText(ImVec2(pos.x+6,a+(h-ImGui::GetFontSize())*0.5f), ink, l->name);
             draw->PopClipRect();
+            if (!l->animated()) {
+                static_rows.emplace_back(a,a+h);
+                draw->AddLine(ImVec2(pos.x,a+h),ImVec2(right,a+h),line);
+                continue;
+            }
             draw->PushClipRect(ImVec2(left,a), ImVec2(right,a+h), true);
             if (over && mouse.x >= left && mouse.x < x+count*w) {
                 draw->AddRectFilled(ImVec2(x+hit*w,a), ImVec2(x+(hit+1)*w,a+h), ImGui::GetColorU32(ImGuiCol_HeaderHovered));
@@ -284,6 +290,17 @@ gui_animation_grid(AnimationTimeline& t, Layer* top, bool follow, float requeste
                 draw->AddText(ImVec2(label_x,pos.y+ImGui::GetStyle().FramePadding.y), ink, label);
             }
         }
+        draw->PushClipRect(ImVec2(left,pos.y+base_height),ImVec2(right,bottom),true);
+        for (auto band : static_rows) {
+            const float u = max(left,x);
+            draw->AddRectFilled(ImVec2(left,band.x),ImVec2(right,band.y-1),
+                                ImGui::GetColorU32(ImGuiCol_WindowBg) | IM_COL32_A_MASK);
+            draw->AddRectFilled(ImVec2(u,band.x+2),ImVec2(right,band.y-2),
+                                ImGui::GetColorU32(ImGuiCol_Text,0.10f),2);
+            draw->AddText(ImVec2(u+6,(band.x+band.y-ImGui::GetFontSize())*0.5f),
+                          ImGui::GetColorU32(ImGuiCol_Text,0.65f),loc(TXT_static_row));
+        }
+        draw->PopClipRect();
         const ImU32 shade = IM_COL32(0,0,0,104);
         const float start = x+t.playback_start*w;
         if (start > left) { draw->AddRectFilled(ImVec2(left,pos.y),ImVec2(start,bottom),shade); }

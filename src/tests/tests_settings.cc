@@ -272,12 +272,12 @@ test_tool_pressure_persistence()
     push(&source.canvas->history, HistoryElement{HistoryElement_STROKE_ADD, saved_stroke->layer_id});
     milton_save(&source);
     FILE* wide_file = platform_fopen(source.persist->mlt_file_path, TO_PATH_STR("rb"));
-    u32 wide_header[3] = {};
+    u32 wide_header[4] = {};
     bool wide_header_ok = wide_file && fread(wide_header, sizeof(wide_header), 1, wide_file) == 1;
     if ( wide_file ) { fclose(wide_file); }
     passed = passed && !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED) && wide_header_ok
-             && wide_header[0] == MILTON_MAGIC_NUMBER && wide_header[1] == MLT_VERSION_WIDE_BRUSH
-             && wide_header[2] == MLT_RESOLUTION_DEEP;
+             && wide_header[0] == MILTON_MAGIC_NUMBER && wide_header[1] == MLT_VERSION_ANIMATION
+             && wide_header[2] == MLT_VERSION_WIDE_BRUSH && wide_header[3] == MLT_RESOLUTION_DEEP;
     milton_load(&restored, false);
     Stroke* wide_stroke = get(&restored.canvas->working_layer->strokes, 0);
     passed = passed && restored.persist->mlt_binary_version == MLT_VERSION_WIDE_BRUSH

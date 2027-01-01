@@ -32,6 +32,7 @@ struct LayerEffect
 enum LayerFlags
 {
     LayerFlags_VISIBLE = (1<<0),
+    LayerFlags_ANIMATION = (1<<1), // Static by default, independent of the frame count.
 };
 
 struct LayerGroup
@@ -61,6 +62,8 @@ struct Layer
 
     Layer* prev;
     Layer* next;
+
+    bool animated() const { return (flags & LayerFlags_ANIMATION) != 0; }
 };
 
 enum LayerEffectType

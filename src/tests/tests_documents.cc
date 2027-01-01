@@ -215,7 +215,24 @@ test_deep_zoom_documents()
         source.flight_path->loop = true;
         source.flags &= ~MiltonStateFlags_LAST_SAVE_FAILED;
         milton_save(&source);
-        return !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED);
+        if (source.flags & MiltonStateFlags_LAST_SAVE_FAILED) { return false; }
+        // Recreate a one-layer v13 fixture by removing the v23 wrapper, timeline
+        // settings and empty row. The application only writes the current format.
+        FILE* file = platform_fopen(path,TO_PATH_STR("rb"));
+        if (!file) { return false; }
+        std::vector<u8> bytes;
+        for (int c; (c=fgetc(file))!=EOF;) { bytes.push_back((u8)c); }
+        fclose(file);
+        const size_t settings = 3*4+sizeof(CanvasView)+2*4;
+        const size_t row = settings+12*4+3*4+strlen(source.canvas->root_layer->name)+1;
+        if (bytes.size() < row+4) { return false; }
+        bytes.erase(bytes.begin()+row,bytes.begin()+row+4);
+        bytes.erase(bytes.begin()+settings,bytes.begin()+settings+12*4);
+        bytes.erase(bytes.begin()+4,bytes.begin()+8);
+        file = platform_fopen(path,TO_PATH_STR("wb"));
+        if (!file) { return false; }
+        const bool written = fwrite(bytes.data(),1,bytes.size(),file)==bytes.size();
+        return fclose(file)==0 && written;
     };
     auto header_version = [&]() {
         u32 header[3] = {};
@@ -275,7 +292,10 @@ test_deep_zoom_documents()
           && !persist_path_exists(TO_PATH_STR("TEST_deep_zoom_legacy.pre-deep-zoom-2.mlt")),
           "reopening an unsaved upgrade must reuse its identical backup");
     milton_save(&restored);
-    check(header_version() == MLT_VERSION_WIDE_BRUSH, "upgraded drawing must save as version 14");
+    PATH_CHAR animation_backup[]=TO_PATH_STR("TEST_deep_zoom_legacy.pre-animation.mlt");
+    check(header_version() == MLT_VERSION_ANIMATION && ExistingDrawing(path).version==MLT_VERSION_WIDE_BRUSH &&
+          persist_files_equal(backup,animation_backup),"upgrade static files to MLT 23 and preserve the original");
+    persist_remove_file(animation_backup);
     milton_load(&restored, false);
     loaded = get(&restored.canvas->working_layer->strokes, 0);
     check(restored.persist->coordinate_resolution == MLT_RESOLUTION_DEEP
@@ -310,29 +330,47 @@ test_deep_zoom_documents()
           && loaded->angles[32770]==.5f && loaded->mask,"extended geometry survives reload");
 
     PATH_CHAR compact_backup[]=TO_PATH_STR("TEST_deep_zoom_legacy.pre-compact.mlt");
-    check(header_version()==MLT_VERSION_COMPACT && persist_path_exists(compact_backup),
+    check(header_version()==MLT_VERSION_ANIMATION && ExistingDrawing(path).compact && persist_path_exists(compact_backup),
           "extended geometry upgrades with a backup");
     persist_remove_file(compact_backup);
 
-    restored.canvas->animation = new AnimationTimeline;
+    check(restored.canvas->animation && !restored.canvas->working_layer->animated(),"static after reload");
     restored.canvas->animation->fps = 30;
-    PATH_CHAR animation_backup[]=TO_PATH_STR("TEST_deep_zoom_legacy.pre-animation.mlt");
     check(milton_save(&restored)>0 && header_version()==MLT_VERSION_ANIMATION && ExistingDrawing(path).compact,
           "settings alone should preserve compact geometry in an animation drawing");
-    check(ExistingDrawing(animation_backup).compact && !ExistingDrawing(animation_backup).animated,
-          "keep the pre-animation drawing readable by older releases");
-    persist_remove_file(animation_backup);
+    check(!persist_path_exists(animation_backup),"saving timeline settings is not another format upgrade");
     milton_load(&restored,false);
     check(restored.canvas->animation && restored.canvas->animation->fps == 30 &&
           restored.canvas->working_layer->strokes.count == 1 &&
           get(&restored.canvas->working_layer->strokes,0)->num_points == 32771,
           "compact drawing and timeline settings survive reload");
+    auto* painted = restored.canvas->working_layer;
+    animation_convert_layer(&restored,painted);
+    const auto& converted = restored.canvas->animation->keys[painted->id];
+    check(painted->animated() && converted.size()==1 && converted[0].filled &&
+          converted[0].start==0 && converted[0].end==24 && painted->strokes.count==1,
+          "conversion keeps artwork and starts with a block spanning playback");
+    animation_convert_layer(&restored,painted);
+    check(!painted->animated() && converted.empty() && painted->strokes.count==1,
+          "converting back keeps strokes and clears frame blocks");
+    milton_save(&restored);
+    milton_load(&restored,false);
+    painted = restored.canvas->working_layer;
+    if (restored.canvas->history.count>=2 && restored.canvas->animation) {
+        auto& c = *restored.canvas;
+        check(!painted->animated() && milton_apply_animation_row(&c,pop(&c.history),false) &&
+              painted->animated() && c.animation->keys[painted->id].size()==1,
+              "undo conversion after reopening");
+        check(milton_apply_animation_row(&c,pop(&c.redo_stack),true) && !painted->animated() &&
+              c.animation->keys[painted->id].empty(),"redo conversion after reopening");
+    } else { check(false,"conversion history survives saving"); }
 
     // Geometry that cannot be multiplied stays legacy, untouched and without a backup.
     v2l distant = {INT64_MAX / deep + 1, 0};
     check(write_legacy(distant), "write out-of-range legacy drawing");
     milton_load(&restored, false);
-    check(!restored.canvas->animation, "older files must not inherit the last timeline");
+    check(!restored.canvas->animation && !restored.canvas->working_layer->animated(),
+          "older files must load as static and not inherit the last timeline");
     loaded = restored.canvas->working_layer->strokes.count
              ? get(&restored.canvas->working_layer->strokes, 0) : NULL;
     check(restored.persist->coordinate_resolution == MLT_RESOLUTION_LEGACY
@@ -343,14 +381,23 @@ test_deep_zoom_documents()
           && !persist_path_exists(backup),
           "out-of-range drawing must open unchanged in legacy mode");
     milton_save(&restored);
-    check(header_version() == MLT_VERSION_WIDE_BRUSH - 1, "legacy fallback must keep its legacy file format");
+    check(header_version()==MLT_VERSION_ANIMATION && ExistingDrawing(path).version==MLT_VERSION_WIDE_BRUSH-1,
+          "keep unrepresentable coordinates in the legacy encoding within MLT 23");
+    persist_remove_file(animation_backup);
 
     persist_remove_file(path);
     milton_reset_canvas_and_set_default(&source);
     source.persist->mlt_file_path = path;
     const int bottom = source.canvas->working_layer->id;
+    source.canvas->working_layer->flags |= LayerFlags_ANIMATION;
     milton_new_layer(&source);
     const int top = source.canvas->working_layer->id;
+    source.canvas->working_layer->flags |= LayerFlags_ANIMATION;
+    milton_new_layer(&source);
+    const int still = source.canvas->working_layer->id;
+    milton_new_layer(&source);
+    const int empty = source.canvas->working_layer->id;
+    source.canvas->working_layer->flags = LayerFlags_ANIMATION;
     source.canvas->animation = new AnimationTimeline;
     auto& timeline = *source.canvas->animation;
     timeline.layer = bottom;
@@ -382,10 +429,14 @@ test_deep_zoom_documents()
     milton_load(&restored,false);
     auto check_timeline = [&]() {
         auto* t = restored.canvas->animation;
-        if (!t || t->keys.size()!=2 || t->keys[bottom].size()!=3 || t->keys[top].size()!=2) {
+        if (!t || t->keys.size()!=4 || t->keys[bottom].size()!=3 || t->keys[top].size()!=2) {
             check(false,"animation rows belong only to live layers");
             return;
         }
+        auto* root = restored.canvas->root_layer;
+        check(layer::get_by_id(root,bottom)->animated() && layer::get_by_id(root,top)->animated() &&
+              !layer::get_by_id(root,still)->animated() && layer::get_by_id(root,empty)->flags==LayerFlags_ANIMATION &&
+              t->keys[still].empty() && t->keys[empty].empty(),"layer type survives independently of visibility and rows");
         const auto& a = t->keys[bottom];
         const auto& b = t->keys[top];
         check(a[0].start==0 && a[0].end==3 && !a[0].filled && a[0].selected && a[0].anchor &&

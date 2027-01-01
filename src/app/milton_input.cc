@@ -407,7 +407,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             auto& stack = (input->flags & MiltonInputFlags_UNDO)
                           ? milton->canvas->history : milton->canvas->redo_stack;
             if (!stack.count || (peek(&stack)->type != HistoryElement_ANIMATION_RANGE &&
-                                 peek(&stack)->type != HistoryElement_ANIMATION_ROW)) {
+                                 !animation_row_history(peek(&stack)->type))) {
                 selection_prepare_history(milton);
             }
         }
@@ -415,7 +415,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             // Grab undo elements. They might be from deleted layers, so discard dead results.
             while ( milton->canvas->history.count > 0 ) {
                 HistoryElement h = pop(&milton->canvas->history);
-                if ( h.type == HistoryElement_ANIMATION_ROW ) {
+                if ( animation_row_history(h.type) ) {
                     if (milton_apply_animation_row(milton->canvas,h,false)) { break; }
                     continue;
                 }
@@ -469,6 +469,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             while ( redo_next ) {
                 HistoryElement h = pop(&milton->canvas->redo_stack);
                 switch ( h.type ) {
+                case HistoryElement_ANIMATION_TYPE:
                 case HistoryElement_ANIMATION_ROW: {
                     if (!milton_apply_animation_row(milton->canvas,h,true)) {
                         redo_next = milton->canvas->redo_stack.count > 0;

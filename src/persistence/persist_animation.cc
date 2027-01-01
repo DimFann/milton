@@ -6,21 +6,22 @@ static constexpr u32 max_animation_blocks = 1u << 22;
 static void snapshot_animation(AnimationSave& save, CanvasState* canvas)
 {
     const auto* t = canvas->animation;
-    save.animated = canvas_has_animation(canvas);
-    if (!save.animated) {
-        if (canvas->history.count) { save.history.assign(begin(canvas->history),end(canvas->history)); }
-        return;
+    if (t) { static_cast<AnimationDocument&>(save) = *t; }
+    // Snapshot types alongside rows so a conversion during an async save
+    // cannot combine a new type with an old row.
+    for (auto* l = canvas->root_layer; l; l = l->next) {
+        if (l->animated()) { save.keys.try_emplace(l->id); }
+        else { save.keys.erase(l->id); }
     }
-    static_cast<AnimationDocument&>(save) = *t;
     // Work backwards so a cleared history, removed layer or large old edit
     // cannot displace a more recent undo. Live rows have a separate budget.
-    size_t index = t->undo_rows.size();
+    size_t index = t ? t->undo_rows.size() : 0;
     save.history.resize(canvas->history.count);
     size_t first = save.history.size();
     u32 remaining = max_animation_blocks;
     for (i64 i = canvas->history.count; i > 0; --i) {
         const auto h = canvas->history[i-1];
-        if (h.type == HistoryElement_ANIMATION_ROW) {
+        if (animation_row_history(h.type)) {
             if (!index) { continue; }
             const auto& row = t->undo_rows[--index];
             if (!layer::get_by_id(canvas->root_layer,h.layer_id)) { continue; }

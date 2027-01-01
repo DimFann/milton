@@ -405,19 +405,19 @@ clear_stroke_redo(Milton* milton)
 }
 
 static void
-milton_commit_animation_row(Milton* milton, const AnimationRow& previous)
+milton_commit_animation_row(Milton* milton, const AnimationRow& previous, bool conversion)
 {
     auto* canvas = milton->canvas;
     auto& t = *canvas->animation;
     const auto& current = t.keys[t.layer];
     // Ignore selection-only clicks and drags that returned to their origin.
     // The drag index distinguishes swaps between otherwise identical blocks.
-    if (current.size() == previous.size() &&
+    if (!conversion && current.size() == previous.size() &&
         std::equal(current.begin(),current.end(),previous.begin(),[](const auto& a, const auto& b) {
             return a.start == b.start && a.end == b.end && a.filled == b.filled && a.drag_index == b.drag_index;
         })) { return; }
     t.undo_rows.push_back(std::make_shared<AnimationRow>(previous));
-    push(&canvas->history,HistoryElement{HistoryElement_ANIMATION_ROW,t.layer});
+    push(&canvas->history,HistoryElement{conversion ? HistoryElement_ANIMATION_TYPE : HistoryElement_ANIMATION_ROW,t.layer});
     clear_stroke_redo(milton);
     t.dirty = true;
 }
@@ -431,7 +431,9 @@ milton_apply_animation_row(CanvasState* canvas, HistoryElement entry, bool redo)
     if (from.empty()) { return false; }
     auto saved = from.back();
     from.pop_back();
-    if (!layer::get_by_id(canvas->root_layer,entry.layer_id)) { return false; }
+    auto* layer = layer::get_by_id(canvas->root_layer,entry.layer_id);
+    if (!layer) { return false; }
+    if (entry.type == HistoryElement_ANIMATION_TYPE) { layer->flags ^= LayerFlags_ANIMATION; }
     if (t.layer != entry.layer_id) { animation_clear_selection(t.keys[t.layer]); }
     t.layer = entry.layer_id;
     auto& row = t.keys[t.layer];

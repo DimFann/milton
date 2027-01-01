@@ -54,7 +54,6 @@ struct AnimationDocument : AnimationSettings
 // Keep history indices and immutable row snapshots together for async saves.
 struct AnimationSave : AnimationDocument
 {
-    bool animated = false;
     std::vector<HistoryElement> history;
     AnimationRows undo_rows;
 };

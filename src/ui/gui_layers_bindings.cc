@@ -288,7 +288,8 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             const bool eye_hovered = ImGui::IsItemHovered();
             if ( eye_hovered ) { ImGui::SetTooltip("%s", visible ? loc(TXT_ui_hide_layer) : loc(TXT_ui_show_layer)); }
 
-            const f32 name_x = eye_pos.x + eye + ui_scale*6;
+            const f32 icon_x = eye_pos.x + eye + ui_scale*6;
+            const f32 name_x = icon_x + eye + ui_scale*6;
             ImGui::SetCursorScreenPos(ImVec2(p.x, p.y));
             const f32 name_w = p.x + row_w - name_x;
 
@@ -318,6 +319,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                         is_renaming = false;
                     }
                     milton_set_working_layer(milton, layer);
+                    if (canvas->animation) { animation_focus_layer(canvas,layer); }
                 }
                 if ( ImGui::BeginDragDropSource() ) {
                     ImGui::SetDragDropPayload("MILTON_LAYER", &layer, sizeof(Layer*));
@@ -330,6 +332,16 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                         drag_dst = layer;
                     }
                     ImGui::EndDragDropTarget();
+                }
+                if (ImGui::BeginPopupContextItem("layer_type")) {
+                    const char* label = loc(layer->animated() ? TXT_convert_static : TXT_convert_animation);
+                    if (ImGui::MenuItem(label) && (!layer->animated() ||
+                        platform_dialog_yesno(loc(TXT_remove_layer_frames),label))) {
+                        milton_set_working_layer(milton,layer);
+                        animation_convert_layer(milton,layer);
+                        input->flags |= MiltonInputFlags_ANIMATION_CHANGED;
+                    }
+                    ImGui::EndPopup();
                 }
                 ImGui::GetWindowDrawList()->AddText(
                     ImVec2(name_x, p.y + (row_h - ImGui::GetFontSize())*0.5f),
@@ -351,6 +363,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 }
             }
 
+            gui_layer_type_icon(ImVec2(icon_x,eye_pos.y),eye,layer->animated());
             ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + row_h + ui_scale*2));
             ImGui::PopID();
             layer = layer->prev;
@@ -401,12 +414,23 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                 if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_ui_combine_this_layer_s_strokes_into_the)); }
                 ImGui::SameLine();
             }
-            ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 2*bw - st.ItemSpacing.x - st.WindowPadding.x);
+            ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 3*bw - 2*st.ItemSpacing.x - st.WindowPadding.x);
             const f32 icon_side = floorf(ImGui::GetFrameHeight()*0.8f);
             if ( gui_icon_button("new_layer", GuiIcon_ADD, "+", ImVec2(bw, 0), icon_side) ) {
                 milton_new_layer(milton);
+                if (canvas->animation) { animation_focus_layer(canvas,canvas->working_layer); }
+                input->flags |= MiltonInputFlags_ANIMATION_CHANGED;
             }
-            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_new_layer)); }
+            if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip("%s", loc(TXT_new_static_layer)); }
+            ImGui::SameLine();
+            if (ImGui::Button("##new_animation_layer",ImVec2(bw,0))) {
+                milton_new_layer(milton);
+                canvas->working_layer->flags |= LayerFlags_ANIMATION;
+                animation_focus_layer(canvas,canvas->working_layer);
+                input->flags |= MiltonInputFlags_ANIMATION_CHANGED;
+            }
+            gui_layer_type_icon(ImGui::GetItemRectMin()+(ImGui::GetItemRectSize()-ImVec2(icon_side,icon_side))*0.5f,icon_side,true);
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s",loc(TXT_new_animation_layer)); }
             ImGui::SameLine();
             if ( !can_delete ) { ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f); }
             if ( gui_icon_button("delete_layer", GuiIcon_TRASH, "-", ImVec2(bw, 0), icon_side) && can_delete ) {
@@ -445,6 +469,7 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
                     ImGui::Spacing();
                     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.3f, 1.0f));
                     ImGui::TextWrapped("%s", loc(TXT_ui_this_cannot_be_undone_and_all_undo));
+                    if (wl->animated()) { ImGui::TextWrapped("%s",loc(TXT_merge_animation)); }
                     ImGui::PopStyleColor();
                     ImGui::TextWrapped("%s", loc(TXT_ui_the_original_strokes_eraser_scope_opacity_and));
                                             ImGui::Spacing();

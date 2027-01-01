@@ -248,6 +248,7 @@ test_panel_docking()
     static Layer upper = {}, lower = {};
     upper.id = 4;
     lower.id = 7;
+    upper.flags = lower.flags = LayerFlags_VISIBLE | LayerFlags_ANIMATION;
     upper.prev = &lower;
     timeline.layer = upper.id;
     float row_y = 0.5f;
@@ -643,6 +644,11 @@ test_panel_docking()
         const float height = ImGui::GetFrameHeight();
         const ImVec2 add(panel->Pos.x+style.WindowPadding.x+ImGui::CalcTextSize(loc(TXT_ui_animation_frame)).x+
                          style.ItemSpacing.x+5,panel->Pos.y+style.WindowPadding.y+height*1.5f);
+        lower.flags = LayerFlags_VISIBLE;
+        edit_frame(add,true,false);
+        edit_frame(add,false,false);
+        passed = passed && timeline.keys[lower.id].empty() && !lower.animated();
+        lower.flags |= LayerFlags_ANIMATION;
         edit_frame(add,true,false);
         ++edits;
         edit_frame(add,false,true);

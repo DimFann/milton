@@ -403,22 +403,42 @@ struct AnimationTimeline : AnimationDocument
     }
 };
 
+static void gui_layer_type_icon(ImVec2 p, float side, bool animated)
+{
+    auto* draw = ImGui::GetWindowDrawList();
+    const float u = side/16;
+    const ImU32 color = animated ? IM_COL32(49,181,255,255) : ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    if (animated) {
+        draw->AddRectFilled(p+ImVec2(0,u),p+ImVec2(side,15*u),color,2*u);
+        const ImU32 dark = IM_COL32(24,48,66,255);
+        for (int i = 1; i < 16; i+=4) {
+            for (int j : {2,12}) {
+                draw->AddRectFilled(p+ImVec2(i*u,j*u),p+ImVec2((i+2)*u,(j+2)*u),dark);
+            }
+        }
+        draw->AddTriangleFilled(p+ImVec2(6*u,5*u),p+ImVec2(11*u,8*u),p+ImVec2(6*u,11*u),dark);
+    } else {
+        draw->AddRect(p+ImVec2(3*u,u),p+ImVec2(15*u,12*u),color,u);
+        draw->AddLine(p+ImVec2(u,4*u),p+ImVec2(u,15*u),color);
+        draw->AddLine(p+ImVec2(u,15*u),p+ImVec2(13*u,15*u),color);
+    }
+}
+
 #include "gui_animation_grid.cc"
 
 static bool canvas_has_animation(const CanvasState* canvas)
 {
+    for (auto* l = canvas->root_layer; l; l = l->next) {
+        if (l->animated()) { return true; }
+    }
     const auto* t = canvas->animation;
     if (!t) { return false; }
     if (t->layer >= 0 && canvas->working_layer && t->layer != canvas->working_layer->id) { return true; }
     if (!t->same_controls(AnimationSettings{}) || t->frame || t->edit_cell ||
         t->scroll_x || t->scroll_y || t->length != AnimationSettings{}.length) { return true; }
-    for (auto* l = canvas->root_layer; l; l = l->next) {
-        auto it = t->keys.find(l->id);
-        if (it != t->keys.end() && !it->second.empty()) { return true; }
-    }
     // Returning the range to its defaults can still leave undoable changes.
     for (const auto& h : canvas->history) {
-        if (h.type == HistoryElement_ANIMATION_RANGE || h.type == HistoryElement_ANIMATION_ROW) { return true; }
+        if (h.type == HistoryElement_ANIMATION_RANGE || animation_row_history(h.type)) { return true; }
     }
     return false;
 }
@@ -531,7 +551,31 @@ gui_animation_zoom(float zoom, float slider, float field)
 }
 
 static void milton_commit_animation_range(Milton* milton, int previous);
-static void milton_commit_animation_row(Milton* milton, const AnimationRow& previous);
+static void milton_commit_animation_row(Milton* milton, const AnimationRow& previous, bool conversion = false);
+
+static AnimationTimeline& animation_focus_layer(CanvasState* canvas, Layer* layer)
+{
+    if (!canvas->animation) { canvas->animation = new AnimationTimeline; }
+    auto& t = *canvas->animation;
+    if (t.layer != layer->id) { animation_clear_selection(t.keys[t.layer]); }
+    t.layer = layer->id;
+    t.handle = AnimationTimeline::NoDrag;
+    t.snap_until = t.animate_until = 0;
+    return t;
+}
+
+static void animation_convert_layer(Milton* milton, Layer* layer)
+{
+    auto& t = animation_focus_layer(milton->canvas,layer);
+    auto& row = t.keys[layer->id];
+    AnimationRow previous;
+    previous.swap(row);
+    layer->flags ^= LayerFlags_ANIMATION;
+    if (layer->animated()) {
+        row.push_back({t.playback_start,t.playback_end,layer->strokes.count > 0,true,true});
+    }
+    milton_commit_animation_row(milton,previous,true);
+}
 
 static void
 gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
@@ -544,15 +588,14 @@ gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
     if (reset) { dock = {}; }
     Layer* top = milton->canvas->root_layer;
     if (!top) { return; }
-    bool found = false;
+    Layer* active_layer = nullptr;
     for (Layer* l = top; l; l = l->next) {
         top = l;
-        if (l->id == t.layer) { found = true; }
+        if (l->id == t.layer) { active_layer = l; }
     }
-    if (!found) {
-        animation_clear_selection(t.keys[t.layer]);
-        t.layer = milton->canvas->working_layer->id;
-        t.handle = AnimationTimeline::NoDrag;
+    if (!active_layer) {
+        active_layer = milton->canvas->working_layer;
+        animation_focus_layer(milton->canvas,active_layer);
     }
 
     const float s = gui->scale;
@@ -580,6 +623,7 @@ gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
         ImGui::BeginGroup();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(loc(TXT_ui_animation_frame));
+        ImGui::BeginDisabled(!active_layer->animated());
         AnimationRow previous_row;
         bool editing_row = false;
         auto frame_button = [&](const char* label) {
@@ -599,7 +643,7 @@ gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
         if (frame_button(loc(TXT_ui_animation_split))) { t.split_frame(false); }
         if (frame_button(loc(TXT_ui_animation_split_blank))) { t.split_frame(true); }
         ImGui::EndDisabled();
-        const bool del = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)
+        const bool del = active_layer->animated() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)
                       && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Delete, false);
         const int current = animation_block_at(keys,t.edit_cell);
         const bool has_selection = animation_selection_count(keys) > 0;
@@ -617,6 +661,7 @@ gui_animation_window(Milton* milton, MiltonInput* input, bool reset)
         }
         ImGui::EndDisabled();
         if (editing_row) { milton_commit_animation_row(milton,previous_row); }
+        ImGui::EndDisabled();
         const float field = 54*s;
         const char* new_label = loc(TXT_ui_animation_length);
         next_left(text_width(new_label)+gap+field);

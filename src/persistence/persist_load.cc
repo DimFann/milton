@@ -378,6 +378,12 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                 ok = false;
                 goto END;
             }
+            if (!canvas->animation) {
+                layer->flags &= ~LayerFlags_ANIMATION;
+            } else if (!canvas->animation->keys[layer->id].empty()) {
+                // Early MLT 23 files had frame rows but no explicit layer type.
+                layer->flags |= LayerFlags_ANIMATION;
+            }
 
             if ( ok ) {
                 i32 num_strokes = 0;
@@ -602,7 +608,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         milton->canvas->history.count = history_count;
         blocks_left = max_animation_blocks;
         for (const auto& h : canvas->history) {
-            if (h.type == HistoryElement_ANIMATION_ROW) {
+            if (animation_row_history(h.type)) {
                 auto row = std::make_shared<AnimationRow>();
                 if (!canvas->animation || !canvas->animation->keys.count(h.layer_id) ||
                     !read_animation_blocks(fd,*row,canvas->animation->length,blocks_left)) {

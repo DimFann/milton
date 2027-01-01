@@ -183,7 +183,6 @@ milton_write_canvas(Milton* milton)
     u32 milton_binary_version = 0;
     SavedFrames frames;
     const auto& snapshot = *milton->save_animation;
-    const auto* animation = snapshot.animated ? &snapshot : nullptr;
     u32 blocks_left = max_animation_blocks;
     milton->flags &= ~MiltonStateFlags_MOVE_FILE_FAILED;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
@@ -203,7 +202,7 @@ milton_write_canvas(Milton* milton)
     geometry.compact=milton->persist->mlt_binary_version>=MLT_VERSION_WIDE_BRUSH && (original.compact || compact_geometry(milton->canvas));
     bool frames_upgrade=original.version && milton->canvas->infinite && original.version<MLT_VERSION_FRAMES;
     bool compact_upgrade=original.version && geometry.compact && !original.compact;
-    bool animation_upgrade=original.version && animation && !original.animated;
+    bool animation_upgrade=original.version && !original.animated;
     const PATH_CHAR* upgrade = frames_upgrade ? TO_PATH_STR("frames") :
                                compact_upgrade ? TO_PATH_STR("compact") : TO_PATH_STR("animation");
     PATH_CHAR backup[MAX_PATH]{};
@@ -251,7 +250,7 @@ milton_write_canvas(Milton* milton)
 
             mlt_assert(sizeof(CanvasView) == milton->save_frame.view.size);
 
-            if ( (!animation || write_data(&MLT_VERSION_ANIMATION,4,1,fd)) &&
+            if ( write_data(&MLT_VERSION_ANIMATION,4,1,fd) &&
                  (!geometry.compact || write_data(&MLT_VERSION_COMPACT,sizeof(u32),1,fd)) &&
                  write_data(&milton_binary_version, sizeof(u32), 1, fd) &&
                  (milton_binary_version < MLT_VERSION_WIDE_BRUSH
@@ -259,7 +258,7 @@ milton_write_canvas(Milton* milton)
                  write_data(&milton->save_frame.view, sizeof(CanvasView), 1, fd) &&
                  write_data(&num_layers, sizeof(i32), 1, fd) &&
                  write_data(&milton->canvas->layer_guid, sizeof(i32), 1, fd) &&
-                 (!animation || write_animation_settings(fd,*animation)) &&
+                 write_animation_settings(fd,snapshot) &&
                  write_frames(fd,milton->canvas,frames) ) {
 
                 //
@@ -277,6 +276,10 @@ milton_write_canvas(Milton* milton)
                     i32 num_strokes = (i32)layer->strokes.count;
                     char* name = layer->name;
                     i32 len = (i32)(strlen(name) + 1);
+                    i32 flags = layer->flags & ~LayerFlags_ANIMATION;
+                    if (snapshot.keys.count(layer->id)) {
+                        flags |= LayerFlags_ANIMATION;
+                    }
 
                     bool could_write_strokes = true;
                     bool could_write_effects = true;
@@ -284,8 +287,8 @@ milton_write_canvas(Milton* milton)
                     if ( write_data(&len, sizeof(i32), 1, fd) &&
                          write_data(name, sizeof(char), (size_t)len, fd) &&
                          write_data(&layer->id, sizeof(i32), 1, fd) &&
-                         write_data(&layer->flags, sizeof(layer->flags), 1, fd) &&
-                         (!animation || write_animation_row(fd,*animation,layer->id,blocks_left)) &&
+                         write_data(&flags, sizeof(flags), 1, fd) &&
+                         write_animation_row(fd,snapshot,layer->id,blocks_left) &&
                          write_data(&num_strokes, sizeof(i32), 1, fd) ) {
                         for ( i32 stroke_i = 0;
                               could_write_strokes && stroke_i < num_strokes;
