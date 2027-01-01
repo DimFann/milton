@@ -542,10 +542,10 @@ static FrameChoice canvas_confirm_frames(Milton* m)
     if (!m->platform || !m->platform->window) return FrameKeep;
     SDL_MessageBoxButtonData buttons[]={
         {0,FrameAllow,loc(TXT_frames_allow)},
-        {0,FrameAlways,loc(TXT_frames_always)},
+        {0,FrameAlways,loc(TXT_frames_always_button)},
         {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,
             FrameKeep,loc(TXT_frames_keep)},
-        {0,FrameNewOnly,loc(TXT_frames_new_only)}
+        {0,FrameNewOnly,loc(TXT_frames_new_button)}
     };
     SDL_MessageBoxData box{};
     box.flags=SDL_MESSAGEBOX_WARNING;
