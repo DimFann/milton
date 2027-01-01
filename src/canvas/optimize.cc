@@ -90,6 +90,8 @@ opt_invalid_layer(Layer* layer)
     const i64 coordinate_limit = (i64)1 << 50;
     for ( i64 i = 0; i < layer->strokes.count; ++i ) {
         Stroke* s = get(&layer->strokes, i);
+        // Optimization compares coverage across strokes. Never combine cels.
+        if (s->cel != layer->strokes[0]->cel) return true;
         if ( s->brush.radius < 0 || !(s->brush.alpha >= 0.0f && s->brush.alpha <= 1.0f)
              || !(s->brush.color.a >= 0.0f && s->brush.color.a <= 1.0f)
              || !(s->brush.color.r >= 0.0f && s->brush.color.r <= s->brush.color.a + 0.00001f)
@@ -408,6 +410,7 @@ opt_evaluate(Milton* milton, OptLayer* plan, i64 index)
     for ( i64 i = 0; i < o->strokes.count; ++i ) {
         if ( (i & 255) == 0 && SDL_GetTicks() - start > 100 ) { timed_out = true; break; }
         OptNeighbor* n = &o->strokes[i];
+        if (n->layer != plan->layer && (n->layer->animated() || plan->layer->animated())) continue;
         if ( opt_intersects(source_bounds, n->bounds) ) { push(&neighbors, *n); }
     }
 

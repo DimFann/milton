@@ -31,6 +31,7 @@ struct FileDialogText {
             case FileKind_MILTON_CANVAS: append(TXT_filter_mlt, L"*.mlt"); ofn.lpstrDefExt = L"mlt"; break;
             case FileKind_VIDEO_AVI: append(TXT_filter_avi, L"*.avi"); ofn.lpstrDefExt = L"avi"; break;
             case FileKind_VIDEO_MP4: append(TXT_filter_mp4, L"*.mp4"); ofn.lpstrDefExt = L"mp4"; break;
+            case FileKind_GIF: append(TXT_filter_gif, L"*.gif"); ofn.lpstrDefExt = L"gif"; break;
             case FileKind_VIDEO_WEBM: append(TXT_filter_webm, L"*.webm"); ofn.lpstrDefExt = L"webm"; break;
             default: ofn.lpstrFilter = nullptr; break;
         }

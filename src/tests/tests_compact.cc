@@ -24,6 +24,7 @@ static bool test_compact_copy(const char* source,const char* dest,bool clean)
     u32 magic=0,version=0,resolution=0;
     CanvasView camera{};
     bool ok=fread(&magic,4,1,file)==1 && magic==MILTON_MAGIC_NUMBER && fread(&version,4,1,file)==1
+        && (version!=MLT_VERSION_ANIMATION || fread(&version,4,1,file)==1)
         && (version!=MLT_VERSION_COMPACT || fread(&version,4,1,file)==1)
         && version>=13 && version<=MLT_VERSION_FRAMES
         && (version<MLT_VERSION_WIDE_BRUSH || fread(&resolution,4,1,file)==1)
@@ -51,7 +52,7 @@ static bool test_compact_copy(const char* source,const char* dest,bool clean)
     }
     auto count=layer::count_strokes(m.canvas->root_layer);
     auto estimate=estimated_geometry_bytes(&m,nullptr);
-    m.save_frame.view=*m.view;
+    milton_prepare_save(&m);
     u64 bytes=milton_write_canvas(&m);
     if (!bytes || (m.flags&MiltonStateFlags_LAST_SAVE_FAILED)) return false;
     m.flags&=~MiltonStateFlags_JUST_SAVED;

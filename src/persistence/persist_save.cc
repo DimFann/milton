@@ -182,6 +182,8 @@ milton_write_canvas(Milton* milton)
     i32 history_count = 0;
     u32 milton_binary_version = 0;
     SavedFrames frames;
+    const auto& snapshot = *milton->save_animation;
+    u32 blocks_left = max_animation_blocks;
     milton->flags &= ~MiltonStateFlags_MOVE_FILE_FAILED;
     milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
 
@@ -200,9 +202,12 @@ milton_write_canvas(Milton* milton)
     geometry.compact=milton->persist->mlt_binary_version>=MLT_VERSION_WIDE_BRUSH && (original.compact || compact_geometry(milton->canvas));
     bool frames_upgrade=original.version && milton->canvas->infinite && original.version<MLT_VERSION_FRAMES;
     bool compact_upgrade=original.version && geometry.compact && !original.compact;
+    bool animation_upgrade=original.version && !original.animated;
+    const PATH_CHAR* upgrade = frames_upgrade ? TO_PATH_STR("frames") :
+                               compact_upgrade ? TO_PATH_STR("compact") : TO_PATH_STR("animation");
     PATH_CHAR backup[MAX_PATH]{};
-    if (original.inaccessible || ((frames_upgrade || compact_upgrade) &&
-        !backup_legacy_resolution_file(path,backup,frames_upgrade,!frames_upgrade))) {
+    if (original.inaccessible || ((frames_upgrade || compact_upgrade || animation_upgrade) &&
+        !backup_legacy_resolution_file(path,backup,upgrade))) {
         milton_log("Could not preserve the original drawing before saving.\n");
         milton->flags |= MiltonStateFlags_MOVE_FILE_FAILED;
         return end_data_tracking();
@@ -245,13 +250,15 @@ milton_write_canvas(Milton* milton)
 
             mlt_assert(sizeof(CanvasView) == milton->save_frame.view.size);
 
-            if ( (!geometry.compact || write_data(&MLT_VERSION_COMPACT,sizeof(u32),1,fd)) &&
+            if ( write_data(&MLT_VERSION_ANIMATION,4,1,fd) &&
+                 (!geometry.compact || write_data(&MLT_VERSION_COMPACT,sizeof(u32),1,fd)) &&
                  write_data(&milton_binary_version, sizeof(u32), 1, fd) &&
                  (milton_binary_version < MLT_VERSION_WIDE_BRUSH
                   || write_data(&milton->persist->coordinate_resolution, sizeof(u32), 1, fd)) &&
                  write_data(&milton->save_frame.view, sizeof(CanvasView), 1, fd) &&
                  write_data(&num_layers, sizeof(i32), 1, fd) &&
                  write_data(&milton->canvas->layer_guid, sizeof(i32), 1, fd) &&
+                 write_animation_settings(fd,snapshot) &&
                  write_frames(fd,milton->canvas,frames) ) {
 
                 //
@@ -269,14 +276,24 @@ milton_write_canvas(Milton* milton)
                     i32 num_strokes = (i32)layer->strokes.count;
                     char* name = layer->name;
                     i32 len = (i32)(strlen(name) + 1);
+                    i32 flags = layer->flags & ~LayerFlags_ANIMATION;
+                    if (snapshot.keys.count(layer->id)) {
+                        flags |= LayerFlags_ANIMATION;
+                    }
 
+                    const int static_cel = snapshot.static_cels.at(layer->id);
+                    bool cels = static_cel || (flags & LayerFlags_ANIMATION);
+                    for (int i=0; !cels && i<num_strokes; ++i) { cels = layer->strokes[i]->cel != 0; }
+                    if (cels) { flags |= mlt_layer_cels; }
                     bool could_write_strokes = true;
                     bool could_write_effects = true;
 
                     if ( write_data(&len, sizeof(i32), 1, fd) &&
                          write_data(name, sizeof(char), (size_t)len, fd) &&
                          write_data(&layer->id, sizeof(i32), 1, fd) &&
-                         write_data(&layer->flags, sizeof(layer->flags), 1, fd) &&
+                         write_data(&flags, sizeof(flags), 1, fd) &&
+                         write_animation_row(fd,snapshot,layer->id,blocks_left) &&
+                         (!cels || write_data(&static_cel,sizeof(i32),1,fd)) &&
                          write_data(&num_strokes, sizeof(i32), 1, fd) ) {
                         for ( i32 stroke_i = 0;
                               could_write_strokes && stroke_i < num_strokes;
@@ -288,7 +305,8 @@ milton_write_canvas(Milton* milton)
                                 auto* source = world ? world->lookup(stroke->points,stroke->num_points,stroke->brush.radius) : nullptr;
                                 Brush saved_brush = stroke->brush;
                                 if (source) saved_brush.radius = source->radius;
-                                if ( !frames.write_id(fd,source ? source->frame : canvas_frame(milton->canvas)) ||
+                                if ( (cels && !write_data(&stroke->cel,sizeof(i32),1,fd)) ||
+                                     !frames.write_id(fd,source ? source->frame : canvas_frame(milton->canvas)) ||
                                      !write_brushes(&saved_brush, 1, fd, milton_binary_version) ||
                                      !write_data(&stroke->flags, sizeof(stroke->flags), 1, fd) ||
                                      !write_data(&stroke->num_points, sizeof(i32), 1, fd) ||
@@ -404,17 +422,16 @@ milton_write_canvas(Milton* milton)
                         }
 
                         if ( could_write_brushes ) {
-                            history_count = (i32)milton->canvas->history.count;
-                            if ( milton->canvas->history.count > INT_MAX ) {
-                                history_count = 0;
-                            }
+                            history_count = (i32)snapshot.history.size();
 
                             //
                             // Undo history
                             //
 
-                            if ( write_data(&history_count, sizeof(history_count), 1, fd) &&
-                                 write_data(milton->canvas->history.data, sizeof(*milton->canvas->history.data), (size_t)history_count, fd) ) {
+                            if ( snapshot.history.size() <= INT_MAX &&
+                                 write_data(&history_count, sizeof(history_count), 1, fd) &&
+                                 write_data(snapshot.history.data(), sizeof(HistoryElement), (size_t)history_count, fd) &&
+                                 write_animation_history(fd,snapshot) ) {
 
                                 //
                                 // Layer alpha

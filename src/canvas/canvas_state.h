@@ -12,8 +12,16 @@ enum HistoryElementType
     HistoryElement_SELECTION_OP,  // layer_id is -1. Details live in the selection op stacks.
     HistoryElement_BACKGROUND_COLOR,  // layer_id indexes background_changes.
     HistoryElement_STROKE_ADD_JOINED,  // Stroke add undone and redone together with the entry before it.
+    HistoryElement_ANIMATION_RANGE,    // Previous start and exclusive end, 16 bits each.
+    HistoryElement_ANIMATION_ROW,      // layer_id owns the corresponding timeline row.
+    HistoryElement_ANIMATION_TYPE,     // Exchange row and toggle the layer type.
     //HistoryElement_LAYER_DELETE,
 };
+
+static inline bool animation_row_history(int type)
+{
+    return type == HistoryElement_ANIMATION_ROW || type == HistoryElement_ANIMATION_TYPE;
+}
 
 struct BackgroundColorChange
 {
@@ -104,10 +112,13 @@ struct PerspectiveGuide
 };
 #pragma pack(pop)
 
+static bool canvas_has_animation(const struct CanvasState* canvas);
+
 // Stuff than can be reset when unloading a canvas
 struct CanvasState
 {
     Arena  arena;
+    struct AnimationTimeline* animation;
     struct InfiniteCanvas* infinite;
     bool infinite_requested; // Per-document overrides reset on close.
     bool infinite_disabled;

@@ -16,7 +16,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
             if ( ImGui::BeginMenu(loc(TXT_file)) ) {
                 if ( ImGui::MenuItem(loc(TXT_new_milton_canvas)) ) {
                     b32 save_file = false;
-                    if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+                    if ( layer::count_strokes(milton->canvas->root_layer) > 0 || canvas_has_animation(milton->canvas) ) {
                         if ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) {
                             save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), loc(TXT_dialog_save));
                         }
@@ -46,7 +46,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     // If current canvas is MiltonPersist, then prompt to save
                     if ( ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) ) {
                         b32 save_file = false;
-                        if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+                        if ( layer::count_strokes(milton->canvas->root_layer) > 0 || canvas_has_animation(milton->canvas) ) {
                             save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), loc(TXT_dialog_save));
                         }
                         if ( save_file ) {
@@ -92,7 +92,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                         }
                     }
                 }
-                if ( ImGui::MenuItem(loc(TXT_export_to_image_DOTS)) ) {
+                if ( ImGui::MenuItem(loc(TXT_export_to_DOTS)) ) {
                     milton_enter_mode(milton, MiltonMode::EXPORTING);
                     gui->exporter.use_selection = false;
                 }
@@ -231,6 +231,10 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
 
                 if ( ImGui::MenuItem(loc(TXT_reset_GUI)) ) {
                     *reset_gui = true;
+                }
+
+                if ( ImGui::MenuItem(loc(TXT_ui_animation), NULL, &milton->gui->show_animation) ) {
+                    milton_set_gui_visibility(milton, true);
                 }
 
                 if ( ImGui::MenuItem(loc(TXT_ui_flight_path), NULL, milton->gui->show_flight_path) ) {

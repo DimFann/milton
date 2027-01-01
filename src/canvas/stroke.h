@@ -110,6 +110,7 @@ struct Stroke
     u64             content_revision;  // Runtime only; independent of GPU geometry eviction.
     StrokeMask*     mask;  // Optional clip region, owned by CanvasState::masks.
 
+    i32 cel; // Stable artwork ID within this layer.
     u32 flags; // StrokeFlag
 
 #if STROKE_DEBUG_VIZ

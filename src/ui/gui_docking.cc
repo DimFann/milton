@@ -124,21 +124,23 @@ gui_pane_dock_target(const MiltonGui* gui, f32 x, f32 screen_width, f32 width)
 }
 
 static void
-gui_canvas_side_bounds(const MiltonGui* gui, f32 screen_width, f32* left, f32* right)
+gui_canvas_side_bounds(const MiltonGui* gui, f32 screen_width, f32* left, f32* right,
+                       f32 top = -1.0f)
 {
-    const bool attached = (gui_pane_visible(gui, GuiPane_TOOL_OPTIONS)
-                           && gui->panes[GuiPane_TOOL_OPTIONS].side == GuiDock_TOOLBAR)
-                       || (gui_pane_visible(gui, GuiPane_PERSPECTIVE)
-                           && gui->panes[GuiPane_PERSPECTIVE].side == GuiDock_TOOLBAR);
+    // The toolbar spans the full height, even when the column behind it ends early.
     const f32 toolbar = gui_toolbar_x(gui, screen_width);
-    const f32 options = attached ? gui_tool_options_x(gui, screen_width) : toolbar;
     const f32 width = gui_docked_pane_width(gui, screen_width);
-    const f32 tools_width = gui->scale*(attached ? GUI_TOOL_OPTIONS_WIDTH : kToolsPanelWidth);
-    *left = gui->toolbar_on_right ? 0.0f : options + tools_width;
-    *right = gui->toolbar_on_right ? options : screen_width;
+    *left = gui->toolbar_on_right ? 0.0f : toolbar + gui->scale*kToolsPanelWidth;
+    *right = gui->toolbar_on_right ? toolbar : screen_width;
     for ( int i = 0; i < GuiPane_COUNT; ++i ) {
         const GuiPanePlacement& pane = gui->panes[i];
-        if ( !gui_pane_visible(gui, i) || pane.side == GuiDock_FLOATING || pane.side == GuiDock_TOOLBAR ) { continue; }
+        if ( !gui_pane_visible(gui, i) || pane.side == GuiDock_FLOATING || pane.bottom <= top ) { continue; }
+        if ( pane.side == GuiDock_TOOLBAR ) {
+            const f32 x = gui_tool_options_x(gui, screen_width);
+            if ( gui->toolbar_on_right ) { *right = min(*right, x); }
+            else { *left = max(*left, x + gui->scale*GUI_TOOL_OPTIONS_WIDTH); }
+            continue;
+        }
         const f32 x = gui_dock_pane_x(gui, pane.side, screen_width, width);
         if ( gui_dock_is_left(pane.side) ) {
             *left = max(*left, x + width);
@@ -230,11 +232,15 @@ gui_begin_docked_panel(const char* title, ImVec2 pos, ImVec2 size, b32* collapse
     }
     if ( gui ) {
         GuiPanePlacement& placement = gui->panes[pane];
+        placement.bottom = window->Rect().Max.y;
         bool hovered = false;
         bool held = false;
         // Begin clips widgets to the content area. The drag target is in the title bar.
         ImGui::PushClipRect(bar.Min, bar.Max, false);
-        const bool clicked = ImGui::ButtonBehavior(bar, window->GetID("##move_pane"), &hovered, &held);
+        const ImGuiID move_id = window->GetID("##move_pane");
+        // This title bar bypasses ItemAdd, so keep the press alive until the drag threshold is reached.
+        ImGui::KeepAliveID(move_id);
+        const bool clicked = ImGui::ButtonBehavior(bar, move_id, &hovered, &held);
         ImGui::PopClipRect();
         const ImVec2 mouse = ImGui::GetMousePos();
         if ( held && ImGui::IsMouseClicked(0) ) {

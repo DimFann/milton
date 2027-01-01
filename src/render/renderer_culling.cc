@@ -132,9 +132,9 @@ gpu_clip_strokes_and_update(Arena* arena,
             r->clipped_count = 0;
         }
         #endif
-        for ( Layer* l = root_layer;
+        for ( Layer* l = onion_layer(r,nullptr,root_layer);
               l != NULL;
-              l = l->next ) {
+              l = onion_layer(r,l,l->next) ) {
             if ( !(l->flags & LayerFlags_VISIBLE) ) {
                 // Skip invisible layers.
                 continue;
@@ -174,6 +174,7 @@ gpu_clip_strokes_and_update(Arena* arena,
                             if (moving_stroke(r->moving,l,index,selected)!=bool(flags & ClipFlags_SELECTION_ONLY)) continue;
                         }
                         Stroke* s = &bucket->data[i];
+                        if (!l->shows(*s)) continue;
 
                         if ( s != NULL ) {
                             Rect bounds = s->bounding_rect;

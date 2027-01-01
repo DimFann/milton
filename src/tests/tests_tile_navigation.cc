@@ -518,8 +518,16 @@ test_navigation_drawing()
             check(milton.view->pan_center == pan_before && milton.selection->toast_n == -5
                   && milton.view->screen_size == original_size + v2i{1, 1},
                   "overflowing pan is rejected atomically without preventing resize");
+            // An infinite canvas can rebase at this distance. Compare the
+            // camera position in world coordinates across the pan.
+            auto grid = [&]() {
+                auto* world = milton.canvas->infinite;
+                return world ? world->frames[world->current] : InfiniteCanvas::Frame{};
+            };
+            const auto expected = grid().at({side == 0 ? INT64_MAX - 8 : INT64_MIN + 8, 17});
             milton_resize_and_pan(&milton, {side == 0 ? 1 : -1, 0}, original_size);
-            check(milton.view->pan_center == v2l{side == 0 ? INT64_MAX - 8 : INT64_MIN + 8, 17},
+            const auto actual = milton.view->pan_center;
+            check(grid().at({actual.x,actual.y}) == expected,
                   "panning away from a coordinate boundary succeeds");
 
             milton.view->pan_center = pan_before;

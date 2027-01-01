@@ -211,8 +211,7 @@ flight_video_sequence_path(FlightVideoExport* export_, i32 frame, PATH_CHAR* res
         if ( extension >= 0 ) { base[extension] = 0; }
     }
     const b32 png = export_->format == FlightVideoFormat_PNG_SEQUENCE
-                 || export_->format == FlightVideoFormat_MP4
-                 || export_->format == FlightVideoFormat_WEBM;
+                 || export_->format >= FlightVideoFormat_MP4;
     const PATH_CHAR* extension_text = png ? TO_PATH_STR("png") : TO_PATH_STR("jpg");
     return PATH_SNPRINTF(result, capacity, TO_PATH_STR("%s_%06d.%s"),
                          base, frame, extension_text) > 0;
@@ -306,12 +305,10 @@ flight_video_redirect_custom_command(FlightVideoExport* export_)
     return true;
 }
 
-b32
-milton_flight_video_build_ffmpeg_command(Milton* milton, PATH_CHAR* output_path)
+static bool
+video_ffmpeg_command(FlightVideoExport* export_, const char* executable, int fps, bool loop, int repeats=0)
 {
-    FlightVideoExport* export_ = milton->flight_video;
     if ( export_->format < FlightVideoFormat_MP4 ) { return false; }
-    if ( output_path ) { PATH_STRNCPY(export_->output_path, output_path, MAX_PATH); }
     char input[MAX_PATH * 2] = {};
     char output[MAX_PATH * 2] = {};
     if ( !flight_video_input_pattern(export_, input, sizeof(input))
@@ -322,26 +319,46 @@ milton_flight_video_build_ffmpeg_command(Milton* milton, PATH_CHAR* output_path)
     static const int webm_crf[] = {24, 31, 38};
     const int quality = clamp(export_->quality_index, 0, 2);
     int result = 0;
-    if ( export_->format == FlightVideoFormat_MP4 ) {
+    // Repeat the input sequence in FFmpeg so each cel is only rendered once.
+    char repeat_option[48]={};
+    if (repeats>0) snprintf(repeat_option,sizeof(repeat_option),"-stream_loop %d ",repeats);
+    if (export_->format == FlightVideoFormat_GIF) {
+        // Per-frame palettes avoid buffering the whole animation in the filter graph.
+        result = snprintf(export_->command,sizeof(export_->command),
+            "\"%s\" -y -framerate %d -i \"%s\" -filter_complex "
+            "\"[0:v]split[a][b];[a]palettegen=stats_mode=single:reserve_transparent=0[p];"
+            "[b][p]paletteuse=new=1:dither=bayer\" -loop %d \"%s\"",
+            executable,fps,input,loop ? 0 : -1,output);
+    } else if ( export_->format == FlightVideoFormat_MP4 ) {
+        // H.264 with 4:2:0 chroma needs even dimensions. Keep all crop pixels.
+        const char* padding = ((export_->width | export_->height) & 1)
+            ? "-vf \"pad=ceil(iw/2)*2:ceil(ih/2)*2\" " : "";
         result = snprintf(export_->command, sizeof(export_->command),
-            "\"%s\" -y -framerate %d -i \"%s\" -c:v libx264 -preset medium -crf %d "
+            "\"%s\" -y %s-framerate %d -i \"%s\" %s-c:v libx264 -preset medium -crf %d "
             "-pix_fmt yuv420p -movflags +faststart \"%s\"",
-            milton->settings->ffmpeg_path, flight_video_fps(export_), input,
+            executable, repeat_option, fps, input, padding,
             mp4_crf[quality], output);
     } else {
         result = snprintf(export_->command, sizeof(export_->command),
-            "\"%s\" -y -framerate %d -i \"%s\" -c:v libvpx-vp9 -b:v 0 -row-mt 1 -crf %d "
+            "\"%s\" -y %s-framerate %d -i \"%s\" -c:v libvpx-vp9 -b:v 0 -row-mt 1 -crf %d "
             "-pix_fmt yuv420p \"%s\"",
-            milton->settings->ffmpeg_path, flight_video_fps(export_), input,
+            executable, repeat_option, fps, input,
             webm_crf[quality], output);
     }
     return result > 0 && (size_t)result < sizeof(export_->command);
 }
 
-static void
-flight_video_delete_sequence(Milton* milton)
+b32
+milton_flight_video_build_ffmpeg_command(Milton* milton, PATH_CHAR* output_path)
 {
-    FlightVideoExport* export_ = milton->flight_video;
+    auto* job = milton->flight_video;
+    if (output_path) PATH_STRNCPY(job->output_path,output_path,MAX_PATH);
+    return video_ffmpeg_command(job,milton->settings->ffmpeg_path,flight_video_fps(job),false);
+}
+
+static void
+flight_video_delete_sequence(FlightVideoExport* export_)
+{
     if ( export_->format < FlightVideoFormat_MP4 ) { return; }
     for ( i32 i = 0; i <= export_->frame; ++i ) {
         PATH_CHAR filename[MAX_PATH] = {};
@@ -371,8 +388,7 @@ flight_video_write_sequence_frame(Milton* milton)
     if ( !file ) { return false; }
     FILE* output = file;
     if ( export_->format == FlightVideoFormat_PNG_SEQUENCE
-         || export_->format == FlightVideoFormat_MP4
-         || export_->format == FlightVideoFormat_WEBM ) {
+         || export_->format >= FlightVideoFormat_MP4 ) {
         stbi_write_png_to_func(flight_video_write_file_func, &output, export_->width, export_->height,
                                4, export_->pixels, 0);
     } else {
@@ -500,19 +516,19 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
     }
     if ( export_->format >= FlightVideoFormat_MP4
          && !export_->command[0] && export_->custom_command ) {
-        flight_video_delete_sequence(milton);
+        flight_video_delete_sequence(export_);
         platform_dialog(loc(TXT_dialog_enter_an_ffmpeg_command_before_rendering), loc(TXT_ui_render_to_video));
         return;
     }
     if ( export_->format >= FlightVideoFormat_MP4 && !export_->custom_command
          && !milton_flight_video_build_ffmpeg_command(milton, output_path) ) {
-        flight_video_delete_sequence(milton);
+        flight_video_delete_sequence(export_);
         platform_dialog(loc(TXT_dialog_could_not_build_the_ffmpeg_command), loc(TXT_ui_render_to_video));
         return;
     }
     if ( export_->format >= FlightVideoFormat_MP4 && export_->custom_command
          && !flight_video_redirect_custom_command(export_) ) {
-        flight_video_delete_sequence(milton);
+        flight_video_delete_sequence(export_);
         platform_dialog(loc(TXT_dialog_could_not_redirect_the_custom_ffmpeg_command_to),
                         loc(TXT_ui_render_to_video));
         return;
@@ -520,7 +536,7 @@ milton_flight_video_start(Milton* milton, PATH_CHAR* output_path)
     size_t pixel_count = (size_t)size.w * (size_t)size.h * 4;
     export_->pixels = (u8*)mlt_calloc(pixel_count, 1, "Flight video pixels");
     if ( !export_->pixels ) {
-        if ( export_->format >= FlightVideoFormat_MP4 ) { flight_video_delete_sequence(milton); }
+        if ( export_->format >= FlightVideoFormat_MP4 ) { flight_video_delete_sequence(export_); }
         platform_dialog(loc(TXT_dialog_could_not_allocate_the_selected_render_resolution), loc(TXT_ui_render_to_video));
         return;
     }
@@ -571,7 +587,7 @@ milton_flight_video_cancel(Milton* milton)
         export_->pixels = NULL;
     }
     release(&export_->indices);
-    if ( export_->format >= FlightVideoFormat_MP4 ) { flight_video_delete_sequence(milton); }
+    if ( export_->format >= FlightVideoFormat_MP4 ) { flight_video_delete_sequence(export_); }
     if ( was_active && milton->view && milton->renderer ) {
         flight_video_restore_camera(milton);
     }
@@ -592,7 +608,7 @@ milton_flight_video_tick(Milton* milton)
             export_->process = NULL;
             export_->ffmpeg_running = false;
             export_->active = false;
-            flight_video_delete_sequence(milton);
+            flight_video_delete_sequence(export_);
             platform_dialog(loc(TXT_dialog_could_not_monitor_the_ffmpeg_process), loc(TXT_ui_render_to_video));
             return;
         }
@@ -600,7 +616,7 @@ milton_flight_video_tick(Milton* milton)
             export_->process = NULL;
             export_->ffmpeg_running = false;
             export_->active = false;
-            flight_video_delete_sequence(milton);
+            flight_video_delete_sequence(export_);
             platform_dialog(exit_code == 0 ? loc(TXT_dialog_flight_path_video_export_completed)
                                            : loc(TXT_dialog_ffmpeg_failed_to_encode_the_rendered_frames_check),
                             loc(TXT_ui_render_to_video));
@@ -651,7 +667,7 @@ milton_flight_video_tick(Milton* milton)
             export_->process = platform_process_start(export_->command);
             if ( !export_->process ) {
                 export_->active = false;
-                flight_video_delete_sequence(milton);
+                flight_video_delete_sequence(export_);
                 platform_dialog(loc(TXT_dialog_could_not_start_ffmpeg), loc(TXT_ui_render_to_video));
                 return;
             }

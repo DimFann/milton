@@ -164,11 +164,11 @@ deep_zoom_drawing_round_trip(Milton* milton, SDL_Window* window, PATH_CHAR* file
     milton->persist->mlt_file_path = roundtrip;
     milton->flags &= ~MiltonStateFlags_LAST_SAVE_FAILED;
     check(milton_save(milton) > 0 && !(milton->flags & MiltonStateFlags_LAST_SAVE_FAILED), "save deep canvas");
-    u32 header[3] = {};
+    u32 header[4] = {};
     FILE* saved = platform_fopen(roundtrip, TO_PATH_STR("rb"));
     check(saved && fread(header, sizeof(header), 1, saved) == 1 && header[0] == MILTON_MAGIC_NUMBER
-          && header[1] == MLT_VERSION_WIDE_BRUSH && header[2] == MLT_RESOLUTION_DEEP,
-          "saved file must be version 14 with deep resolution");
+          && header[1] == MLT_VERSION_ANIMATION && header[2] == MLT_VERSION_WIDE_BRUSH && header[3] == MLT_RESOLUTION_DEEP,
+          "saved drawing must use MLT 23 with deep resolution");
     if ( saved ) { fclose(saved); }
 
     milton->flags &= ~MiltonStateFlags_JUST_SAVED;
@@ -215,6 +215,7 @@ test_profile_canvas(const char* path, bool merge = false, bool migrate = false, 
     u32 resolution = MLT_RESOLUTION_LEGACY;
     CanvasView saved = {};
     bool valid = file && fread(header, sizeof(header), 1, file) == 1
+                 && (header[1]!=MLT_VERSION_ANIMATION || fread(&header[1],sizeof(u32),1,file)==1)
                  && (header[1]!=MLT_VERSION_COMPACT || fread(&header[1],sizeof(u32),1,file)==1)
                  && header[0] == MILTON_MAGIC_NUMBER && header[1] >= 9 && header[1] <= MLT_VERSION_FRAMES
                  && (header[1] < MLT_VERSION_WIDE_BRUSH

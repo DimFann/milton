@@ -4,6 +4,7 @@
 void
 gpu_release_data(RenderBackend* r)
 {
+    gpu_clear_onions(r);
     if (r->portable_canvas) {
         gpu_cancel_open_preview(r);
         portable_invalidate(r);

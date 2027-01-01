@@ -1,12 +1,48 @@
 // The main loop starts the job after the current ImGui frame is presented.
-struct PendingImageExport {
+struct PendingExport {
     PATH_CHAR* path;
     Rect bounds;
     v2i size;
     float alpha;
     const StrokeMask* selection;
+    FileKind kind;
+    int loop_count;
 };
-static PendingImageExport pending_image;
+static PendingExport pending_export;
+
+static bool animation_export_available(const CanvasState* canvas)
+{
+    for (auto* layer=canvas->root_layer; layer; layer=layer->next) {
+        if (layer->animated()) return true;
+    }
+    return false;
+}
+
+static v2i export_limits(FileKind kind)
+{
+    return kind==FileKind_GIF ? v2i{1024,1024} : v2i{65535,65535};
+}
+
+static FileKind gui_export_format(Milton* m, Exporter* exporter)
+{
+    const char* names[] = {loc(TXT_export_image),"WebM (VP9)","MP4 (H.264)","GIF"};
+    const FileKind kinds[] = {FileKind_IMAGE,FileKind_VIDEO_WEBM,FileKind_VIDEO_MP4,FileKind_GIF};
+    ImGui::Combo(loc(TXT_ui_format),&exporter->format_index,names,array_count(names));
+    FileKind kind=kinds[exporter->format_index];
+    if (kind!=FileKind_IMAGE) {
+        const auto& t=*m->canvas->animation;
+        ImGui::Text(loc(TXT_export_range),t.playback_start+1,t.playback_end,t.fps);
+        if (kind==FileKind_VIDEO_WEBM || kind==FileKind_VIDEO_MP4) {
+            ImGui::SetNextItemWidth(90*m->gui->scale);
+            if (ImGui::InputInt(loc(TXT_export_loop_count),&exporter->loop_count,1,10))
+                exporter->loop_count=max(0,exporter->loop_count);
+        }
+        if (kind==FileKind_GIF) ImGui::TextDisabled("%s",loc(TXT_export_gif_limit));
+        if (!m->flight_video->ffmpeg_verified)
+            ImGui::TextWrapped("%s",loc(TXT_dialog_verify_the_ffmpeg_executable_in_settings_before_exporting));
+    }
+    return kind;
+}
 
 static v2i
 export_linked_resolution(v2l extent, v2i limits, i32 axis, i64 requested)

@@ -129,18 +129,22 @@ struct EditorPresentation {
         platform.force_next_frame = true;
     }
 
+    // A null canvas presents only the opaque progress UI.
     void compose(RenderBackend* canvas, bool visible)
     {
         ImGui::Render();
         if (vulkan) {
-            if (visible && !vulkan_presenter.compose(ImGui::GetDrawData()))
+            if (visible && !vulkan_presenter.compose(ImGui::GetDrawData(),canvas!=nullptr))
                 milton_die_gracefully(loc(TXT_vulkan_failure));
         } else {
             SDL_GL_MakeCurrent(drawable,context);
+            // Tile readback leaves an offscreen framebuffer bound. Always draw
+            // the window UI to the back buffer that present() will swap.
+            glBindFramebufferEXT(GL_FRAMEBUFFER,0);
             PUSH_GRAPHICS_GROUP("ImGui");
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             POP_GRAPHICS_GROUP();
-            gpu_render_hud_picker(canvas);
+            if (canvas) gpu_render_hud_picker(canvas);
         }
     }
 

@@ -52,6 +52,7 @@ struct PlatformState
     v2i pointer;
 
     b32 is_space_down;
+    u64 space_tap_start_ns; // Zero once any contact or chord disqualifies this press.
     mlt::HeldActions<4> held;
     b32 is_pointer_down;
     b32 is_middle_button_down;
@@ -177,6 +178,7 @@ enum FileKind
     FileKind_VIDEO_AVI,
     FileKind_VIDEO_MP4,
     FileKind_VIDEO_WEBM,
+    FileKind_GIF,
 
     FileKind_SPECKLE_MAP,
     FileKind_COUNT,
@@ -227,6 +229,7 @@ struct PlatformSettings
     i32 tool_pane_side[2];
     i32 tool_pane_x[2];
     i32 tool_pane_y[2];
+    i32 animation_visible;
 };
 
 // Defined in platform_windows.cc

@@ -183,6 +183,8 @@ settings_init(MiltonSettings* s, u64 dedicated_vram_bytes)
     s->zoom_drag_speed = 0.005f;
     s->rotate_key = 'w';
     s->rotate_alt_key = 'r';
+    s->space_tap_playback = 1;
+    s->space_tap_ms = 250;
     s->tilt_smoothing_percent = 100;
     s->hardness_min_percent = 75.0f;
     s->light_theme = 0;

@@ -47,7 +47,7 @@ gui_flight_video_dialog(Milton* milton)
         export_->resolution = clamp(export_->resolution, 0, FlightVideoResolution_COUNT - 1);
         export_->fps_index = clamp(export_->fps_index, 0, 2);
         const i32 format_count = export_->ffmpeg_verified
-                               ? FlightVideoFormat_COUNT : FlightVideoFormat_MJPEG_AVI + 1;
+                               ? (i32)array_count(format_items) : FlightVideoFormat_MJPEG_AVI + 1;
         export_->format = clamp(export_->format, 0, format_count - 1);
         bool changed = ImGui::Combo(loc(TXT_ui_resolution), &export_->resolution, resolution_items,
                                     array_count(resolution_items));

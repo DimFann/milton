@@ -228,7 +228,7 @@ struct PortableCanvas {
             }
             scene->strokes.push_back(e.value);
         };
-        for (auto* l=m->canvas->root_layer; l; l=l->next) {
+        for (auto* l=onion_layer(m->renderer,nullptr,m->canvas->root_layer); l; l=onion_layer(m->renderer,l,l->next)) {
             if (!(l->flags & LayerFlags_VISIBLE) || !l->alpha) continue;
             if (selected && l->id!=selection->layer_id) continue;
             auto steps = merge_schedule(l->groups);
@@ -236,7 +236,7 @@ struct PortableCanvas {
             StrokeIterator iter{};
             int cursor = 0;
             for (auto* s=stroke_iter_init(&l->strokes,&iter); s; s=stroke_iter_next(&iter))
-                if (moving_stroke(selection,l,iter.i,cursor)==selected) ranges[s->group_id].push_back(s);
+                if (l->shows(*s) && moving_stroke(selection,l,iter.i,cursor)==selected) ranges[s->group_id].push_back(s);
             for (auto step : steps) {
                 auto* op = step.op;
                 int group = op ? op->id : 0;

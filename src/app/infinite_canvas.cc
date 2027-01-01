@@ -474,6 +474,7 @@ static bool canvas_enter_frame(Milton* m, u32 target, bool zoom=false)
     if (m->selection) selection_prepare_history(m);
     m->save_frame.pending = false;
     double ratio = InfiniteCanvas::factor(world->frames[old].level,world->frames[target].level);
+    gpu_clear_onions(m->renderer); // Projection replaces borrowed samples and large dabs.
     if (zoom) gpu_rebase_zoom(m->renderer,c,m->view->pan_center,ratio);
     else gpu_free_strokes(m->renderer,c);
     ++world->pass;

@@ -86,6 +86,9 @@ set_default_bindings(MiltonBindings* bs)
     binding(bs, Modifier_NONE, 'd', Action_SELECT_DELETE);
     binding(bs, Modifier_CTRL, 'd', Action_SELECT_NONE);
     binding(bs, Modifier_CTRL, 'i', Action_SELECT_INVERT);
+    repeatable_binding(bs, Modifier_NONE, 'z', Action_ANIMATION_PREVIOUS);
+    repeatable_binding(bs, Modifier_NONE, 'x', Action_ANIMATION_NEXT);
+    binding(bs, Modifier_NONE, 'c', Action_ANIMATION_PLAY);
     binding(bs, Modifier_CTRL, 't', Action_SELECT_TRANSFORM);
     binding(bs, Modifier_NONE, '\r', Action_SELECT_COMMIT);
     binding(bs, Modifier_NONE, Binding::F1, Action_HELP);
@@ -113,12 +116,19 @@ set_default_bindings(MiltonBindings* bs)
     #endif
 }
 
+static void animation_shortcut(Milton*, BindableAction);
+
 void
 binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2i pointer)
 {
     char* default_will_be_lost = loc(TXT_default_will_be_cleared);
 
     switch (a) {
+        case Action_ANIMATION_PREVIOUS:
+        case Action_ANIMATION_NEXT:
+        case Action_ANIMATION_PLAY:
+            animation_shortcut(milton,a);
+            break;
         case Action_TOGGLE_PRESERVE_OPACITY: {
             if ( milton->current_mode == MiltonMode::PEN ) {
                 milton->settings->preserve_opacity = !milton->settings->preserve_opacity;
@@ -158,7 +168,7 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
         } break;
         case Action_NEW: {
             YesNoCancelAnswer save_file = YesNoCancelAnswer::NO_;
-            if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+            if ( layer::count_strokes(milton->canvas->root_layer) > 0 || canvas_has_animation(milton->canvas) ) {
                 if ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) {
                     save_file = platform_dialog_yesnocancel(default_will_be_lost, loc(TXT_dialog_save));
                 }
@@ -207,7 +217,7 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
             // If current canvas is MiltonPersist, then prompt to save
             if ( ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) ) {
                 b32 save_file = false;
-                if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+                if ( layer::count_strokes(milton->canvas->root_layer) > 0 || canvas_has_animation(milton->canvas) ) {
                     save_file = platform_dialog_yesno(default_will_be_lost, loc(TXT_dialog_save));
                 }
                 if ( save_file ) {

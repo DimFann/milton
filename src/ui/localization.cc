@@ -70,7 +70,7 @@ void localization_bindings(const MiltonBindings* bindings)
         hotkey_label(binding, key, sizeof(key));
         snprintf(command_labels[id], sizeof(command_labels[id]), "%s - [%s]", translated(id), key);
     };
-    hint(TXT_export_to_image_DOTS, Action_EXPORT);
+    hint(TXT_export_to_DOTS, Action_EXPORT);
     hint(TXT_quit, Action_QUIT);
     hint(TXT_toggle_gui_visibility, Action_TOGGLE_GUI);
     hint(TXT_brush, Action_MODE_PEN);

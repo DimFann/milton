@@ -4,7 +4,7 @@ bool
 gpu_preview_source(Milton* m, const u8** pixels)
 {
     RenderBackend* r = m->renderer;
-    if ( !r || r->moving || r->moving_visible || m->working_stroke.num_points
+    if ( !r || r->onions || r->moving || r->moving_visible || m->working_stroke.num_points
          || r->tile_root != m->canvas->root_layer || !r->tile_root
          || r->preview_background || r->liquefy_preview_valid
          || memcmp(&r->sampling_view, m->view, sizeof(CanvasView)) ) { return false; }

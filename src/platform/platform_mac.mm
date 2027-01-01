@@ -94,6 +94,9 @@ mac_panel(NSSavePanel *panel, FileKind kind)
         case FileKind_VIDEO_MP4:
             panel.allowedFileTypes = @[@"mp4"];
             break;
+        case FileKind_GIF:
+            panel.allowedFileTypes = @[@"gif"];
+            break;
         case FileKind_VIDEO_WEBM:
             panel.allowedFileTypes = @[@"webm"];
             break;

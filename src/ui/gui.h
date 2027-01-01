@@ -91,6 +91,8 @@ struct Exporter
 {
     ExporterState state;
     b32 use_selection;
+    int format_index;
+    int loop_count;
     // Pivot: The raster point where we click to begin the rectangle
     v2i pivot;
     // Needle, the point that we drag.
@@ -137,6 +139,7 @@ struct GuiPanePlacement
     v2f grab_offset;
     bool dragging;
     f32 height; // Last rendered height of an auto-sized pane. Zero when hidden.
+    f32 bottom; // Screen-space lower edge, including the title bar when collapsed.
 };
 
 struct MiltonGui
@@ -150,6 +153,7 @@ struct MiltonGui
     bool pending_legacy_tablet;
     b32 show_hotkeys;
     b32 show_flight_path;
+    bool show_animation;
     b32 show_perspective;
     i32 perspective_dragging;
     b32 perspective_dragging_radius;

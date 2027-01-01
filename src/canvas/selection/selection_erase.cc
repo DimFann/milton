@@ -149,6 +149,7 @@ static bool
 sel_cleanup_covered(Milton* milton, Stroke* s, Stroke* e, double margin)
 {
     auto* world = milton->canvas->infinite;
+    if (s->cel != e->cel) return false;
     return world ? sel_frame_covered(*world,s,e,i64(ceil(margin))) : sel_stroke_covered_by(s,e,margin);
 }
 
@@ -185,7 +186,7 @@ sel_cleanup_layer(Milton* milton, Layer* l)
     i32 n = 0;
     for ( i64 j = 1; j < count; ++j ) {
         Stroke* e = get(&l->strokes, j);
-        if ( !sel_eraser_is_opaque(e) ) { continue; }
+        if ( !l->shows(*e) || !sel_eraser_is_opaque(e) ) { continue; }
         for ( i64 i = 0; i < j; ++i ) {
             if ( covered[i] ) { continue; }
             if ( sel_cleanup_covered(milton, get(&l->strokes, i), e, margin) ) {
@@ -316,6 +317,7 @@ layer_merge_down(Milton* milton)
         platform_dialog(loc(TXT_dialog_merge_down_requires_two_visible_layers), loc(TXT_dialog_cannot_merge_layers));
         return false;
     }
+    if (up->animated() || dn->animated()) return false;
     selection_finish(milton);
     bool append = merge_appendable(up,dn);
     // Isolated ranges carry their own paint order. A long upper chain
@@ -326,7 +328,9 @@ layer_merge_down(Milton* milton)
     Layer* detached = retain_upper ? dn : up;
     StrokeIterator it = {};
     for (auto* s = stroke_iter_init(&detached->strokes,&it); s; s = stroke_iter_next(&it)) {
+        if (!detached->shows(*s)) continue;
         s->layer_id = dn->id;
+        s->cel = result->static_cel;
         push(&result->strokes,*s);
     }
     if (retain_upper) {

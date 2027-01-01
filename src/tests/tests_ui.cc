@@ -27,9 +27,13 @@ test_panel_docking()
 
     frame(800, 8, false);
     frame(800, 8, true);
+    frame(800, 8, true);
     frame(800, 8, false);
     bool passed = collapsed && pane.side == GuiDock_RIGHT;
     frame(800, 8, true);
+    // A normal drag takes several input frames to cross the drag threshold.
+    frame(799, 8, true);
+    frame(797, 9, true);
     passed = !frame(500, 200, true) && passed;
     frame(500, 200, false);
     passed = passed && collapsed && pane.side == GuiDock_FLOATING
@@ -37,6 +41,8 @@ test_panel_docking()
 
     frame(500, 200, false);
     frame(500, 200, true);
+    frame(499, 200, true);
+    frame(497, 201, true);
     // The left dock is inset by the toolbar. Neither the pointer nor the pane
     // needs to reach the outside of the application.
     const f32 left_drop = gui_dock_pane_x(&gui, GuiDock_LEFT, io.DisplaySize.x, 240) + 40 + 20;
@@ -180,6 +186,557 @@ test_panel_docking()
     gui_dock_toolbar(&gui, 15, io.DisplaySize.x);
     passed = passed && pane.side == GuiDock_LEFT
              && gui_dock_pane_x(&gui, GuiDock_LEFT, io.DisplaySize.x, 240) == kToolsPanelWidth;
+
+    AnimationDock dock;
+    gui.show_animation = true;
+    gui.panes[GuiPane_COLOR].side = GuiDock_RIGHT;
+    gui.panes[GuiPane_LAYERS].side = GuiDock_LEFT;
+    gui.panes[GuiPane_COLOR].bottom = 480;
+    gui.panes[GuiPane_LAYERS].bottom = 700;
+    gui.panes[GuiPane_BOOKMARKS].bottom = 120;
+    gui.panel_width = 300;
+    auto panel_frame = [&](float x, float y, bool down) {
+        io.MousePos = ImVec2(x,y);
+        io.MouseDown[0] = down;
+        ImGui::NewFrame();
+        gui_begin_animation_panel("Animation dock test",&gui,dock,NULL);
+        const ImRect bounds = ImGui::GetCurrentWindow()->Rect();
+        ImGui::End();
+        ImGui::Render();
+        return bounds;
+    };
+    ImRect bounds = panel_frame(450,468,false);
+    passed = passed && bounds.Min.x == kToolsPanelWidth+300 && bounds.Max.x == 700 && bounds.Max.y == 700;
+    panel_frame(450,468,false);
+    panel_frame(450,468,true);
+    panel_frame(451,466,true);
+    panel_frame(510,248,true);
+    bounds = panel_frame(510,248,false);
+    passed = passed && dock.floating && bounds.Min.y == 240 && bounds.Min.x == kToolsPanelWidth+360;
+    panel_frame(510,248,false);
+    panel_frame(510,248,true);
+    panel_frame(480,468,true);
+    passed = passed && ImGui::GetForegroundDrawList()->VtxBuffer.Size > 0;
+    panel_frame(480,468,false);
+    gui.panel_width = 240;
+    bounds = panel_frame(480,468,false);
+    passed = passed && !dock.floating && bounds.Min.x == kToolsPanelWidth+240 && bounds.Max.x == 760;
+
+    // Short panes leave room underneath them. The full-height toolbar still limits the dock.
+    gui.panes[GuiPane_COLOR].bottom = 460;
+    gui.panes[GuiPane_LAYERS].bottom = 200;
+    bounds = panel_frame(480,468,false);
+    passed = passed && bounds.Min.x == kToolsPanelWidth && bounds.Max.x == 1000;
+    gui.panes[GuiPane_LAYERS].side = GuiDock_OUTER_LEFT;
+    bounds = panel_frame(480,468,false);
+    passed = passed && bounds.Min.x == 240+kToolsPanelWidth && bounds.Max.x == 1000;
+    gui.toolbar_on_right = true;
+    gui.panes[GuiPane_LAYERS].side = GuiDock_LEFT;
+    gui.panes[GuiPane_COLOR].side = GuiDock_OUTER_RIGHT;
+    bounds = panel_frame(480,468,false);
+    passed = passed && bounds.Min.x == 0 && bounds.Max.x == 760-kToolsPanelWidth;
+    gui.panes[GuiPane_BOOKMARKS].side = GuiDock_RIGHT;
+    gui.panes[GuiPane_BOOKMARKS].bottom = 461;
+    bounds = panel_frame(480,468,false);
+    passed = passed && bounds.Min.x == 0 && bounds.Max.x == 520-kToolsPanelWidth;
+
+    AnimationTimeline timeline;
+    passed = passed && timeline.zoom == 2.0f && timeline.playback_start == 0
+             && timeline.playback_end == 24 && timeline.fps == 12 && timeline.new_length == 3;
+    // The pointer coordinates below use the unscaled frame width.
+    timeline.zoom = 1.0f;
+    static Layer upper = {}, lower = {};
+    upper.id = 4;
+    lower.id = 7;
+    upper.flags = lower.flags = LayerFlags_VISIBLE | LayerFlags_ANIMATION;
+    upper.prev = &lower;
+    timeline.layer = upper.id;
+    float row_y = 0.5f;
+    float cell = 3.8f;
+    auto timeline_frame = [&](bool down) {
+        io.MouseDown[0] = down;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(20, 300));
+        ImGui::SetNextWindowSize(ImVec2(700, 200));
+        ImGui::Begin("Timeline test");
+        ImVec2 start = ImGui::GetCursorScreenPos();
+        gui_animation_grid(timeline, &upper, false);
+        io.MousePos = ImVec2(start.x + (8+cell)*ImGui::GetFontSize()*1.45f,
+                             start.y + row_y*ImGui::GetFrameHeight());
+        ImGui::End();
+        ImGui::Render();
+    };
+    timeline_frame(false);
+    timeline_frame(false);
+    timeline_frame(true);
+    timeline_frame(false);
+    passed = passed && timeline.frame == 4;
+    // Zoom around a ruler point far enough from the origin to detect drift.
+    cell = 12.1f;
+    timeline_frame(false);
+    io.AddMouseWheelEvent(0,1);
+    timeline_frame(false);
+    passed = passed && timeline.zoom > 1.0f;
+    timeline_frame(true);
+    timeline_frame(false);
+    passed = passed && timeline.frame == 12;
+    io.AddMouseWheelEvent(0,-1);
+    timeline_frame(false);
+    passed = passed && fabsf(timeline.zoom-1.0f) < 0.001f;
+    cell = 3.8f;
+    // The same pointer position selects the containing cell below the ruler.
+    row_y = 2.25f;
+    timeline_frame(false);
+    timeline_frame(false);
+    timeline_frame(true);
+    timeline_frame(false);
+    passed = passed && timeline.layer == upper.id && timeline.frame == 3;
+    row_y = 2.8f;
+    timeline_frame(false);
+    timeline_frame(true);
+    timeline_frame(false);
+    passed = passed && timeline.layer == lower.id && timeline.frame == 3;
+    timeline.playing = true;
+    timeline.advance(2.5);
+    passed = passed && timeline.frame == 9 && timeline.playing;
+    timeline.loop = false;
+    timeline.advance(10);
+    passed = passed && timeline.frame == 23 && !timeline.playing;
+    timeline.seek(23);
+    timeline.loop = timeline.playing = true;
+    timeline.advance(0.25);
+    passed = passed && timeline.frame == 2 && timeline.playing;
+    timeline.set_range_end(60);
+
+    auto& blocks = timeline.keys[lower.id];
+    timeline.seek(3);
+    timeline.insert_frame(false);
+    passed = passed && blocks.size() == 1 && !blocks[0].filled && blocks[0].end == 6;
+    auto drag_frame = [&](float from, float to) {
+        cell = from;
+        timeline_frame(false);
+        timeline_frame(false);
+        cell = to;
+        timeline_frame(true);
+        timeline_frame(true);
+        timeline_frame(false);
+    };
+    auto shift_drag = [&](float from, float to) {
+        io.AddKeyEvent(ImGuiMod_Shift,true);
+        drag_frame(from,to);
+        io.AddKeyEvent(ImGuiMod_Shift,false);
+    };
+    // Drag each half-circle by its head, including across the opposite boundary.
+    row_y = 0.5f;
+    timeline.set_range_end(12);
+    drag_frame(-0.25f,6.75f);
+    passed = passed && timeline.playback_start == 7 && timeline.frame == 7
+             && blocks[0].start == 3 && blocks[0].end == 6;
+    drag_frame(12.25f,10.25f);
+    passed = passed && timeline.playback_end == 10;
+    timeline.seek(20);
+    passed = passed && timeline.frame == 9;
+    timeline.playing = true;
+    timeline.advance(0.25);
+    passed = passed && timeline.frame == 9 && timeline.playing;
+    drag_frame(6.75f,14.75f);
+    passed = passed && timeline.playback_start == 9 && timeline.playback_end == 10;
+    drag_frame(8.75f,6.75f);
+    drag_frame(10.25f,2.25f);
+    passed = passed && timeline.playback_start == 7 && timeline.playback_end == 8 && timeline.frame == 7;
+    row_y = 2.8f;
+    drag_frame(1.5f,1.5f);
+    passed = passed && timeline.edit_cell == 1 && timeline.frame == 7;
+    timeline.set_range_start(0);
+    timeline.set_range_end(60);
+    timeline.seek(3);
+    drag_frame(5.9f, 10.9f);
+    passed = passed && blocks[0].end == 11;
+    timeline.seek(6);
+    timeline.split_frame(false);
+    passed = passed && blocks.size() == 2 && blocks[0].end == 6 && blocks[1].start == 6
+             && blocks[1].end == 11 && !blocks[1].filled;
+    // Give the second block distinct content for the swap checks below.
+    blocks[1].filled = true;
+    shift_drag(6.1f, 8.1f);
+    passed = passed && blocks[0].end == 8 && blocks[1].start == 8 && blocks[1].end == 11;
+    drag_frame(4.5f, 9.5f);
+    passed = passed && !blocks[0].filled && blocks[0].start == 3 && blocks[1].start == 8;
+    shift_drag(4.5f, 9.5f);
+    passed = passed && blocks[0].filled && blocks[0].start == 3 && blocks[0].end == 6
+             && !blocks[1].filled && blocks[1].start == 6 && blocks[1].end == 11;
+    timeline.original = blocks;
+    timeline.source = 1;
+    timeline.press = 6;
+    timeline.handle = AnimationTimeline::Start;
+    timeline.drag(2, true);
+    passed = passed && blocks[0].end == 6 && blocks[1].start == 8 && animation_block_at(blocks,7) == -1;
+    timeline.handle = AnimationTimeline::NoDrag;
+    shift_drag(8.1f, 9.1f);
+    passed = passed && blocks[0].end == 6 && blocks[1].start == 9;
+    // Drag through the gap and past the previous edge. Only a new press can move it.
+    shift_drag(9.1f, 4.1f);
+    passed = passed && blocks[0].end == 6 && blocks[1].start == 6;
+    shift_drag(6.1f, 4.1f);
+    passed = passed && blocks[0].end == 4 && blocks[1].start == 4;
+    drag_frame(5.5f, 14.5f);
+    passed = passed && blocks[1].start == 13 && blocks[1].end == 20;
+    shift_drag(3.9f, 22.9f);
+    passed = passed && blocks[0].end == 13 && blocks[1].start == 13 && blocks[1].end == 20;
+
+    // Full-cell handles on long holds, then swap across a gap in both directions.
+    shift_drag(12.3f, 8.3f);
+    shift_drag(13.7f, 15.7f);
+    passed = passed && blocks[0].end == 9 && blocks[1].start == 15;
+    shift_drag(17.5f, 5.5f);
+    passed = passed && !blocks[0].filled && blocks[0].start == 3 && blocks[0].end == 8
+             && blocks[1].filled && blocks[1].start == 8 && blocks[1].end == 14;
+    drag_frame(10.5f, 16.5f);
+    shift_drag(5.5f, 16.5f);
+    passed = passed && blocks[0].filled && blocks[0].start == 9 && blocks[0].end == 15
+             && !blocks[1].filled && blocks[1].start == 15 && blocks[1].end == 20;
+    drag_frame(19.5f, 16.5f);
+    drag_frame(16.7f, 17.7f);
+    passed = passed && blocks[1].start == 15 && blocks[1].end == 18;
+    timeline.seek(12);
+    timeline.split_frame(false);
+    const int split = timeline.frame;
+    passed = passed && split == 12 && blocks.size() == 3 && blocks[0].start == 9
+             && blocks[0].end == split && blocks[1].start == split && blocks[1].end == 15
+             && blocks[0].filled && blocks[1].filled && blocks[2].start == 15;
+
+    timeline.seek(14);
+    timeline.split_frame(true);
+    passed = passed && blocks[1].filled && blocks[1].end == 14 && !blocks[2].filled
+             && blocks[2].end == 15 && blocks[3].start == 15;
+    blocks = {{1,6,true}, {8,10,true}, {118,120,false}};
+    timeline.new_length = 4;
+    timeline.seek(3);
+    timeline.insert_frame(true);
+    passed = passed && timeline.frame == 6 && blocks[1].filled && blocks[1].end == 11
+             && blocks[2].start == 11 && blocks[3].start == 121 && timeline.length == 123;
+    timeline.insert_frame(false);
+    passed = passed && timeline.frame == 11 && !blocks[2].filled && blocks[2].end == 15
+             && blocks[3].start == 15 && blocks[4].end == 127;
+    timeline.split_frame(false);
+    passed = passed && blocks.size() == 5 && !timeline.can_split();
+    animation_clear_selection(blocks);
+    timeline.seek(0);
+    timeline.insert_frame(true);
+    passed = passed && blocks.size() == 5;
+    timeline.insert_frame(false);
+    passed = passed && blocks[0].end == 4 && blocks[1].start == 4 && blocks.back().end == 130;
+    timeline.new_length = 1;
+    timeline.insert_frame(false);
+    timeline.split_frame(true);
+    passed = passed && blocks.size() == 7 && blocks[1].end == 5 && !timeline.can_split();
+
+    blocks = {{1,3,true}, {3,5,false}, {8,10,true}, {14,16,false}};
+    drag_frame(1.5f,1.5f);
+    io.AddKeyEvent(ImGuiMod_Shift,true);
+    drag_frame(8.5f,8.5f);
+    io.AddKeyEvent(ImGuiMod_Shift,false);
+    passed = passed && animation_selection_count(blocks) == 3 && !blocks[3].selected;
+    drag_frame(3.5f,5.5f);
+    passed = passed && blocks[0].start == 3 && blocks[1].start == 5 && blocks[2].start == 10;
+    io.AddKeyEvent(ImGuiMod_Ctrl,true);
+    drag_frame(5.5f,5.5f);
+    passed = passed && blocks[0].selected && !blocks[1].selected && blocks[2].selected;
+    drag_frame(5.5f,5.5f);
+    passed = passed && animation_selection_count(blocks) == 3;
+    io.AddKeyEvent(ImGuiMod_Ctrl,false);
+    // A stationary block can now fit between the selected holds.
+    drag_frame(3.5f,9.5f);
+    passed = passed && blocks[0].start == 9 && blocks[1].start == 11
+             && blocks[2].start == 14 && !blocks[2].selected && blocks[3].start == 16;
+    drag_frame(9.5f,19.5f);
+    passed = passed && blocks[0].start == 14 && !blocks[0].selected
+             && blocks[1].start == 19 && blocks[2].start == 21 && blocks[3].start == 26;
+    io.AddKeyEvent(ImGuiMod_Ctrl,true);
+    drag_frame(21.5f,21.5f);
+    io.AddKeyEvent(ImGuiMod_Ctrl,false);
+    drag_frame(19.5f,1.5f);
+    passed = passed && blocks[0].start == 1 && blocks[1].start == 8 && blocks[0].selected
+             && blocks[1].selected && blocks[2].start == 14 && blocks[3].start == 21;
+
+    // The phantom must flag a blocked request even if the real group can move partway.
+    timeline.original = blocks;
+    timeline.press = 1;
+    timeline.handle = AnimationTimeline::Group;
+    const bool blocked = timeline.drag(6,false);
+    passed = passed && !blocked && blocks[1].end == 14;
+    const bool clear = timeline.drag(9,false);
+    passed = passed && clear && blocks[0].start == 10 && blocks[1].start == 14 && blocks[2].start == 17;
+    timeline.handle = AnimationTimeline::NoDrag;
+    shift_drag(10.5f,14.5f);
+    passed = passed && blocks[0].start == 10 && !blocks[0].selected
+             && blocks[1].start == 12 && !blocks[1].selected
+             && blocks[2].start == 14 && blocks[2].selected
+             && blocks[3].start == 21 && blocks[3].selected;
+    blocks = {{2,4,true,true,true}, {4,7,false,true}, {10,11,true}};
+    shift_drag(2.5f,10.5f);
+    passed = passed && !blocks[0].selected && blocks[0].start == 5 && blocks[1].start == 6
+             && blocks[2].start == 8 && blocks[2].end == 11 && animation_selection_count(blocks) == 2;
+    const AnimationMotion& displaced = timeline.motion[2];
+    const AnimationMotion& released = timeline.motion[0];
+    const ImVec2 mid = displaced.sample(displaced.began+0.075);
+    passed = passed && mid.x > 5 && mid.x < 10 && mid.y > 0 && mid.y < 0.25f
+             && displaced.sample(displaced.began+0.151).x == 5
+             && released.sample(released.began).x > 9 && released.sample(released.began+0.180).x > 6
+             && released.sample(released.began+0.100).y == 0
+             && released.sample(released.began+0.201).x == 6;
+
+    // Grab the far edge: the group crosses the target while the pointer is still inside it.
+    shift_drag(10.8f, 8.8f);
+    passed = passed && blocks[0].selected && blocks[0].start == 5 && blocks[1].start == 7
+             && blocks[2].start == 10 && !blocks[2].selected;
+    shift_drag(5.1f, 6.1f);
+    passed = passed && !blocks[0].selected && blocks[1].start == 6 && blocks[2].end == 11;
+
+    blocks = {{1,4,true}, {6,9,false}, {10,12,true}};
+    drag_frame(2.5f,2.5f);
+    shift_drag(7.5f,7.5f);
+    shift_drag(2.5f,4.5f);
+    passed = passed && !blocks[0].selected && blocks[0].start == 2 && blocks[0].end == 4
+             && blocks[1].selected && blocks[1].start == 4 && blocks[1].end == 7
+             && blocks[2].selected && blocks[2].start == 9 && blocks[2].end == 12;
+
+    blocks = {{1,5,true}, {5,9,false}, {11,14,true}, {130,133,false}};
+    drag_frame(5.1f, 10.1f);
+    passed = passed && blocks[0].end == 10 && blocks[1].start == 10 && blocks[1].end == 14
+             && blocks[2].start == 16 && blocks[2].end == 19 && blocks[3].start == 135
+             && timeline.length == 138;
+    drag_frame(10.1f, 3.1f);
+    passed = passed && blocks[0].end == 3 && blocks[1].start == 3 && blocks[1].end == 7
+             && blocks[2].start == 9 && blocks[3].start == 128;
+    drag_frame(9.1f, 4.1f);
+    passed = passed && blocks[1].end == 7 && blocks[2].start == 7 && blocks[2].end == 10;
+    drag_frame(6.8f, 10.8f);
+    passed = passed && blocks[1].end == 11 && blocks[2].start == 11 && blocks[2].end == 14
+             && blocks[3].start == 130;
+    shift_drag(10.8f, 1.8f);
+    passed = passed && blocks[1].end == 4 && blocks[2].start == 11 && blocks[2].end == 14
+             && blocks[3].start == 130 && timeline.playback_end == 60;
+
+    // Ordinary right-edge drags preserve gaps and shift by the actual, clamped resize.
+    drag_frame(3.9f, 6.9f);
+    passed = passed && blocks[1].end == 7 && blocks[2].start == 14 && blocks[3].start == 133;
+    drag_frame(6.9f, 1.9f);
+    passed = passed && blocks[1].end == 4 && blocks[2].start == 11 && blocks[3].start == 130;
+
+    blocks = {{1,4,true}, {5,9,false}, {10,12,true}, {13,15,false}, {20,21,true}};
+    io.AddKeyEvent(ImGuiMod_Ctrl,true);
+    drag_frame(6.5f, 10.5f);
+    passed = passed && blocks[1].start == 9 && blocks[1].end == 13 && blocks[2].start == 13
+             && blocks[3].start == 15 && blocks[4].start == 20;
+    drag_frame(12.8f, 4.8f);
+    passed = passed && blocks[0].start == 0 && blocks[0].end == 3
+             && blocks[1].start == 3 && blocks[1].end == 7 && blocks[2].start == 13;
+    drag_frame(3.2f, 5.2f);
+    passed = passed && blocks[0].end == 3 && blocks[1].start == 5 && blocks[1].end == 7;
+    io.AddKeyEvent(ImGuiMod_Ctrl,false);
+
+    // Sweep a held pair through four neighbors and back without permuting them.
+    blocks = {{0,2,false}, {2,4,true,true,true}, {4,6,true,true},
+              {6,8,false}, {8,10,false}, {10,12,false}};
+    timeline.begin_motion(blocks);
+    timeline.original = blocks;
+    timeline.source = 1;
+    timeline.press = 2;
+    timeline.handle = AnimationTimeline::Group;
+    for (int offset : {1,3,5,3,1,-1}) {
+        timeline.drag(offset,false,true);
+        const int order[] = {0,3,4,5};
+        int stationary = 0;
+        for (const auto& b : blocks) {
+            if (!b.selected) { passed = passed && b.drag_index == order[stationary++]; }
+        }
+        const int slot = offset < 0 ? 0 : 2+offset/2;
+        passed = passed && stationary == 4 && blocks[slot].drag_index == 1 && blocks[slot+1].drag_index == 2;
+    }
+
+    // Crossing a gap or a second key must not restart the first key's swap.
+    for (int direction : {1,-1}) {
+        blocks = direction > 0 ? AnimationRow{{0,3,true,true,true}, {3,5,false}, {12,14,false}}
+                               : AnimationRow{{4,6,false}, {13,15,false}, {15,18,true,true,true}};
+        timeline.begin_motion(blocks);
+        timeline.original = blocks;
+        timeline.source = direction > 0 ? 0 : 2;
+        timeline.press = blocks[timeline.source].start;
+        timeline.handle = AnimationTimeline::Body;
+        timeline.original_length = timeline.length;
+        double now = 100.0;
+        for (int distance : {1,6,10,16,10,6,1}) {
+            const int offset = direction*distance;
+            timeline.drag(offset,false,true);
+            timeline.update_motion(++now,true,true,(float)offset);
+            const auto& first = blocks[timeline.source];
+            const int second = 2-timeline.source;
+            const int shift = distance >= 10 ? -3*direction : 0;
+            passed = passed && timeline.motion[second].target == timeline.original[second].start+shift;
+            passed = passed && first.drag_index == 1 && first.start == (direction > 0 ? 0 : 16)
+                     && timeline.motion[1].began == 101.0;
+        }
+        timeline.drag(0,false,true);
+        passed = passed && blocks[1].start == timeline.original[1].start;
+    }
+
+    // Exercise the toolbar and grid together, including typed percentages.
+    ImVec2 slider_point, field_point;
+    auto zoom_frame = [&](bool down) {
+        io.MouseDown[0] = down;
+        ImGui::NewFrame();
+        ImGui::Begin("Timeline test");
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float slider_x = p.x+ImGui::CalcTextSize("Zoom").x+ImGui::GetStyle().ItemSpacing.x;
+        slider_point = ImVec2(slider_x+50,p.y+ImGui::GetFrameHeight()*0.5f);
+        field_point = ImVec2(slider_x+125+ImGui::GetStyle().ItemSpacing.x,slider_point.y);
+        const float zoom = gui_animation_zoom(timeline.zoom,100,50);
+        gui_animation_grid(timeline,&upper,false,zoom);
+        ImGui::End();
+        ImGui::Render();
+    };
+    zoom_frame(false);
+    io.MousePos = slider_point;
+    zoom_frame(true);
+    zoom_frame(false);
+    passed = passed && timeline.zoom > 2.6f && timeline.zoom < 3.0f;
+    io.MousePos = field_point;
+    zoom_frame(true);
+    zoom_frame(false);
+    io.AddInputCharactersUTF8("175");
+    zoom_frame(false);
+    io.MousePos = ImVec2(slider_point.x-20,slider_point.y+40);
+    zoom_frame(true);
+    zoom_frame(false);
+    passed = passed && timeline.zoom == 1.75f;
+
+    // Drive the whole panel with both a drawing undo and a pending redo.
+    io.DisplaySize.x = 1500;
+    CanvasState canvas{};
+    PlatformState platform{};
+    milton.platform = &platform;
+    milton.canvas = &canvas;
+    canvas.root_layer = canvas.working_layer = &lower;
+    canvas.animation = &timeline;
+    timeline = AnimationTimeline{};
+    timeline.layer = lower.id;
+    push(&canvas.history,HistoryElement{HistoryElement_STROKE_ADD,lower.id});
+    push(&canvas.redo_stack,HistoryElement{HistoryElement_STROKE_ADD,upper.id});
+    int edits = 0;
+    auto edit_frame = [&](ImVec2 point, bool down, bool commit) {
+        io.MousePos = point;
+        io.MouseDown[0] = down;
+        input.flags = 0;
+        ImGui::NewFrame();
+        gui_animation_window(&milton,&input,false);
+        ImGui::Render();
+        passed = passed && input.flags == (commit ? MiltonInputFlags_ANIMATION_CHANGED : 0)
+                 && canvas.history.count == 1+edits && canvas.history[0].layer_id == lower.id
+                 && (edits ? canvas.redo_stack.count == 0 :
+                     canvas.redo_stack.count == 1 && canvas.redo_stack[0].layer_id == upper.id);
+    };
+    edit_frame({0,0},false,false);
+    edit_frame({0,0},false,false);
+    auto* panel = ImGui::FindWindowByName(loc_window(TXT_ui_animation));
+    if (panel && panel->DC.ChildWindows.Size) {
+        const auto& style = ImGui::GetStyle();
+        const float height = ImGui::GetFrameHeight();
+        const ImVec2 add(panel->Pos.x+style.WindowPadding.x+ImGui::CalcTextSize(loc(TXT_ui_animation_frame)).x+
+                         style.ItemSpacing.x+5,panel->Pos.y+style.WindowPadding.y+height*1.5f);
+        lower.flags = LayerFlags_VISIBLE;
+        edit_frame(add,true,false);
+        edit_frame(add,false,false);
+        passed = passed && timeline.keys[lower.id].empty() && !lower.animated();
+        lower.flags |= LayerFlags_ANIMATION;
+        edit_frame(add,true,false);
+        ++edits;
+        edit_frame(add,false,true);
+        auto& row = timeline.keys[lower.id];
+        const ImVec2 origin = panel->DC.ChildWindows[0]->Pos;
+        const float unit = ImGui::GetFontSize()*1.45f;
+        auto gesture = [&](float from, float to, float y, bool changed = true) {
+            auto point = [&](float at) { return ImVec2(origin.x+(7+(1+at)*2)*unit,origin.y+y*height); };
+            edit_frame(point(from),true,false);
+            for (int i=1; i<=4; ++i) { edit_frame(point(from+(to-from)*i/4),true,false); }
+            if (changed) { ++edits; }
+            edit_frame(point(to),false,true);
+            edit_frame(point(to),false,false);
+        };
+        gesture(2.8f,5.8f,1.5f); // Extend the block.
+        gesture(2.5f,4.5f,1.5f); // Move it.
+        gesture(2.1f,3.1f,1.5f); // Ripple from its left edge.
+        passed = passed && row.size()==1 && row[0].start==3 && row[0].end==9;
+        gesture(4,6,0.5f,false); // Scrub to an interior cell.
+        const float spacing = style.ItemSpacing.x+2*style.FramePadding.x;
+        const ImVec2 split(add.x+ImGui::CalcTextSize(loc(TXT_ui_animation_add)).x+
+                           ImGui::CalcTextSize(loc(TXT_ui_animation_copy)).x+2*spacing,add.y);
+        edit_frame(split,true,false);
+        ++edits;
+        edit_frame(split,false,true);
+        passed = passed && row.size()==2 && row[1].start==6;
+        io.AddKeyEvent(ImGuiKey_Delete,true);
+        ++edits;
+        edit_frame(split,false,true);
+        io.AddKeyEvent(ImGuiKey_Delete,false);
+        edit_frame(split,false,false);
+        passed = passed && row.size()==1 && row[0].end==6;
+        timeline.set_range_end(8);
+        gesture(-0.1f,2.9f,0.5f,true);
+        gesture(8.1f,5.1f,0.5f,true);
+        passed = passed && timeline.playback_start==3 && timeline.playback_end==5;
+        timeline.fps = 18;
+        timeline.zoom = 1.5f;
+        if (canvas.history.count==9 && canvas.history[7].type==HistoryElement_ANIMATION_RANGE &&
+            canvas.history[8].type==HistoryElement_ANIMATION_RANGE && timeline.undo_rows.size()==6) {
+            milton_apply_animation_range(&canvas,pop(&canvas.history),false);
+            passed = passed && timeline.playback_start==3 && timeline.playback_end==8;
+            milton_apply_animation_range(&canvas,pop(&canvas.history),false);
+            passed = passed && timeline.playback_start==0 && timeline.playback_end==8;
+            const int starts[] = {0,0,2,3,3,3};
+            const int ends[] = {3,6,8,9,6,6};
+            auto matches = [&](int i) {
+                return row.size()==(i==4 ? 2 : 1) && row[0].start==starts[i] && row[0].end==ends[i]
+                    && (i!=4 || (row[1].start==6 && row[1].end==9));
+            };
+            for (int i=5; i>=0; --i) {
+                const auto h = pop(&canvas.history);
+                const bool ok = milton_apply_animation_row(&canvas,h,false);
+                passed = passed && h.type==HistoryElement_ANIMATION_ROW && ok && (i ? matches(i-1) : row.empty());
+            }
+            for (int i=0; i<6; ++i) {
+                const bool ok = milton_apply_animation_row(&canvas,pop(&canvas.redo_stack),true);
+                passed = passed && ok && matches(i);
+            }
+            milton_apply_animation_range(&canvas,pop(&canvas.redo_stack),true);
+            milton_apply_animation_range(&canvas,pop(&canvas.redo_stack),true);
+            passed = passed && timeline.playback_start==3 && timeline.playback_end==5 &&
+                     timeline.fps==18 && timeline.zoom==1.5f && row.size()==1 && row[0].end==6;
+
+            // Undo the ranges and deletion, then swap the two identical halves.
+            milton_apply_animation_range(&canvas,pop(&canvas.history),false);
+            milton_apply_animation_range(&canvas,pop(&canvas.history),false);
+            milton_apply_animation_row(&canvas,pop(&canvas.history),false);
+            timeline.begin_motion(row);
+            timeline.original = row;
+            timeline.original_length = timeline.length;
+            timeline.source = 1;
+            timeline.press = 7;
+            timeline.handle = AnimationTimeline::Body;
+            timeline.drag(-3,false,true);
+            timeline.drag(0,false,true);
+            milton_commit_animation_row(&milton,timeline.original);
+            passed = passed && canvas.history.count==6 && canvas.redo_stack.count==3;
+            timeline.drag(-3,false,true);
+            timeline.handle = AnimationTimeline::NoDrag;
+            milton_commit_animation_row(&milton,timeline.original);
+            passed = passed && canvas.history.count==7 && !canvas.redo_stack.count && row[0].selected;
+            milton_apply_animation_row(&canvas,pop(&canvas.history),false);
+            passed = passed && row[1].selected && !row[0].selected && timeline.fps==18 && timeline.zoom==1.5f;
+        } else { passed = false; }
+    } else { passed = false; }
+    release(&canvas.history);
+    release(&canvas.redo_stack);
 
     ImGui::DestroyContext();
     fprintf(passed ? stdout : stderr, "Panel docking: %s\n", passed ? "passed" : "FAILED");
@@ -949,6 +1506,99 @@ test_input_priority()
     input.mode_to_set = MiltonMode::MODE_COUNT;
     shortcut_handle_key(&milton, &platform, &key, &input, false);
     passed = passed && input.mode_to_set == MiltonMode::MEMBRANE && gui.menu_visible;
+    CanvasState canvas{};
+    AnimationTimeline timeline;
+    canvas.animation = &timeline;
+    milton.canvas = &canvas;
+    gui.show_animation = true;
+    settings_init(&settings);
+    set_default_bindings(&settings.bindings);
+    auto press = [&](SDL_Keycode code, bool repeat=false) {
+        SDL_Event e{};
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.key = code;
+        e.key.repeat = repeat;
+        return shortcut_handle_key(&milton,&platform,&e,&input,false);
+    };
+    timeline.layer = 1;
+    timeline.keys[1] = {{0,3,true},{3,8,false},{12,16,true},{24,26,true}};
+    timeline.keys[2] = {{1,2,true}};
+    passed = passed && press(SDLK_Z) && timeline.frame==0 &&
+             press(SDLK_X) && timeline.frame==3 && press(SDLK_X,true) && timeline.frame==12 &&
+             press(SDLK_X) && timeline.frame==12 && press(SDLK_Z) && timeline.frame==3;
+    timeline.seek(6);
+    passed = passed && press(SDLK_Z) && timeline.frame==0;
+    timeline.seek(6);
+    passed = passed && press(SDLK_X) && timeline.frame==12;
+    timeline.seek(9);
+    passed = passed && press(SDLK_Z) && timeline.frame==3;
+    timeline.seek(9);
+    passed = passed && press(SDLK_X) && timeline.frame==12;
+    timeline.set_range_start(2);
+    timeline.seek(3);
+    passed = passed && press(SDLK_Z) && timeline.frame==3;
+    timeline.set_range_start(0);
+    timeline.layer = 3;
+    passed = passed && press(SDLK_X) && press(SDLK_Z) && timeline.frame==3;
+    timeline.layer = 1;
+    passed = passed && press(SDLK_C) && timeline.playing &&
+             press(SDLK_C,true) && timeline.playing && press(SDLK_C) && !timeline.playing;
+    binding(&settings.bindings,Modifier_NONE,'p',Action_ANIMATION_PLAY);
+    passed = passed && !press(SDLK_C) && press(SDLK_P) && timeline.playing;
+    timeline.seek(timeline.playback_end-1);
+    passed = passed && press(SDLK_P) && timeline.playing && timeline.frame==timeline.playback_start;
+    auto tap = [&](u64 elapsed, Uint32 interrupt=0) {
+        timeline.playing = false;
+        SDL_Event e{};
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.key = SDLK_SPACE;
+        e.key.timestamp = 1000000000;
+        animation_space_event(&milton,&platform,e);
+        platform.is_space_down = true;
+        if (interrupt) {
+            SDL_Event contact{};
+            contact.type = interrupt;
+            animation_space_event(&milton,&platform,contact);
+        }
+        e.key.repeat = true;
+        e.key.timestamp += elapsed;
+        animation_space_event(&milton,&platform,e);
+        e.type = SDL_EVENT_KEY_UP;
+        animation_space_event(&milton,&platform,e);
+        platform.is_space_down = false;
+        return timeline.playing;
+    };
+    passed = passed && settings.space_tap_ms==250 && tap(250000000) && !tap(250000001) &&
+             !tap(10000000,SDL_EVENT_MOUSE_BUTTON_DOWN) && !tap(10000000,SDL_EVENT_PEN_DOWN) &&
+             !tap(10000000,SDL_EVENT_FINGER_DOWN) && !tap(10000000,SDL_EVENT_WINDOW_FOCUS_LOST) &&
+             !tap(10000000,SDL_EVENT_KEY_DOWN);
+    platform.is_pointer_down = true;
+    passed = passed && !tap(10000000);
+    platform.is_pointer_down = false;
+    settings.space_tap_ms = 50;
+    passed = passed && !tap(51000000) && tap(49000000);
+    settings.space_tap_playback = 0;
+    passed = passed && !tap(10000000);
+    settings.space_tap_playback = 1;
+    gui.show_animation = false;
+    passed = passed && !tap(10000000) && !press(SDLK_X);
+    gui.show_animation = true;
+    settings.space_tap_ms = 250;
+    SDL_Event space{};
+    space.type = SDL_EVENT_KEY_DOWN;
+    space.key.key = SDLK_SPACE;
+    space.key.scancode = SDL_SCANCODE_SPACE;
+    SDL_Event release = space;
+    release.type = SDL_EVENT_KEY_UP;
+    passed = passed && SDL_PushEvent(&space) && SDL_PushEvent(&release);
+    sdl_event_loop(&milton,&platform);
+    passed = passed && timeline.playing && !platform.is_space_down;
+    SDL_Event down{};
+    down.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    down.button.button = SDL_BUTTON_RIGHT;
+    passed = passed && SDL_PushEvent(&space) && SDL_PushEvent(&down) && SDL_PushEvent(&release);
+    sdl_event_loop(&milton,&platform);
+    passed = passed && timeline.playing && !platform.is_space_down;
     ImGui::DestroyContext();
     SDL_Quit();
     fprintf(passed ? stdout : stderr,
@@ -1082,7 +1732,9 @@ test_export_resolution()
     auto matches = [](v2i size, i32 width, i32 height) {
         return size.w == width && size.h == height;
     };
-    bool passed = matches(export_linked_resolution(landscape, limits, 0, 3000), 3000, 2000)
+    bool passed = matches(export_linked_resolution({1920,1080},export_limits(FileKind_GIF),0,1920),1024,576)
+               && matches(export_linked_resolution({1080,1920},export_limits(FileKind_GIF),1,1920),576,1024)
+               && matches(export_linked_resolution(landscape, limits, 0, 3000), 3000, 2000)
                && matches(export_linked_resolution(landscape, limits, 1, 2000), 3000, 2000)
                && matches(export_linked_resolution(landscape, limits, 0, 1), 2, 1)
                && matches(export_linked_resolution({2, 3}, limits, 1, 0), 1, 2)

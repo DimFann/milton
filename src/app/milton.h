@@ -101,6 +101,7 @@ enum FlightVideoFormat
     FlightVideoFormat_MJPEG_AVI,
     FlightVideoFormat_MP4,
     FlightVideoFormat_WEBM,
+    FlightVideoFormat_GIF,
 
     FlightVideoFormat_COUNT,
 };
@@ -219,6 +220,8 @@ struct MiltonSettings
     i32   stroke_buffer_mb;
     u8    minimum_open_animation;
     u8    infinite_zoom_policy;
+    u8    space_tap_playback;
+    i32   space_tap_ms;
 };
 #pragma pack(pop)
 
@@ -324,6 +327,7 @@ struct SaveFrame
 struct Milton
 {
     SaveFrame save_frame;
+    struct AnimationSave* save_animation;
     BrushLibrary* brush_library;
     u32 flags;  // See MiltonStateFlags
 
@@ -457,6 +461,7 @@ enum MiltonInputFlags
     MiltonInputFlags_PRIMARY_PRESS       = 1 << 13,
     MiltonInputFlags_PRIMARY_RELEASE     = 1 << 14,
     MiltonInputFlags_FOCUS_LOST          = 1 << 15,
+    MiltonInputFlags_ANIMATION_CHANGED   = 1 << 16,
 };
 
 struct MiltonInput

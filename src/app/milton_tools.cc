@@ -400,7 +400,90 @@ clear_stroke_redo(Milton* milton)
     }
     // Any new edit invalidates everything that could be redone.
     reset(&milton->canvas->redo_stack);
+    if (auto* t = milton->canvas->animation) { t->redo_rows.clear(); }
     selection_clear_redo(milton);
+}
+
+static void
+milton_commit_animation_row(Milton* milton, const AnimationRow& previous, bool conversion)
+{
+    auto* canvas = milton->canvas;
+    auto& t = *canvas->animation;
+    const auto& current = t.keys[t.layer];
+    // Ignore selection-only clicks and drags that returned to their origin.
+    // The drag index distinguishes swaps between otherwise identical blocks.
+    if (!conversion && current.size() == previous.size() &&
+        std::equal(current.begin(),current.end(),previous.begin(),[](const auto& a, const auto& b) {
+            return a.start == b.start && a.end == b.end && a.filled == b.filled && a.cel == b.cel && a.drag_index == b.drag_index;
+        })) { return; }
+    auto saved = std::make_shared<AnimationRow>(previous);
+    auto* layer = layer::get_by_id(canvas->root_layer,t.layer);
+    // A static state needs only its artwork ID in type-change history.
+    if (conversion && layer->animated() && layer->static_cel) {
+        saved->push_back({0,1,false});
+        saved->back().cel = layer->static_cel;
+    }
+    t.undo_rows.push_back(saved);
+    push(&canvas->history,HistoryElement{conversion ? HistoryElement_ANIMATION_TYPE : HistoryElement_ANIMATION_ROW,t.layer});
+    clear_stroke_redo(milton);
+    t.dirty = true;
+}
+
+static bool
+milton_apply_animation_row(CanvasState* canvas, HistoryElement entry, bool redo)
+{
+    auto& t = *canvas->animation;
+    auto& from = redo ? t.redo_rows : t.undo_rows;
+    auto& to = redo ? t.undo_rows : t.redo_rows;
+    if (from.empty()) { return false; }
+    auto saved = from.back();
+    from.pop_back();
+    auto* layer = layer::get_by_id(canvas->root_layer,entry.layer_id);
+    if (!layer) { return false; }
+    if (entry.type == HistoryElement_ANIMATION_TYPE) { layer->flags ^= LayerFlags_ANIMATION; }
+    if (t.layer != entry.layer_id) { animation_clear_selection(t.keys[t.layer]); }
+    t.layer = entry.layer_id;
+    auto& row = t.keys[t.layer];
+    if (entry.type == HistoryElement_ANIMATION_TYPE && layer->animated() && layer->static_cel) {
+        row.push_back({0,1,false});
+        row.back().cel = layer->static_cel;
+    }
+    to.push_back(std::make_shared<AnimationRow>(std::move(row)));
+    if (layer->animated()) { row = *saved; }
+    else {
+        layer->static_cel = saved->empty() ? 0 : saved->front().cel;
+        row.clear();
+    }
+    push(redo ? &canvas->history : &canvas->redo_stack,entry);
+    t.playing = false;
+    t.handle = AnimationTimeline::NoDrag;
+    t.snap_until = t.animate_until = 0;
+    t.held_preview = false;
+    return true;
+}
+
+static void
+milton_commit_animation_range(Milton* milton, int previous)
+{
+    if (previous == milton->canvas->animation->range_value()) { return; }
+    push(&milton->canvas->history,HistoryElement{HistoryElement_ANIMATION_RANGE,previous});
+    clear_stroke_redo(milton);
+}
+
+// Exchange just the range with the opposite stack. Frame edits, zoom and
+// timing controls may have changed independently since this entry was made.
+static void
+milton_apply_animation_range(CanvasState* canvas, HistoryElement entry, bool redo)
+{
+    auto& t = *canvas->animation;
+    const int range = entry.layer_id;
+    entry.layer_id = t.range_value();
+    push(redo ? &canvas->history : &canvas->redo_stack,entry);
+    const int edit_cell = t.edit_cell;
+    const bool independent = edit_cell != t.frame;
+    t.playback_start = range >> 16;
+    t.set_range_end(range & 0xffff);
+    if (independent) { t.edit_cell = edit_cell; }
 }
 
 void
