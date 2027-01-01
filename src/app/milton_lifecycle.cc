@@ -281,6 +281,7 @@ milton_reset_canvas(Milton* milton)
     milton->save_frame = {};
     gpu_cancel_open_preview(milton->renderer);
     if ( milton->flight_video ) { milton_flight_video_cancel(milton); }
+    if ( milton->gui ) { milton->gui->reset_animation = true; }
     CanvasState* canvas = milton->canvas;
 
     gpu_free_strokes(milton->renderer, milton->canvas);

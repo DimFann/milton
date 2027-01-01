@@ -227,6 +227,7 @@ struct PlatformSettings
     i32 tool_pane_side[2];
     i32 tool_pane_x[2];
     i32 tool_pane_y[2];
+    i32 animation_visible;
 };
 
 // Defined in platform_windows.cc

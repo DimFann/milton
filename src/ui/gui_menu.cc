@@ -233,6 +233,10 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     *reset_gui = true;
                 }
 
+                if ( ImGui::MenuItem(loc(TXT_ui_animation), NULL, &milton->gui->show_animation) ) {
+                    milton_set_gui_visibility(milton, true);
+                }
+
                 if ( ImGui::MenuItem(loc(TXT_ui_flight_path), NULL, milton->gui->show_flight_path) ) {
                     milton->gui->show_flight_path = !milton->gui->show_flight_path;
                     milton_set_gui_visibility(milton, true);

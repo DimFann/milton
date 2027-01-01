@@ -306,6 +306,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         }
         gui->perspective_collapsed = prefs->perspective_collapsed != 0;
         gui->show_perspective = prefs->perspective_visible != 0;
+        gui->show_animation = prefs->animation_visible != 0;
     }
     gui_menu(input, platform, milton, show_settings, &reset_gui);
     if ( reset_gui ) {
@@ -429,6 +430,9 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
             prefs->tool_pane_y[index] = (i32)pane.position.y;
         }
 
+        if ( gui->show_animation ) {
+            gui_animation_window(milton, reset_gui);
+        }
         if ( gui->show_flight_path ) {
             gui_flight_path_window(milton);
         }
@@ -520,6 +524,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
 
         }
     } // Windows
+    // Capture both the View menu toggle and the timeline's title-bar close button.
+    prefs->animation_visible = gui->show_animation;
 
     // Note: The export window is drawn regardless of gui visibility.
     if ( milton->current_mode == MiltonMode::EXPORTING ) {
