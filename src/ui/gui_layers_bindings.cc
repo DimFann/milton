@@ -199,11 +199,6 @@ gui_layer_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
             f32 percent = canvas->working_layer->alpha * 100.0f;
             ImGui::PushItemWidth(-1);
             if ( ImGui::SliderFloat("##opacity", &percent, 0.0f, 100.0f, "%.0f%%") ) {
-                // Used the slider. Ask if it's OK to convert the binary format.
-                if ( milton->persist->mlt_binary_version < 3 ) {
-                    milton_log("Modified milton file from %d to 3\n", milton->persist->mlt_binary_version);
-                    milton->persist->mlt_binary_version = 3;
-                }
                 input->flags |= (i32)MiltonInputFlags_FULL_REFRESH;
                 canvas->working_layer->alpha = clamp(percent / 100.0f, 0.0f, 1.0f);
             }

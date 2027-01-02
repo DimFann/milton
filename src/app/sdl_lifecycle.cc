@@ -26,7 +26,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
                 = "Release";
 #endif
 
-        milton_log("Running Milton %d.%d.%d (%s) \n", MILTON_MAJOR_VERSION, MILTON_MINOR_VERSION, MILTON_MICRO_VERSION, release_string);
+        milton_log("Running Milton (DF) v" MILTON_FORK_VERSION " (%s)\n", release_string);
     }
     init_localization();
     load_language();

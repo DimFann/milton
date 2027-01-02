@@ -26,7 +26,7 @@ static bool test_compact_copy(const char* source,const char* dest,bool clean)
     bool ok=fread(&magic,4,1,file)==1 && magic==MILTON_MAGIC_NUMBER && fread(&version,4,1,file)==1
         && (version!=MLT_VERSION_ANIMATION || fread(&version,4,1,file)==1)
         && (version!=MLT_VERSION_COMPACT || fread(&version,4,1,file)==1)
-        && version>=13 && version<=MLT_VERSION_FRAMES
+        && version>=MLT_MIN_BASE_VERSION && version<=MLT_VERSION_FRAMES
         && (version<MLT_VERSION_WIDE_BRUSH || fread(&resolution,4,1,file)==1)
         && fread(&camera,sizeof(camera),1,file)==1 && camera.size==sizeof(camera);
     fclose(file);

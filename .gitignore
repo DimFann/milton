@@ -33,6 +33,7 @@ VS2015/Milton/x86
 
 # build dir
 build/
+/publish/
 
 src/shaders.gen.h
 src/icons.gen.h

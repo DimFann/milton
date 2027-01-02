@@ -1,15 +1,18 @@
 ; -- Milton.iss --
 
 
+#define ForkVersion GetStringFileInfo("Milton.exe", "ProductVersion")
+
 [Setup]
 AppName=Milton
-AppVersion=1.9.1
+AppVersion={#ForkVersion}
+AppVerName=Milton (DF) v{#ForkVersion}
 DefaultDirName={pf}\Milton
 DefaultGroupName=Milton
 ;UninstallDisplayIcon={app}\Milton.exe
 Compression=lzma2
 SolidCompression=yes
-OutputBaseFilename=MiltonSetup_1.9.1_x64
+OutputBaseFilename=Milton-DF-v{#ForkVersion}-win-x64-setup
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 ChangesAssociations=yes

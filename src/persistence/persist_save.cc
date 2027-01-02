@@ -224,7 +224,8 @@ milton_write_canvas(Milton* milton)
         u32 milton_magic = MILTON_MAGIC_NUMBER;
 
         if ( write_data(&milton_magic, sizeof(u32), 1, fd) ) {
-            milton_binary_version = min(milton->persist->mlt_binary_version, MLT_VERSION_WIDE_BRUSH);
+            milton_binary_version = min(max(milton->persist->mlt_binary_version, MLT_MIN_BASE_VERSION),
+                                        MLT_VERSION_WIDE_BRUSH);
             for ( int i = 0; i < BrushEnum_COUNT; ++i ) {
                 if ( milton->brushes[i].corner_radius > 0 ) { milton_binary_version = MLT_VERSION_ROUNDED_RECT; }
             }
@@ -316,7 +317,7 @@ milton_write_canvas(Milton* milton)
                                     could_write_strokes = false;
                                     break;
                                 }
-                                if ( milton_binary_version >= 13 ) {
+                                if ( milton_binary_version >= MLT_VERSION_TILT ) {
                                     i32 angle_count = stroke->angles ? stroke->num_points : 0;
                                     if ( !write_data(&angle_count, sizeof(angle_count), 1, fd)
                                          || (angle_count && !geometry.write(fd,stroke->angles,angle_count)) ) {

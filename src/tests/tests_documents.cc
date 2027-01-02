@@ -172,11 +172,11 @@ test_deep_zoom_documents()
     source.persist->mlt_file_path = path;
     restored.persist->mlt_file_path = path;
     v2l saved_points[2] = {{-100, 200}, {500, -600}};
-    auto write_legacy = [&](v2l second) {
+    auto write_legacy = [&](v2l second, bool before_tilt = false) {
         milton_reset_canvas_and_set_default(&source);
         source.persist->mlt_file_path = path;
         source.persist->coordinate_resolution = MLT_RESOLUTION_LEGACY;
-        source.persist->mlt_binary_version = MLT_VERSION_WIDE_BRUSH - 1;
+        source.persist->mlt_binary_version = MLT_VERSION_TILT;
         source.view->scale = MILTON_DEFAULT_SCALE;
         for ( int i = 0; i < BrushEnum_COUNT; ++i ) {
             source.brushes[i].radius = source.brush_sizes[i] * MILTON_DEFAULT_SCALE;
@@ -226,6 +226,16 @@ test_deep_zoom_documents()
         const size_t settings = 3*4+sizeof(CanvasView)+2*4;
         const size_t row = settings+12*4+3*4+strlen(source.canvas->root_layer->name)+1;
         if (bytes.size() < row+4) { return false; }
+        if (before_tilt) {
+            // Version 12 ends the stroke after its layer ID, without an angle count.
+            const size_t brush = row + 4 /* empty animation row */ + 4 /* stroke count */;
+            const size_t angles = brush + 4 + sizeof(PersistBrushV13) + sizeof(stroke.flags) + 4
+                                + 2*(sizeof(v2l)+sizeof(f32)) + sizeof(stroke.layer_id);
+            if (bytes.size() < angles+4) return false;
+            bytes.erase(bytes.begin()+angles,bytes.begin()+angles+4);
+            u32 version = 12;
+            memcpy(bytes.data()+8,&version,sizeof(version));
+        }
         bytes.erase(bytes.begin()+row,bytes.begin()+row+4);
         bytes.erase(bytes.begin()+settings,bytes.begin()+settings+12*4);
         bytes.erase(bytes.begin()+4,bytes.begin()+8);
@@ -242,8 +252,26 @@ test_deep_zoom_documents()
         return ok ? header[1] : 0u;
     };
 
+    PATH_CHAR animation_backup[]=TO_PATH_STR("TEST_deep_zoom_legacy.pre-animation.mlt");
+    check(write_legacy({500,-600},true) && header_version()==12,"write pre-tilt drawing");
+    milton_load(&restored,false,false);
+    auto legacy_intact = [&]() {
+        auto* layer = restored.canvas->working_layer;
+        if (!layer || layer->strokes.count!=1) return false;
+        auto* stroke = get(&layer->strokes,0);
+        return restored.persist->mlt_binary_version==MLT_VERSION_TILT &&
+               restored.persist->coordinate_resolution==MLT_RESOLUTION_LEGACY &&
+               !stroke->angles && stroke->num_points==2 && stroke->points[1].y==-600;
+    };
+    check(legacy_intact() && header_version()==12,"decode v12 without rewriting the file on open");
+    check(milton_save(&restored)>0 && header_version()==MLT_VERSION_ANIMATION &&
+          ExistingDrawing(path).version==MLT_VERSION_TILT,"save a v12 drawing with a supported base layout");
+    milton_load(&restored,false,false);
+    check(legacy_intact(),"reopen upgraded pre-tilt drawing");
+    persist_remove_file(animation_backup);
+
     // Representable legacy drawings upgrade in place after a byte-identical backup.
-    check(write_legacy({500, -600}) && header_version() == MLT_VERSION_WIDE_BRUSH - 1, "write legacy drawing");
+    check(write_legacy({500, -600}) && header_version() == MLT_VERSION_TILT, "write legacy drawing");
     milton_load(&restored, false);
     Stroke* loaded = restored.canvas->working_layer->strokes.count
                      ? get(&restored.canvas->working_layer->strokes, 0) : NULL;
@@ -292,7 +320,6 @@ test_deep_zoom_documents()
           && !persist_path_exists(TO_PATH_STR("TEST_deep_zoom_legacy.pre-deep-zoom-2.mlt")),
           "reopening an unsaved upgrade must reuse its identical backup");
     milton_save(&restored);
-    PATH_CHAR animation_backup[]=TO_PATH_STR("TEST_deep_zoom_legacy.pre-animation.mlt");
     check(header_version() == MLT_VERSION_ANIMATION && ExistingDrawing(path).version==MLT_VERSION_WIDE_BRUSH &&
           persist_files_equal(backup,animation_backup),"upgrade static files to MLT 23 and preserve the original");
     persist_remove_file(animation_backup);
@@ -421,7 +448,7 @@ test_deep_zoom_documents()
           && !persist_path_exists(backup),
           "out-of-range drawing must open unchanged in legacy mode");
     milton_save(&restored);
-    check(header_version()==MLT_VERSION_ANIMATION && ExistingDrawing(path).version==MLT_VERSION_WIDE_BRUSH-1,
+    check(header_version()==MLT_VERSION_ANIMATION && ExistingDrawing(path).version==MLT_VERSION_TILT,
           "keep unrepresentable coordinates in the legacy encoding within MLT 23");
     persist_remove_file(animation_backup);
 

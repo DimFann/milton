@@ -357,7 +357,7 @@ ENTRY(TXT_ui_bookmark_the_current_view, "Bookmark the current view", "Marcar la 
 ENTRY(TXT_ui_language, "Language", "Idioma")
 ENTRY(TXT_ui_export_selected_area_detail, "Export Selected Area", "Exportar zona seleccionada")
 ENTRY(TXT_ui_info, "Info", "Información")
-ENTRY(TXT_ui_milton_version_d_d_d, "Milton version %d.%d.%d", "Versión de Milton %d.%d.%d")
+ENTRY(TXT_ui_milton_version, "Milton (DF) v%s", "Milton (DF) v%s")
 ENTRY(TXT_ui_t_s_last_saved_2d_2d_2d, "\t%s -- Last saved: %.2d:%.2d:%.2d\t\tZoom level %.6f%s", "\t%s -- Último guardado %.2d:%.2d:%.2d\t\tZoom %.6f%s")
 ENTRY(TXT_ui_legacy_zoom, " (legacy zoom)", " (zoom anterior)")
 ENTRY(TXT_dialog_save, "Save?", "¿Guardar?")

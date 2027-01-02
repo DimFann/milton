@@ -284,27 +284,11 @@ platform_fname_at_config(PATH_CHAR* fname, size_t len)
 void
 platform_fname_at_exe(PATH_CHAR* fname, size_t len)
 {
-    // TODO: Fix this
-#if 0
-    u32 bufsize = (u32)len;
-    char buffer[MAX_PATH] = {};
-    strncpy(buffer, fname, MAX_PATH);
-    strncpy(fname, program_invocation_name, bufsize);
-    {  // Remove the executable name
-        PATH_CHAR* last_slash = fname;
-        for( PATH_CHAR* iter = fname;
-            *iter != '\0';
-            ++iter ) {
-            if ( *iter == '/' ) {
-                last_slash = iter;
-            }
-        }
-        *(last_slash+1) = '\0';
+    // The Linux archive can be launched from outside its extraction directory.
+    if (const char* base = SDL_GetBasePath()) {
+        std::string path = std::string(base) + fname;
+        if (path.size() < len) SDL_strlcpy(fname, path.c_str(), len);
     }
-    strncat(fname, "/", len);
-    strncat(fname, buffer, len);
-#endif
-    return;
 }
 
 FILE*

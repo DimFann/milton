@@ -547,7 +547,7 @@ milton_unset_last_canvas_fname()
 }
 
 static b32
-read_brushes(Brush* brushes, i32 num_brushes, FILE* fd, u32 version = MILTON_MINOR_VERSION)
+read_brushes(Brush* brushes, i32 num_brushes, FILE* fd, u32 version)
 {
     i32 size = 0;
     b32 ok = fread_checked(&size, sizeof(size), 1, fd);

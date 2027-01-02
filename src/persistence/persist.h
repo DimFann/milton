@@ -8,6 +8,11 @@
 struct Milton;
 struct MiltonSettings;
 
+// MLT versions describe bytes on disk, independently of application releases.
+static constexpr u32 MLT_VERSION_TILT = 13;
+// Standalone older drawings can still be read. Compact and animation wrappers
+// require at least the per-stroke angle count introduced with tilt.
+static constexpr u32 MLT_MIN_BASE_VERSION = MLT_VERSION_TILT;
 static constexpr u32 MLT_VERSION_WIDE_BRUSH = 14;
 static constexpr u32 MLT_VERSION_BITMAP_TIPS = 15;
 static constexpr u32 MLT_VERSION_BITMAP_CONTROLS = 16;

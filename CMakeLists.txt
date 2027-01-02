@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
-project(Milton LANGUAGES C CXX)
+# Application releases are independent of the MLT formats in persist.h.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" fork_version)
+string(STRIP "${fork_version}" fork_version)
+if(NOT fork_version MATCHES "^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"
+   OR CMAKE_MATCH_1 GREATER 65535 OR CMAKE_MATCH_2 GREATER 65535)
+  message(FATAL_ERROR "VERSION must contain MAJOR.MINOR with each part in 0..65535")
+endif()
+project(Milton VERSION ${fork_version} LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -56,7 +64,9 @@ foreach(app Milton milton_tests)
   add_dependencies(${app} assets)
   target_include_directories(${app} PRIVATE src src/app src/canvas src/persistence src/platform src/render src/support src/ui third_party)
   target_link_libraries(${app} PRIVATE milton_imgui mlt::sdl3)
-  target_compile_definitions(${app} PRIVATE MILTON_DEBUG=$<CONFIG:Debug>)
+  target_compile_definitions(${app} PRIVATE MILTON_DEBUG=$<CONFIG:Debug>
+    MILTON_FORK_VERSION="${PROJECT_VERSION}"
+    MILTON_FORK_MAJOR=${PROJECT_VERSION_MAJOR} MILTON_FORK_MINOR=${PROJECT_VERSION_MINOR})
   if(WIN32)
     set_target_properties(${app} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/build/$<0:unused>")
     target_link_libraries(${app} PRIVATE oleaut32 dxgi pdh psapi)
@@ -71,3 +81,9 @@ foreach(app Milton milton_tests)
     ${PROJECT_SOURCE_DIR}/resources/milton_icon.ico ${PROJECT_SOURCE_DIR}/resources/Carlito.ttf
     ${PROJECT_SOURCE_DIR}/resources/Carlito.LICENSE $<TARGET_FILE_DIR:${app}>)
 endforeach()
+
+install(TARGETS Milton RUNTIME DESTINATION . COMPONENT Milton)
+install(FILES VERSION LICENSE.txt THIRD_PARTY_NOTICES.txt CREDITS.md
+  resources/milton_icon.ico resources/Carlito.ttf resources/Carlito.LICENSE
+  "${PROJECT_SOURCE_DIR}/build/SDL3.LICENSE" "${PROJECT_SOURCE_DIR}/build/imgui.LICENSE"
+  DESTINATION . COMPONENT Milton)

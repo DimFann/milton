@@ -85,7 +85,7 @@ test_tool_pressure_persistence()
                            && fwrite(&saved, size, 1, file) == 1;
             rewind(file);
             Brush loaded = {};
-            bool read = read_brushes(&loaded, 1, file);
+            bool read = read_brushes(&loaded, 1, file, MLT_VERSION_TILT);
             passed = passed && written && read && loaded.radius == 123456
                      && loaded.color.r == 0.1f && loaded.alpha == 0.5f
                      && loaded.pressure_opacity_min == 0.25f && loaded.hardness == 3.0f
@@ -338,11 +338,13 @@ test_tool_pressure_persistence()
     saved_stroke->brush.radius = stroke.brush.radius;
     source.brushes[BrushEnum_PEN].radius = 100;
     source.brushes[BrushEnum_BLUR].radius = 100;
+    // Even a stale pre-tilt save target must produce a readable wrapped file.
     source.persist->mlt_binary_version = 12;
     source.persist->coordinate_resolution = MLT_RESOLUTION_LEGACY;
     milton_save(&source);
     milton_load(&restored, false, false);
     passed = passed && !(source.flags & MiltonStateFlags_LAST_SAVE_FAILED)
+             && ExistingDrawing(source.persist->mlt_file_path).version == MLT_VERSION_TILT
              && restored.canvas->working_layer->strokes.count == 1
              && get(&restored.canvas->working_layer->strokes, 0)->angles == NULL;
 

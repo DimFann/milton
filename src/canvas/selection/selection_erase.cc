@@ -361,7 +361,6 @@ layer_merge_down(Milton* milton)
     milton->selection->dirty = true;
     milton->flags |= MiltonStateFlags_AUTOSAVE_BLOCKED;
     milton->render_settings.do_full_redraw = true;
-    milton->persist->mlt_binary_version = max(milton->persist->mlt_binary_version, (u32)MILTON_MINOR_VERSION);
     gpu_clear_tile_cache(milton->renderer);
     return true;
 }

@@ -269,8 +269,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                 if ( ImGui::MenuItem(loc(TXT_milton_version)) ) {
                     char buffer[1024];
                     snprintf(buffer, array_count(buffer),
-                             loc(TXT_ui_milton_version_d_d_d),
-                             MILTON_MAJOR_VERSION, MILTON_MINOR_VERSION, MILTON_MICRO_VERSION);
+                             loc(TXT_ui_milton_version), MILTON_FORK_VERSION);
                     platform_dialog(buffer, loc(TXT_milton_version));
                 }
                 if (  ImGui::MenuItem(loc(TXT_website))  ) {

@@ -233,7 +233,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         READ(&milton_binary_version, sizeof(u32), 1, fd);
         if (milton_binary_version == MLT_VERSION_ANIMATION) {
             READ(&milton_binary_version,4,1,fd);
-            if (milton_binary_version < 13 || milton_binary_version > MLT_VERSION_COMPACT) {
+            if (milton_binary_version < MLT_MIN_BASE_VERSION || milton_binary_version > MLT_VERSION_COMPACT) {
                 ok = false;
                 goto END;
             }
@@ -242,22 +242,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
         if (milton_binary_version==MLT_VERSION_COMPACT) {
             geometry.compact=true;
             READ(&milton_binary_version,sizeof(u32),1,fd);
-            if (milton_binary_version<13 || milton_binary_version>MLT_VERSION_FRAMES) { ok=false; goto END; }
-        }
-
-        if (ok) {
-            if ( milton_binary_version < MILTON_MINOR_VERSION ) {
-                if ( !confirm_upgrade || platform_dialog_yesno (loc(TXT_upgrade_confirm), loc(TXT_upgrade_title)) ) {
-                    milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
-                    milton_log("Updating this file to latest mlt version.\n");
-                } else {
-                    ok = false;
-                    handled = true;
-                    goto END;
-                }
-            } else {
-                milton->persist->mlt_binary_version = milton_binary_version;
-            }
+            if (milton_binary_version<MLT_MIN_BASE_VERSION || milton_binary_version>MLT_VERSION_FRAMES) { ok=false; goto END; }
         }
 
         if ( milton_binary_version > MLT_VERSION_FRAMES ) {
@@ -268,6 +253,16 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
             handled = true;
             goto END;
         }
+
+        // Decode the original layout throughout this load. Only the next save
+        // needs the minimum base layout supported by the current wrappers.
+        if (milton_binary_version < MLT_MIN_BASE_VERSION && confirm_upgrade &&
+            !platform_dialog_yesno(loc(TXT_upgrade_confirm),loc(TXT_upgrade_title))) {
+            ok = false;
+            handled = true;
+            goto END;
+        }
+        milton->persist->mlt_binary_version = max(milton_binary_version, MLT_MIN_BASE_VERSION);
 
         if ( milton_binary_version >= MLT_VERSION_WIDE_BRUSH ) {
             u32 resolution = 0;
@@ -466,7 +461,7 @@ milton_load(Milton* milton, b32 confirm_upgrade, b32 upgrade_resolution)
                         stroke.pressures = arena_alloc_array(&canvas->arena, stroke.num_points, f32);
                         if (!geometry.read(fd,stroke.pressures,stroke.num_points)) { ok=false; goto END; }
                         READ(&stroke.layer_id, sizeof(i32), 1, fd);
-                        if ( milton_binary_version >= 13 ) {
+                        if ( milton_binary_version >= MLT_VERSION_TILT ) {
                             i32 angle_count = 0;
                             READ(&angle_count, sizeof(angle_count), 1, fd);
                             if ( angle_count != 0 && angle_count != stroke.num_points ) {
